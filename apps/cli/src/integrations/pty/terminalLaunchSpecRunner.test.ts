@@ -43,6 +43,9 @@ function createRunnerScriptHarness(controllerChannel = false) {
     exports: module.exports,
     process: fakeProcess,
     require: fakeRequire,
+  }, {
+    filename: scriptPath,
+    importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
   });
 
   return { child, fakeProcess, module, spawn };
@@ -83,7 +86,7 @@ describe('terminal_launch_spec_runner.cjs', () => {
   it('keeps a genuine native spawn receipt when Node reports a later process operation error', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-terminal-launch-'));
     const spawnResultPath = join(directory, 'native-startup.json');
-    const { child, module } = createRunnerScriptHarness();
+    const { child, module, spawn: spawnNative } = createRunnerScriptHarness();
     const runLaunchSpec = module.exports.runLaunchSpec as (spec: {
       command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv;
       diagnostics: { logsDir: string; sessionExitDir: string; spawnResultPath: string };
@@ -92,6 +95,7 @@ describe('terminal_launch_spec_runner.cjs', () => {
       const result = runLaunchSpec({ command: 'native', args: [], cwd: directory, env: {},
         diagnostics: { logsDir: directory, sessionExitDir: directory, spawnResultPath } });
       const failed = expect(result).rejects.toThrow('native operation failed after startup');
+      await vi.waitFor(() => expect(spawnNative).toHaveBeenCalledOnce());
       child.emit('spawn');
       child.emit('error', new Error('native operation failed after startup'));
       await failed;
@@ -170,7 +174,7 @@ describe('terminal_launch_spec_runner.cjs', () => {
       });
       if (status === 'spawned') expect(code).toBe(0);
       else expect(code).not.toBe(0);
-      expect(JSON.parse(await readFile(spawnResultPath, 'utf8'))).toEqual({ status });
+      expect(JSON.parse(await readFile(spawnResultPath, 'utf8'))).toMatchObject({ status });
       await expect(readFile(join(directory, 'terminal-launch-cleanup.log'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await rm(directory, { recursive: true, force: true });

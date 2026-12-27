@@ -1,8 +1,8 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { access } from 'node:fs/promises';
-import { isAbsolute, relative, resolve } from 'node:path';
 
 import {
+  doesCliLauncherUseInstallation,
   readDefaultManagedReleaseChannel,
   readHappierCliChoiceSync,
   resolveDesiredShimTargets,
@@ -83,31 +83,12 @@ export function isManagedCliDaemonServiceLauncher(
   launcher: readonly string[],
   processEnv: NodeJS.ProcessEnv,
 ): boolean {
-  const installs = PUBLIC_RELEASE_RING_IDS.map((channel) => resolveInstalledFirstPartyComponentPaths({
-    componentId: 'happier-cli',
-    channel,
-    processEnv,
+  const installs = PUBLIC_RELEASE_RING_IDS.map(channel => resolveInstalledFirstPartyComponentPaths({
+    componentId: 'happier-cli', channel, processEnv,
   }));
-  const shimPaths = new Set(installs.flatMap((install) => install.shimPaths.map((shimPath) => resolve(shimPath))));
-  const installRoots = installs.flatMap((install) => [resolve(install.installRoot), realpathOrSelf(install.installRoot)]);
-  return launcher.filter((element) => isAbsolute(element)).some((element) => {
-    const candidates = [resolve(element), realpathOrSelf(element)];
-    return candidates.some((candidate) => shimPaths.has(candidate)
-      || installRoots.some((root) => isInsidePath(root, candidate)));
+  return doesCliLauncherUseInstallation({
+    launcher, installationRoots: installs.map(install => install.installRoot), shimPaths: installs.flatMap(install => install.shimPaths),
   });
-}
-
-function realpathOrSelf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-}
-
-function isInsidePath(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
 /**

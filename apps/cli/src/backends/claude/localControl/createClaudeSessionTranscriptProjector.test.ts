@@ -103,7 +103,8 @@ function createSessionFixture(): Readonly<{
       sessionId: 'happy-session-id',
       getMetadataSnapshot: () => metadata,
       sendClaudeSessionMessage: vi.fn(),
-      sendClaudeSessionMessageCommittedExact: vi.fn(async () => {}),
+      enqueueClaudeTranscriptMessages: vi.fn(async () => {}),
+      enqueueSessionEvent: vi.fn(async () => {}),
       sendRecoveredClaudeTranscriptMessages: vi.fn(async () => true),
       sendSessionEvent: vi.fn((event: unknown, id?: string) => {
         sessionEventCalls.push({ event, id });
@@ -169,7 +170,7 @@ describe('createClaudeSessionTranscriptProjector compaction events', () => {
     expect(fixture.getSessionEventCalls()).toEqual([]);
   });
 
-  it('derives replayed compact_boundary lifecycle identity from the raw boundary evidence', async () => {
+  it('admits live compaction notices with the same boundary identity after a restart', async () => {
     const firstBoundary = {
       type: 'system',
       subtype: 'compact_boundary',
@@ -200,22 +201,24 @@ describe('createClaudeSessionTranscriptProjector compaction events', () => {
     });
     await replayProjector.observe(replayedBoundary);
 
-    const firstEvents = (firstFixture.session.client.sendSessionEvent as unknown as ReturnType<typeof vi.fn>)
+    const firstEvents = vi.mocked(firstFixture.session.client.enqueueSessionEvent!)
       .mock.calls.map((call) => call[0]);
-    const replayEvents = (replayFixture.session.client.sendSessionEvent as unknown as ReturnType<typeof vi.fn>)
+    const replayEvents = vi.mocked(replayFixture.session.client.enqueueSessionEvent!)
       .mock.calls.map((call) => call[0]);
 
+    expect(firstFixture.getSessionEventCalls()).toEqual([]);
     expect(firstEvents).toHaveLength(2);
     expect(replayEvents).toHaveLength(1);
+    const boundaryId = 'claude:context-compaction:boundary:session:sess_replayed_compaction:uuid:e11e1611-a694-4a9d-9ebc-8e7d882fff91:timestamp:2026-07-07T14%3A56%3A33.493Z';
     expect(firstEvents[1]).toMatchObject({
       type: 'context-compaction',
       phase: 'completed',
-      providerEventId: 'claude:context-compaction:boundary:session:sess_replayed_compaction:uuid:e11e1611-a694-4a9d-9ebc-8e7d882fff91:timestamp:2026-07-07T14%3A56%3A33.493Z',
-      lifecycleId: 'claude:context-compaction:boundary:session:sess_replayed_compaction:uuid:e11e1611-a694-4a9d-9ebc-8e7d882fff91:timestamp:2026-07-07T14%3A56%3A33.493Z',
+      providerEventId: boundaryId,
+      lifecycleId: boundaryId,
     });
     expect(replayEvents[0]).toMatchObject({
-      providerEventId: firstEvents[1]?.providerEventId,
-      lifecycleId: firstEvents[1]?.lifecycleId,
+      providerEventId: boundaryId,
+      lifecycleId: boundaryId,
     });
   });
 });
@@ -227,7 +230,7 @@ describe('createClaudeSessionTranscriptProjector model adoption', () => {
     const acknowledgement = new Promise<void>((resolve) => {
       acknowledge = resolve;
     });
-    vi.mocked(fixture.session.client.sendClaudeSessionMessageCommittedExact!).mockReturnValueOnce(acknowledgement);
+    vi.mocked(fixture.session.client.enqueueClaudeTranscriptMessages!).mockReturnValueOnce(acknowledgement);
     const projector = createClaudeSessionTranscriptProjector({
       session: fixture.session,
       logPrefix: '[test]',
@@ -242,7 +245,7 @@ describe('createClaudeSessionTranscriptProjector model adoption', () => {
     });
 
     await Promise.resolve();
-    expect(fixture.session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenCalledTimes(1);
+    expect(fixture.session.client.enqueueClaudeTranscriptMessages).toHaveBeenCalledTimes(1);
     expect(fixture.session.client.sendClaudeSessionMessage).not.toHaveBeenCalled();
     expect(settled).toBe(false);
 
@@ -257,7 +260,7 @@ describe('createClaudeSessionTranscriptProjector model adoption', () => {
     const firstAcknowledgement = new Promise<void>((resolve) => {
       acknowledgeFirst = resolve;
     });
-    vi.mocked(fixture.session.client.sendClaudeSessionMessageCommittedExact!)
+    vi.mocked(fixture.session.client.enqueueClaudeTranscriptMessages!)
       .mockReturnValueOnce(firstAcknowledgement);
     const projector = createClaudeSessionTranscriptProjector({
       session: fixture.session,
@@ -274,11 +277,11 @@ describe('createClaudeSessionTranscriptProjector model adoption', () => {
     }));
 
     await Promise.resolve();
-    expect(fixture.session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenCalledTimes(1);
+    expect(fixture.session.client.enqueueClaudeTranscriptMessages).toHaveBeenCalledTimes(1);
 
     acknowledgeFirst();
     await Promise.all([first, second]);
-    expect(fixture.session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenCalledTimes(2);
+    expect(fixture.session.client.enqueueClaudeTranscriptMessages).toHaveBeenCalledTimes(2);
   });
 
   it('durably projects historical rows without adopting stale live runtime state', async () => {

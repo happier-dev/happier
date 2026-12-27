@@ -86,4 +86,13 @@ describe('normalizeClaudeUnifiedPromptIdentityText', () => {
       composerText: wrapped.replace('a'.repeat(40), 'b'.repeat(40)),
     })).toBe(false);
   });
+
+  it.each([
+    ['sent decomposed, shown composed', 'Cafe\u0301 re\u0301sume\u0301. Reply with ok.', 'Caf\u00e9 r\u00e9sum\u00e9. Reply with ok.'],
+    ['sent composed, shown decomposed', 'Caf\u00e9 r\u00e9sum\u00e9. Reply with ok.', 'Cafe\u0301 re\u0301sume\u0301. Reply with ok.'],
+  ])('recognises accented text %s, in the composer and in the transcript', (_name, sent, shown) => {
+    expect(isClaudeUnifiedComposerTextMatch({ promptText: sent, composerText: shown })).toBe(true);
+    expect(normalizeClaudeUnifiedPromptIdentityText(shown)).toBe(normalizeClaudeUnifiedPromptIdentityText(sent));
+    expect(isClaudeUnifiedComposerTextMatch({ promptText: sent, composerText: shown.replace('ok', 'no') })).toBe(false);
+  });
 });

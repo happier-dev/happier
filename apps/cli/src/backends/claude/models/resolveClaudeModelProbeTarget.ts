@@ -14,6 +14,7 @@ import type { Credentials } from '@/persistence';
 import { buildProfileEnvOverlay } from '@/settings/profiles/buildProfileEnvOverlay';
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { resolveProfileForAgent } from '@/settings/profiles/resolveProfileForAgent';
+import { hasClaudeEndpointWithKey, normalizeExplicitBaseUrl } from '@/backends/claude/auth/claudeProfileEndpoint';
 import { resolveConfiguredClaudeConfigDir } from '@/backends/claude/utils/resolveConfiguredClaudeConfigDir';
 import { resolveClaudeSettingSources } from '@/backends/claude/utils/resolveClaudeSettingSources';
 import {
@@ -21,7 +22,6 @@ import {
   type CatalogProbeLifecycle,
   type RegisterNativeCatalogCleanup,
 } from '@/capabilities/probes/catalogProbeLifecycle';
-import { DEFAULT_ANTHROPIC_BASE_URL } from './fetchAnthropicModels';
 import { readClaudeApiKeyHelperCredential } from './readClaudeApiKeyHelperCredential';
 
 export type ClaudeModelProbeCredential =
@@ -80,27 +80,6 @@ function readPrimaryEnvCredential(env: NodeJS.ProcessEnv): ClaudeModelProbeCrede
   if (bearer) return { kind: 'bearer', value: bearer };
   const apiKey = readNonBlankString(env.ANTHROPIC_API_KEY);
   return apiKey ? { kind: 'api_key', value: apiKey } : null;
-}
-
-function normalizeExplicitBaseUrl(env: NodeJS.ProcessEnv | Readonly<Record<string, string>>): string | null | 'invalid' {
-  const raw = readNonBlankString(env.ANTHROPIC_BASE_URL);
-  if (!raw) return null;
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'invalid';
-    const defaultOrigin = new URL(DEFAULT_ANTHROPIC_BASE_URL);
-    if (
-      parsed.origin === defaultOrigin.origin
-      && (parsed.pathname === '' || parsed.pathname === '/')
-      && parsed.search === ''
-      && parsed.hash === ''
-    ) {
-      return null;
-    }
-    return parsed.toString();
-  } catch {
-    return 'invalid';
-  }
 }
 
 function targetCacheIdentity(baseUrl: string | null, credential: ClaudeModelProbeCredential): string {
@@ -214,6 +193,12 @@ export async function resolveClaudeModelProbeTarget(
         startedBy: 'daemon',
       });
       effectiveEnv = { ...processEnv, ...overlay.envOverlayExpanded };
+      if (hasClaudeEndpointWithKey(overlay.envOverlayExpanded)) {
+        const profileBaseUrl = normalizeExplicitBaseUrl(overlay.envOverlayExpanded);
+        const credential = readPrimaryEnvCredential(overlay.envOverlayExpanded);
+        if (profileBaseUrl === 'invalid' || !credential) return null;
+        return { baseUrl: profileBaseUrl, credential, cacheIdentity: targetCacheIdentity(profileBaseUrl, credential) };
+      }
     } catch {
       return null;
     }

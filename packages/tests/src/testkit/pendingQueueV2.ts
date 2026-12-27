@@ -1,3 +1,5 @@
+import type { PendingRequestedActionV1 } from '@happier-dev/protocol';
+
 import { fetchJson } from './http';
 
 export type PendingQueueV2Row = {
@@ -20,13 +22,14 @@ export async function enqueuePendingQueueV2(params: {
   sessionId: string;
   localId: string;
   ciphertext: string;
+  requestedAction?: PendingRequestedActionV1;
   timeoutMs?: number;
 }): Promise<{ status: number; data: any }> {
   const sessionId = encodeURIComponent(params.sessionId);
   return await fetchJson<any>(`${params.baseUrl}/v2/sessions/${sessionId}/pending`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ localId: params.localId, ciphertext: params.ciphertext }),
+    body: JSON.stringify({ localId: params.localId, ciphertext: params.ciphertext, requestedAction: params.requestedAction }),
     timeoutMs: params.timeoutMs ?? 20_000,
   });
 }

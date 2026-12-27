@@ -661,12 +661,17 @@ export function createStreamedTranscriptWriter(params: {
   const flushAllThroughDurableAdmission = async (opts: {
     reason: 'tool-call-boundary' | 'turn-end' | 'abort';
     interruptedReason?: string;
-  }): Promise<void> => {
+  }): Promise<StreamedTranscriptFlushSummary> => {
     const entries = closeSegments(opts);
     for (const [segment, terminal] of entries) startTerminalCommit(segment, terminal, true);
     // Each task enters the session-owned commit queue after live delivery drains;
     // waiting only on that live drain preserves tool-event admission ordering.
     await Promise.all(entries.map(([segment]) => waitForLiveDeliveryDrain(segment)));
+    const terminalBySegment = new Map(entries);
+    return buildFlushSummary({
+      flushedSegments: entries.map(([segment]) => segment),
+      expectedState: (segment) => terminalBySegment.get(segment)!.state,
+    });
   };
 
   const enableDurableCommits = () => {

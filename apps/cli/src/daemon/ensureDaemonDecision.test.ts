@@ -50,20 +50,23 @@ describe('shouldAutoStartDaemonAfterAuth', () => {
 });
 
 describe('applyDaemonAutostartEnvForSession', () => {
-  it.each([['codex'], ['--profile', 'codex']])('applies the selected backend terminal policy before generic defaults (%j)', (...args) => {
+  const defaultOrigin = { present: false, value: null };
+  const daemonOrigin = { present: true, value: 'daemon' } as const;
+
+  it('applies the selected backend terminal policy before generic defaults', () => {
     const stdinTty = process.stdin.isTTY;
     const stdoutTty = process.stdout.isTTY;
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
     Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
     try {
       const env: NodeJS.ProcessEnv = {};
-      applyDaemonAutostartEnvForSession({ args, env, autostartInInteractiveTerminal: false });
+      applyDaemonAutostartEnvForSession({ startedBy: defaultOrigin, env, autostartInInteractiveTerminal: false });
       expect(env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('0');
       const explicit: NodeJS.ProcessEnv = { HAPPIER_SESSION_AUTOSTART_DAEMON: '1' };
-      applyDaemonAutostartEnvForSession({ args, env: explicit, autostartInInteractiveTerminal: false });
+      applyDaemonAutostartEnvForSession({ startedBy: defaultOrigin, env: explicit, autostartInInteractiveTerminal: false });
       expect(explicit.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('1');
       const daemon: NodeJS.ProcessEnv = {};
-      applyDaemonAutostartEnvForSession({ args: [...args, '--started-by', 'daemon'], env: daemon, autostartInInteractiveTerminal: false });
+      applyDaemonAutostartEnvForSession({ startedBy: daemonOrigin, env: daemon, autostartInInteractiveTerminal: false });
       expect(daemon.HAPPIER_SESSION_AUTOSTART_DAEMON).toBeUndefined();
     } finally {
       Object.defineProperty(process.stdin, 'isTTY', { value: stdinTty, configurable: true });
@@ -72,19 +75,19 @@ describe('applyDaemonAutostartEnvForSession', () => {
   });
   it('sets HAPPIER_SESSION_AUTOSTART_DAEMON=1 for session commands when unset', () => {
     const env: NodeJS.ProcessEnv = {};
-    applyDaemonAutostartEnvForSession({ args: ['codex'], env });
+    applyDaemonAutostartEnvForSession({ startedBy: defaultOrigin, env });
     expect(env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('1');
   });
 
   it('does not set HAPPIER_SESSION_AUTOSTART_DAEMON for daemon-started session commands', () => {
     const env: NodeJS.ProcessEnv = {};
-    applyDaemonAutostartEnvForSession({ args: ['claude', '--started-by', 'daemon'], env });
+    applyDaemonAutostartEnvForSession({ startedBy: daemonOrigin, env });
     expect(env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBeUndefined();
   });
 
   it('does not override an explicit HAPPIER_SESSION_AUTOSTART_DAEMON=0', () => {
     const env: NodeJS.ProcessEnv = { HAPPIER_SESSION_AUTOSTART_DAEMON: '0' };
-    applyDaemonAutostartEnvForSession({ args: ['codex'], env });
+    applyDaemonAutostartEnvForSession({ startedBy: defaultOrigin, env });
     expect(env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('0');
   });
 });

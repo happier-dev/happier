@@ -26,7 +26,6 @@ describe('runSerializedConnectedServiceTransition', () => {
         calls.push('lock');
         return await execute();
       },
-      clearSession() {},
     };
     const input = {
       core,
@@ -48,7 +47,6 @@ describe('runSerializedConnectedServiceTransition', () => {
         calls.push('lock');
         throw new Error('test-only mode should bypass the core lock');
       },
-      clearSession() {},
     };
     const input = {
       core,
@@ -73,7 +71,6 @@ describe('runSerializedConnectedServiceTransition', () => {
         calls.push('lock');
         return await execute();
       },
-      clearSession() {},
     };
     const input = {
       core,

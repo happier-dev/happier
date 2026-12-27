@@ -9,22 +9,17 @@ export type DetectProviderMcpServersResult = Readonly<{
   warnings: ReadonlyArray<DaemonMcpServersDetectWarningV1>;
 }>;
 
-function normalizeProvidersFilter(input: unknown): ReadonlySet<McpDetectedProviderV1> | null {
-  if (!Array.isArray(input) || input.length === 0) return null;
-  const out = new Set<McpDetectedProviderV1>();
-  for (const entry of input) {
-    if (entry === 'claude' || entry === 'codex' || entry === 'opencode') out.add(entry);
-  }
-  return out.size > 0 ? out : null;
-}
-
 export async function detectProviderMcpServers(params: Readonly<{
   directory: string | null;
   providers: unknown;
   env?: NodeJS.ProcessEnv;
 }>): Promise<DetectProviderMcpServersResult> {
   const env = params.env ?? process.env;
-  const providers = normalizeProvidersFilter(params.providers);
+  // The unfiltered CLI command supplies an empty array. A nonempty selection
+  // only includes the named detectors, even when none match.
+  const providers = Array.isArray(params.providers) && params.providers.length > 0
+    ? new Set<unknown>(params.providers)
+    : null;
   const directory = typeof params.directory === 'string' && params.directory.trim() ? params.directory : null;
 
   const servers: DetectedMcpServerV1[] = [];

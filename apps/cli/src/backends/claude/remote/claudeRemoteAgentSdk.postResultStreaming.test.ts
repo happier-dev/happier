@@ -491,7 +491,11 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
         }
     });
 
-    it.each(['success', 'error_during_execution'] as const)('keeps the submitted turn active when a %s result reports queued user sends', async (subtype) => {
+    it.each([
+        { name: 'successful', subtype: 'success', isError: false, failed: false },
+        { name: 'explicit error', subtype: 'error_during_execution', isError: undefined, failed: true },
+        { name: 'success-subtype error', subtype: 'success', isError: true, failed: true },
+    ] as const)('keeps the submitted turn active when a $name result reports queued user sends', async ({ subtype, isError, failed }) => {
         let releaseQueuedTurn!: () => void;
         const queuedTurn = new Promise<void>((resolve) => { releaseQueuedTurn = resolve; });
         let finishInput!: () => void;
@@ -503,7 +507,7 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
                 if (input.done) throw new Error('Expected initial prompt');
                 yield { ...input.value, isReplay: true, session_id: 'claude-resumed' };
                 yield { type: 'system', subtype: 'init', session_id: 'claude-resumed' };
-                yield { type: 'result', subtype, session_id: 'claude-resumed', queued_turn_count: 1, result: 'notification finished' };
+                yield { type: 'result', subtype, is_error: isError, session_id: 'claude-resumed', queued_turn_count: 1, result: 'notification finished' };
                 reachedQueuedContinuation = true;
                 await queuedTurn;
                 yield { type: 'result', subtype: 'success', session_id: 'claude-resumed', queued_turn_count: 0, result: 'user turn finished' };
@@ -546,8 +550,10 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
             expect(acceptedLocalIds).toEqual([['requested']]);
             expect(thinkingEvents).toEqual([true]);
             expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'result', queued_turn_count: 1 }));
-            if (subtype === 'error_during_execution') {
-                expect(onCompletionEvent).toHaveBeenCalledWith(expect.stringContaining(subtype));
+            if (failed) {
+                expect(onCompletionEvent).toHaveBeenCalledWith(expect.stringContaining('notification finished'));
+            } else {
+                expect(onCompletionEvent).not.toHaveBeenCalled();
             }
             releaseQueuedTurn();
             await vi.waitFor(() => { expect(onReady).toHaveBeenCalledOnce(); });

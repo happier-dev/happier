@@ -4,6 +4,7 @@ export type SubagentMetadata = Readonly<{
     prompt?: string | null;
     nickname?: string | null;
     role?: string | null;
+    model?: string | null;
 }>;
 
 // Managed app-server turns have exact occurrence IDs; external rollout projections retain their thread-only contract.
@@ -22,6 +23,7 @@ export function buildCodexSyntheticSubagentToolCall(metadata: SubagentMetadata) 
             ...(metadata.prompt ? { prompt: metadata.prompt } : {}),
             ...(metadata.nickname ? { nickname: metadata.nickname } : {}),
             ...(metadata.role ? { role: metadata.role } : {}),
+            ...(metadata.model ? { model: metadata.model } : {}),
         },
         id: resolveCodexSubagentOccurrenceId(metadata),
     };

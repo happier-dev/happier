@@ -23,6 +23,7 @@ import { resolveExecutionRunGetFailureLoadedState } from '@/components/sessions/
 import { SessionMessageDetailsView } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
 import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { canSendMessagesToExecutionRun } from '@/sync/domains/executionRuns/canSendMessagesToExecutionRun';
+import { resolveExecutionRunComposerSendDelivery } from '@/sync/domains/input/participants/resolveParticipantRoutedSend';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Text, TextInput } from '@/components/ui/text/Text';
@@ -217,6 +218,7 @@ export const SessionExecutionRunDetailsView = React.memo(React.forwardRef<Sessio
         && state.status === 'loaded'
         && canMutateRunViaSessionRpc
         && canSendMessagesToExecutionRun(state.run);
+    const runTurnInFlight = state.status === 'loaded' ? state.run.turnInFlight : undefined;
 
     const containerStyle = props.presentation === 'panel'
         ? { flex: 1, paddingHorizontal: 16, paddingVertical: 16, gap: 12 as const }
@@ -335,7 +337,7 @@ export const SessionExecutionRunDetailsView = React.memo(React.forwardRef<Sessio
                         />
                         <Pressable
                             accessibilityRole="button"
-                            accessibilityLabel={t('runs.send.a11y.sendToRun')}
+                            accessibilityLabel={runTurnInFlight === true ? t('runs.delivery.steerLabel') : t('runs.send.a11y.sendToRun')}
                             testID="session-run-details-send"
                             onPress={() => {
                                 const message = sendText.trim();
@@ -344,7 +346,11 @@ export const SessionExecutionRunDetailsView = React.memo(React.forwardRef<Sessio
                                     setSendError(null);
                                     setIsSending(true);
                                     try {
-                                        const result = await sessionExecutionRunSend(props.sessionId, { runId: props.runId, message });
+                                        const result = await sessionExecutionRunSend(props.sessionId, {
+                                            runId: props.runId,
+                                            message,
+                                            delivery: resolveExecutionRunComposerSendDelivery({ targetRunTurnInFlight: runTurnInFlight }),
+                                        });
                                         if (result.ok === false) {
                                             setSendError(String(result.error ?? t('runs.send.failedToSend')));
                                             const isNoLongerSendable = isExecutionRunNotRunningSendError(result)
@@ -374,7 +380,7 @@ export const SessionExecutionRunDetailsView = React.memo(React.forwardRef<Sessio
                             }}
                         >
                             <Text style={{ color: theme.colors.text.primary, fontWeight: '600' }}>
-                                {isSending ? t('runs.send.sendingLabel') : t('runs.send.sendLabel')}
+                                {isSending ? t('runs.send.sendingLabel') : runTurnInFlight === true ? t('runs.delivery.steerLabel') : t('runs.send.sendLabel')}
                             </Text>
                         </Pressable>
                     </View>

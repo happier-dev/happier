@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type {
@@ -38,12 +38,22 @@ const OTHER: ProviderCliUpdateFacts = {
 };
 
 function toComparablePath(path: string, platform: ProviderCliInstallPlatform): string {
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
-  return platform === 'win32' ? normalized.toLowerCase() : normalized;
+  const normalized = platform === 'win32' ? path.replace(/\\/g, '/').toLowerCase() : path;
+  return normalized.replace(/\/+$/, '');
 }
 
 function isSameOrWithin(candidate: string, root: string): boolean {
   return candidate === root || candidate.startsWith(`${root}/`);
+}
+
+function resolveRealPath(path: string, kind: 'file' | 'directory'): string | null {
+  try {
+    const resolved = realpathSync.native(path);
+    const stats = statSync(resolved);
+    return (kind === 'file' ? stats.isFile() : stats.isDirectory()) ? resolved : null;
+  } catch {
+    return null;
+  }
 }
 
 function quoteCommandPath(path: string, platform: ProviderCliInstallPlatform): string {
@@ -89,28 +99,8 @@ export function classifyProviderCliInstall(params: Readonly<{
 
   const env = params.env ?? process.env;
   const platform = params.platform;
-  const realPath = (() => {
-    try {
-      return realpathSync(params.command);
-    } catch {
-      return params.command;
-    }
-  })();
-  const paths = [params.command, realPath].map((path) => toComparablePath(path, platform));
-  const home = toComparablePath(resolveHomeDirFromEnvironment(env), platform);
-
-  const nativeUpdate = spec.nativeUpdate ?? null;
-  if (nativeUpdate) {
-    const roots = nativeUpdate.installPaths.map((relative) => toComparablePath(`${home}/${relative}`, platform));
-    if (paths.some((path) => roots.some((root) => isSameOrWithin(path, root)))) {
-      return {
-        installSource: 'native',
-        updateSupported: true,
-        updateCommand: [quoteCommandPath(params.command, platform), ...nativeUpdate.args].join(' '),
-        nativeUpdateArgs: [...nativeUpdate.args],
-      };
-    }
-  }
+  const realPath = resolveRealPath(params.command, 'file');
+  const paths = [params.command, realPath ?? params.command].map((path) => toComparablePath(path, platform));
 
   const packages = [...new Set([resolveProviderCliNpmPackageName(spec), spec.npmPackageName])]
     .flatMap((packageName) => packageName ? [{
@@ -123,6 +113,7 @@ export function classifyProviderCliInstall(params: Readonly<{
   // package's real path must win over the current catalog's package name.
   const installedPackage = packages.find((entry) => entry.insidePackage)
     ?? packages.find((entry) => entry.windowsShimProof) ?? packages[0];
+  let pnpmHomeFallback: ProviderCliUpdateFacts | null = null;
   if (installedPackage) {
     const { packageName, insidePackage, windowsShimProof } = installedPackage;
     const allowBuild = spec.managedInstall?.kind === 'managed_package'
@@ -133,24 +124,41 @@ export function classifyProviderCliInstall(params: Readonly<{
     const pnpmHome = typeof env.PNPM_HOME === 'string' && env.PNPM_HOME.trim()
       ? toComparablePath(env.PNPM_HOME.trim(), platform)
       : null;
-    if (
-      (insidePackage && paths.some((path) => path.includes('/pnpm/global/')))
-      || (pnpmHome !== null && toComparablePath(dirname(params.command), platform) === pnpmHome)
-    ) {
-      return packageManagerFacts('pnpm', `pnpm add -g ${allowBuild ? `--allow-build=${packageName} ` : ''}${packageName}@latest`, packageName);
+    const inPnpmHome = pnpmHome !== null && toComparablePath(dirname(params.command), platform) === pnpmHome;
+    if (inPnpmHome || (insidePackage && paths.some((path) => path.includes('/pnpm/global/')))) {
+      const facts = packageManagerFacts('pnpm', `pnpm add -g ${allowBuild ? `--allow-build=${packageName} ` : ''}${packageName}@latest`, packageName);
+      if (insidePackage || windowsShimProof) return facts;
+      pnpmHomeFallback = facts;
     }
     if (insidePackage || windowsShimProof) {
       return packageManagerFacts('npm', `npm install -g ${packageName}@latest`, packageName);
     }
   }
 
-  const keg = /\/(Cellar|Caskroom)\/([^/]+)\//i.exec(toComparablePath(realPath, platform));
+  const keg = realPath && /\/(Cellar|Caskroom)\/([^/]+)\//i.exec(toComparablePath(realPath, platform));
   if (keg) {
     const name = keg[2]!;
     return packageManagerFacts('brew', keg[1]!.toLowerCase() === 'caskroom' ? `brew upgrade --cask ${name}` : `brew upgrade ${name}`);
   }
 
-  return OTHER;
+  const nativeUpdate = spec.nativeUpdate;
+  if (nativeUpdate && realPath) {
+    const home = resolveRealPath(resolveHomeDirFromEnvironment(env), 'directory');
+    // Resolve HOME once, then use the declared locations beneath it. Resolving a declared
+    // leaf such as .local/bin/goose would allow its symlink to authorize its own target.
+    if (home && nativeUpdate.installPaths.some((relative) =>
+      isSameOrWithin(toComparablePath(realPath, platform), toComparablePath(join(home, relative), platform)),
+    )) {
+      return {
+        installSource: 'native',
+        updateSupported: true,
+        updateCommand: [quoteCommandPath(params.command, platform), ...nativeUpdate.args].join(' '),
+        nativeUpdateArgs: [...nativeUpdate.args],
+      };
+    }
+  }
+
+  return pnpmHomeFallback ?? OTHER;
 }
 
 function extractVersion(value: unknown): string | null {

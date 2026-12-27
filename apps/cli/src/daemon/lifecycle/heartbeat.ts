@@ -216,10 +216,12 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
       for (const [pid, tracked] of pidToTrackedSession.entries()) {
         const runner = readTrackedSessionRunner(tracked);
         const isPidAlive = isPidAliveBestEffort(pid);
-        if (isPidAlive && runner.pid !== pid) {
+        if (isPidAlive) {
+          // A finished process that nobody collected still answers signals.
           const runState = await readProcessRunState(runner.pid);
           if (pidToTrackedSession.get(pid) !== tracked || !isTrackedSessionRunnerCurrent(tracked, runner)) continue;
           if (runState === 'dead' || runState === 'zombie') {
+            logger.debug(`[DAEMON RUN] Removing stale session with PID ${pid} (runner ${runner.pid} is ${runState})`);
             await onChildExitedForPrune(pid, { reason: 'process-missing', code: null, signal: null });
             continue;
           }

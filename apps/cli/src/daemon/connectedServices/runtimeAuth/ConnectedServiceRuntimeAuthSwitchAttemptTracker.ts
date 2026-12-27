@@ -1,3 +1,5 @@
+import type { ConnectedServiceRuntimeAuthCredentialRefreshResult } from '../refresh/refreshTypes';
+
 type SwitchAttemptKeyInput = Readonly<{
   sessionId: string;
   serviceId: string;
@@ -49,7 +51,10 @@ function normalizeSwitches(value: number): number {
 export class ConnectedServiceRuntimeAuthSwitchAttemptTracker {
   private readonly attemptsByKey = new Map<string, SwitchAttemptEntry>();
   private readonly sessionSwitchTimestampsByKey = new Map<string, number[]>();
-  private readonly credentialRefreshAttemptsByKey = new Map<string, number>();
+  private readonly credentialRefreshAttemptsByKey = new Map<string, Readonly<{
+    attemptedAtMs: number;
+    pending?: Promise<ConnectedServiceRuntimeAuthCredentialRefreshResult>;
+  }>>();
   private readonly successfulCredentialRefreshAttemptsByKey = new Map<string, number>();
 
   constructor(private readonly deps: Readonly<{
@@ -114,9 +119,9 @@ export class ConnectedServiceRuntimeAuthSwitchAttemptTracker {
   hasFreshCredentialRefreshAttempt(input: CredentialRefreshAttemptKeyInput): boolean {
     const nowMs = this.deps.nowMs();
     const key = credentialRefreshKeyFor(input);
-    const attemptedAtMs = this.credentialRefreshAttemptsByKey.get(key);
-    if (attemptedAtMs === undefined) return false;
-    if (this.isFresh({ switches: 1, updatedAtMs: attemptedAtMs }, nowMs)) return true;
+    const attempt = this.credentialRefreshAttemptsByKey.get(key);
+    if (!attempt) return false;
+    if (attempt.pending || this.isFresh({ switches: 1, updatedAtMs: attempt.attemptedAtMs }, nowMs)) return true;
     this.credentialRefreshAttemptsByKey.delete(key);
     return false;
   }
@@ -131,8 +136,24 @@ export class ConnectedServiceRuntimeAuthSwitchAttemptTracker {
     return false;
   }
 
-  recordCredentialRefreshAttempt(input: CredentialRefreshAttemptKeyInput): void {
-    this.credentialRefreshAttemptsByKey.set(credentialRefreshKeyFor(input), this.deps.nowMs());
+  getPendingCredentialRefreshAttempt(input: CredentialRefreshAttemptKeyInput): Promise<ConnectedServiceRuntimeAuthCredentialRefreshResult> | undefined {
+    return this.credentialRefreshAttemptsByKey.get(credentialRefreshKeyFor(input))?.pending;
+  }
+
+  recordCredentialRefreshAttempt(
+    input: CredentialRefreshAttemptKeyInput,
+    pending?: Promise<ConnectedServiceRuntimeAuthCredentialRefreshResult>,
+  ): void {
+    const key = credentialRefreshKeyFor(input);
+    const attempt = { attemptedAtMs: this.deps.nowMs(), pending };
+    this.credentialRefreshAttemptsByKey.set(key, attempt);
+    if (!pending) return;
+    const markSettled = () => {
+      if (this.credentialRefreshAttemptsByKey.get(key) === attempt) {
+        this.credentialRefreshAttemptsByKey.set(key, { attemptedAtMs: attempt.attemptedAtMs });
+      }
+    };
+    void pending.then(markSettled, markSettled);
   }
 
   recordCredentialRefreshSuccess(input: CredentialRefreshAttemptKeyInput): void {

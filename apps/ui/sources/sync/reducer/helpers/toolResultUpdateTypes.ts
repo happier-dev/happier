@@ -15,6 +15,7 @@ export type ToolResultUpdate = {
   tool_use_id: string;
   content: unknown;
   is_error: boolean;
+  subagentModelId?: string;
   permissions?: ToolResultPermissionsUpdate;
 };
 

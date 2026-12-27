@@ -111,3 +111,43 @@ process.stdout.write(${JSON.stringify(`Signature: ${signature}\n`)});
   assert.equal(readFileSync(artifact, 'utf8'), 'notarized-candidate');
   assert.equal(readFileSync(`${artifact}.sig`, 'utf8'), `${signature}\n`);
 });
+
+test('macOS notarization repacks an updater without metadata files and with shared read permissions', {
+  skip: process.platform !== 'darwin' && 'requires the macOS tar that writes AppleDouble files',
+}, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-notary-archive-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  const bundle = join(root, 'src-tauri', 'target', 'release', 'bundle');
+  const app = join(root, 'source', 'Happier.app');
+  mkdirSync(bin);
+  mkdirSync(bundle, { recursive: true });
+  mkdirSync(join(app, 'Contents'), { recursive: true });
+  writeFileSync(join(app, 'Contents', 'Info.plist'), 'plist');
+  const artifact = join(bundle, 'Happier.app.tar.gz');
+  execFileSync('tar', ['-czf', artifact, '-C', join(root, 'source'), 'Happier.app']);
+  writeFileSync(`${artifact}.sig`, 'candidate-signature');
+  writeFileSync(join(bin, 'ditto'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // Stapling is where the real app gains files and attributes before it is repacked.
+  writeFileSync(join(bin, 'xcrun'), `#!/bin/sh
+if [ "$1" = stapler ]; then xattr -w dev.happier.test 1 "$3" "$3/Contents/Info.plist"; fi
+`, { mode: 0o755 });
+  writeFileSync(join(bin, 'yarn'), `#!/bin/sh
+case "$*" in *--version*) echo 1.22.22;; *) echo "Signature: ${Buffer.alloc(96, 8).toString('base64')}";; esac
+`, { mode: 0o755 });
+
+  execFileSync('sh', ['-c', 'umask 077; exec "$@"', 'sh', process.execPath, notarizeScriptPath, '--ui-dir', root], {
+    cwd: repoRoot,
+    env: {
+      ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, RUNNER_TEMP: join(root, 'tmp'),
+      TAURI_SIGNING_PRIVATE_KEY: 'opaque-key', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: 'password',
+      APPLE_API_KEY_ID: 'test-key', APPLE_API_ISSUER_ID: 'test-issuer', APPLE_API_PRIVATE_KEY: 'test-apple-key',
+    },
+    stdio: 'pipe',
+  });
+  // Read the raw entries: macOS tar hides AppleDouble files by merging them back into their targets.
+  const raw = execFileSync('gunzip', ['-c', artifact]).toString('latin1');
+  assert.equal(raw.includes('._'), false);
+  const listing = execFileSync('tar', ['-tvzf', artifact], { encoding: 'utf8' });
+  assert.match(listing, /^drwxr-xr-x .*Happier\.app\/$/mu);
+});

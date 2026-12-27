@@ -1,5 +1,6 @@
-import { ParticipantMessageV1Schema, type ParticipantRecipientV1 } from '@happier-dev/protocol';
+import { ParticipantMessageV1Schema, type ExecutionRunSendDelivery, type ParticipantRecipientV1 } from '@happier-dev/protocol';
 
+import type { SessionComposerExecutionRunDeliveryMode } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
 
 export type ParticipantRoutingDescriptor =
@@ -24,7 +25,7 @@ export type ParticipantRoutedSend =
         type: 'execution_run_send';
         runId: string;
         message: string;
-        delivery: 'prompt' | 'steer_if_supported' | 'interrupt';
+        delivery: Exclude<ExecutionRunSendDelivery, 'steer_if_supported'>;
     }>;
 
 export function isParticipantRecipientAvailable(params: Readonly<{
@@ -65,10 +66,19 @@ export function resolveParticipantRoutingDescriptor(params: Readonly<{
     };
 }
 
+export function resolveExecutionRunComposerSendDelivery(params: Readonly<{
+    executionRunDelivery?: SessionComposerExecutionRunDeliveryMode;
+    targetRunTurnInFlight?: boolean;
+}>): Exclude<ExecutionRunSendDelivery, 'steer_if_supported'> {
+    if (params.executionRunDelivery === 'prompt' || params.targetRunTurnInFlight === false) return 'prompt';
+    return params.executionRunDelivery === 'interrupt' ? 'interrupt' : 'steer';
+}
+
 export function resolveParticipantRoutedSend(params: Readonly<{
     text: string;
     recipient: ParticipantRecipientV1;
-    executionRunDelivery?: 'prompt' | 'steer_if_supported' | 'interrupt';
+    executionRunDelivery?: SessionComposerExecutionRunDeliveryMode;
+    targetRunTurnInFlight?: boolean;
 }>): ParticipantRoutedSend {
     const descriptor = resolveParticipantRoutingDescriptor({ recipient: params.recipient });
     if (descriptor?.type === 'execution_run_send') {
@@ -76,7 +86,7 @@ export function resolveParticipantRoutedSend(params: Readonly<{
             type: 'execution_run_send',
             runId: descriptor.runId,
             message: params.text,
-            delivery: params.executionRunDelivery ?? 'steer_if_supported',
+            delivery: resolveExecutionRunComposerSendDelivery(params),
         };
     }
 

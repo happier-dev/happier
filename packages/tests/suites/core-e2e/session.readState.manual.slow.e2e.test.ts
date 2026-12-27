@@ -202,7 +202,8 @@ describe('core e2e: manual session read-state actions', () => {
         token: auth.token,
         sessionId,
       })).toEqual({ seq: committedSeq, lastViewedSessionSeq: unreadCursor });
-      expect(await fetchBadgeCount(server.baseUrl, auth.token)).toBe(1);
+      // The badge counts running Sessions only, and this one never started.
+      expect(await fetchBadgeCount(server.baseUrl, auth.token)).toBe(0);
 
       const readAgain = await postReadState({
         baseUrl: server.baseUrl,

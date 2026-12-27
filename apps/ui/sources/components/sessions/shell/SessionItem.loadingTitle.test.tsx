@@ -181,7 +181,6 @@ function createMetadataPendingRowModel(id: string): SessionListRowModel {
             secondaryLine: 'path',
         },
         activity: {
-            mode: 'meaningful',
             timestamp: null,
             label: '',
             bucket: '',

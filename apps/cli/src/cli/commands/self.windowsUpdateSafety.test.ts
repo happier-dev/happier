@@ -72,21 +72,40 @@ describe('Windows self-update admission', () => {
     await handleSelfCliCommand({ args: ['self', ...args], rawArgv: ['happier', 'self', ...args], terminalRuntime: null });
   }
 
+  it('ends the ancestry at a reused parent PID that would create a cycle', async () => {
+    processQueryMock.mockReturnValue(JSON.stringify([
+      { ProcessId: process.pid, ParentProcessId: process.ppid, CreationDateUtc: '2026-12-17T12:26:00.0000030Z' },
+      { ProcessId: process.ppid, ParentProcessId: 93101, Name: 'pwsh.exe', CommandLine: 'pwsh.exe -File install-dev.ps1', CreationDateUtc: '2026-12-17T12:26:00.0000010Z' },
+      { ProcessId: 93101, ParentProcessId: process.ppid, Name: 'happier.exe', CommandLine: 'happier.exe daemon start-sync', CreationDateUtc: '2026-12-17T12:26:00.0000020Z' },
+    ]));
+    const { assertWindowsCliUpdateIsOutsideManagedProcessTree } = await import('../runtime/update/quiesceInstalledCliWindowsPayloadOwners');
+    await expect(assertWindowsCliUpdateIsOutsideManagedProcessTree()).resolves.toBeUndefined();
+  });
+
   it.each([
     ['update'],
     ['__install-payload', '--component', 'happier-cli', '--payload-root', 'C:\\staged', '--version', '0.2.17'],
   ])('refuses %j from a shell below a daemon-started session before changing the install', async (...args) => {
     processQueryMock.mockReturnValue(JSON.stringify([
-      { ProcessId: process.ppid, ParentProcessId: 93101, Name: 'powershell.exe', CommandLine: 'powershell.exe' },
-      { ProcessId: 93101, ParentProcessId: 93102, Name: 'claude.exe', CommandLine: 'claude.exe' },
-      { ProcessId: 93102, ParentProcessId: 0, Name: 'hdev.exe', CommandLine: 'C:\\happier\\hdev.exe claude "--started-by" "daemon"' },
+      { ProcessId: process.pid, ParentProcessId: process.ppid, CreationDateUtc: '2026-12-17T12:26:00.0000040Z' },
+      { ProcessId: process.ppid, ParentProcessId: 93101, Name: 'powershell.exe', CommandLine: 'powershell.exe', CreationDateUtc: '2026-12-17T12:26:00.0000030Z' },
+      { ProcessId: 93101, ParentProcessId: 93102, Name: 'claude.exe', CommandLine: 'claude.exe', CreationDateUtc: '2026-12-17T12:26:00.0000020Z' },
+      { ProcessId: 93102, ParentProcessId: 0, Name: 'hdev.exe', CommandLine: 'C:\\happier\\hdev.exe claude "--started-by" "daemon"', CreationDateUtc: '2026-12-17T12:26:00.0000010Z' },
     ]));
 
     await expect(run(args)).rejects.toThrow('exit 1');
     expect(fetch).not.toHaveBeenCalled();
     expect(spawnSyncMock).not.toHaveBeenCalled();
     expect(readdirSync(homeDir)).toEqual(initialHomeEntries);
-    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('independent terminal');
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('Cannot update Happier from inside');
+  });
+
+  it('refuses a cycle without creation-time evidence of a reused PID', async () => {
+    processQueryMock.mockReturnValue(JSON.stringify([
+      { ProcessId: process.ppid, ParentProcessId: process.ppid, Name: 'pwsh.exe', CommandLine: 'pwsh.exe' },
+    ]));
+    const { assertWindowsCliUpdateIsOutsideManagedProcessTree } = await import('../runtime/update/quiesceInstalledCliWindowsPayloadOwners');
+    await expect(assertWindowsCliUpdateIsOutsideManagedProcessTree()).rejects.toThrow('Windows process ancestry contains a cycle');
   });
 
   it.each(['--help', '-h'])('prints update %s without entering the updater', async (flag) => {

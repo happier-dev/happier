@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { UsageSchema } from '@/api/usage'
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload as ProtocolSocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc'
 import { CliUpdateFactsSchema, SentFromSchema } from '@happier-dev/protocol'
-import type { ExecutionRunPublicState } from '@happier-dev/protocol'
+import type { ExecutionRunPublicState, PendingForegroundState } from '@happier-dev/protocol'
 import type {
   AcpConfigOptionOverridesV1,
   AcceptedPendingSettlementRequestV1,
@@ -16,6 +16,8 @@ import type {
   DirectSessionsSource,
   ModelOverrideV1,
   MachineReplacementReason,
+  PendingClaimCustody,
+  PendingCustodyDeliveryStatus,
   PrimaryTurnStatusV1,
   ContentPublicKeyFingerprint,
   SessionRollbackRangesV1,
@@ -211,10 +213,11 @@ export interface ClientToServerEvents {
     expectedRuntimeActivityRevision?: number;
     deliveryState?: 'provider';
     deliveryTiming?: 'after_foreground_ready' | 'after_runtime_idle';
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
-  }, cb?: (answer: {
+    foregroundState?: PendingForegroundState;
+  } & PendingClaimCustody, cb?: (answer: {
     ok: boolean;
     didMaterialize?: boolean;
+    custodyDeliveryStatuses?: readonly PendingCustodyDeliveryStatus[];
 	    didWrite?: boolean;
 	    pendingCount?: number;
 	    pendingBlockedCount?: number;

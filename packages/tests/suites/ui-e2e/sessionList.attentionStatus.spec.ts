@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { createRunDirs } from '../../src/testkit/runDir';
+import { patchPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createTestAuthMtls } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -44,6 +45,7 @@ const sessionListTestIds = {
   attentionHeader: 'session-list-header:attention-promotion-v1',
   workingHeader: 'session-list-header:working-placement-v1',
   attentionPromotionModeTrigger: 'settings-session-attentionPromotionMode-trigger',
+  activeGroupingTrigger: 'settings-session-activeGrouping-trigger',
   workingPlacementModeTrigger: 'settings-session-workingPlacementMode-trigger',
   densityOption: (density: 'narrow' | 'cozy' | 'detailed') => `dropdown-option-${density}`,
   settingOption: (option: string) => `dropdown-option-${option}`,
@@ -328,7 +330,7 @@ async function chooseSessionListSettingOption(params: Readonly<{
   page: Page;
   baseUrl: string;
   triggerTestId: string;
-  option: 'off' | 'global' | 'withinGroups' | 'keepWorking' | 'keepWorkingUnread' | 'showUnread';
+  option: 'off' | 'global' | 'withinGroups' | 'keepWorking' | 'keepWorkingUnread' | 'showUnread' | 'date';
 }>): Promise<void> {
   await gotoDomContentLoadedWithRetries(params.page, `${params.baseUrl}/settings/session?happier_hmr=0`, 180_000);
   await expect(params.page.getByTestId(params.triggerTestId)).toHaveCount(1, { timeout: 60_000 });
@@ -605,6 +607,42 @@ test.describe('ui e2e: session list attention', () => {
     await ui?.stop().catch(() => {});
     await proxyStop?.().catch(() => {});
     await server?.stop().catch(() => {});
+  });
+
+  test('keeps elapsed activity visible when an idle session sends presence in a date group', async ({ page }) => {
+    test.setTimeout(300_000);
+    if (!server || !token || !uiBaseUrl || !quiet) throw new Error('missing session list attention fixtures');
+    const diagnostics = collectBrowserDiagnostics({ page });
+    const sessionId = quiet.id;
+    const account = { baseUrl: server.baseUrl, token };
+    let publisher: SocketCollector | undefined;
+
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 180_000);
+      await waitForInitialAppUi({ page, timeoutMs: 120_000 });
+      await chooseSessionListSettingOption({
+        page, baseUrl: uiBaseUrl, triggerTestId: sessionListTestIds.activeGroupingTrigger, option: 'date',
+      });
+      await page.goBack();
+
+      const sessionRow = row(page, sessionId);
+      const elapsedAge = sessionRow.getByText(/^\d+(?:m|h|d|w)$/, { exact: true });
+      await expect(elapsedAge).toBeVisible({ timeout: 120_000 });
+
+      publisher = await connectAuthenticatedMachinePublisher({ ...account, sessionId, thinking: false });
+
+      const activeDateHeader = page.locator('[data-testid^="session-list-header:server:"][data-testid*=":active:day:"]');
+      await expect(activeDateHeader).toBeVisible({ timeout: 60_000 });
+      const headerTestId = requireString(await activeDateHeader.getAttribute('data-testid'), 'active date header');
+      await expectRowInSection({ page, headerTestId, sessionId });
+      await expect(elapsedAge).toBeVisible();
+    } catch (error) {
+      throw appendBrowserDiagnostics(error, diagnostics());
+    } finally {
+      publisher?.close();
+      await patchPlainAccountSettingsV2({ ...account, settingsPatch: { sessionListActiveGroupingV1: 'project' } });
+    }
   });
 
   test('keeps narrow rows compact while quiet rows have no attention indicator', async ({ page }) => {

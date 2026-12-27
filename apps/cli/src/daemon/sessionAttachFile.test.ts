@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
+import { resolveInitialSessionTitleBaseDir } from '@/agent/runtime/sessionAttachPaths';
 import { configuration as cleanupConfiguration } from '@/configuration';
 import { logger as cleanupLogger } from '@/ui/logger';
 import { createSessionAttachFile as createCleanupFixture } from './sessionAttachFile';
@@ -99,6 +100,29 @@ describe('createSessionAttachFile', () => {
     }
   });
 
+  test('removes partial startup data if the filesystem write fails', async () => {
+    const { dir } = await createHappyHomeFixture();
+    const writeError = Object.assign(new Error('Filesystem is full'), { code: 'ENOSPC' });
+    vi.resetModules();
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const fs = await importOriginal<typeof import('node:fs/promises')>();
+      return {
+        ...fs,
+        writeFile: async (path: string) => {
+          await fs.writeFile(path, 'partial', { mode: 0o600 });
+          throw writeError;
+        },
+      };
+    });
+    try {
+      const { createInitialSessionTitleFile } = await import('./sessionAttachFile');
+      await expect(createInitialSessionTitleFile('A private title')).rejects.toBe(writeError);
+      await expect(readdir(resolveInitialSessionTitleBaseDir(dir))).resolves.toEqual([]);
+    } finally {
+      vi.doUnmock('node:fs/promises');
+    }
+  });
+
   test('scopes session attach files by public release ring (dev lane)', async () => {
     const { baseDir } = await createHappyHomeFixture();
     process.env.HAPPIER_PUBLIC_RELEASE_CHANNEL = 'dev';
@@ -170,5 +194,20 @@ describe('createSessionAttachFile', () => {
     await expect(stat(stalePath)).rejects.toMatchObject({ code: 'ENOENT' });
 
     await cleanup();
+  });
+
+  test('keeps an unread attach file when a fresh Session writes its initial title', async () => {
+    await createHappyHomeFixture();
+    process.env.HAPPIER_SESSION_ATTACH_FILE_MAX_AGE_MS = '1';
+    vi.resetModules();
+    const { createInitialSessionTitleFile, createSessionAttachFile } = await import('./sessionAttachFile');
+    const payload = { v: 2, encryptionMode: 'plain' } as const;
+    const attach = await createSessionAttachFile({ happySessionId: 'existing-session', payload });
+    const old = (Date.now() - 10_000) / 1000;
+    await utimes(attach.filePath, old, old);
+
+    await createInitialSessionTitleFile('Fresh Session title');
+
+    await expect(readFile(attach.filePath, 'utf8')).resolves.toBe(JSON.stringify(payload));
   });
 });

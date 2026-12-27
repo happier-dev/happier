@@ -19,7 +19,39 @@ const devinAgentId = 'devin' as AgentId;
 
 describe('built-in ACP config', () => {
   it('keeps the built-in ACP allowlist explicit and drift-free', () => {
-    expect(Object.keys(BUILT_IN_ACP_CONFIG).sort()).toEqual(['agy', 'codebuddy', 'customAcp', 'devin', 'droid', 'fx', 'kimi', 'kiro']);
+    expect(Object.keys(BUILT_IN_ACP_CONFIG).sort()).toEqual(['agy', 'codebuddy', 'customAcp', 'devin', 'droid', 'fx', 'goose', 'kimi', 'kiro']);
+  });
+
+  it('declares goose through its probed `goose acp` contract, approval modes and ACP session listing', () => {
+    expect(getBuiltInAcpConfig('goose')).toEqual({
+      agentId: 'goose',
+      launcher: { command: 'goose', args: ['acp'] },
+      transportProfile: 'generic',
+      supportsLoadSession: true,
+      supportsModes: 'yes',
+      supportsModels: 'yes',
+      promptImageSupport: 'yes',
+      mcpServers: 'pass',
+      approvalPresetPresentation: { 'read-only': 'manualApproval', 'safe-yolo': 'smartApproval' },
+      permissionModeMapping: {
+        default: null,
+        'read-only': 'approve',
+        'safe-yolo': 'smart_approve',
+        yolo: 'auto',
+        plan: null,
+      },
+      agentModeIds: [],
+    });
+    expect(isAcpSessionListingDeclared('goose')).toBe(true);
+  });
+
+  it('treats every goose mode as an approval level reached through the permission selector', () => {
+    const gooseModes = ['auto', 'approve', 'smart_approve'].map((id) => ({ id }));
+    for (const mode of gooseModes) expect(resolveAcpAgentModeId('goose', mode.id)).toBeNull();
+    expect(resolveAcpSessionMode({ agentId: 'goose', agentModeId: 'auto', permissionMode: 'read-only', availableModes: gooseModes }))
+      .toEqual({ kind: 'mode', modeId: 'approve' });
+    expect(resolveAcpSessionMode({ agentId: 'goose', agentModeId: null, permissionMode: 'default', availableModes: gooseModes }))
+      .toEqual({ kind: 'provider-policy' });
   });
 
   it('declares CodeBuddy Code through its probed `--acp` contract and native permission modes', () => {
@@ -72,6 +104,7 @@ describe('built-in ACP config', () => {
       promptImageSupport: 'auto',
       mcpServers: 'pass',
       formElicitation: true,
+      approvalPresetPresentation: { 'read-only': 'manualApproval' },
       permissionModeMapping: {
         default: null,
         'read-only': 'default',
@@ -184,7 +217,7 @@ describe('built-in ACP config', () => {
 describe('ACP session-listing declaration', () => {
   it('derives the listing declaration from the manifest capability, not a second ACP-local flag', () => {
     const declared = AGENT_IDS.filter((agentId) => isAcpSessionListingDeclared(agentId));
-    expect(declared.sort()).toEqual(['agy', 'auggie', 'copilot', 'devin', 'fx', 'kilo', 'kimi', 'qwen']);
+    expect(declared.sort()).toEqual(['agy', 'auggie', 'copilot', 'devin', 'fx', 'goose', 'kilo', 'kimi', 'qwen']);
     // Claude lists through its provider-native direct-session owner, not the generic ACP source.
     expect(getAgentSessionCapability('claude', 'sessionListing')).toBe('supported');
     expect(isAcpSessionListingDeclared('claude')).toBe(false);
@@ -247,6 +280,26 @@ describe('ACP session mode resolution', () => {
       .toEqual({ kind: 'mode', modeId: 'bypassPermissions' });
     expect(resolveAcpSessionMode({ agentId: 'codebuddy', agentModeId: 'auto', permissionMode: 'read-only', availableModes: codebuddyModes }))
       .toEqual({ kind: 'mode', modeId: 'dontAsk' });
+  });
+
+  it('keeps the own mode of Droid under Default, asks only where chosen, and keeps Spec as its agent mode', () => {
+    const droidModes = ['normal', 'spec', 'auto-low', 'auto-medium', 'auto-high'].map((id) => ({ id }));
+    for (const [permissionMode, modeId] of [
+      ['read-only', 'normal'], ['safe-yolo', 'auto-medium'], ['yolo', 'auto-high'], ['plan', 'spec'],
+    ] as const) {
+      expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: null, permissionMode, availableModes: droidModes }))
+        .toEqual({ kind: 'mode', modeId });
+    }
+    expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: 'spec', permissionMode: 'yolo', availableModes: droidModes }))
+      .toEqual({ kind: 'mode', modeId: 'spec' });
+    const withoutHigh = droidModes.filter(({ id }) => id !== 'auto-high');
+    expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: null, permissionMode: 'yolo', availableModes: withoutHigh }))
+      .toEqual({ kind: 'mode', modeId: 'auto-medium' });
+    // An approval level that an older build saved as a Mode override no longer opens Droid up.
+    expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: 'auto-high', permissionMode: 'read-only', availableModes: droidModes }))
+      .toEqual({ kind: 'mode', modeId: 'normal' });
+    expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: null, permissionMode: 'default', availableModes: droidModes }))
+      .toEqual({ kind: 'provider-policy' });
   });
 
   it('treats every Devin and FX mode as an approval level reached through the permission selector', () => {

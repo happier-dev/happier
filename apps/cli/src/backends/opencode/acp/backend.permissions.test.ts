@@ -22,8 +22,12 @@ function readPermissionConfig(permissionMode: PermissionMode | undefined): Recor
   }) as unknown as AcpBackendLike;
 
   try {
-    const raw = backend.options.env.OPENCODE_PERMISSION;
+    const { OPENCODE_PERMISSION: raw, OPENCODE_CONFIG_CONTENT: content } = backend.options.env;
     expect(typeof raw).toBe('string');
+    // OpenCode 2 reads the rules only from the config, and the default agent's rules come last in both versions.
+    const config = JSON.parse(content ?? '{}');
+    expect(JSON.stringify(config.permission)).toBe(raw);
+    expect(JSON.stringify(config.agent?.build?.permission)).toBe(raw);
     return JSON.parse(raw) as Record<string, string>;
   } finally {
     if (previousOpenCodePath === undefined) {
@@ -44,7 +48,7 @@ describe('OpenCode ACP backend permissions', () => {
     { mode: 'yolo', wildcard: 'allow', read: 'allow', edit: 'allow', bash: 'allow', external: 'allow' },
     { mode: 'bypassPermissions', wildcard: 'allow', read: 'allow', edit: 'allow', bash: 'allow', external: 'allow' },
   ])(
-    'maps permissionMode="$mode" to expected OPENCODE_PERMISSION policy',
+    'maps permissionMode="$mode" to expected OpenCode permission rules',
     ({ mode, wildcard, read, edit, bash, external }) => {
       const parsed = readPermissionConfig(mode as PermissionMode | undefined);
       expect(parsed['*']).toBe(wildcard);

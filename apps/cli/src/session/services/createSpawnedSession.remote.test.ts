@@ -37,12 +37,14 @@ describe('createSpawnedSession exact remote routing', () => {
   let relay: FastifyInstance;
   let restoreHttp: () => void;
   let httpPaths: string[];
+  let sessionMetadata: string;
   beforeEach(async () => {
     vi.clearAllMocks();
     calls = [];
     disconnectNextSpawn = false;
     boundary.spawn.mockResolvedValue({ success: true, sessionId: 'local-session' });
     httpPaths = [];
+    sessionMetadata = session.metadata;
     relay = Fastify();
     relay.addHook('onRequest', async (request) => {
       expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
@@ -51,7 +53,7 @@ describe('createSpawnedSession exact remote routing', () => {
     relay.get('/v1/machines/remote', async () => ({ machine }));
     relay.get('/v1/machines', async () => [machine]);
     relay.get<{ Params: { sessionId: string } }>('/v2/sessions/:sessionId', async (request) => ({
-      session: { ...session, id: request.params.sessionId },
+      session: { ...session, id: request.params.sessionId, metadata: sessionMetadata },
     }));
     await relay.ready();
     restoreHttp = installAxiosFastifyAdapter({ app: relay, origin: new URL(resolveServerHttpBaseUrl()).origin });
@@ -129,6 +131,23 @@ describe('createSpawnedSession exact remote routing', () => {
     expect(result.sessionId).toBe(session.id);
     expect(calls.map((call) => call.method)).toEqual([`remote:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`]);
     expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
+  it('does not rewrite a title the daemon accepted during startup after nonce resolution', async () => {
+    sessionMetadata = JSON.stringify({ ...JSON.parse(sessionMetadata), summary: { text: 'Renamed after launch' } });
+    answer = (method) => method.endsWith(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE)
+      ? { status: 'success', sessionId: session.id, initialTitleAccepted: true }
+      : { type: 'success', sessionIdStatus: 'pending', spawnNonce: 'remote-title-attempt' };
+
+    const result = await createSpawnedSession({
+      credentials, machineId: 'remote', directory: '/remote-only/repo',
+      backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+      spawnNonce: 'remote-title-attempt', title: 'Initial title',
+    });
+
+    expect(result.session.title).toBe('Renamed after launch');
+    expect(httpPaths.filter((path) => path.startsWith('/v2/sessions/'))).toEqual(['/v2/sessions/remote-session']);
+    expect(boundary.io).toHaveBeenCalledTimes(calls.length);
   });
 
   it('preserves remote directory approval rather than executing locally', async () => {

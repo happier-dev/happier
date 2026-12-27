@@ -8,7 +8,7 @@ on:
     branches:
       - dev
       - preview
-      - main
+      # main only moves to a commit that a dev or hotfix push has already tested.
       - hotfix/**
   workflow_call:
     inputs:
@@ -88,6 +88,10 @@ on:
         required: false
         default: false
         type: boolean
+      e2e_core_slow_files:
+        required: false
+        default: ''
+        type: string
       checkout_sha:
         required: false
         default: ''
@@ -255,6 +259,8 @@ jobs:
       build_smoke_website: ${{ steps.build_smoke.outputs.website }}
       build_smoke_docs: ${{ steps.build_smoke.outputs.docs }}
       run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' || steps.unmatched.outputs.run_ui_e2e == 'true' || steps.affected.outputs.run_ui_e2e == 'true' ) }}
+      ui_e2e_affected_specs: ${{ steps.affected_ui_e2e.outputs.specs }}
+      ui_e2e_shards: ${{ steps.affected_ui_e2e.outputs.shards }}
       run_network_transfer: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.network_transfer == 'true'))) }}
       run_server_db_contract: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server_db_contract == 'true' ) }}
       run_release_contracts: ${{ steps.unmatched.outputs.run_release_contracts == 'true' || steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.release_contracts == 'true' ) }}
@@ -501,6 +507,13 @@ jobs:
           CLASSIFIED_PATHS_TYPECHECK: ${{ steps.changes.outputs.typecheck_files }}
         run: node scripts/ci/classify-source-ci-paths.mjs --github-output "$GITHUB_OUTPUT"
 
+      - name: Select browser tests for the changed area
+        id: affected_ui_e2e
+        if: ${{ !inputs.select_jobs_explicitly && github.event_name != 'workflow_dispatch' }}
+        env:
+          CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files }}
+        run: node scripts/ci/select-affected-ui-e2e-specs.mjs
+
       - name: Select production build smoke products
         id: build_smoke
         env:
@@ -551,7 +564,7 @@ jobs:
   build-windows-service-launcher:
     # Windows x64 CLI payloads carry the native service launcher, which only an MSVC host can
     # compile. Built only when build-cli builds Windows payloads (its BUILD_INSTALLER_BINARIES).
-    if: ${{ (inputs.select_jobs_explicitly && inputs.run_installers_smoke && inputs.installers_source == 'local-build') || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true' && !((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main'))) }}
+    if: ${{ (inputs.select_jobs_explicitly && inputs.run_installers_smoke && inputs.installers_source == 'local-build') || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true' && !(github.event_name == 'pull_request' && github.base_ref == 'main')) }}
     needs: [ci_plan, trusted_ref_guard]
     name: Windows service launcher
     runs-on: windows-2022
@@ -596,7 +609,7 @@ jobs:
     timeout-minutes: 120
     env:
       HAPPIER_EMBEDDED_POLICY_ENV: production
-      BUILD_INSTALLER_BINARIES: ${{ (inputs.select_jobs_explicitly && inputs.run_installers_smoke && inputs.installers_source == 'local-build') || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true' && !((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main'))) }}
+      BUILD_INSTALLER_BINARIES: ${{ (inputs.select_jobs_explicitly && inputs.run_installers_smoke && inputs.installers_source == 'local-build') || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true' && !(github.event_name == 'pull_request' && github.base_ref == 'main')) }}
       BUILD_SMOKE_BINARIES: ${{ (inputs.select_jobs_explicitly && inputs.run_binary_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_binary_smoke == 'true') }}
     steps:
       - name: Checkout
@@ -733,13 +746,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.ui_e2e_specs != '' && '[1]' || (!inputs.select_jobs_explicitly && github.event_name != 'workflow_dispatch') && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
+        shard: ${{ fromJSON(inputs.ui_e2e_specs != '' && '[1]' || (!inputs.select_jobs_explicitly && github.event_name != 'workflow_dispatch') && needs.ci_plan.outputs.ui_e2e_shards || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       # UI E2E boots Expo web; keep web assets available to avoid CI-only runtime surprises.
       HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
       UI_E2E_SPECS: ${{ inputs.ui_e2e_specs }}
+      UI_E2E_AFFECTED_SPECS: ${{ needs.ci_plan.outputs.ui_e2e_affected_specs }}
       UI_E2E_SMOKE: ${{ !inputs.select_jobs_explicitly && github.event_name != 'workflow_dispatch' }}
     steps:
       - name: Checkout
@@ -789,8 +803,14 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$UI_E2E_SMOKE" = "true" ]; then
-            yarn -s test:e2e:ui -- --grep @smoke --shard "${{ matrix.shard }}/4"
-            exit 0
+            # The core journeys run for every change; the changed area's other tests follow.
+            result=0
+            yarn -s test:e2e:ui -- --grep @smoke --shard "${{ matrix.shard }}/${{ strategy.job-total }}" || result=$?
+            mapfile -t specs < <(node scripts/ci/select-ui-e2e-shard.mjs --shard "${{ matrix.shard }}/${{ strategy.job-total }}" --specs "$UI_E2E_AFFECTED_SPECS")
+            if [ "${#specs[@]}" -gt 0 ]; then
+              yarn -s test:e2e:ui -- "${specs[@]}" --grep-invert @smoke --pass-with-no-tests || result=$?
+            fi
+            exit "$result"
           fi
           if [ -z "$UI_E2E_SPECS" ]; then
             selected_specs="$(node scripts/ci/select-ui-e2e-shard.mjs --shard "${{ matrix.shard }}/12")"
@@ -1591,10 +1611,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
-      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'published-channel' || 'local-build' }}
-      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || '.' }}
-      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
+      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
+      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'published-channel' || 'local-build' }}
+      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || '.' }}
+      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -1654,10 +1674,10 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 25
     env:
-      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
-      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'published-channel' || 'local-build' }}
-      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || '.' }}
-      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
+      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
+      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'published-channel' || 'local-build' }}
+      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || '.' }}
+      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -1717,10 +1737,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     env:
-      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
-      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'published-channel' || 'local-build' }}
-      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || '.' }}
-      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
+      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
+      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'published-channel' || 'local-build' }}
+      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || '.' }}
+      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -2843,21 +2863,40 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run exact server-v0.2.1 compatibility gate
+        if: ${{ inputs.e2e_core_slow_files == '' }}
         run: yarn workspace @happier-dev/tests test:compat:released-server-v0.2.1
 
       - name: Run core e2e suite (slow)
         env:
+          HAPPIER_E2E_CORE_SLOW_FILES: ${{ inputs.e2e_core_slow_files }}
+          # A run of chosen files is for finding a cause, so the app logs everything.
+          HAPPIER_LOG_LEVEL: ${{ inputs.e2e_core_slow_files != '' && 'debug' || '' }}
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
           HAPPIER_E2E_DB_PROVIDER: sqlite
-        run: yarn test:e2e:core:slow
+          # One folder per test file; the default of 50 drops the first half of the suite.
+          HAPPIER_E2E_RUN_LOG_KEEP_COUNT: "500"
+        run: |
+          set -euo pipefail
+          # A pattern that matches no file must not fall back to the whole suite.
+          find packages/tests/suites/core-e2e -name '*.slow.e2e.test.ts' | grep -E -- "${HAPPIER_E2E_CORE_SLOW_FILES:-.}" | sort
+          yarn test:e2e:core:slow
+
+      # The whole suite leaves more separate files than the upload action can hold in memory.
+      - name: Pack e2e artifacts (on failure)
+        if: failure()
+        # Copies of the built CLI, installed tools, databases and generated transcripts are not logs.
+        run: >-
+          tar -czf "$RUNNER_TEMP/core-e2e-slow.tar.gz" -C .project/logs
+          --exclude=cli-dist --exclude=node_modules --exclude=tools --exclude='*.sqlite*'
+          --exclude='fake-claude-session-*.jsonl' e2e
 
       - name: Upload e2e artifacts (on failure)
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-slow-sqlite
-          path: .project/logs/e2e
+          path: ${{ runner.temp }}/core-e2e-slow.tar.gz
 
   trusted_ref_guard:
     name: Trusted workflow ref guard

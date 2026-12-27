@@ -73,7 +73,7 @@ export function projectSessionListPlacement(params: Readonly<{
     if (runtimeStatus.working) {
         return createPlacement('working', null);
     }
-    if (isPrimarySessionFailure(params.session)) {
+    if (!runtimeStatus.backgroundActive && isPrimarySessionFailure(params.session)) {
         return createPlacement('failed', resolveSessionListPlacementTimestampForReason(params.session, 'failed'));
     }
     const unseenCompletion = hasUnseenSessionTurnCompletion(params.session);

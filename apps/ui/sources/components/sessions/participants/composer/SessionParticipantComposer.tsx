@@ -3,16 +3,16 @@ import * as React from 'react';
 
 import type { ComposerSuggestionKindId } from '@/components/autocomplete/composerSuggestionKinds';
 import { AgentInput } from '@/components/sessions/agentInput';
+import { confirmExecutionRunInterrupt } from '@/components/sessions/agentInput/routing/executionRunDeliveryOptions';
 import { resolveSessionComposerSuggestions } from '@/components/sessions/agentInput/sessionComposerSuggestions';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { Modal } from '@/modal';
+import type { SessionComposerExecutionRunDeliveryMode } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import { resolveParticipantRoutedSend } from '@/sync/domains/input/participants/resolveParticipantRoutedSend';
 import { isExecutionRunNotRunningSendError, sessionExecutionRunSend } from '@/sync/ops/sessionExecutionRuns';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-
-type ExecutionRunDelivery = 'prompt' | 'steer_if_supported' | 'interrupt';
 
 // R-9: participant composers offer file/plugin references and slash commands only. No $ skills.
 const PARTICIPANT_COMPOSER_SUGGESTION_KINDS: readonly ComposerSuggestionKindId[] = ['file', 'vendorPlugin', 'slashCommand'];
@@ -21,11 +21,12 @@ export const SessionParticipantComposer = React.memo((props: Readonly<{
     sessionId: string;
     canSendMessages: boolean;
     recipient: ParticipantRecipientV1 | null;
-    executionRunDelivery?: ExecutionRunDelivery;
+    executionRunDelivery?: SessionComposerExecutionRunDeliveryMode;
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
     onExecutionRunUnavailable?: () => void;
 }>) => {
     const [composerText, setComposerText] = React.useState('');
+    const confirmingInterrupt = React.useRef(false);
 
     return (
         <AgentInput
@@ -41,10 +42,9 @@ export const SessionParticipantComposer = React.memo((props: Readonly<{
 
                 const liveComposerText = options?.inputTextOverride ?? composerText;
                 const text = liveComposerText.trim();
-                if (text.length === 0) return;
+                if (text.length === 0 || confirmingInterrupt.current) return;
 
                 const previousMessage = liveComposerText;
-                setComposerText('');
 
                 fireAndForget((async () => {
                     const routed =
@@ -56,6 +56,16 @@ export const SessionParticipantComposer = React.memo((props: Readonly<{
                             })
                             : null;
 
+                    if (routed?.type === 'execution_run_send' && routed.delivery === 'interrupt') {
+                        confirmingInterrupt.current = true;
+                        try {
+                            if (!await confirmExecutionRunInterrupt()) return;
+                        } finally {
+                            confirmingInterrupt.current = false;
+                        }
+                    }
+
+                    setComposerText('');
                     if (routed?.type === 'execution_run_send') {
                         const result = await sessionExecutionRunSend(props.sessionId, {
                             runId: routed.runId,

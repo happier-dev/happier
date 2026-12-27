@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import psList from 'ps-list';
 
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -8,6 +9,11 @@ import type {
   TerminalAttachmentInfo,
 } from '@/terminal/attachment/terminalAttachmentInfo';
 import { writeSessionMarker } from '../sessionRegistry';
+
+vi.mock('ps-list', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('ps-list')>();
+  return { ...actual, default: vi.fn(actual.default) };
+});
 
 const { spawnSyncMock } = vi.hoisted(() => ({
   spawnSyncMock: vi.fn(() => ({ status: 0, stdout: '', stderr: '' })),
@@ -454,7 +460,7 @@ describe('createStopSession', () => {
     await expect(stop(attachmentInfo.sessionId)).resolves.toEqual({ status: 'stopped' });
     expect(recoverStrandedTerminalControlServiceability).toHaveBeenCalledWith({
       sessionId: attachmentInfo.sessionId,
-      expectedAttachmentId: attachmentInfo.attachmentId,
+      expectedAttachment: attachmentInfo,
     });
     expect(removeAttachmentInfo).toHaveBeenCalledWith({
       happyHomeDir: expect.any(String),
@@ -570,12 +576,16 @@ describe('createStopSession', () => {
     ]);
   });
 
-  it('stops a borrowed provider without closing the user-owned terminal host', async () => {
+  it.each([true, false])('retires a borrowed attachment only when exact client custody can be settled (%s)', async (clientCustodySettled) => {
     const { createStopSession } = await import('./stopSession');
     const attachmentId = 'attachment-borrowed-1' as NonNullable<import('@/integrations/terminalHost/_types').TerminalHostHandle['attachmentId']>;
     const attachmentInfo = {
       version: 3,
       lifecycle: 'borrowed',
+      ...(!clientCustodySettled ? {
+        // The signal boundary below reports a live PID, while the OS cannot identify this process.
+        nativeClientProcess: { pid: 2_147_483_647, processInstanceFingerprint: 'unknown-instance' },
+      } : {}),
       attachmentId,
       sessionId: 'sess-borrowed',
       handle: {
@@ -622,8 +632,16 @@ describe('createStopSession', () => {
       onExactTerminalAttachmentRetired,
     });
 
-    await expect(stop('sess-borrowed')).resolves.toEqual({ status: 'stopped' });
+    const stopped = await stop('sess-borrowed');
     expect(killSpy).toHaveBeenCalledWith(555, 'SIGTERM');
+    if (!clientCustodySettled) {
+      expect(stopped).toMatchObject({ status: 'incomplete' });
+      expect(retireExactTerminalControlServiceability).not.toHaveBeenCalled();
+      expect(removeAttachmentInfo).not.toHaveBeenCalled();
+      expect(onExactTerminalAttachmentRetired).not.toHaveBeenCalled();
+      return;
+    }
+    expect(stopped).toEqual({ status: 'stopped' });
     expect(retireExactTerminalControlServiceability).toHaveBeenCalledWith(expect.objectContaining({
       attachmentInfo,
     }));
@@ -812,6 +830,35 @@ describe('createStopSession', () => {
     expect(killSpy).toHaveBeenCalledWith(446, 'SIGTERM');
     expect(killSpy).not.toHaveBeenCalledWith(446, 'SIGKILL');
     expect(waitForTrackedRunnersExit).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not treat root exit as proof of successful forced tree cleanup', async () => {
+    await withProcessPlatform('linux', async () => {
+      const sessionId = 'forced-tree-exit-without-census';
+      const pid = 123_456_789;
+      let rootExited = false;
+      const enumerate = vi.mocked(psList).getMockImplementation()!;
+      vi.mocked(psList).mockImplementation(async () => {
+        rootExited = true;
+        throw Object.assign(new Error('process enumeration failed'), { code: 'EIO' });
+      });
+      const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+        if (rootExited) throw Object.assign(new Error('process exited'), { code: 'ESRCH' });
+        return true;
+      });
+      try {
+        const stop = createStopSession({
+          pidToTrackedSession: new Map([[pid, { pid, startedBy: 'terminal', happySessionId: sessionId }]]),
+          readAttachmentState: async () => ({ status: 'absent' }),
+          areTrackedRunnersExited: async () => rootExited,
+          waitForTrackedRunnersExit: async () => false,
+        });
+        await expect(stop(sessionId)).resolves.toEqual({ status: 'incomplete', reason: 'runner_signal_incomplete' });
+      } finally {
+        kill.mockRestore();
+        vi.mocked(psList).mockImplementation(enumerate);
+      }
+    });
   });
 
   it('does not destroy a replacement attachment installed after the runner exits', async () => {

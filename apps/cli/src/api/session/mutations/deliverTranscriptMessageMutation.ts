@@ -21,7 +21,7 @@ type TranscriptMessageMutationSocket = {
 };
 
 export type TranscriptMessageMutationDeliveryResult =
-    | Readonly<{ status: 'delivered'; path: 'socket' }>
+    | Readonly<{ status: 'delivered'; path: 'socket'; committedTranscriptSequence?: number }>
     | Readonly<{
         status: 'permanent_invalid_payload';
         reason: 'transcript_observation_invalid';
@@ -120,7 +120,10 @@ export async function deliverTranscriptMessageMutation(params: Readonly<{
             }
             return { status: 'retryable', reason: 'transcript_observation_transport_unavailable' };
         }
-        return { status: 'delivered', path: 'socket' };
+        if (parsed.data.localId !== params.mutation.localId) {
+            return { status: 'retryable', reason: 'transcript_observation_transport_unavailable' };
+        }
+        return { status: 'delivered', path: 'socket', committedTranscriptSequence: parsed.data.seq };
     } catch (error) {
         if (isAuthenticationError(error)) throw error;
         return { status: 'retryable', reason: 'transcript_observation_transport_unavailable' };
@@ -154,11 +157,16 @@ export async function deliverTranscriptMessageMutationToReleasedServerV021(param
                 ...(params.mutation.messageRole
                     ? { messageRole: params.mutation.messageRole }
                     : {}),
+                ...(params.mutation.sessionEventType ? { sessionEventType: params.mutation.sessionEventType } : {}),
             },
         });
         const parsed = MessageAckResponseSchema.safeParse(raw);
         return parsed.success && parsed.data.ok
-            ? { status: 'delivered', path: 'socket' }
+            && (parsed.data.localId === null || parsed.data.localId === params.mutation.localId)
+            ? {
+                status: 'delivered', path: 'socket',
+                ...(parsed.data.localId === null ? {} : { committedTranscriptSequence: parsed.data.seq }),
+            }
             : { status: 'retryable', reason: 'transcript_observation_transport_unavailable' };
     } catch (error) {
         if (isAuthenticationError(error)) throw error;

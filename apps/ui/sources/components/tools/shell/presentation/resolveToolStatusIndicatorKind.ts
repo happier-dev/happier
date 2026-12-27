@@ -1,3 +1,5 @@
+import { isGenericSubAgentToolName, isSubAgentRunOutcomeUnknown } from '@happier-dev/protocol/tools/v2';
+
 import type { ToolCall } from '@/sync/domains/messages/messageTypes';
 
 export type ToolStatusIndicatorKind =
@@ -6,6 +8,7 @@ export type ToolStatusIndicatorKind =
     | 'running'
     | 'completed'
     | 'error'
+    | 'unknown'
     | 'none';
 
 const resultFailureByResultRoot = new WeakMap<object, boolean>();
@@ -101,6 +104,7 @@ export function resolveToolStatusIndicatorKind(tool: ToolCall): ToolStatusIndica
         return hasToolResultFailure(tool) ? 'error' : 'none';
     }
     if (tool.state === 'completed') {
+        if (isGenericSubAgentToolName(tool.name) && isSubAgentRunOutcomeUnknown(tool.result)) return 'unknown';
         return hasToolResultFailure(tool) ? 'error' : 'completed';
     }
     return 'none';

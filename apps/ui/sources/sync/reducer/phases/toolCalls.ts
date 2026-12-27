@@ -118,7 +118,7 @@ export function runToolCallsPhase(params: Readonly<{
                                 }
                                 message.tool.startedAt = null;
                             } else {
-                                message.tool.startedAt = msg.createdAt;
+                                message.tool.startedAt = Math.min(message.tool.startedAt ?? msg.createdAt, msg.createdAt);
                             }
 
                             // If permission was approved and shown as completed (no tool), now it's running

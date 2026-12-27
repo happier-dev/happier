@@ -293,7 +293,8 @@ await connection.closed;
 
       const raw = await readFile(modelLogPath, 'utf8');
       expect(raw).toMatch(/\"modelId\":\"model-b\"/);
-      expect(raw).toMatch(/\"method\":\"set_model\"/);
+      // This Agent advertises a model option, so the choice goes through it.
+      expect(raw).toMatch(/\"method\":\"set_config_option\"/);
     } finally {
       ui.close();
       await proc.stop();

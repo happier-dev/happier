@@ -2409,6 +2409,37 @@ describe("pendingMessageService (shared sessions)", () => {
         })).resolves.toEqual({ ok: false, error: "action-conflict" });
     });
 
+    it("admits a steering-policy message with a ready foreground while ordinary queued input waits for background work", async () => {
+        const owner = await createAccount("background-steering-owner");
+        const session = await createSession(owner.id);
+        const ordinaryId = `ordinary-${randomUUID()}`;
+        const steerId = `steering-${randomUUID()}`;
+        for (const [localId, kind] of [[ordinaryId, "enqueue"], [steerId, "steer_if_active"]] as const) {
+            await enqueuePendingMessage({
+                actorUserId: owner.id, sessionId: session.id, localId,
+                ciphertext: "cipher-background-steering", requestedAction: { v: 1, kind },
+            });
+        }
+        await createCurrentPendingEvidencePublisher({ accountId: owner.id, sessionId: session.id });
+        await db.session.update({
+            where: { id: session.id },
+            data: {
+                runtimeActivityState: "active", runtimeActivityActiveCount: 1,
+                runtimeActivityObservedAt: BigInt(Date.now()), runtimeActivityRevision: 1n,
+            },
+        });
+        await expect(materializeNextPendingMessage({
+            actorUserId: owner.id, sessionId: session.id, deliveryState: "provider",
+            foregroundState: "ready", deliveryTiming: "after_runtime_idle",
+        })).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: steerId, providerAction: "send" },
+        });
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId: ordinaryId } },
+            select: { status: true, deliveryState: true },
+        })).resolves.toEqual({ status: "queued", deliveryState: null });
+    });
+
     it("atomically requeues a conditional steer rejected before provider effect", async () => {
         const owner = await createAccount("conditional-steer-fallback-owner");
         const session = await createSession(owner.id);

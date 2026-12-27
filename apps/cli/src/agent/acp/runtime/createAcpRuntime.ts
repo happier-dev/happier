@@ -93,10 +93,12 @@ import type {
   ProviderPromptWithMeta,
   ProviderTurnCompletionResult,
 } from '@/agent/runtime/providerPromptSubmission';
+import { isDefinitiveSessionControlApplyError } from '@/agent/runtime/sessionControlApplyError';
 import { ProviderPromptSubmissionRejectedBeforeEffectError, ProviderPromptSubmissionUnconfirmedError } from '@/agent/runtime/providerPromptSubmission';
 import {
   computePendingModelOverrideApplication,
   computePendingSessionModeOverrideApplication,
+  resolveModelOverrideFromMetadataSnapshot,
   resolveSessionModeOverrideFromMetadataSnapshot,
 } from '@/agent/runtime/permission/permissionModeFromMetadata';
 import type {
@@ -351,6 +353,7 @@ export type AcpRuntimeSteerPromptOptions = InFlightSteerPromptOptions & Readonly
   onProviderPromptAccepted?: () => void;
   /** The provider refused this steer before it took effect; the running turn continues without it. */
   onProviderPromptRejected?: () => void;
+  onProviderPromptUnconfirmed?: () => void;
 }>;
 
 export type AcpRuntimeBackend = Omit<AgentBackend, 'waitForResponseComplete' | 'dispose'> & {
@@ -2584,7 +2587,21 @@ export function createAcpRuntime(params: {
     await applyCompanionConfigUpdates();
   };
 
-  const applyStartupModelOverride = async (): Promise<void> => {
+  /**
+   * A model the provider has stopped offering must not make the session impossible to open. The host's
+   * override synchronizer already owns a rejected model command (tombstone, dependent options, the one
+   * notice), so startup may leave the command to it, but only when it is certain to run before any input.
+   */
+  const canLeaveRetiredModelToHost = (requestedModelId: string, error: unknown): boolean => {
+    if (!isDefinitiveSessionControlApplyError(error) || !hasLiveModelCatalog || !liveSessionModels) return false;
+    const { availableModels, currentModelId } = liveSessionModels;
+    const isOffered = (modelId: string) => availableModels.some(({ id }) => id === modelId);
+    if (isOffered(requestedModelId) || !isOffered(currentModelId)) return false;
+    const hostCommand = resolveModelOverrideFromMetadataSnapshot({ metadata: params.session.getMetadataSnapshot?.() ?? null });
+    return hostCommand?.modelId === requestedModelId;
+  };
+
+  const applyStartupModelOverride = async (options: Readonly<{ hostAppliesOverridesBeforeInput: boolean }>): Promise<void> => {
     const explicitModelId = readNonBlankSessionControlIdentifier(params.startupOverrides?.model?.modelId) ?? '';
     const pendingModel = explicitModelId && explicitModelId !== 'default'
       ? { modelId: explicitModelId, updatedAt: params.startupOverrides?.model?.updatedAt ?? 0 }
@@ -2593,7 +2610,12 @@ export function createAcpRuntime(params: {
           lastAppliedUpdatedAt: 0,
         });
     if (!pendingModel) return;
-    await applySessionModelControl(pendingModel.modelId);
+    try {
+      await applySessionModelControl(pendingModel.modelId);
+    } catch (error) {
+      if (!options.hostAppliesOverridesBeforeInput || !canLeaveRetiredModelToHost(pendingModel.modelId, error)) throw error;
+      logger.warnFile(`[${params.provider}] The requested startup model is no longer offered; continuing with the provider's current model`);
+    }
   };
 
   const applyStartupModeOverride = async (): Promise<void> => {
@@ -2897,7 +2919,7 @@ export function createAcpRuntime(params: {
 
         await applyStartupModeOverride();
         assertRuntimeGeneration(operationGeneration);
-        await applyStartupModelOverride();
+        await applyStartupModelOverride({ hostAppliesOverridesBeforeInput: opts.deferPendingDrain === true });
         assertRuntimeGeneration(operationGeneration);
         announceModelChanges = true;
         if (params.pendingQueue?.drainAfterStartOrLoad === true && opts.deferPendingDrain !== true) {
@@ -3037,14 +3059,26 @@ export function createAcpRuntime(params: {
       }).catch((error) => {
         logger.infoFile(`[${params.provider}] Failed to close the assistant row before a steer`, error);
       });
-      const { onProviderPromptAccepted, onProviderPromptRejected, ...deliveryIdentity } = options ?? {};
+      const {
+        onProviderPromptAccepted, onProviderPromptRejected, onProviderPromptUnconfirmed, ...deliveryIdentity
+      } = options ?? {};
       let submissionEvidence: AcpPromptSubmissionEvidence | null = null;
       if (b.sendSteerPromptWithEvidence) {
-        submissionEvidence = await b.sendSteerPromptWithEvidence(
-          sessionId,
-          prompt,
-          options === undefined ? undefined : deliveryIdentity,
-        );
+        try {
+          submissionEvidence = await b.sendSteerPromptWithEvidence(
+            sessionId,
+            prompt,
+            options === undefined ? undefined : deliveryIdentity,
+          );
+        } catch (error) {
+          if (error instanceof AcpPromptSubmissionPhaseError) {
+            if (error.phase === 'rejected_before_effect') {
+              throw createRejectedBeforeProviderEffectError(error, 'provider_rejected_before_acceptance');
+            }
+            throw new ProviderPromptSubmissionUnconfirmedError(error);
+          }
+          throw error;
+        }
       } else if (options === undefined) {
         await b.sendSteerPrompt!(sessionId, prompt);
       } else {
@@ -3056,6 +3090,8 @@ export function createAcpRuntime(params: {
           (error: unknown) => {
             if (error instanceof AcpPromptSubmissionPhaseError && error.phase === 'rejected_before_effect') {
               onProviderPromptRejected?.();
+            } else {
+              onProviderPromptUnconfirmed?.();
             }
           },
         );

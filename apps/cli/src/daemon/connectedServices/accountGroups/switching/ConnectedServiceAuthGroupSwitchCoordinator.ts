@@ -1186,6 +1186,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
         // specific to its request's failure evidence, policy and session budget.
         // Re-enter the same serialized owner with this request instead of
         // inheriting another session's rejection.
+        await lease.waitForNextDecision();
         return await this.runSwitchPipeline(input, trigger);
       }
       if (
@@ -1194,6 +1195,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
         normalizeProfileId(input.observedProfileId)
         && normalizeProfileId(input.observedProfileId) === normalizeProfileId(observed.activeProfileId)
       ) {
+        // Joining the same settled choice again would answer at once, without end.
+        await lease.waitForNextDecision();
         return await this.runSwitchPipeline(input, trigger);
       }
       const result = await this.applyObservedGeneration(buildSessionApplyFromLeaseCompletion({

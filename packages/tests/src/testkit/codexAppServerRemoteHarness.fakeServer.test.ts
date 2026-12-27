@@ -743,6 +743,41 @@ describe('fake Codex app-server harness', () => {
             },
           });
 
+          // The App pages history through this method; the newest item comes first when descending.
+          const newest = await request('thread/items/list', {
+            threadId: 'thread-started',
+            sortDirection: 'desc',
+            limit: 2,
+          }) as { result: { nextCursor: string; backwardsCursor: string } };
+          expect(newest).toMatchObject({
+            result: {
+              data: [
+                { turnId: 'turn-1', item: { type: 'agentMessage', id: expect.any(String) }, startedAtMs: null, completedAtMs: null },
+                { turnId: 'turn-1', item: { type: 'userMessage', text: 'steer turn' } },
+              ],
+              nextCursor: expect.any(String),
+              backwardsCursor: expect.any(String),
+            },
+          });
+          await expect(request('thread/items/list', {
+            threadId: 'thread-started',
+            sortDirection: 'desc',
+            limit: 2,
+            cursor: newest.result.nextCursor,
+          })).resolves.toMatchObject({
+            result: { data: [{ item: { type: 'userMessage', text: 'primary turn' } }], nextCursor: null },
+          });
+          await expect(request('thread/items/list', {
+            threadId: 'thread-started',
+            sortDirection: 'asc',
+            limit: 2,
+            cursor: newest.result.backwardsCursor,
+          })).resolves.toMatchObject({
+            result: { data: [{ item: { type: 'agentMessage' } }], nextCursor: null },
+          });
+          await expect(request('thread/items/list', { threadId: 'another-thread', sortDirection: 'desc', limit: 2 }))
+            .resolves.toMatchObject({ result: { data: [], nextCursor: null, backwardsCursor: null } });
+
           await expect(request('thread/rollback', {
             threadId: 'thread-started',
             numTurns: 2,

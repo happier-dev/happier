@@ -1,3 +1,5 @@
+import gooseSpec from '../../../../../../apps/cli/src/backends/goose/e2e/providerSpec.json' with { type: 'json' };
+
 export const PROVIDER_ENV_FLAG_BY_PRESET_ID = Object.freeze({
   opencode: 'HAPPIER_E2E_PROVIDER_OPENCODE',
   opencode_server: 'HAPPIER_E2E_PROVIDER_OPENCODE_SERVER',
@@ -12,6 +14,7 @@ export const PROVIDER_ENV_FLAG_BY_PRESET_ID = Object.freeze({
   cursor: 'HAPPIER_E2E_PROVIDER_CURSOR',
   copilot: 'HAPPIER_E2E_PROVIDER_COPILOT',
   grok: 'HAPPIER_E2E_PROVIDER_GROK',
+  [gooseSpec.id]: gooseSpec.enableEnvVar,
 });
 
 export const PROVIDER_PRESET_IDS = Object.freeze(Object.keys(PROVIDER_ENV_FLAG_BY_PRESET_ID));

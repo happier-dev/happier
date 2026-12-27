@@ -80,11 +80,12 @@ describe('sessionRunnerRespawnDescriptor', () => {
     });
   });
 
-  it('round-trips existingSessionId through the respawn descriptor', () => {
+  it('round-trips the existing session and its directory-creation refusal', () => {
     const spawnOptions = {
       directory: '/tmp/repo ',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       existingSessionId: 'sess-existing-1',
+      approvedNewDirectoryCreation: false,
     } satisfies SpawnSessionOptions;
 
     const descriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(spawnOptions);
@@ -94,6 +95,7 @@ describe('sessionRunnerRespawnDescriptor', () => {
       directory: '/tmp/repo ',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       existingSessionId: 'sess-existing-1',
+      approvedNewDirectoryCreation: false,
     });
 
     const restored = buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor!);
@@ -101,7 +103,7 @@ describe('sessionRunnerRespawnDescriptor', () => {
       directory: '/tmp/repo ',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       existingSessionId: 'sess-existing-1',
-      approvedNewDirectoryCreation: true,
+      approvedNewDirectoryCreation: false,
     });
   });
 

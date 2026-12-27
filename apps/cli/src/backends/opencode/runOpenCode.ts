@@ -10,7 +10,7 @@ import type { Credentials } from '@/persistence';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import { formatProviderPromptErrorMessage } from '@/agent/runtime/formatProviderPromptErrorMessage';
 import { runStandardAcpProvider, type StandardAcpProviderConfig, type StandardAcpProviderRunOptions } from '@/agent/runtime/runStandardAcpProvider';
-import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
+import { publishInFlightSteerCapability } from '@/agent/runtime/publishInFlightSteerCapability';
 
 import { maybeUpdateOpenCodeSessionIdMetadata, type OpenCodeSessionMetadataPublicationState } from './utils/opencodeSessionIdMetadata';
 import { createOpenCodeAcpRuntime } from './acp/runtime';
@@ -48,6 +48,32 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
   let currentRuntime: Parameters<NonNullable<StandardAcpProviderConfig['onAfterStart']>>[0]['runtime'] | null = null;
   let prepareLocalAttachment: (() => Promise<boolean>) | null = null;
   let unregisterAttachPreparation: (() => void) | null = null;
+  const publishSteerAvailability = (): void => {
+    const runtime = serverRuntime;
+    const session = currentSession;
+    if (!runtime || !session) return;
+    void publishInFlightSteerCapability({
+      session,
+      runtime,
+      logPrefix: '[opencode]',
+      isCurrent: () => currentSession === session && serverRuntime === runtime,
+      extraCapabilities: { askUserQuestionAnswersInPermission: true },
+    });
+  };
+  let unsubscribeSteerAvailabilityRecovery: (() => void) | undefined;
+  const bindSteerAvailabilitySession = (session: NonNullable<typeof currentSession>): void => {
+    if (currentSession !== session) {
+      unsubscribeSteerAvailabilityRecovery?.();
+      unsubscribeSteerAvailabilityRecovery = undefined;
+    }
+    currentSession = session;
+    if (serverRuntime && !unsubscribeSteerAvailabilityRecovery) {
+      unsubscribeSteerAvailabilityRecovery = session.subscribeToSessionConnectionState?.((state) => {
+        if (state.phase === 'online' && currentSession === session) publishSteerAvailability();
+      });
+    }
+    publishSteerAvailability();
+  };
   let mountRemoteUi = (): void => undefined;
   let unmountRemoteUi = async (): Promise<void> => undefined;
   const localControl = createOpenCodeSharedLocalControl({
@@ -131,13 +157,15 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
         env: processEnv,
         pendingQueue: {
           drainPending: (drainOpts) => providerInputConsumer.drainPending(drainOpts),
+          pumpPendingWhileActive: (pumpOpts) => providerInputConsumer.pumpPendingWhileActive(pumpOpts),
           drainAfterStartOrLoad: true,
         },
+        onInFlightSteerAvailabilityChange: publishSteerAvailability,
       });
       return serverRuntime;
     },
     onSessionSwap: async ({ session }) => {
-      currentSession = session;
+      bindSteerAvailabilitySession(session);
       registerAttachPreparation(session);
       await localControl.onSessionSwap(session);
     },
@@ -148,8 +176,8 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       logger.debug('[opencode] Failed to fetch session metadata snapshot before attach startup update; continuing without metadata write (non-fatal)');
     },
     onAfterStart: ({ session, runtime, initialControlsApplied, prepareLocalAttachment: prepare }) => {
-      currentSession = session;
       currentRuntime = runtime;
+      bindSteerAvailabilitySession(session);
       prepareLocalAttachment = prepare;
       registerAttachPreparation(session);
       if (!initialControlsApplied) logger.infoFile('[opencode] native_attachment_controls_not_applied');
@@ -161,21 +189,6 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
 
       // Do not block first prompt on metadata readiness; publish in the background.
       void (async () => {
-        if (backendMode === 'server') {
-          updateAgentStateBestEffort(
-            session,
-            (currentState) => ({
-              ...currentState,
-              capabilities: {
-                ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
-                askUserQuestionAnswersInPermission: true,
-              },
-            }),
-            '[opencode]',
-            'initial_agent_state',
-          );
-        }
-
         // OpenCode resume depends on writing `opencodeSessionId` into Happy session metadata.
         // Ensure we have a decrypted metadata snapshot so the update doesn't silently no-op.
         const snapshot = await session.ensureMetadataSnapshot({ timeoutMs: 60_000 });
@@ -217,6 +230,9 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       lastPublishedOpenCodeSessionMetadata.managedServerLaunchFingerprint = null;
     },
     onDispose: async () => {
+      unsubscribeSteerAvailabilityRecovery?.();
+      unsubscribeSteerAvailabilityRecovery = undefined;
+      currentSession = null;
       unregisterAttachPreparation?.();
       unregisterAttachPreparation = null;
       await localControl.dispose();

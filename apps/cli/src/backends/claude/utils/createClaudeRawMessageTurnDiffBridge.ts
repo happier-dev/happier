@@ -164,13 +164,11 @@ function sendSyntheticToolResult(params: Readonly<{
 
 export function createClaudeRawMessageTurnDiffBridge(params: Readonly<{
     getSessionId: () => string;
-    sendMessage: SendRawMessage;
 }>) {
     const turnChangeTracker = new ClaudeTurnChangeTracker();
     const suppressedExplicitDiffCallIds = new Set<string>();
-    let shouldFlushAfterForward = false;
 
-    function completeTurn(): void {
+    function completeTurn(sendMessage: SendRawMessage): void {
         const turnChangeSet = turnChangeTracker.completeTurn({
             sessionId: params.getSessionId(),
             status: 'completed',
@@ -187,7 +185,7 @@ export function createClaudeRawMessageTurnDiffBridge(params: Readonly<{
                         uuid: resolveCanonicalTurnDiffSyntheticMessageUuid(resolvedCallId, 'assistant'),
                         toolName,
                         input,
-                        sendMessage: params.sendMessage,
+                        sendMessage,
                     });
                     return resolvedCallId;
                 },
@@ -196,7 +194,7 @@ export function createClaudeRawMessageTurnDiffBridge(params: Readonly<{
                         callId,
                         uuid: resolveCanonicalTurnDiffSyntheticMessageUuid(callId, 'user'),
                         output,
-                        sendMessage: params.sendMessage,
+                        sendMessage,
                     });
                 },
             });
@@ -205,59 +203,36 @@ export function createClaudeRawMessageTurnDiffBridge(params: Readonly<{
     }
 
     return {
-        observe(message: RawJSONLines): RawJSONLines | null {
-            shouldFlushAfterForward = false;
+        observe(message: RawJSONLines, sendMessage: SendRawMessage): void {
             if (message.type === 'summary') {
-                completeTurn();
-                return null;
-            }
-
-            if (message.type === 'system') {
-                return null;
-            }
-
-            if (message.type === 'assistant') {
-                if (isClaudeHiddenTranscriptMessage(message)) {
-                    return null;
-                }
-                const nextMessage = filterAssistantContent({
-                    message,
-                    turnChangeTracker,
-                    suppressedExplicitDiffCallIds,
-                });
-                const stopReason = typeof (message as any)?.message?.stop_reason === 'string'
-                    ? String((message as any).message.stop_reason)
-                    : '';
-                if ((message as any).isSidechain !== true && stopReason === 'end_turn') {
-                    shouldFlushAfterForward = true;
-                }
-                return nextMessage;
-            }
-
-            if (message.type === 'user') {
-                if (isClaudeHiddenTranscriptMessage(message)) {
-                    return null;
-                }
-                return filterUserContent({
-                    message,
-                    turnChangeTracker,
-                    suppressedExplicitDiffCallIds,
-                });
-            }
-
-            return message;
-        },
-        flushAfterForwardIfNeeded(): void {
-            if (!shouldFlushAfterForward) {
+                completeTurn(sendMessage);
                 return;
             }
-            shouldFlushAfterForward = false;
-            completeTurn();
+
+            if (message.type === 'system' || isClaudeHiddenTranscriptMessage(message)) return;
+
+            if (message.type === 'assistant') {
+                sendMessage(filterAssistantContent({
+                    message,
+                    turnChangeTracker,
+                    suppressedExplicitDiffCallIds,
+                }));
+                if (message.isSidechain !== true && message.message?.stop_reason === 'end_turn') {
+                    completeTurn(sendMessage);
+                }
+            } else if (message.type === 'user') {
+                sendMessage(filterUserContent({
+                    message,
+                    turnChangeTracker,
+                    suppressedExplicitDiffCallIds,
+                }));
+            } else {
+                sendMessage(message);
+            }
         },
         reset(): void {
             turnChangeTracker.resetTurn();
             suppressedExplicitDiffCallIds.clear();
-            shouldFlushAfterForward = false;
         },
     };
 }

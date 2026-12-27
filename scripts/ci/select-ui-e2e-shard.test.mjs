@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   partitionUiE2eSpecs,
@@ -50,4 +52,11 @@ test('UI E2E shard parsing rejects malformed and out-of-range selectors', () => 
   assert.throws(() => parseUiE2eShard('0/12'), /between 1 and 12/);
   assert.throws(() => parseUiE2eShard('13/12'), /between 1 and 12/);
   assert.throws(() => parseUiE2eShard('3'), /current\/total/);
+});
+
+test('a chosen subset is spread over the shards and may leave shards empty', () => {
+  const script = fileURLToPath(new URL('./select-ui-e2e-shard.mjs', import.meta.url));
+  const run = (shard, specs) => execFileSync(process.execPath, [script, '--shard', shard, '--specs', specs], { encoding: 'utf8' });
+  assert.deepEqual([1, 2, 3, 4].map((shard) => run(`${shard}/4`, 'a.spec.ts,b.spec.ts')), ['a.spec.ts\n', 'b.spec.ts\n', '', '']);
+  assert.equal(run('1/4', ''), '');
 });

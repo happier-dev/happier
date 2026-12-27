@@ -341,11 +341,25 @@ function supported(value) {
  * and cannot establish whether a negotiated ACP catalog contains `plan`.
  * Both agent modes and policy presets can expose it through the Mode control.
  */
-function sessionModesCell(descriptor) {
+function sessionModesCell(descriptor, acpConfig) {
   if (!descriptor || descriptor.source === 'none') return NO;
+  if (hasOnlyApprovalLevels(descriptor, acpConfig)) return 'Approval levels, set through permissions';
   const kind = descriptor.semantics === 'agent-modes' ? 'Agent modes' : 'Policy presets';
   const origin = descriptor.source === 'acp' ? 'from the agent' : 'built in';
   return `${kind}, ${origin}`;
+}
+
+/**
+ * An ACP agent that declares an empty `agentModeIds` advertises approval levels
+ * only. The client maps them from the permission mode and filters all of them
+ * out of Mode, so it shows no Mode control and can never offer Plan.
+ */
+function hasOnlyApprovalLevels(descriptor, acpConfig) {
+  return descriptor?.source === 'acp' && acpConfig?.agentModeIds?.length === 0;
+}
+
+function proseList(items) {
+  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 }
 
 function modelsCell(config) {
@@ -425,16 +439,22 @@ export async function renderAgentReferenceMarkdown({
     }),
   );
 
+  const acpListingAgents = proseList(ids.filter((id) => agents.isAcpSessionListingDeclared(id)).map(name));
+
   const runtime = table(
     ['Agent', 'Steer a running turn', 'Session modes', 'Dedicated plan control', 'Accept edits'],
     ids.map((id) => {
       const advanced = agents.getAgentAdvancedModeCapabilities(id);
       const descriptor = agents.getAgentSessionModeDescriptor(id);
+      const acpConfig = agents.getBuiltInAcpConfig(id);
+      const planCell = hasOnlyApprovalLevels(descriptor, acpConfig)
+        ? NO
+        : descriptor.source === 'acp' ? 'Runtime-dependent' : supported(advanced.supportsPlanMode);
       return [
         `**${name(id)}**`,
         supported(core(id).runtimeInput?.inFlightSteerSupported),
-        sessionModesCell(descriptor),
-        descriptor.source === 'acp' ? 'Runtime-dependent' : supported(advanced.supportsPlanMode),
+        sessionModesCell(descriptor, acpConfig),
+        planCell,
         supported(advanced.supportsAcceptEdits),
       ];
     }),
@@ -522,7 +542,7 @@ is Happier's own mechanism rather than the agent's. See
 [Session forking](/sessions/session-forking).
 
 The last column means Happier offers a browser for the agent's resume
-candidates. FX and Kimi use the shared ACP \`session/list\` source; agents with
+candidates. ${acpListingAgents} use the shared ACP \`session/list\` source; agents with
 dedicated session integrations use their own established sources. An ACP-listed
 result only starts a Happier-controlled resume, and the live handshake still
 decides whether the installed agent can list sessions. Listing does not
@@ -542,7 +562,10 @@ which is slower and loses less than it sounds — see [Steering](/sessions/steer
 **Session modes are not permission modes.** Where the list comes *from the
 agent*, Happier shows whichever modes that build advertises for the session, so
 the choices can differ between versions and the Mode control is hidden when the
-runtime offers none. "Runtime-dependent" under "Dedicated plan control" means
+runtime offers none. "Approval levels, set through permissions" means every mode
+the agent advertises is an approval level: Happier selects it from the
+[permission mode](/sessions/permissions) and shows no Mode control.
+"Runtime-dependent" under "Dedicated plan control" means
 Plan is available only when the session advertises a \`plan\` mode or policy
 preset. Codex, for instance, reaches \`plan\` through the Mode control. A dash
 means Happier declares no plan-specific affordance for that agent.

@@ -1,11 +1,9 @@
 import type { CliInstallSource, CliUpdateFacts } from '@happier-dev/protocol';
 import {
   describeHappierCliOrigin,
-  doesCliLauncherUseInstallation,
   type HappierCliOrigin,
-  readInstalledVersionMarkersSync,
   readLastCliUpdateResult,
-  resolveFirstPartyInstallLayout,
+  readManagedCliLauncherSelection,
   resolveManagedCliToolNameForRing,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { readCachedCliUpdateState, resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
@@ -32,16 +30,8 @@ function resolveRunningCliInstallSource(params: Readonly<{
   | { installSource: 'managed'; installedVersion: string }
   | { installSource: Exclude<CliInstallSource, 'managed'>; packageManagerCommand: string | null }
 > {
-  const layout = resolveFirstPartyInstallLayout({
-    componentId: 'happier-cli',
-    channel: params.publicReleaseRing,
-    processEnv: { HAPPIER_HOME_DIR: params.homeDir },
-  });
-  const { currentVersionId } = readInstalledVersionMarkersSync(layout);
-  if (currentVersionId && doesCliLauncherUseInstallation({
-    launcher: [params.execPath],
-    installationRoots: [layout.installRoot],
-  })) {
+  const currentVersionId = readManagedCliLauncherSelection(params)?.currentVersionId;
+  if (currentVersionId) {
     return { installSource: 'managed', installedVersion: currentVersionId };
   }
   const origin = resolveRunningCliPackageManagerOrigin(params);

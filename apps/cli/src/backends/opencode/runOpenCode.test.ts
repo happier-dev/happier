@@ -1,26 +1,22 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { AgentState } from '@/api/types';
 import type { Credentials } from '@/persistence';
 
 const { runStandardAcpProviderMock } = vi.hoisted(() => ({
   runStandardAcpProviderMock: vi.fn(),
 }));
 
-const { updateAgentStateBestEffortMock } = vi.hoisted(() => ({
-  updateAgentStateBestEffortMock: vi.fn(),
-}));
-
 vi.mock('@/agent/runtime/runStandardAcpProvider', () => ({
   runStandardAcpProvider: runStandardAcpProviderMock,
 }));
 
-vi.mock('@/api/session/sessionWritesBestEffort', () => ({
-  updateAgentStateBestEffort: updateAgentStateBestEffortMock,
-}));
-
 const { createOpenCodeAcpRuntimeMock, createOpenCodeServerRuntimeMock } = vi.hoisted(() => ({
   createOpenCodeAcpRuntimeMock: vi.fn(() => ({ getSessionId: () => 'ses_acp' })),
-  createOpenCodeServerRuntimeMock: vi.fn((_params: unknown) => ({ getSessionId: () => 'ses_server' })),
+  createOpenCodeServerRuntimeMock: vi.fn((_params: unknown) => ({
+    getSessionId: () => 'ses_server',
+    supportsInFlightSteer: () => false,
+  })),
 }));
 
 const {
@@ -84,6 +80,15 @@ vi.mock('./server/sharedManagedServer', () => ({
   readSharedManagedOpenCodeServerStateBestEffort: readSharedManagedOpenCodeServerStateBestEffortMock,
 }));
 
+function startRuntimeAtRunnerBoundary(config: unknown, session: object): unknown {
+  const { createRuntime, onAfterStart } = config as {
+    createRuntime: (params: { session: object }) => unknown;
+    onAfterStart: (params: { session: object; runtime: unknown }) => unknown;
+  };
+  const runtime = createRuntime({ session });
+  return onAfterStart({ session, runtime });
+}
+
 describe('runOpenCode', () => {
   const credentials: Credentials = {
     token: 'test-token',
@@ -100,7 +105,6 @@ describe('runOpenCode', () => {
 
   beforeEach(() => {
     runStandardAcpProviderMock.mockReset();
-    updateAgentStateBestEffortMock.mockReset();
     createOpenCodeAcpRuntimeMock.mockReset();
     createOpenCodeServerRuntimeMock.mockReset();
     createOpenCodeSharedLocalControlMock.mockClear();
@@ -164,24 +168,17 @@ describe('runOpenCode', () => {
   it('does not block startup while waiting for metadata snapshot publish prerequisites', async () => {
     const ensureMetadataSnapshot = vi.fn(() => new Promise<null>(() => {}));
     const updateMetadata = vi.fn(async () => {});
+    let agentState: AgentState = {};
+    const session = {
+      ensureMetadataSnapshot,
+      updateMetadata,
+      updateAgentState: (update: (state: AgentState) => AgentState) => { agentState = update(agentState); },
+    };
 
     let onAfterStartOutcome: 'completed' | 'timed_out' = 'timed_out';
 
     runStandardAcpProviderMock.mockImplementationOnce(async (_opts: unknown, config: unknown) => {
-      if (!config || typeof config !== 'object') {
-        throw new Error('Expected runStandardAcpProvider config to be an object');
-      }
-      const maybeOnAfterStart = (config as { onAfterStart?: unknown }).onAfterStart;
-      if (typeof maybeOnAfterStart !== 'function') {
-        throw new Error('Expected runStandardAcpProvider config to provide onAfterStart');
-      }
-
-      const onAfterStartPromise = Promise.resolve(
-        maybeOnAfterStart({
-          session: { ensureMetadataSnapshot, updateMetadata },
-          runtime: { getSessionId: () => 'opencode-session-1' },
-        }),
-      );
+      const onAfterStartPromise = Promise.resolve(startRuntimeAtRunnerBoundary(config, session));
 
       onAfterStartOutcome = await Promise.race([
         onAfterStartPromise.then(() => 'completed' as const),
@@ -194,53 +191,27 @@ describe('runOpenCode', () => {
     await runOpenCode({ credentials });
 
     expect(onAfterStartOutcome).toBe('completed');
-    expect(updateAgentStateBestEffortMock).toHaveBeenCalledTimes(1);
+    expect(agentState.capabilities?.askUserQuestionAnswersInPermission).toBe(true);
     expect(ensureMetadataSnapshot).toHaveBeenCalledTimes(1);
     expect(updateMetadata).not.toHaveBeenCalled();
   }, 15_000);
 
-  it('publishes askUserQuestionAnswersInPermission capability seed in server mode', async () => {
-    runStandardAcpProviderMock.mockImplementationOnce(async (_opts: unknown, config: unknown) => {
-      if (!config || typeof config !== 'object') {
-        throw new Error('Expected runStandardAcpProvider config to be an object');
-      }
-      const maybeOnAfterStart = (config as { onAfterStart?: unknown }).onAfterStart;
-      if (typeof maybeOnAfterStart !== 'function') {
-        throw new Error('Expected runStandardAcpProvider config to provide onAfterStart');
-      }
-
-      maybeOnAfterStart({
-        session: { ensureMetadataSnapshot: vi.fn(() => new Promise<null>(() => {})), updateMetadata: vi.fn(async () => {}) },
-        runtime: { getSessionId: () => 'opencode-session-1' },
-      });
-    });
-
-    await runOpenCode({ credentials });
-
-    expect(updateAgentStateBestEffortMock).toHaveBeenCalledTimes(1);
-  });
-
   it('does not publish askUserQuestionAnswersInPermission capability seed in acp mode', async () => {
     process.env.HAPPIER_OPENCODE_BACKEND_MODE = 'acp';
+    let agentState: AgentState = {};
+    const session = {
+      ensureMetadataSnapshot: async () => null,
+      updateMetadata: async () => {},
+      updateAgentState: (update: (state: AgentState) => AgentState) => { agentState = update(agentState); },
+    };
 
     runStandardAcpProviderMock.mockImplementationOnce(async (_opts: unknown, config: unknown) => {
-      if (!config || typeof config !== 'object') {
-        throw new Error('Expected runStandardAcpProvider config to be an object');
-      }
-      const maybeOnAfterStart = (config as { onAfterStart?: unknown }).onAfterStart;
-      if (typeof maybeOnAfterStart !== 'function') {
-        throw new Error('Expected runStandardAcpProvider config to provide onAfterStart');
-      }
-
-      maybeOnAfterStart({
-        session: { ensureMetadataSnapshot: vi.fn(() => new Promise<null>(() => {})), updateMetadata: vi.fn(async () => {}) },
-        runtime: { getSessionId: () => 'opencode-session-1' },
-      });
+      await Promise.resolve(startRuntimeAtRunnerBoundary(config, session));
     });
 
     await runOpenCode({ credentials });
 
-    expect(updateAgentStateBestEffortMock).toHaveBeenCalledTimes(0);
+    expect(agentState.capabilities?.askUserQuestionAnswersInPermission).toBeUndefined();
   });
 
   it('defaults to server runtime when backend mode is not specified', async () => {

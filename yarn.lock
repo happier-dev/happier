@@ -1355,10 +1355,10 @@
   dependencies:
     "@types/hammerjs" "^2.0.36"
 
-"@electric-sql/pglite-socket@^0.0.20":
-  version "0.0.20"
-  resolved "https://registry.npmjs.org/@electric-sql/pglite-socket/-/pglite-socket-0.0.20.tgz"
-  integrity sha512-J5nLGsicnD9wJHnno9r+DGxfcZWh+YJMCe0q/aCgtG6XOm9Z7fKeite8IZSNXgZeGltSigM9U/vAWZQWdgcSFg==
+"@electric-sql/pglite-socket@^0.0.21":
+  version "0.0.21"
+  resolved "https://registry.yarnpkg.com/@electric-sql/pglite-socket/-/pglite-socket-0.0.21.tgz#bf99ce45ea586af7e59afdbf5694c324e967a275"
+  integrity sha512-IKoIsPxYeQMn6V1Vi4yeSEgE08VvGzy/GYMCzXG0g0Bz/CXfCEPWldm/tJZ7BQUwfC2oz0MsrVJ3DGCBQvZOsQ==
 
 "@electric-sql/pglite@^0.3.15":
   version "0.3.15"

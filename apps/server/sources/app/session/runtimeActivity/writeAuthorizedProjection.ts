@@ -3,7 +3,7 @@ import type { SessionRuntimeActivityProjection } from "@happier-dev/protocol";
 import type { SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { markSessionParticipantsChanged } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
-import { inTx } from "@/storage/inTx";
+import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 
 import { parseSessionRuntimeActivitySnapshot } from "./projection";
 import { writeSessionRuntimeActivityProjectionInTx } from "./writeProjection";
@@ -22,7 +22,7 @@ export async function writeAuthorizedSessionRuntimeActivityProjection(params: Re
     completeSnapshot: unknown;
 }>): Promise<AuthorizedActivityWriteResult> {
     const completeSnapshot = parseSessionRuntimeActivitySnapshot(params.completeSnapshot);
-    return await inTx(async (tx): Promise<AuthorizedActivityWriteResult> => {
+    return await inSessionWriteTx(params.sessionId, async (tx): Promise<AuthorizedActivityWriteResult> => {
         const session = await tx.session.findUnique({
             where: { id: params.sessionId },
             select: { active: true, archivedAt: true, lastActiveAt: true },
@@ -47,5 +47,5 @@ export async function writeAuthorizedSessionRuntimeActivityProjection(params: Re
         }
         const participantCursors = await markSessionParticipantsChanged({ tx, sessionId: params.sessionId });
         return { ...activity, participantCursors };
-    });
+    }, { postgresIsolationLevel: "ReadCommitted", publisherMachine: params });
 }

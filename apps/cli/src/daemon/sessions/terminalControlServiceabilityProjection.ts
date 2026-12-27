@@ -118,6 +118,14 @@ export function clearTerminalControlServiceabilityProjection(params: Readonly<{
     ? existing.observedAt
     : Number.NEGATIVE_INFINITY;
 
+  // Releasing retained local custody can retry after metadata retirement. Keep
+  // the original observation so a later attachment can still supersede it.
+  if (existing?.v === 1 && existing.retired === true && existing.state === 'unknown'
+    && existing.reason === 'attachment_retired' && Number.isFinite(existingObservedAt)) {
+    if (typeof terminal.mode === 'string' || !params.terminalMode) return params.metadata;
+    return { ...params.metadata, terminal: { ...terminal, mode: params.terminalMode } };
+  }
+
   return {
     ...params.metadata,
     terminal: {

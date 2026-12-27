@@ -1,14 +1,15 @@
-import type { ApiSessionClient } from '@/api/session/sessionClient';
+import type { ApiSessionClient, SessionTranscriptCommitOrder } from '@/api/session/sessionClient';
 import { getSessionNotificationTitle } from '@/agent/runtime/readyNotificationContext';
 import { resolveReadyNotificationAssistantText } from '@/agent/runtime/readyNotificationAssistantText';
 import type { ReadyNotificationTurnContext } from '@/agent/runtime/runPermissionModePromptLoop';
 import { sendReadyWithPushNotification } from '@/agent/runtime/sendReadyWithPushNotification';
 import type { TurnAssistantPreviewTracker } from '@/agent/runtime/turnAssistantPreviewTracker';
 import type { AccountSettings } from '@happier-dev/protocol';
+import { logger } from '@/ui/logger';
 
 type ClaudeReadySession = Readonly<{
     sessionId: string;
-    sendSessionEvent: (event: { type: 'ready' }) => void;
+    enqueueSessionEvent?: (event: { type: 'ready' }) => Promise<void>;
     getMetadataSnapshot?: () => unknown;
     getTurnAssistantTextSnapshot?: ApiSessionClient['getTurnAssistantTextSnapshot'];
 }>;
@@ -36,7 +37,17 @@ export function createClaudeReadyHandler(params: Readonly<{
     shouldSendPush?: () => boolean;
     accountSettings?: AccountSettings | null;
     settingsSecretsReadKeys?: readonly Uint8Array[];
+    transcriptOrder?: SessionTranscriptCommitOrder;
 }>): (context?: ReadyNotificationTurnContext) => void {
+    const sendReady = () => {
+        const admit = async () => {
+            if (!params.session.enqueueSessionEvent) throw new Error('Session event admission is unavailable');
+            await params.session.enqueueSessionEvent({ type: 'ready' });
+        };
+        void (params.transcriptOrder ? params.transcriptOrder.runInOrder(admit) : admit()).catch((error) => {
+            logger.warnFile(`${params.logPrefix} Failed to admit ready event to the transcript`, { error });
+        });
+    };
     return (context?: ReadyNotificationTurnContext) => {
         if (params.getPending()) return;
         // Suppress ready only while genuinely-deliverable queued work remains. A non-empty local
@@ -44,11 +55,11 @@ export function createClaudeReadyHandler(params: Readonly<{
         // completed turn must still notify rather than sit online/idle forever.
         if (params.getQueueSize() !== 0 && params.hasOnlyBlockedPendingWork?.() !== true) return;
         if (!params.pushSender) {
-            params.session.sendSessionEvent({ type: 'ready' });
+            sendReady();
             return;
         }
         sendReadyWithPushNotification({
-            session: params.session,
+            session: { sessionId: params.session.sessionId, sendSessionEvent: sendReady },
             pushSender: params.pushSender,
             waitingForCommandLabel: params.waitingForCommandLabel,
             logPrefix: params.logPrefix,

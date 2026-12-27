@@ -600,38 +600,18 @@ describe('SessionsList pinning + per-group ordering', () => {
         expect(row.props.tagsEnabled).toBe(true);
     });
 
-    it('renders inactive date-grouped rows with updated-at activity timestamps', async () => {
-        const screen = await renderSessionsList();
-
-        const row = expectPresent(
-            findSessionItem(screen, 'sess_a'),
-            'expected sess_a session row',
-        );
-
-        expect(row.props.activityTimeMode).toBe('updatedAt');
-    });
-
-    it('keeps project-grouped rows on meaningful activity timestamps', async () => {
+    it('passes the meaningful activity timestamp to the date-grouped row', async () => {
         mockVisibleSessionListViewData = [
-            {
-                type: 'header',
-                title: 'Project',
-                headerKind: 'project',
-                groupKey: 'project:alpha',
-                groupKind: 'project',
-                serverId: 'server_a',
-                serverName: 'Server A',
-            },
+            ...mockVisibleSessionListViewData.slice(0, 1),
             {
                 type: 'session',
-                session: sessionA,
-                groupKey: 'project:alpha',
-                groupKind: 'project',
+                session: { ...sessionA, meaningfulActivityAt: 2, updatedAt: 3 },
+                groupKey,
+                groupKind: 'date',
                 serverId: 'server_a',
                 serverName: 'Server A',
             },
         ];
-
         const screen = await renderSessionsList();
 
         const row = expectPresent(
@@ -639,7 +619,7 @@ describe('SessionsList pinning + per-group ordering', () => {
             'expected sess_a session row',
         );
 
-        expect(row.props.activityTimeMode).toBeUndefined();
+        expect(row.props.rowModel.activity.timestamp).toBe(2);
     });
 
     it('writes updated session tags through the session organization ops boundary', async () => {
@@ -744,6 +724,22 @@ describe('SessionsList pinning + per-group ordering', () => {
             'common.error',
             'You can pin up to 1,000 sessions. Unpin another session and try again.',
         );
+    });
+
+    it('separates inactive sessions from what is above them, and draws no line when nothing is', async () => {
+        const header = (headerKind: 'active' | 'inactive') => ({
+            type: 'header', title: headerKind, headerKind, groupKey: headerKind, serverId: 'server_a', serverName: 'Server A',
+        });
+        const inactiveRow = { type: 'session', session: sessionA, section: 'inactive', groupKey, groupKind: 'date', serverId: 'server_a', serverName: 'Server A' };
+
+        mockVisibleSessionListViewData = [header('active'), header('inactive'), inactiveRow];
+        const both = await renderSessionsList();
+        expect(both.findAllByTestId('session-list-header:inactive:divider').length).toBeGreaterThan(0);
+        expect(both.findAllByTestId('session-list-header:active:divider')).toHaveLength(0);
+
+        mockVisibleSessionListViewData = [header('inactive'), inactiveRow];
+        const onlyInactive = await renderSessionsList();
+        expect(onlyInactive.findAllByTestId('session-list-header:inactive:divider')).toHaveLength(0);
     });
 
     it('renders project headers and keeps path/machine subtitles available on project rows', async () => {

@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { scaleTextStyle } from '@/components/ui/text/uiFontScale';
 import { useLocalSetting } from '@/sync/store/hooks';
+import { handleWebAttachmentPaste } from '@/utils/files/handleWebAttachmentPaste';
 import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
 import { normalizeKeyboardKeyPressEvent, type KeyPressEvent as KeyboardKeyPressEvent } from '@/keyboard/events';
 import { recordLargeTextInputDiagnostic } from '@/utils/system/userInteractionDiagnostics';
@@ -592,14 +593,18 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         props.onBlur?.();
     }, [props.onBlur, settleComposition]);
 
+    const activeFilesPastedCallback = React.useRef(props.onFilesPasted);
+    React.useLayoutEffect(() => {
+        activeFilesPastedCallback.current = props.onFilesPasted;
+    }, [props.onFilesPasted]);
+
     const handlePaste = React.useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
         const cb = props.onFilesPasted;
         if (!cb) return;
-        const files = extractWebAttachmentFilesFromDataTransfer(e.clipboardData);
-        if (files.length > 0) {
-            cb(files);
-            e.preventDefault();
-        }
+        const target = e.currentTarget;
+        handleWebAttachmentPaste(e, (files) => {
+            if (activeFilesPastedCallback.current === cb && target.isConnected && !target.readOnly) cb(files);
+        });
     }, [props.onFilesPasted]);
 
     const dragDepthRef = React.useRef(0);

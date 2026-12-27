@@ -154,7 +154,6 @@ describe('core e2e: Codex connected-service auth switch projection', () => {
       HAPPIER_CODEX_APP_SERVER_BIN: fakeAppServer,
       HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '2000',
       HAPPIER_DAEMON_HEARTBEAT_INTERVAL: '5000',
-      HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0',
       HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
     };
 

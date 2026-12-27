@@ -433,10 +433,10 @@ describe('ConnectedServiceProfileDetailView', () => {
     expect(profileLabel).toContain('work');
     expect(profileLabel).not.toBe('work');
     expect(modalSpies.confirm).toHaveBeenCalledWith(
-      'modals.disconnect',
+      'common.remove',
       'connectedServices.detail.disconnectConfirmBody',
       expect.objectContaining({
-        confirmText: 'modals.disconnect',
+        confirmText: 'common.remove',
         cancelText: 'common.cancel',
       }),
     );

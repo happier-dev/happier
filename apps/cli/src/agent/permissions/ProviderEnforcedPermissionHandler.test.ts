@@ -339,7 +339,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
 
     handler.setPermissionMode('bypassPermissions');
 
-    await expect(pendingBeforeModeChange).resolves.toEqual({ decision: 'approved' });
+    await expect(pendingBeforeModeChange).resolves.toEqual({ decision: 'approved', permissionModeApproval: true });
     expect(session.agentState.requests['perm-before-mode-change']).toBeFalsy();
     expect(session.agentState.completedRequests['perm-before-mode-change']).toMatchObject({
       tool: 'bash',
@@ -349,9 +349,11 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
 
     expect(handler.getImmediateDecision('perm-1', 'bash', { command: 'echo hello' })).toEqual({
       decision: 'approved',
+      permissionModeApproval: true,
     });
     await expect(handler.handleToolCall('perm-1', 'bash', { command: 'echo hello' })).resolves.toEqual({
       decision: 'approved',
+      permissionModeApproval: true,
     });
     expect(session.agentState.requests['perm-1']).toBeFalsy();
     expect(session.agentState.completedRequests['perm-1']).toMatchObject({
@@ -362,9 +364,10 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
 
     handler.setPermissionMode('yolo');
 
-    expect(handler.getImmediateDecision('perm-2', 'TodoWrite', { todos: [] })).toEqual({ decision: 'approved' });
+    expect(handler.getImmediateDecision('perm-2', 'TodoWrite', { todos: [] })).toEqual({ decision: 'approved', permissionModeApproval: true });
     await expect(handler.handleToolCall('perm-2', 'TodoWrite', { todos: [] })).resolves.toEqual({
       decision: 'approved',
+      permissionModeApproval: true,
     });
     expect(session.agentState.requests['perm-2']).toBeFalsy();
 
@@ -442,7 +445,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     context.permissionMode = 'yolo';
     try {
       handler.setPermissionMode('yolo');
-      await expect(unbound).resolves.toEqual({ decision: 'approved' });
+      await expect(unbound).resolves.toEqual({ decision: 'approved', permissionModeApproval: true });
       expect(session.agentState.requests['pinned-turn']).toBeTruthy();
       expect(session.agentState.completedRequests['pinned-turn']).toBeUndefined();
       await session.rpcHandlerManager.handlers.get('permission')?.({
@@ -465,7 +468,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     });
     try {
       expect(session.agentState.requests['full-access-turn']).toBeUndefined();
-      await expect(admitted).resolves.toEqual({ decision: 'approved' });
+      await expect(admitted).resolves.toEqual({ decision: 'approved', permissionModeApproval: true });
       expect(handler.getImmediateDecision('unbound-next', 'bash', { command: 'pwd' })).toBeNull();
     } finally {
       await handler.abortPendingRequestsAndFlush();

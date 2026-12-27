@@ -25,6 +25,8 @@ vi.mock('@/backends/catalog', async (importOriginal) => {
   };
 });
 
+import { withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
+
 import { dispatchCli } from './dispatch';
 
 describe('dispatchCli provider info passthrough', () => {
@@ -48,6 +50,48 @@ describe('dispatchCli provider info passthrough', () => {
       args: ['gemini', '--help'],
       rawArgv: ['happier', 'gemini', '--help'],
       terminalRuntime: null,
+    });
+  });
+
+  it.skipIf(process.platform === 'win32').each(['--help', '--version'])(
+    'answers %s inside a herdr-core terminal without contacting its core',
+    async (flag) => {
+      await withHerdrCoreApi(async (api) => {
+        vi.stubEnv('HC_TERMINAL_ID', 't7');
+        vi.stubEnv('HC_TERMINAL_SOCKET', api.socketPath);
+        const stdinTTY = process.stdin.isTTY;
+        const stdoutTTY = process.stdout.isTTY;
+        process.stdin.isTTY = true;
+        process.stdout.isTTY = true;
+        try {
+          await dispatchCli({ args: ['gemini', flag], rawArgv: ['happier', 'gemini', flag], terminalRuntime: null });
+        } finally {
+          process.stdin.isTTY = stdinTTY;
+          process.stdout.isTTY = stdoutTTY;
+          vi.unstubAllEnvs();
+        }
+        expect(api.requests).toEqual([]);
+        expect(geminiHandlerSpy).toHaveBeenCalledWith(expect.objectContaining({ terminalRuntime: null }));
+      });
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')('does not contact Herdr Core for a non-Claude session', async () => {
+    await withHerdrCoreApi(async (api) => {
+      vi.stubEnv('HC_TERMINAL_ID', 't7');
+      vi.stubEnv('HC_TERMINAL_SOCKET', api.socketPath);
+      const stdinTTY = process.stdin.isTTY;
+      const stdoutTTY = process.stdout.isTTY;
+      process.stdin.isTTY = true;
+      process.stdout.isTTY = true;
+      try {
+        await dispatchCli({ args: ['gemini'], rawArgv: ['happier', 'gemini'], terminalRuntime: null });
+      } finally {
+        process.stdin.isTTY = stdinTTY;
+        process.stdout.isTTY = stdoutTTY;
+        vi.unstubAllEnvs();
+      }
+      expect(api.requests).toEqual([]);
     });
   });
 });

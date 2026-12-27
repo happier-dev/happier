@@ -65,7 +65,7 @@
   "dependencies": {
     "@date-fns/tz": "^1.2.0",
     "@electric-sql/pglite": "^0.3.15",
-    "@electric-sql/pglite-socket": "^0.0.20",
+    "@electric-sql/pglite-socket": "^0.0.21",
     "@fastify/bearer-auth": "^10.1.1",
     "@fastify/compress": "9.2.2",
     "@fastify/cors": "^10.0.1",

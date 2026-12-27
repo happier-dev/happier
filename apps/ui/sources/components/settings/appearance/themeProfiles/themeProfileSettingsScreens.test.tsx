@@ -1,9 +1,13 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flattenTestStyle, renderSettingsView, standardCleanup } from '@/dev/testkit';
-import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { localSettingsDefaults, type LocalSettings } from '@/sync/domains/settings/localSettings';
+import { getPersistenceStorage, loadLocalSettings, saveLocalSettings } from '@/sync/domains/state/persistence';
+import { storage } from '@/sync/domains/state/storage';
+import { readThemeProfileAppearance } from '@/sync/store/settingsWriters';
 import { THEME_PROFILE_MAX_PROFILES } from '@/theme/profiles/themeProfileConstants';
 import type { ThemeProfilesLocalStateV1, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 import { exportThemeProfileToJson } from '@/theme/profiles/themeProfileImportExport';
@@ -40,21 +44,7 @@ const shared = vi.hoisted(() => ({
     setSystemBackgroundColorAsync: vi.fn(),
     modalConfirm: vi.fn(),
     params: {} as Record<string, string | undefined>,
-    settingsState: {
-        themePreference: 'light',
-        themeProfiles: { activeProfileIds: { light: null, dark: null }, profiles: [] },
-        uiFontScale: 1,
-    } as Record<string, unknown>,
 }));
-
-type MutableSettingHook = (key: string) => [unknown, (next: unknown) => void];
-
-const createMutableSettingHook = (settingsState: Record<string, unknown>): MutableSettingHook => (key: string) => [
-    Object.prototype.hasOwnProperty.call(settingsState, key) ? settingsState[key] : (localSettingsDefaults as Record<string, unknown>)[key],
-    (next: unknown) => {
-        settingsState[key] = next;
-    },
-];
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -119,29 +109,6 @@ vi.mock('react-native-unistyles', async () => {
     });
 });
 
-vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-    const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-    const mutableSetting = createMutableSettingHook(shared.settingsState);
-    const { resolveAccountThemeProfileView } = await import('@/sync/domains/settings/themeProfiles');
-    const resolveView = (state: ThemeProfilesLocalStateV1) => resolveAccountThemeProfileView({
-        profiles: [], legacy: state, selection: null, legacyScope: null, scope: null,
-    });
-    return createStorageModuleMock({
-        importOriginal,
-        overrides: {
-            useThemeProfilesMutable: () => {
-                const before = resolveView(shared.settingsState.themeProfiles as ThemeProfilesLocalStateV1);
-                return [before.state, next => {
-                    shared.settingsState.themeProfiles = next;
-                    return resolveView(next);
-                }, before];
-            },
-            useLocalSettingMutable: mutableSetting as typeof import('@/sync/domains/state/storage')['useLocalSettingMutable'],
-            useLocalSetting: ((key: string) => mutableSetting(key)[0]) as typeof import('@/sync/domains/state/storage')['useLocalSetting'],
-        },
-    });
-});
-
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return {
@@ -158,11 +125,12 @@ vi.mock('@/text', async () => {
     };
 });
 
-const setThemeProfiles = (state: ThemeProfilesLocalStateV1) => {
-    shared.settingsState.themeProfiles = state;
-};
+const initialState = storage.getState();
 
-const getThemeProfiles = (): ThemeProfilesLocalStateV1 => shared.settingsState.themeProfiles as ThemeProfilesLocalStateV1;
+const seedLocalSettings = (delta: Partial<LocalSettings>): void | Promise<void> =>
+    saveLocalSettings(delta, (_previous, localSettings) => storage.setState({ localSettings }));
+const setThemeProfiles = (themeProfiles: ThemeProfilesLocalStateV1) => seedLocalSettings({ themeProfiles, themeProfileSelection: null });
+const getThemeProfiles = (): ThemeProfilesLocalStateV1 => readThemeProfileAppearance().themeProfileView.state;
 const emptyThemeProfiles = (): ThemeProfilesLocalStateV1 => ({ activeProfileIds: { light: null, dark: null }, profiles: [] });
 const maxProfiles = (): ThemeProfileV1[] => (
     Array.from({ length: THEME_PROFILE_MAX_PROFILES }, (_, index) => baseProfile(`theme_${index}`))
@@ -214,9 +182,16 @@ async function renderExportScreen() {
     return renderSettingsView(React.createElement(mod.ThemeProfileExportScreen), { flushOptions: { cycles: 0 } });
 }
 
+beforeEach(async () => {
+    await seedLocalSettings({ ...localSettingsDefaults, themePreference: 'light', themeProfiles: emptyThemeProfiles(), uiFontScale: 1 });
+    shared.modalConfirm.mockResolvedValue(true);
+    shared.nativePickFiles.mockResolvedValue([]);
+});
+
 afterEach(() => {
     standardCleanup();
-    vi.resetModules();
+    getPersistenceStorage().clearAll();
+    storage.setState(initialState, true);
     shared.routerPush.mockClear();
     shared.routerBack.mockClear();
     shared.clipboardSetStringAsync.mockReset();
@@ -225,7 +200,6 @@ afterEach(() => {
     shared.fileSystemFileWrite.mockReset();
     shared.sharingShareAsync.mockReset();
     shared.nativePickFiles.mockReset();
-    shared.nativePickFiles.mockResolvedValue([]);
     shared.updateTheme.mockClear();
     shared.setAdaptiveThemes.mockClear();
     shared.setTheme.mockClear();
@@ -233,21 +207,12 @@ afterEach(() => {
     shared.setStatusBarStyle.mockClear();
     shared.setSystemBackgroundColorAsync.mockClear();
     shared.modalConfirm.mockReset();
-    shared.modalConfirm.mockResolvedValue(true);
     shared.params = {};
-    for (const key of Object.keys(shared.settingsState)) {
-        delete shared.settingsState[key];
-    }
-    Object.assign(shared.settingsState, {
-        themePreference: 'light',
-        themeProfiles: emptyThemeProfiles(),
-        uiFontScale: 1,
-    });
 });
 
 describe('Theme profile settings screen', () => {
     it('renders built-in themes in a management dropdown and shows custom themes only when they exist', async () => {
-        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('theme_ocean')] });
+        await setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('theme_ocean')] });
         const screen = await renderProfilesScreen();
 
         expect(screen.findByTestId('settings-theme-profiles-screen')).not.toBeNull();
@@ -299,7 +264,7 @@ describe('Theme profile settings screen', () => {
 
         expect(getThemeProfiles().profiles).toEqual([]);
         expect(getThemeProfiles().activeProfileIds).toEqual({ light: null, dark: 'premiumDark' });
-        expect(shared.settingsState.themePreference).toBe('light');
+        expect(loadLocalSettings().themePreference).toBe('light');
         expect(shared.updateTheme).toHaveBeenCalled();
     });
 
@@ -323,8 +288,46 @@ describe('Theme profile settings screen', () => {
         });
     });
 
+    it.each(['list', 'editor'] as const)('leaves the %s open when an Account switch cancels duplication', async (source) => {
+        const scope = { serverId: 'server', accountId: 'first' };
+        const waiting = createDeferred<void>();
+        const resume = createDeferred<void>();
+        storage.setState({ settingsScope: scope });
+        await storage.getState().applyLocalSettings({ themeProfiles: {
+            ...localSettingsDefaults.themeProfiles, profiles: [baseProfile('legacy')],
+        } });
+        try {
+            const screen = source === 'list' ? await renderProfilesScreen() : await renderEditorScreen('premiumDark');
+            const duplicate = source === 'list'
+                ? findRowActionsInNode((await findBuiltInThemesDropdown(screen))!.props.items
+                    .find((item: { id: string }) => item.id === 'premiumDark').rightElement)
+                    .find(action => action.id === 'duplicate-premiumDark')?.onPress
+                : screen.findByTestId('settings-theme-profile-clone-premiumDark')?.props.onPress;
+            expect(duplicate).toBeTypeOf('function');
+            vi.stubGlobal('window', {});
+            vi.stubGlobal('document', {});
+            vi.stubGlobal('navigator', { locks: { request: async (_name: string, write: () => void) => {
+                waiting.resolve();
+                await resume.promise;
+                return write();
+            } } });
+            await act(async () => {
+                const saving = duplicate();
+                expect(await Promise.race([waiting.promise.then(() => 'waiting'), Promise.resolve(saving).then(() => 'saved')]))
+                    .toBe('waiting');
+                storage.setState({ settingsScope: { ...scope, accountId: 'second' } });
+                resume.resolve();
+                await saving;
+            });
+            expect(shared.routerPush).not.toHaveBeenCalled();
+        } finally {
+            resume.resolve();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('disables profile creation and duplicate actions after the profile limit is reached', async () => {
-        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: maxProfiles() });
+        await setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: maxProfiles() });
         const screen = await renderProfilesScreen();
         const builtInDropdown = await findBuiltInThemesDropdown(screen);
         const premiumDarkItem = builtInDropdown!.props.items.find((item: { id: string }) => item.id === 'premiumDark');
@@ -347,7 +350,7 @@ describe('Theme profile settings screen', () => {
     });
 
     it('keeps custom theme management controls in row actions', async () => {
-        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('ocean')] });
+        await setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('ocean')] });
         const screen = await renderProfilesScreen();
         await screen.pressByTestIdAsync('settings-theme-edit-ocean');
 
@@ -358,7 +361,7 @@ describe('Theme profile settings screen', () => {
     });
 
     it('deletes a custom theme from row actions after confirmation', async () => {
-        setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: 'ocean' }, profiles: [baseProfile('ocean')] });
+        await setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: 'ocean' }, profiles: [baseProfile('ocean')] });
         const screen = await renderProfilesScreen();
         await screen.pressByTestIdAsync('settings-theme-delete-ocean');
 
@@ -369,8 +372,8 @@ describe('Theme profile settings screen', () => {
 
 describe('Theme profile editor', () => {
     it('renders token groups and defaults the editing variant to the active app mode', async () => {
-        shared.settingsState.themePreference = 'dark';
-        setThemeProfiles({ activeProfileIds: { light: null, dark: 'ocean' }, profiles: [baseProfile('ocean')] });
+        await seedLocalSettings({ themePreference: 'dark' });
+        await setThemeProfiles({ activeProfileIds: { light: null, dark: 'ocean' }, profiles: [baseProfile('ocean')] });
 
         const screen = await renderEditorScreen('ocean');
 
@@ -392,7 +395,7 @@ describe('Theme profile editor', () => {
     });
 
     it('applies draft colors to the live interface preview before save', async () => {
-        setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
+        await setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
         const screen = await renderEditorScreen('ocean');
         shared.updateTheme.mockClear();
 
@@ -433,7 +436,7 @@ describe('Theme profile editor', () => {
         const saved = getThemeProfiles().profiles[0] as (ThemeProfileV1 & { assetAppearance?: string }) | undefined;
         expect(saved?.assetAppearance).toBe('dark');
         expect(getThemeProfiles().activeProfileIds).toEqual({ light: null, dark: saved?.id });
-        expect(shared.settingsState.themePreference).toBe('light');
+        expect(loadLocalSettings().themePreference).toBe('light');
     });
 
     it('blocks saving when the profile name is invalid', async () => {
@@ -448,7 +451,7 @@ describe('Theme profile editor', () => {
     });
 
     it('blocks saving a new draft after the profile limit is reached', async () => {
-        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: maxProfiles() });
+        await setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: maxProfiles() });
         const screen = await renderEditorScreen('new');
 
         expect(screen.findByTestId('settings-theme-profile-limit-error')).not.toBeNull();
@@ -464,7 +467,7 @@ describe('Theme profile editor', () => {
     });
 
     it('replaces a clean draft from a selected preset without confirmation', async () => {
-        setThemeProfiles({
+        await setThemeProfiles({
             activeProfileIds: { light: null, dark: null },
             profiles: [baseProfile('ocean', { light: { 'background.canvas': '#ABCDEF' }, dark: {} })],
         });
@@ -481,7 +484,7 @@ describe('Theme profile editor', () => {
 
     it('confirms before replacing a dirty draft from another preset', async () => {
         shared.modalConfirm.mockResolvedValueOnce(false);
-        setThemeProfiles({
+        await setThemeProfiles({
             activeProfileIds: { light: null, dark: null },
             profiles: [baseProfile('ocean', { light: { 'background.canvas': '#ABCDEF' }, dark: {} })],
         });
@@ -500,7 +503,7 @@ describe('Theme profile editor', () => {
     });
 
     it('rejects invalid colors and preserves the last valid preview value', async () => {
-        setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
+        await setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
         const screen = await renderEditorScreen('ocean');
 
         await act(async () => {
@@ -513,7 +516,7 @@ describe('Theme profile editor', () => {
     });
 
     it('resets a token override to its fallback value', async () => {
-        setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean', { light: { 'background.canvas': '#123456' }, dark: {} })] });
+        await setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean', { light: { 'background.canvas': '#123456' }, dark: {} })] });
         const screen = await renderEditorScreen('ocean');
 
         expect(screen.findAllByTestId('settings-theme-color-reset-light-background.canvas').some((node) => node.props.subtitle || node.props.title)).toBe(false);
@@ -525,7 +528,7 @@ describe('Theme profile editor', () => {
     });
 
     it('shows low contrast warnings without blocking save controls', async () => {
-        setThemeProfiles({
+        await setThemeProfiles({
             activeProfileIds: { light: 'ocean', dark: null },
             profiles: [baseProfile('ocean', { light: { 'background.canvas': '#000000', 'text.primary': '#000000' }, dark: {} })],
         });
@@ -538,14 +541,14 @@ describe('Theme profile editor', () => {
     });
 
     it('only shows deactivate for the profile that is currently active', async () => {
-        setThemeProfiles({ activeProfileIds: { light: 'other', dark: null }, profiles: [baseProfile('ocean'), baseProfile('other')] });
+        await setThemeProfiles({ activeProfileIds: { light: 'other', dark: null }, profiles: [baseProfile('ocean'), baseProfile('other')] });
         const screen = await renderEditorScreen('ocean');
 
         expect(screen.findByTestId('settings-theme-profile-deactivate')).toBeNull();
     });
 
     it('deactivates the current profile and leaves the editor to avoid reapplying live preview', async () => {
-        setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
+        await setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
         const screen = await renderEditorScreen('ocean');
 
         await screen.pressByTestIdAsync('settings-theme-profile-deactivate');
@@ -554,8 +557,31 @@ describe('Theme profile editor', () => {
         expect(shared.routerBack).toHaveBeenCalled();
     });
 
+    it('applies the current appearance after the profile delete confirmation', async () => {
+        await setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
+        const screen = await renderEditorScreen('ocean');
+        const confirmation = createDeferred<boolean>();
+        const confirming = createDeferred<void>();
+        shared.modalConfirm.mockImplementationOnce(() => {
+            confirming.resolve();
+            return confirmation.promise;
+        });
+        const deletion = screen.pressByTestIdAsync('settings-theme-profile-delete');
+        try {
+            await confirming.promise;
+            await seedLocalSettings({ themePreference: 'dark' });
+            shared.setTheme.mockClear();
+        } finally {
+            confirmation.resolve(true);
+            await deletion;
+        }
+
+        expect(getThemeProfiles().profiles).toEqual([]);
+        expect(shared.setTheme).toHaveBeenLastCalledWith('dark');
+    });
+
     it('saves and activates through the runtime profile activation path', async () => {
-        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('ocean')] });
+        await setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('ocean')] });
         const screen = await renderEditorScreen('ocean');
 
         await act(async () => {
@@ -570,8 +596,7 @@ describe('Theme profile editor', () => {
     });
 
     it('previews and activates a dark custom theme in its inferred mode even when the app is currently light', async () => {
-        shared.settingsState.themePreference = 'light';
-        setThemeProfiles({
+        await setThemeProfiles({
             activeProfileIds: { light: null, dark: null },
             profiles: [baseProfile('noir', { light: {}, dark: { 'background.canvas': '#0B0B0D' } })],
         });
@@ -586,12 +611,12 @@ describe('Theme profile editor', () => {
 
         await screen.pressByTestIdAsync('settings-theme-profile-save');
 
-        expect(shared.settingsState.themePreference).toBe('light');
+        expect(loadLocalSettings().themePreference).toBe('light');
         expect(getThemeProfiles().activeProfileIds).toEqual({ light: null, dark: 'noir' });
     });
 
     it('treats built-in presets as read-only and cloneable', async () => {
-        shared.settingsState.themePreference = 'dark';
+        await seedLocalSettings({ themePreference: 'dark' });
         const screen = await renderEditorScreen('premiumDark');
 
         expect(screen.findByTestId('settings-theme-profile-save')).toBeNull();
@@ -659,6 +684,34 @@ describe('Theme profile import and export screens', () => {
         expect(getThemeProfiles().profiles[0]?.overrides.light['background.canvas']).toBe('#123456');
     });
 
+    it('does not navigate from an import screen that closed while saving', async () => {
+        const screen = await renderImportScreen();
+        const waiting = createDeferred<void>();
+        const resume = createDeferred<void>();
+        await act(async () => screen.changeTextByTestId('settings-theme-profile-import-json',
+            exportThemeProfileToJson(baseProfile('background-import'))));
+        const submit = screen.findByTestId('settings-theme-profile-import-submit')?.props.onPress;
+        expect(submit).toBeTypeOf('function');
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('navigator', { locks: { request: async (_name: string, write: () => void) => {
+            waiting.resolve();
+            await resume.promise;
+            return write();
+        } } });
+        const saving = Promise.resolve(submit());
+        try {
+            expect(await Promise.race([waiting.promise.then(() => 'waiting'), saving.then(() => 'saved')])).toBe('waiting');
+            await screen.unmount();
+        } finally {
+            resume.resolve();
+            await saving;
+            vi.unstubAllGlobals();
+        }
+        expect(getThemeProfiles().profiles).toHaveLength(1);
+        expect(shared.routerBack).not.toHaveBeenCalled();
+    });
+
     it('imports a native theme JSON file with the File API', async () => {
         const json = exportThemeProfileToJson(baseProfile('shared', { light: { 'background.canvas': '#123456' }, dark: {} }));
         shared.fileSystemFiles.set('file:///cache/theme.json', json);
@@ -709,7 +762,7 @@ describe('Theme profile import and export screens', () => {
     });
 
     it('exports the selected profile full resolved theme JSON and copies it to the clipboard', async () => {
-        setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean', { light: { 'background.canvas': '#123456' }, dark: {} })] });
+        await setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean', { light: { 'background.canvas': '#123456' }, dark: {} })] });
         shared.params = { profileId: 'ocean' };
         const screen = await renderExportScreen();
 
@@ -725,7 +778,7 @@ describe('Theme profile import and export screens', () => {
     it('downloads the selected profile JSON through the platform file handoff', async () => {
         const { Platform } = await import('react-native');
         Platform.OS = 'ios';
-        setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean', { light: { 'background.canvas': '#123456' }, dark: {} })] });
+        await setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean', { light: { 'background.canvas': '#123456' }, dark: {} })] });
         shared.params = { profileId: 'ocean' };
         const screen = await renderExportScreen();
         const handedOff = new Promise<void>(resolve => { shared.sharingShareAsync.mockImplementation(async () => resolve()); });
@@ -739,7 +792,7 @@ describe('Theme profile import and export screens', () => {
     });
 
     it('does not export an arbitrary custom profile when no profile is selected for export', async () => {
-        setThemeProfiles({ activeProfileIds: { light: null, dark: 'premiumDark' }, profiles: [baseProfile('ocean', { light: { 'background.canvas': '#123456' }, dark: {} })] });
+        await setThemeProfiles({ activeProfileIds: { light: null, dark: 'premiumDark' }, profiles: [baseProfile('ocean', { light: { 'background.canvas': '#123456' }, dark: {} })] });
         const screen = await renderExportScreen();
 
         expect(screen.findByTestId('settings-theme-profile-export-json')?.props.value).toBe('');

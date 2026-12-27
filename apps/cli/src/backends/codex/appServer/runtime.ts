@@ -1297,6 +1297,7 @@ export function createCodexAppServerRuntime(params: Readonly<{
         provider: 'codex',
         createSessionForStream: () => params.transcriptSession ?? params.session,
         initialCheckpointDelayMs: CODEX_TRANSCRIPT_INITIAL_CHECKPOINT_DELAY_MS,
+        commitThroughOutbox: true,
     });
     const assistantTextByItemId = new Map<string, string>();
     const reasoningTextByItemId = new Map<string, string>();
@@ -2315,6 +2316,13 @@ export function createCodexAppServerRuntime(params: Readonly<{
     const applyStreamUpdate = async (update: CodexAppServerStreamUpdate, context: StreamUpdateContext): Promise<void> => {
         if (isMeaningfulCodexContextWindowRecoveryActivity(update)) {
             markActiveTurnMeaningfulContextWindowRecoveryActivity();
+        }
+
+        if (update.type === 'native-child-model') {
+            for (const threadId of update.threadIds) {
+                await syntheticSubagentTracker.observeModel(threadId, update.model);
+            }
+            return;
         }
 
         if (update.type === 'provider-user-text') {

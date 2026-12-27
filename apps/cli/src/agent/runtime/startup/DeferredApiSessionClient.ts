@@ -33,8 +33,9 @@ export type DeferredApiSessionTarget = Readonly<{
   beginRuntimeTermination?: () => void;
   hasRuntimeTerminationStarted?: () => boolean;
   sendSessionEvent: (event: unknown, id?: string) => void;
+  enqueueSessionEvent?: (event: unknown, id?: string) => Promise<void>;
   sendClaudeSessionMessage: (message: unknown, meta?: unknown) => void;
-  sendClaudeSessionMessageCommittedExact?: (message: unknown, meta?: Record<string, unknown>) => Promise<void>;
+  enqueueClaudeTranscriptMessages?: SessionClientPort['enqueueClaudeTranscriptMessages'];
   sendRecoveredClaudeTranscriptMessages?: SessionClientPort['sendRecoveredClaudeTranscriptMessages'];
   recordClaudeJsonlMessageConsumed?: (message: unknown, meta?: unknown) => void;
   setProviderOwnedUserMessageEchoClassifier?: (classifier: ProviderOwnedUserMessageEchoClassifier | null) => void;
@@ -54,6 +55,7 @@ export type DeferredApiSessionTarget = Readonly<{
     body: unknown,
     opts: { localId: string; meta?: Record<string, unknown>; provenance?: SessionTranscriptObservationProvenanceV1 },
   ) => Promise<void>;
+  enqueueAgentMessageCommitted?: StreamedTranscriptWriterSession['enqueueAgentMessageCommitted'];
   sendCodexMessage: (body: unknown) => void;
   sendCodexMessageCommitted?: (body: unknown, opts: { localId: string }) => Promise<unknown>;
   sendUserTextMessage: (text: string, opts?: { localId?: string; meta?: Record<string, unknown> }) => void;
@@ -208,6 +210,13 @@ export class DeferredApiSessionClient {
     this.pushBufferedCall((t) => t.sendSessionEvent(_event, _id), { hint: 'sendSessionEvent' });
   }
 
+  enqueueSessionEvent(event: unknown, id?: string): Promise<void> {
+    return this.forwardCommittedCall((target) => {
+      if (!target.enqueueSessionEvent) throw new Error('Attached session does not support session event admission');
+      return target.enqueueSessionEvent(event, id);
+    }, 'enqueueSessionEvent', { required: true });
+  }
+
   sendClaudeSessionMessage(_message: unknown, _meta?: unknown): void {
     const target = this.target;
     if (target && !this.flushInFlight) {
@@ -221,17 +230,14 @@ export class DeferredApiSessionClient {
     this.pushBufferedCall((t) => t.sendClaudeSessionMessage(_message, _meta), { hint: 'sendClaudeSessionMessage' });
   }
 
-  sendClaudeSessionMessageCommittedExact(
-    _message: unknown,
-    _meta?: Record<string, unknown>,
+  enqueueClaudeTranscriptMessages(
+    observations: Parameters<NonNullable<SessionClientPort['enqueueClaudeTranscriptMessages']>>[0],
   ): Promise<void> {
     return this.forwardCommittedCall(async (target) => {
-      const commit = target.sendClaudeSessionMessageCommittedExact;
-      if (!commit) {
-        throw new Error('Attached session client does not support exact Claude transcript commits');
-      }
-      await commit.call(target, _message, _meta);
-    }, 'sendClaudeSessionMessageCommittedExact');
+      const admit = target.enqueueClaudeTranscriptMessages;
+      if (!admit) throw new Error('Attached session client does not support Claude transcript admission');
+      await admit.call(target, observations);
+    }, 'enqueueClaudeTranscriptMessages', { required: true });
   }
 
   sendRecoveredClaudeTranscriptMessages(
@@ -364,8 +370,17 @@ export class DeferredApiSessionClient {
     return this.forwardCommittedCall(
       (target) => target.sendAgentMessageCommitted(_provider, _body, _opts),
       'sendAgentMessageCommitted',
+      { result: undefined },
     );
   }
+
+  enqueueAgentMessageCommitted: NonNullable<StreamedTranscriptWriterSession['enqueueAgentMessageCommitted']> =
+    (provider, body, opts) => this.forwardCommittedCall(
+      (target) => target.enqueueAgentMessageCommitted?.(provider, body, opts)
+        ?? Promise.resolve({ persisted: false, delivered: false }),
+      'enqueueAgentMessageCommitted',
+      { result: { persisted: false, delivered: false } },
+    );
 
   sendCodexMessage(_body: unknown): void {
     const target = this.target;
@@ -389,6 +404,7 @@ export class DeferredApiSessionClient {
         return target.sendCodexMessageCommitted(_body, _opts);
       },
       'sendCodexMessageCommitted',
+      { result: undefined },
     );
   }
 
@@ -417,6 +433,7 @@ export class DeferredApiSessionClient {
         return target.sendUserTextMessageCommitted(_text, _opts);
       },
       'sendUserTextMessageCommitted',
+      { result: undefined },
     );
   }
 
@@ -429,6 +446,7 @@ export class DeferredApiSessionClient {
         return target.sendSessionEventCommitted(_event, _opts);
       },
       'sendSessionEventCommitted',
+      { result: undefined },
     );
   }
 
@@ -864,10 +882,10 @@ export class DeferredApiSessionClient {
     return await Promise.resolve(fn(after));
   }
 
-  private forwardCommittedCall<TResult>(
+  private async forwardCommittedCall<TResult>(
     call: (target: DeferredApiSessionTarget) => Promise<TResult>,
     hint: string,
-    droppedResult: TResult = undefined as TResult,
+    drop: Readonly<{ result: TResult } | { required: true }>,
   ): Promise<TResult> {
     const target = this.target;
     if (target && !this.flushInFlight) {
@@ -875,8 +893,15 @@ export class DeferredApiSessionClient {
     }
 
     const deferred = createDeferredPromise<TResult>();
+    const onDrop = (reason: DeferredSessionBufferDropReason) => {
+      if ('required' in drop) {
+        deferred.reject(new Error(`Session startup dropped ${hint}: ${reason}`));
+      } else {
+        deferred.resolve(drop.result);
+      }
+    };
     if (this.cancelled) {
-      deferred.resolve(droppedResult);
+      onDrop('cancelled');
       return deferred.promise;
     }
 
@@ -886,7 +911,7 @@ export class DeferredApiSessionClient {
       },
       { hint },
       {
-        onDrop: () => deferred.resolve(droppedResult),
+        onDrop,
         onError: (error) => deferred.reject(error),
       },
     );

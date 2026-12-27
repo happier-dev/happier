@@ -85,6 +85,7 @@ export class CodexRolloutMirror {
             createSessionForStream: () => this.opts.session,
             checkpointIntervalMs: 0,
             checkpointMinChars: 1,
+            commitThroughOutbox: true,
         });
         this.syntheticSubagentTracker = createCodexSyntheticSubagentTracker({
             session: this.opts.session,
@@ -140,12 +141,12 @@ export class CodexRolloutMirror {
         action: Extract<CodexRolloutAction, { type: 'subagent-spawn' }>,
         localId?: string,
     ): Promise<void> {
-        if (this.closedSubagentThreadIds.has(action.threadId)) return;
         const existing = this.subagentMirrorByThreadId.get(action.threadId);
-        if (existing) {
-            await existing.initialization;
-            return;
+        if (existing) await existing.initialization;
+        if (action.model) {
+            await this.syntheticSubagentTracker.observeModel(action.threadId, action.model, localId ? { localId } : undefined);
         }
+        if (existing || this.closedSubagentThreadIds.has(action.threadId)) return;
 
         const now = Date.now();
         const state: SubagentMirrorState = {

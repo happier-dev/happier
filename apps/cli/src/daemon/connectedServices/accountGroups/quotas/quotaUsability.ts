@@ -28,9 +28,21 @@ export function isConnectedServiceAuthGroupRateLimitMeter(meter: ConnectedServic
   return meter.limitCategory === 'rate_limit';
 }
 
-export function connectedServiceAuthGroupMeterHasRemainingQuota(meter: ConnectedServiceAuthGroupQuotaMeterSnapshot): boolean {
+function connectedServiceAuthGroupMeterHasRemainingQuota(meter: ConnectedServiceAuthGroupQuotaMeterSnapshot): boolean {
   const remaining = numberOrNull(meter.remainingPct);
   return remaining !== null && remaining > 0;
+}
+
+/**
+ * Whether these limits prove headroom. A limit without a reliable reading (for example a five-hour
+ * window nobody uses) says nothing: it neither proves headroom nor denies it. At least one limit
+ * needs a reading, and every reading needs quota left.
+ */
+export function connectedServiceAuthGroupMetersProveRemainingQuota(
+  meters: readonly ConnectedServiceAuthGroupQuotaMeterSnapshot[],
+): boolean {
+  const readings = meters.filter((meter) => meter.reliable !== false && numberOrNull(meter.remainingPct) !== null);
+  return readings.length > 0 && readings.every(connectedServiceAuthGroupMeterHasRemainingQuota);
 }
 
 export function isConnectedServiceAuthGroupMeterExhausted(meter: ConnectedServiceAuthGroupQuotaMeterSnapshot): boolean {
@@ -57,18 +69,19 @@ export function isConnectedServiceAuthGroupQuotaSnapshotExhausted(snapshot: Conn
   return resolveConnectedServiceAuthGroupQuotaUsability(snapshot) === 'exhausted';
 }
 
-/** Fresh quota that proves a member can serve work: headroom on every usage allowance, or credits. */
+/** Fresh quota that proves a member can serve work: headroom on the usage allowances, or credits. */
 export function connectedServiceAuthGroupSnapshotProvesQuotaUsable(snapshot: ConnectedServiceAuthGroupQuotaSnapshot): boolean {
   if (snapshot.exhausted === true) return false;
   const usageMeters = (snapshot.meters ?? []).filter(isConnectedServiceAuthGroupUsageMeter);
   const remaining = numberOrNull(snapshot.effectiveRemainingPercent);
   const includedUsable = usageMeters.length > 0
-    ? usageMeters.every(connectedServiceAuthGroupMeterHasRemainingQuota)
+    ? connectedServiceAuthGroupMetersProveRemainingQuota(usageMeters)
     : remaining !== null && remaining > 0;
   return includedUsable || resolveConnectedServiceAuthGroupQuotaUsability(snapshot) === 'credits_only';
 }
 
 export function connectedServiceAuthGroupSnapshotProvesRateLimitUsable(snapshot: ConnectedServiceAuthGroupQuotaSnapshot): boolean {
-  const rateLimitMeters = (snapshot.meters ?? []).filter(isConnectedServiceAuthGroupRateLimitMeter);
-  return rateLimitMeters.length > 0 && rateLimitMeters.every(connectedServiceAuthGroupMeterHasRemainingQuota);
+  return connectedServiceAuthGroupMetersProveRemainingQuota(
+    (snapshot.meters ?? []).filter(isConnectedServiceAuthGroupRateLimitMeter),
+  );
 }

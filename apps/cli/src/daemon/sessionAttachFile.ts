@@ -1,4 +1,8 @@
-import { assertSessionAttachFilePathWithinBaseDir, resolveSessionAttachBaseDir } from '@/agent/runtime/sessionAttachPaths';
+import {
+  assertSessionAttachFilePathWithinBaseDir,
+  resolveInitialSessionTitleBaseDir,
+  resolveSessionAttachBaseDir,
+} from '@/agent/runtime/sessionAttachPaths';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -19,7 +23,7 @@ function sanitizeHappySessionIdForFilename(happySessionId: string): string {
   return normalized.length > 96 ? normalized.slice(0, 96) : normalized;
 }
 
-async function pruneStaleSessionAttachFiles(baseDir: string): Promise<void> {
+async function pruneStaleSessionStartupFiles(baseDir: string): Promise<void> {
   const maxAgeMs = configuration.sessionAttachFileMaxAgeMs;
   if (maxAgeMs <= 0) return;
 
@@ -45,22 +49,20 @@ async function pruneStaleSessionAttachFiles(baseDir: string): Promise<void> {
   }
 }
 
-export async function createSessionAttachFile(params: {
-  happySessionId: string;
-  payload: SessionAttachFilePayload;
+async function createSessionStartupFile(params: {
+  baseDir: string;
+  fileLabel: string;
+  payload: SessionAttachFilePayload | string;
 }): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
-  const baseDir = resolveSessionAttachBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing);
+  const { baseDir } = params;
   await mkdir(baseDir, { recursive: true, mode: 0o700 });
   // Best-effort: mkdir does not update permissions for existing dirs.
   await chmod(baseDir, 0o700).catch(() => {});
-  await pruneStaleSessionAttachFiles(baseDir);
+  await pruneStaleSessionStartupFiles(baseDir);
 
-  const safeSessionId = sanitizeHappySessionIdForFilename(params.happySessionId);
-  const filePath = resolve(join(baseDir, `${safeSessionId}-${randomUUID()}.json`));
+  const safeFileLabel = sanitizeHappySessionIdForFilename(params.fileLabel);
+  const filePath = resolve(join(baseDir, `${safeFileLabel}-${randomUUID()}.json`));
   assertSessionAttachFilePathWithinBaseDir(baseDir, filePath);
-
-  const payloadJson = JSON.stringify(params.payload);
-  await writeFile(filePath, payloadJson, { mode: 0o600 });
 
   const cleanup = async () => {
     try {
@@ -72,7 +74,33 @@ export async function createSessionAttachFile(params: {
     }
   };
 
+  try {
+    await writeFile(filePath, JSON.stringify(params.payload), { mode: 0o600 });
+  } catch (error) {
+    await cleanup().catch(() => {}); // The shared cleanup already reports failed removal.
+    throw error;
+  }
+
   logger.debug('[daemon] Created session attach file', { filePath });
 
   return { filePath, cleanup };
+}
+
+export async function createSessionAttachFile(params: {
+  happySessionId: string;
+  payload: SessionAttachFilePayload;
+}): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
+  return await createSessionStartupFile({
+    baseDir: resolveSessionAttachBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing),
+    fileLabel: params.happySessionId,
+    payload: params.payload,
+  });
+}
+
+export async function createInitialSessionTitleFile(title: string): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
+  return await createSessionStartupFile({
+    baseDir: resolveInitialSessionTitleBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing),
+    fileLabel: 'initial-title',
+    payload: title,
+  });
 }

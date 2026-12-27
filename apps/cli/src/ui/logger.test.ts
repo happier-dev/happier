@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 
@@ -7,7 +7,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 
 describe('logger', () => {
-    const envKeys = ['DEBUG', 'HAPPIER_HOME_DIR', 'HAPPIER_LOG_LEVEL', 'HAPPIER_SESSION_LOG_KEEP_COUNT', 'HAPPIER_CRASHED_SESSION_LOG_KEEP_COUNT'] as const;
+    const envKeys = ['HAPPIER_DAEMON_STDERR_LOG_PATH', 'HAPPIER_DAEMON_LOG_KEEP_COUNT', 'DEBUG', 'HAPPIER_HOME_DIR', 'HAPPIER_LOG_LEVEL', 'HAPPIER_SESSION_LOG_KEEP_COUNT', 'HAPPIER_CRASHED_SESSION_LOG_KEEP_COUNT'] as const;
     let envScope = createEnvKeyScope(envKeys);
     let tempDir: string;
     let originalArgv: string[];
@@ -368,6 +368,55 @@ describe('logger', () => {
         } finally {
             consoleSpy.mockRestore();
         }
+    });
+
+    it('a duplicate daemon launcher cannot unlink the running daemon capture', async () => {
+        process.argv = ['node', 'happier', 'daemon', 'start'];
+        const logsDir = join(tempDir, 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        const active = join(logsDir, 'active-stderr-daemon.log');
+        const prior = join(logsDir, 'prior-daemon.log');
+        writeFileSync(active, 'current');
+        writeFileSync(prior, 'prior');
+        envScope.patch({ HAPPIER_DAEMON_LOG_KEEP_COUNT: '0', HAPPIER_DAEMON_STDERR_LOG_PATH: undefined });
+        await import('@/ui/logger');
+        await vi.waitFor(() => expect(existsSync(prior)).toBe(false));
+        expect(readFileSync(active, 'utf8')).toBe('current');
+    });
+
+    it.skipIf(process.platform === 'win32')('a session still prunes over-budget logs without deleting daemon stderr', async () => {
+        const { LOG_TOTAL_BUDGET_BYTES } = await import('@/utils/logs/logRetention');
+        const logsDir = join(tempDir, 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        const active = join(logsDir, 'active-stderr-daemon.log');
+        const oversized = join(logsDir, 'oversized.log');
+        writeFileSync(active, 'current');
+        writeFileSync(oversized, '');
+        truncateSync(oversized, LOG_TOTAL_BUDGET_BYTES + 1);
+        await import('@/ui/logger');
+        await vi.waitFor(() => expect(existsSync(oversized)).toBe(false));
+        expect(readFileSync(active, 'utf8')).toBe('current');
+    });
+
+    it('keeps the active daemon stderr while pruning a prior capture with zero retention', async () => {
+        process.argv = ['node', 'happier', 'daemon', 'start-sync'];
+        const logsDir = join(tempDir, 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        const active = join(logsDir, 'current-stderr-daemon.log');
+        const prior = join(logsDir, 'prior-pid-2147483647-dead-stderr-daemon.log');
+        const live = join(logsDir, 'other-pid-2147483647-live-stderr-daemon.log');
+        const launching = join(logsDir, `launch-pid-${process.pid}-pending-stderr-daemon.log`);
+        writeFileSync(live, `Detached daemon PID: ${process.pid}\n`);
+        writeFileSync(launching, '');
+        writeFileSync(active, 'current');
+        writeFileSync(prior, 'Detached daemon PID: 2147483647\n');
+        envScope.patch({ HAPPIER_DAEMON_LOG_KEEP_COUNT: '0', HAPPIER_DAEMON_STDERR_LOG_PATH: active });
+        const { logger, pruneDaemonLogsForCurrentLogger } = await import('@/ui/logger');
+        await pruneDaemonLogsForCurrentLogger(logger.getLogPath(), active);
+        expect(existsSync(prior)).toBe(false);
+        expect(existsSync(live)).toBe(true);
+        expect(existsSync(launching)).toBe(true);
+        expect(readFileSync(active, 'utf8')).toBe('current');
     });
 
     it('prunes daemon logs best-effort when constructing a daemon logger', async () => {

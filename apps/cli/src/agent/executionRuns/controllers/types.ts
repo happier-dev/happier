@@ -1,7 +1,7 @@
+import type { ExecutionRunSendDelivery } from '@happier-dev/protocol';
+
 import type { AgentBackend, SessionId } from '@/agent/core/AgentBackend';
 import type { StreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
-
-export type ExecutionRunSendDelivery = 'prompt' | 'steer_if_supported' | 'interrupt';
 
 export type ExecutionRunExternalMessage = Readonly<{
   message: string;

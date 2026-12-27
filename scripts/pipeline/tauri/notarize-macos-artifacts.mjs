@@ -340,7 +340,7 @@ function main() {
   const workDir = opts.dryRun ? path.join(tmpRoot, 'DRY_RUN_WORK') : fs.mkdtempSync(path.join(tmpRoot, 'happier-tauri-notary-'));
   const zipPath = path.join(workDir, 'app.zip');
 
-  run(opts, 'tar', ['-xzf', artifactPath, '-C', workDir], { cwd: absUiDir, timeoutMs: 10 * 60_000 });
+  run(opts, 'tar', ['-xzf', artifactPath, '-p', '-C', workDir], { cwd: absUiDir, timeoutMs: 10 * 60_000 });
 
   const appPath = opts.dryRun ? path.join(workDir, 'Happier.app') : findAppDir(workDir);
   run(opts, 'ditto', ['-c', '-k', '--keepParent', appPath, zipPath], { cwd: absUiDir, timeoutMs: 10 * 60_000 });
@@ -355,7 +355,8 @@ function main() {
   const appName = path.basename(appPath);
   const appParent = path.dirname(appPath);
   const newTar = path.join(workDir, 'notarized.app.tar.gz');
-  run(opts, 'tar', ['-czf', newTar, '-C', appParent, appName], { cwd: absUiDir, timeoutMs: 10 * 60_000 });
+  // The installed app's updater cannot unpack the AppleDouble files macOS tar writes for extended attributes.
+  run(opts, 'tar', ['-czf', newTar, '--no-mac-metadata', '--no-xattrs', '-C', appParent, appName], { cwd: absUiDir, timeoutMs: 10 * 60_000 });
 
   if (opts.dryRun) {
     console.log(`[dry-run] mv ${newTar} -> ${artifactPath}`);

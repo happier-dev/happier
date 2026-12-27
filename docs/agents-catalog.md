@@ -210,11 +210,16 @@ Defined/used in the CLI capability system:
 - `tool.<name>`: tool capability (e.g. `tool.tmux`)
 - `dep.<name>`: dependency capability (e.g. `dep.codex-acp`)
 
+In development source, `tool.executionRuns` uses the execution-run backend registry
+to decide which built-in Agents can run in the background. It reports an explicit
+unavailable entry for each Agent without an execution-run factory. The review
+picker treats omitted entries as unknown for older capability responses.
+
 ### Agent CLI updates (`cli.<agentId>`)
 
 Every `cli.<agentId>` capability is wrapped by `apps/cli/src/capabilities/cliUpdate/providerCliUpdates.ts`, so update behavior is provider-agnostic and driven by catalog facts in `packages/agents/src/providers/providerCliRuntime.ts` (`managedInstall`, `npmPackageName`, `nativeUpdate`):
 
-- Detect, when the CLI is available, adds `installSource` (`managed | native | npm | pnpm | bun | brew | other`), `updateSupported` and `updateCommand`. The single classifier is `classifyProviderCliInstall` (`packages/cli-common/src/providers/update.ts`): it attributes the exact executable the capability reports, using its real path. `native` requires the path to lie under a catalog `nativeUpdate.installPaths` entry. `npm`/`pnpm`/`bun` require the vendor npm package in the path (or a Windows npm shim next to `node_modules/<pkg>`). `brew` requires a `Cellar`/`Caskroom` keg. Anything unproven is `other`, with no command.
+- Detect, when the CLI is available, adds `installSource` (`managed | native | npm | pnpm | bun | brew | other`), `updateSupported` and `updateCommand`. The single classifier is `classifyProviderCliInstall` (`packages/cli-common/src/providers/update.ts`). It attributes the exact executable the capability reports. `native` requires a real executable file at or under a catalog `nativeUpdate.installPaths` entry relative to the canonical home. Proven package-manager ownership takes priority. A vendor npm package path or a Windows npm shim next to `node_modules/<pkg>` identifies an npm-family install. A Homebrew install resolves to a `Cellar` or `Caskroom` keg. An executable directly under the configured `PNPM_HOME` can still be attributed to `pnpm` with a command for the user to run, even without package ownership evidence. Other unproven installs are `other`, with no command.
 - `includeLatestVersion: true` adds `latestVersion: string | null`: the newest version this install's owner would install now. The source is the managed owner's source (GitHub latest release for `github_release_binary`, npm for `managed_package`), else the vendor npm package. For a Happier-managed `managed_package` install, it follows the managed pnpm's release-age rule (`readManagedPnpmMinimumReleaseAgeMs`: the configured `minimumReleaseAge`, else that pnpm's built-in default, 1 day from pnpm 11). That makes it the newest stable version up to npm `latest` that is at least that old. npm, native and other installs report the registry's own `latest`. `null` means there is no source or the lookup failed. The cache is keyed by that policy. Successes are cached per daemon for the installables update-check interval (`HAPPIER_INSTALLABLES_AUTO_UPDATE_CHECK_INTERVAL_MS`). Failures are not cached, and `bypassCache` refetches.
 - Update action: `install` with `{ intent: 'update', allowVendorRecipeExecution? }`. A `managed` install is reinstalled through the managed install owner. A `native` install runs the vendor updater (`claude update`, `codex update`, `opencode upgrade`, `agent update`) on the resolved executable, and only with `allowVendorRecipeExecution: true` (the UI's confirmation). Every other owner returns `update-not-available`, and its message includes the owner's command. Happier never spawns a package manager. The action succeeds only when a fresh detect reports a different version. That re-read uses the snapshot's slow-probe budget (`verifyVersion`), so a slow `--version` is not mistaken for "no version". If the version is unchanged because the managed installer's release-age rule still holds the newer version, the error is `update-held-by-release-age` (for example "0.24.6 is less than a day old; Happier installs it once it's a day old."). Otherwise it fails with `update-not-verified`.
 - Old daemons do not report these fields. Clients must offer the update action only when `updateSupported === true` is present, because an old daemon ignores `intent` and runs a plain install.
@@ -275,6 +280,8 @@ Instead:
 
 In development source, the custom ACP backend editor exposes **Supports session resume**, which writes the existing boolean `capabilities.supportsLoadSession` declaration. It defaults to disabled. Enable it before starting a session with an agent that supports `session/load`; the runtime publishes `customAcpSessionId` only when both the declaration and the negotiated capability allow it. Changing the declaration does not recover a missing provider session id from an older session. The setting does not bypass backend identity, enablement, or handshake checks.
 
+In development source, the editor also exposes **Supports messages during a turn**, which writes the optional boolean `capabilities.supportsInFlightSteer`. Absent or `false` keeps in-flight steering off, as for settings saved before the field existed. When it is `true`, `createConfiguredAcpRuntime` enables `inFlightSteer`, and `AcpBackend` sends a steered message as a second `session/prompt` in the running turn. ACP has no capability to negotiate this, so the declaration is the only gate. The earlier prompt's response can leave the turn open while the steer runs. Delivery settles from the steer’s own response. JSON-RPC request validation can return it to Pending for retry. A refusal, cancellation, or other unconfirmed response keeps delivery uncertain without ending a still-running primary prompt.
+
 Kimi Code discovery is a development exception for executable identity: current Kimi Code and legacy Python `kimi-cli` share the command name and cannot be distinguished by version ordering. Its provider-owned discovery uses a no-auth `initialize` fingerprint (including close/delete/fork and SSE), honors explicit executable overrides, and refuses unknown or legacy launches. This does not create a second resume policy. Probe cache identity includes the effective process environment, hashed in memory to avoid retaining credentials in cache keys.
 
 In development source, the shared ACP catalog maps Happier’s **Default**, **Safe YOLO**, and **YOLO** to Kimi’s native `default`, `yolo` (Ask When Needed), and `auto` (Never Ask). New, loaded, forked, and reopened sessions apply the selected approval mode before accepting prompts. Automatic approval modes require the live ACP advertisement. Kimi Code 2.8.1 and 2.9.0 both advertise them.
@@ -303,9 +310,9 @@ Native-login import in development uses each cloud-connect catalog target's opti
 
 Agents whose ACP server advertises `session/list` expose their own sessions as **resume-only** candidates through the existing direct-sessions RPC family, using the generic `{ kind: 'acpSessionList', cwd? }` source instead of a provider-owned session store.
 
-- Static policy: `isAcpSessionListingDeclared(agentId)` in `packages/agents/src/acp.ts` — true only when the manifest declares both `sessionCapabilities.sessionListing: 'supported'` and `sessionListingSource: 'acp'` (currently Auggie, Qwen, Kimi, Kilo, Devin, Copilot, and FX). Generic and provider-owned ACP catalog entries project that same declaration into `getDirectSessionProviderOps`; the UI default behavior adds the browse source under the same declaration. No shared code branches on agent ids.
+- Static policy: `isAcpSessionListingDeclared(agentId)` in `packages/agents/src/acp.ts` — true only when the manifest declares both `sessionCapabilities.sessionListing: 'supported'` and `sessionListingSource: 'acp'`. Generic and provider-owned ACP catalog entries project that same declaration into `getDirectSessionProviderOps`; the UI default behavior adds the browse source under the same declaration. No shared code branches on agent ids.
 - Runtime authority: `AcpBackend.listSessions` checks the negotiated `agentCapabilities.sessionCapabilities.list` from `initialize` and fails with `AcpSessionCapabilityNotNegotiatedError` before dispatching `session/list`; the daemon reports it as `provider_unavailable`.
-- UI/daemon compatibility: before sending the new `{ kind: 'acpSessionList' }` source, the canonical UI machine-direct-sessions operation probes `daemon.directSessions.acpSessionList.capability.get`. A missing method on the released `cli-v0.2.12` daemon degrades only this browse source to `provider_unavailable`; the UI never sends that daemon a source its released schema rejects. The capability is explicitly `resumeOnly: true` and grants no adjacent direct-session operation.
+- UI/daemon compatibility: the canonical UI machine-direct-sessions operation probes `daemon.directSessions.acpSessionList.capability.get` before requesting candidates. The capability covers the resume-only source kind. The picker offers an update when the selected daemon predates the capability or rejects the candidate request for a newer provider ID. See [ACP session-list browse source](./compatibility.md#acp-session-list-browse-source).
 - Candidates are opaque provider identifiers preserved byte-exactly after nonblank validation, plus title/cwd/updatedAt. They feed the new-session **resume** picker only. Transcript paging, activity, follow leases, linking and takeover are intentionally absent for this source (optional members on `DirectSessionProviderOps`), and `listDirectBrowseProviderIds()` excludes `resumeOnly` browse sources so the link/open browse list never offers them.
 
 ### Direct-session local history
@@ -568,6 +575,15 @@ turn, a subtask, or no inference. Actual provider status and assistant events ke
 work visible and steerable through the existing stream and transcript owners. Built-in V2 config
 subtasks deliver their completion into the parent as internal synthetic input and resume its
 normal assistant continuation.
+
+For a native background subagent, a successful OpenCode tool acknowledgement closes
+the parent card as **Submitted**. The child execution owns its outcome and streams
+into the same child transcript when the parent sends a follow-up. One child execution
+can process more than one submission. On V2, Happier records an outcome only when the
+accepted stream witnesses the start and terminal state of the same execution. A reconnect
+invalidates that evidence for still-active runs. An acknowledgement without a witnessed run
+leaves the child outcome unknown.
+
 The same catalog is also refreshed after a real prompt is accepted. V2 catalog reads await the
 same read-only activation barrier before the first prompt and after refresh.
 
@@ -627,6 +643,7 @@ They live in:
 
 Tool normalization (if the agent emits tools):
 - Ensure the CLI normalizes provider tool calls/results into canonical V2 tool shapes (so the app can render them).
+- An agent that reports its exact tool identity in the tool-call `_meta` instead of a specific ACP `kind` exposes it through the transport's `readToolCallName` hook; the tool-call lifecycle keeps that name across later updates. goose is the reference: `apps/cli/src/backends/goose/acp/transport.ts` reads `_meta.goose.toolCall`, and its catalog entry stays the generic catalog-defined ACP entry with only that transport supplied.
 - See: `docs/tool-normalization.md` (V2 schemas + normalization entrypoints + trace/fixtures workflow).
 
 ### Step 3 — export one catalog entry and wire it into the CLI catalog

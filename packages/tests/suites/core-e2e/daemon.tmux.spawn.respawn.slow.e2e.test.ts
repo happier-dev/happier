@@ -214,7 +214,10 @@ describe('core e2e: daemon tmux spawn respawn supervision', () => {
           const children = parseDaemonListChildren(res.data);
           const match = children.find((c) => c.happySessionId === sessionId);
           if (!match) throw new Error('session not yet listed');
-          if (match.pid === pid1) throw new Error('still on old pid');
+          if (match.pid === pid1) {
+            const state = spawnSync('ps', ['-p', String(pid1), '-o', 'state=,ppid=,comm='], { encoding: 'utf8' }).stdout.trim();
+            throw new Error(`still on old pid ${pid1} (process: ${state || 'gone'})`);
+          }
           observedPid2 = match.pid;
           return true;
         }, { timeoutMs: 30_000 });
@@ -223,14 +226,17 @@ describe('core e2e: daemon tmux spawn respawn supervision', () => {
         expect(pid2).toBeGreaterThan(0);
         expect(pid2).not.toBe(pid1);
 
-        const stopRes = await daemonControlPostJson<{ success: boolean }>({
-          port: daemonPort!,
-          path: '/stop-session',
-          body: { sessionId },
-          controlToken,
-        });
-        expect(stopRes.status).toBe(200);
-        expect(stopRes.data.success).toBe(true);
+        // A Stop is refused until the replacement has reported its terminal, so ask again until then.
+        await waitFor(async () => {
+          const stopRes = await daemonControlPostJson<{ status: string }>({
+            port: daemonPort!,
+            path: '/stop-session',
+            body: { sessionId },
+            controlToken,
+          });
+          expect(stopRes.status).toBe(200);
+          return stopRes.data.status === 'stopped';
+        }, { timeoutMs: 20_000, context: 'the replacement session stops' });
 
         await waitFor(async () => {
           const res = await daemonControlPostJson({ port: daemonPort!, path: '/list', body: {}, controlToken });

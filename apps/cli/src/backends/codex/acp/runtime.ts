@@ -32,8 +32,6 @@ export function createCodexAcpRuntime(params: {
 }) {
   const lastCodexAcpThreadIdPublished: { value: string | null; fingerprint?: string | null } = { value: null };
   let lastCodexIdentityGeneration: number | null = null;
-  const drainPendingDuringTurn =
-    (process.env.HAPPIER_E2E_ACP_TRACE_MARKERS ?? '').toString().trim() === '1';
   const runtime = createAcpRuntime({
     provider: 'codex',
     directory: params.directory,
@@ -72,9 +70,9 @@ export function createCodexAcpRuntime(params: {
     inFlightSteer: { enabled: true },
     pendingQueue: {
       drainAfterStartOrLoad: true,
-      // Drain server-pending messages mid-turn only in the provider harness / e2e context.
-      // In normal interactive use, "queue for review" semantics should not be defeated.
-      drainDuringTurn: drainPendingDuringTurn,
+      // The server releases only explicit actions (steer now, send now) while a turn is in flight.
+      // Ordinary waiting messages stay queued for review.
+      drainDuringTurn: true,
       inputConsumer: params.providerInputConsumer,
     },
     ...(process.env.HAPPIER_TRANSCRIPT_STORAGE === 'direct'

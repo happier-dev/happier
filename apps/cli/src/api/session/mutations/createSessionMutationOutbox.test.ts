@@ -1,5 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import * as fsPromises from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,7 +18,7 @@ vi.mock('axios');
 // Fault injection stays at the filesystem boundary; other operations use real files.
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...actual, readFile: vi.fn(actual.readFile) };
+    return { ...actual, readFile: vi.fn(actual.readFile), rename: vi.fn(actual.rename) };
 });
 
 let tempHomeDir: string | null = null;
@@ -284,7 +283,8 @@ describe('createSessionMutationOutbox', () => {
         const originalBytes = await readFile(context.paths.queuePath, 'utf8');
         const readError = Object.assign(new Error('journal read failed'), { code: 'EBUSY' });
         // Only the filesystem boundary fails; startup, persistence and delivery stay real.
-        const readSpy = vi.spyOn(fsPromises, 'readFile').mockRejectedValueOnce(readError);
+        const { readFile: readJournalFile } = await import('node:fs/promises');
+        vi.mocked(readJournalFile).mockRejectedValueOnce(readError);
         const outbox = createSessionMutationOutbox({
             token: 'tok', sessionId,
             getSocket: () => createApiSessionSocketStub({ connected: false }),
@@ -299,7 +299,6 @@ describe('createSessionMutationOutbox', () => {
             }))).rejects.toThrow();
         } finally {
             await outbox.close().catch(() => {});
-            readSpy.mockRestore();
         }
         await expect(readFile(context.paths.queuePath, 'utf8')).resolves.toBe(originalBytes);
         await expect(readFile(context.paths.deadLetterPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
@@ -578,6 +577,58 @@ describe('createSessionMutationOutbox', () => {
         expect(deliveredSnapshots).toEqual([
             { state: 'idle', activeCount: 0 },
         ]);
+        await journal.close();
+    });
+
+    it.each([
+        ['the same Activity', { state: 'idle', activeCount: 0 }],
+        ['a different Activity', { state: 'active', activeCount: 1 }],
+    ] as const)('settles %s published while the stored one is still being read', async (_name, stored) => {
+        const sessionId = `s-runtime-activity-published-before-hydration-${stored.state}`;
+        const { createSessionMutationJournal } = await import('./createSessionMutationOutbox');
+        const { createRuntimeActivitySnapshotMutation } = await import('./sessionMutationTypes');
+        const persistence = await import('./sessionMutationPersistence');
+        const context = await createRuntimePersistenceContext(sessionId);
+        await persistence.saveSessionMutationOutbox(context, [{
+            kind: 'runtime_activity_snapshot',
+            mutationId: `runtime-activity-snapshot:${sessionId}`,
+            payload: createRuntimeActivitySnapshotMutation({ sessionId, snapshot: stored }),
+            admissionOrder: 3,
+            createdAt: 100,
+            attempts: 0,
+            nextAttemptAt: 0,
+        }]);
+        const journal = createSessionMutationJournal({
+            custody: 'runtime',
+            sessionId,
+            paths: context.paths,
+            admission: persistence.parseQueuedSessionMutation,
+            token: 'tok',
+            getSocket: () => createApiSessionSocketStub({ connected: true }),
+            requestReconnect: () => {},
+            deliverRuntimeActivitySnapshot: async (mutation) => ({
+                status: 'delivered',
+                path: 'socket',
+                runtimeActivityEvidence: {
+                    disposition: 'applied',
+                    projection: { ...mutation.snapshot, observedAt: 1, revision: 1 },
+                },
+            }),
+        });
+
+        const published = journal.enqueueRuntimeActivitySnapshot(createRuntimeActivitySnapshotMutation({
+            sessionId,
+            snapshot: { state: 'idle', activeCount: 0 },
+        }));
+        await journal.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+        await published;
+        await journal.flush('flush');
+
+        expect(journal.readRuntimeActivitySnapshotTail()).toMatchObject({
+            custody: null,
+            settlement: { desiredValue: { state: 'idle', activeCount: 0 }, result: 'applied' },
+        });
+        await expect(readPersistedOutboxMutations(sessionId)).resolves.toEqual([]);
         await journal.close();
     });
 
@@ -1568,10 +1619,12 @@ describe('createSessionMutationOutbox', () => {
                     reason: 'permanent_invalid_payload',
                 })]);
                 expect(issues).toEqual([{
-                    mutationId: settlement.mutationId,
-                    mutationKind: 'agent_state_request_settlement',
                     disposition: 'dropped',
-                    reason: 'agent_state_too_large',
+                    mutations: [{
+                        mutationId: settlement.mutationId,
+                        mutationKind: 'agent_state_request_settlement',
+                        reason: 'agent_state_too_large',
+                    }],
                 }]);
             } finally {
                 await outbox.close();
@@ -1613,10 +1666,12 @@ describe('createSessionMutationOutbox', () => {
                     }),
                 );
                 expect(issues).toEqual([{
-                    mutationId: settlement.mutationId,
-                    mutationKind: 'agent_state_request_settlement',
                     disposition: 'blocking',
-                    reason: 'agent_state_too_large',
+                    mutations: [{
+                        mutationId: settlement.mutationId,
+                        mutationKind: 'agent_state_request_settlement',
+                        reason: 'agent_state_too_large',
+                    }],
                 }]);
             } finally {
                 infoFileSpy.mockRestore();
@@ -1701,8 +1756,10 @@ describe('createSessionMutationOutbox', () => {
     });
 
     it('delivers a runtime-activity terminal snapshot even when an earlier session turn is retryably blocked', async () => {
+        process.env.HAPPIER_SESSION_MUTATION_OUTBOX_MAX_ATTEMPTS = '1';
         const sessionId = 's-runtime-activity-not-blocked-by-turn';
         const deliveredSnapshots: unknown[] = [];
+        const issues: unknown[] = [];
         vi.mocked(axios.post).mockRejectedValue({ response: { status: 503 } });
         const socket = createApiSessionSocketStub({ connected: false });
         const { createSessionMutationJournal } = await import('./createSessionMutationOutbox');
@@ -1748,6 +1805,7 @@ describe('createSessionMutationOutbox', () => {
             admission: parseQueuedSessionMutation,
             getSocket: () => socket,
             requestReconnect: () => {},
+            onAuthoritativeMutationDeliveryIssue: (issue) => { issues.push(issue); },
             deliverRuntimeActivitySnapshot: async (mutation) => {
                 deliveredSnapshots.push(mutation.snapshot);
                 return {
@@ -1785,6 +1843,7 @@ describe('createSessionMutationOutbox', () => {
                 mutationId: blockedTurn.mutationId,
             }),
         ]);
+        expect(issues).toEqual([]);
         await outbox.close();
     });
 
@@ -2036,6 +2095,8 @@ describe('createSessionMutationOutbox', () => {
         });
 
         await outbox.awaitReady();
+        // A reconnect is the next recovery boundary after the startup scan found no dead letters.
+        const reconnect = outbox.flush('connect');
         await recoveryStarted.promise;
         const enqueue = outbox.enqueueSessionTurn(createSessionTurnMutation({
             sessionId: 's-recovery-enqueue-race',
@@ -2056,6 +2117,7 @@ describe('createSessionMutationOutbox', () => {
             releaseRecovery.resolve();
             releasePersistence.resolve();
             await enqueue;
+            await reconnect;
             await outbox.close();
         }
     });
@@ -2265,13 +2327,15 @@ describe('createSessionMutationOutbox', () => {
         await outbox.close();
     });
 
-    it('quarantines a permanently invalid transcript row without blocking the following row', async () => {
+    it('reports permanently rejected transcript rows together and delivers the following row', async () => {
         const observedLocalIds: string[] = [];
+        const issues: unknown[] = [];
+        const invalidLocalIds = ['invalid-history-1', 'invalid-history-2'];
         const socket = createObservationSocket({
             observe: (payload) => {
                 const localId = String((payload as { localId?: unknown }).localId ?? '');
                 observedLocalIds.push(localId);
-                return localId === 'invalid-history-row'
+                return invalidLocalIds.includes(localId)
                     ? { ok: false, error: 'invalid_observation' }
                     : {
                         ok: true,
@@ -2291,6 +2355,7 @@ describe('createSessionMutationOutbox', () => {
             sessionId: 's-invalid-history',
             getSocket: () => socket,
             requestReconnect: () => {},
+            onAuthoritativeMutationDeliveryIssue: (issue) => { issues.push(issue); },
         });
         const transcriptMutation = (localId: string) => createTranscriptMessageAppendMutation({
             sessionId: 's-invalid-history',
@@ -2302,23 +2367,33 @@ describe('createSessionMutationOutbox', () => {
             updatedAt: 1_000,
         });
 
-        await outbox.enqueueTranscriptMessage(transcriptMutation('invalid-history-row'));
-        await outbox.enqueueTranscriptMessage(transcriptMutation('following-history-row'));
-        await outbox.flush('flush');
+        try {
+            const localIds = [...invalidLocalIds, 'following-history-row'];
+            await outbox.enqueueRecoveredTranscriptMessages(localIds.map(transcriptMutation));
+            await outbox.flush('flush');
+            await outbox.flush('connect');
 
-        await expect(readPersistedOutboxMutations('s-invalid-history')).resolves.toEqual([]);
-        await expect(readDeadLetterEntries('s-invalid-history')).resolves.toEqual([
-            expect.objectContaining({
-                mutationId: 'transcript:s-invalid-history:invalid-history-row',
+            await expect(readPersistedOutboxMutations('s-invalid-history')).resolves.toEqual([]);
+            await expect(readDeadLetterEntries('s-invalid-history')).resolves.toEqual(invalidLocalIds.map((localId) => expect.objectContaining({
+                mutationId: `transcript:s-invalid-history:${localId}`,
                 reason: 'permanent_invalid_payload',
                 diagnostic: expect.objectContaining({
                     deliveryStatus: 'permanent_invalid_payload',
                     reason: 'transcript_observation_invalid',
                 }),
-            }),
-        ]);
-        expect(observedLocalIds.filter((localId) => localId === 'following-history-row')).toHaveLength(1);
-        await outbox.close();
+            })));
+            expect(observedLocalIds).toEqual(localIds);
+            expect(issues).toEqual([{
+                disposition: 'dropped',
+                mutations: invalidLocalIds.map((localId) => ({
+                    mutationId: `transcript:s-invalid-history:${localId}`,
+                    mutationKind: 'transcript_message_append',
+                    reason: 'transcript_observation_invalid',
+                })),
+            }]);
+        } finally {
+            await outbox.close();
+        }
     });
 
     it('reports transcript snapshots as not persisted when enqueued after outbox close', async () => {
@@ -2717,6 +2792,7 @@ describe('createSessionMutationOutbox', () => {
 
     it('flushes only the latest coalesced transcript snapshot after reconnect', async () => {
         process.env.HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS = '0';
+        const observer = new AbortController();
         const deliveredObservations: unknown[] = [];
         const socket = createObservationSocket({
             connected: false,
@@ -2731,7 +2807,7 @@ describe('createSessionMutationOutbox', () => {
             requestReconnect: () => {},
         });
 
-        await outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+        const first = await outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
             sessionId: 's1',
             provenance: { kind: 'non_dependent', source: 'external' },
             localId: 'segment-1',
@@ -2739,8 +2815,8 @@ describe('createSessionMutationOutbox', () => {
             content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Part one' } } },
             createdAt: 1_000,
             updatedAt: 1_100,
-        }));
-        await outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+        }), { observeCommitSignal: observer.signal });
+        const latest = await outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
             sessionId: 's1',
             provenance: { kind: 'non_dependent', source: 'external' },
             localId: 'segment-1',
@@ -2748,11 +2824,13 @@ describe('createSessionMutationOutbox', () => {
             content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Final answer' } } },
             createdAt: 1_000,
             updatedAt: 1_200,
-        }));
+        }), { observeCommitSignal: observer.signal });
 
         socket.connected = true;
         await outbox.flush('connect');
 
+        await expect(first.whenCommitted).resolves.toBeNull();
+        await expect(latest.whenCommitted).resolves.toEqual({ committedSequence: 1 });
         expect(deliveredObservations).toHaveLength(1);
         expect(deliveredObservations[0]).toMatchObject({
             content: expect.objectContaining({
@@ -3107,6 +3185,55 @@ describe('createSessionMutationOutbox', () => {
         await outbox.close();
     });
 
+    it('keeps a concurrently admitted Pending settlement when the dead-letter recovery save fails', async () => {
+        const sessionId = 's-recovery-save-failure';
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const { createSessionTurnMutation } = await import('./sessionMutationTypes');
+        const context = await createRuntimePersistenceContext(sessionId);
+        const socket = createObservationSocket();
+        const outbox = createSessionMutationOutbox({
+            token: 'tok', sessionId, getSocket: () => socket, requestReconnect: () => {},
+        });
+        await outbox.flush('startup');
+        const turn = createSessionTurnMutation({
+            sessionId, action: 'complete', turnId: 'earlier-turn', provider: 'claude',
+            mutationId: 'recovered-turn', observedAt: 1_100,
+        });
+        await writeDeadLetterEntries(sessionId, [{
+            v: 1, kind: 'session_turn', sessionId, mutationId: turn.mutationId, reason: 'retry_exhausted',
+            attempts: 12, createdAt: 1_100, deadLetteredAt: 1_300,
+            queuedMutation: { kind: 'session_turn', mutationId: turn.mutationId, payload: turn,
+                attempts: 12, createdAt: 1_100, nextAttemptAt: 0 },
+        }]);
+        const started = createDeferred();
+        const release = createDeferred();
+        const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+        vi.mocked(rename).mockImplementation(async (source, destination) => {
+            if (destination !== context.paths.queuePath) return await fs.rename(source, destination);
+            vi.mocked(rename).mockImplementation(fs.rename);
+            started.resolve();
+            await release.promise;
+            throw Object.assign(new Error('recovery queue save failed'), { code: 'EIO' });
+        });
+
+        const reconnect = outbox.flush('connect');
+        try {
+            await started.promise;
+            const finish = vi.fn();
+            await outbox.enqueueAcceptedPendingSettlement({
+                localId: 'live-pending', signal: new AbortController().signal,
+                readPrerequisite: () => null, deliver: async () => ({ status: 'finished' }), finish,
+            });
+            release.resolve();
+            await reconnect;
+            expect(finish).toHaveBeenCalledOnce();
+        } finally {
+            release.resolve();
+            await reconnect;
+            await outbox.close();
+        }
+    });
+
     it('rewrites quarantined startup rows before offering surviving mutations to transport', async () => {
         const sessionId = 's-startup-quarantine-order';
         const persistedAtDelivery: unknown[][] = [];
@@ -3203,6 +3330,143 @@ describe('createSessionMutationOutbox', () => {
         ]);
         expect(requestReconnect).toHaveBeenCalled();
         await outbox.close();
+    });
+
+    it('admits live transcript rows while an earlier relay acknowledgement is pending', async () => {
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const { createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+        const firstObservation = createDeferred<void>();
+        const releaseAcknowledgement = createDeferred<void>();
+        const commitObserver = new AbortController();
+        const deliveries: string[] = [];
+        const socket = createObservationSocket({
+            observe: async (payload) => {
+                const { localId } = payload as { localId: string };
+                deliveries.push(localId);
+                if (localId === 'first') {
+                    firstObservation.resolve();
+                    await releaseAcknowledgement.promise;
+                }
+                return {
+                    ok: true,
+                    status: 'observed',
+                    id: localId,
+                    localId,
+                    seq: deliveries.length,
+                    didWrite: true,
+                    ingestedAt: Date.now(),
+                };
+            },
+        });
+        const outbox = createSessionMutationOutbox({
+            token: 'tok',
+            sessionId: 's1',
+            getSocket: () => socket,
+            requestReconnect: () => {},
+        });
+        const enqueue = (localId: string) => outbox.enqueueTranscriptMessage(
+            createTranscriptMessageAppendMutation({
+                sessionId: 's1',
+                provenance: { kind: 'non_dependent', source: 'external' },
+                localId,
+                messageRole: 'agent',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: localId } } },
+                createdAt: 1_000,
+                updatedAt: 1_000,
+            }),
+            { awaitDelivery: false, observeCommitSignal: commitObserver.signal },
+        );
+
+        const first = enqueue('first');
+        const second = firstObservation.promise.then(() => enqueue('second'));
+        let admission: Awaited<typeof second> | undefined;
+        void second.then((result) => { admission = result; }, () => {});
+        try {
+            await vi.waitFor(() => {
+                expect(admission).toMatchObject({ persisted: true, delivered: false });
+            });
+            expect(deliveries).toEqual(['first']);
+            await expect(readPersistedOutboxMutations('s1')).resolves.toEqual([
+                expect.objectContaining({ mutationId: 'transcript:s1:first' }),
+                expect.objectContaining({ mutationId: 'transcript:s1:second' }),
+            ]);
+        } finally {
+            releaseAcknowledgement.resolve();
+            firstObservation.resolve();
+            try {
+                await Promise.all([first, second]);
+                await outbox.flush('flush');
+            } finally {
+                commitObserver.abort();
+                await outbox.close();
+            }
+        }
+        expect(deliveries).toEqual(['first', 'second']);
+        const [firstResult, secondResult] = await Promise.all([first, second]);
+        expect(await firstResult.whenCommitted).toEqual({ committedSequence: 1 });
+        expect(await secondResult.whenCommitted).toEqual({ committedSequence: 2 });
+    });
+
+    it('skips dead-letter disk reads when draining ordinary live transcript rows', async () => {
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const { createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+        const context = await createRuntimePersistenceContext('s1');
+        const socket = createObservationSocket();
+        const outbox = createSessionMutationOutbox({
+            token: 'tok',
+            sessionId: 's1',
+            getSocket: () => socket,
+            requestReconnect: () => {},
+        });
+        try {
+            await outbox.flush('connect');
+            const { readFile: readRecoveryFile } = await import('node:fs/promises');
+            const countRecoveryReads = () => vi.mocked(readRecoveryFile).mock.calls
+                .filter(([path]) => path === context.paths.deadLetterPath).length;
+            const startupRecoveryReads = countRecoveryReads();
+            expect(startupRecoveryReads).toBeGreaterThan(0);
+
+            for (const localId of ['first', 'second', 'third']) {
+                await expect(outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+                    sessionId: 's1',
+                    localId,
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: localId } } },
+                    provenance: { kind: 'non_dependent', source: 'external' },
+                }))).resolves.toMatchObject({ persisted: true, delivered: true });
+            }
+            expect(countRecoveryReads() - startupRecoveryReads).toBe(0);
+        } finally {
+            await outbox.close();
+        }
+    });
+
+    it('keeps the admitted live row when Claude recovery finds the same native identity', async () => {
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const { createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+        const delivered: unknown[] = [];
+        const socket = createObservationSocket({ connected: false, onObservation: (row) => delivered.push(row) });
+        const outbox = createSessionMutationOutbox({
+            token: 'tok', sessionId: 's1', getSocket: () => socket, requestReconnect: () => {},
+        });
+        const localId = 'claude-jsonl:main:assistant:row-1';
+        const build = (source: 'external' | 'history', messageRole: 'agent' | 'event' = 'agent') =>
+            createTranscriptMessageAppendMutation({
+                sessionId: 's1', localId, messageRole,
+                provenance: { kind: 'non_dependent', source },
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: source } } },
+                createdAt: 1_000, updatedAt: 1_000,
+            });
+        try {
+            const live = build('external');
+            await outbox.enqueueTranscriptMessage(live, { awaitDelivery: false });
+            await expect(outbox.enqueueRecoveredTranscriptMessages([build('history')])).resolves.toBe(true);
+            await expect(outbox.enqueueRecoveredTranscriptMessages([build('history', 'event')])).rejects.toThrow();
+            socket.connected = true;
+            await outbox.flush('connect');
+            expect(delivered).toEqual([expect.objectContaining({ localId, content: live.content, provenance: live.provenance })]);
+        } finally {
+            await outbox.close();
+        }
     });
 
     it('sends acknowledged transcript observations with encrypted and plain content shapes', async () => {
@@ -3371,19 +3635,18 @@ describe('createSessionMutationOutbox', () => {
         await restarted.close();
     });
 
-    it('caps transcript deliveries per reconnect flush without blocking other mutation kinds', async () => {
+    it('keeps a later ordered turn behind a transcript deferred by the per-flush limit', async () => {
         process.env.HAPPIER_SESSION_MUTATION_OUTBOX_TRANSCRIPT_FLUSH_BATCH_LIMIT = '1';
         process.env.HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS = '60000';
-        const deliveredUrls: string[] = [];
-        const deliveredTranscriptLocalIds: string[] = [];
+        const delivered: string[] = [];
         vi.mocked(axios.post).mockImplementation(async (url) => {
-            deliveredUrls.push(String(url));
+            if (String(url).includes('/turns/mutations')) delivered.push('turn-independent');
             return { status: 200, data: { ok: true } } as never;
         });
         const socket = createObservationSocket({
             onObservation: (payload) => {
                 const localId = (payload as { localId?: unknown }).localId;
-                if (typeof localId === 'string') deliveredTranscriptLocalIds.push(localId);
+                if (typeof localId === 'string') delivered.push(localId);
             },
         });
         const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
@@ -3450,17 +3713,16 @@ describe('createSessionMutationOutbox', () => {
             requestReconnect: () => {},
         });
 
-        await outbox.flush('connect');
-
-        expect(deliveredTranscriptLocalIds).toEqual(['segment-1']);
-        expect(deliveredUrls.some((url) => url.includes('/turns/mutations'))).toBe(true);
-        await expect(readPersistedOutboxMutations('s1')).resolves.toEqual([
-            expect.objectContaining({
-                kind: 'transcript_message_append',
-                mutationId: 'transcript:s1:segment-2',
-            }),
-        ]);
-        await outbox.close();
+        try {
+            await expect.poll(async () => (
+                (await readPersistedOutboxMutations('s1')).map((mutation) => (mutation as { mutationId: string }).mutationId)
+            )).toEqual([secondTranscript.mutationId, turn.mutationId]);
+            expect(delivered).toEqual(['segment-1']);
+            await outbox.flush('flush');
+            expect(delivered).toEqual(['segment-1', 'segment-2', 'turn-independent']);
+        } finally {
+            await outbox.close();
+        }
     });
 
     it('limits durable deliveries globally across reattached session outboxes', async () => {

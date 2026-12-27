@@ -10,7 +10,7 @@ import { upsertStreamSegmentSnapshotMessage } from '../helpers/upsertStreamSegme
 import { restoreSubagentToolFromSyntheticInterruption } from '../helpers/subagentSyntheticInterruption';
 import { normalizeTranscriptSeq } from '../../domains/messages/transcriptOrdering';
 import { drainAndApplyOrphanToolResultsToMessage } from '../helpers/drainAndApplyOrphanToolResultsToMessage';
-import { resolveSidechainToolMessage, resolveSidechainPermissionMirror, resolveSidechainParentMessageId } from './toolResults';
+import { resolveSidechainToolMessage, resolveSidechainPermissionMirror, resolveSidechainParentMessageId, toToolResultUpdate } from './toolResults';
 
 export function runSidechainsPhase(params: Readonly<{
     state: ReducerState;
@@ -269,12 +269,7 @@ export function runSidechainsPhase(params: Readonly<{
                 } else if (c.type === 'tool-result') {
                     const resultMeta = selectToolResultSessionMediaMeta(msg, c.tool_use_id);
                     // Process tool result in sidechain - update BOTH messages
-                    const toolResult = {
-                        tool_use_id: c.tool_use_id,
-                        content: c.content,
-                        is_error: c.is_error,
-                        ...(c.permissions ? { permissions: c.permissions } : {}),
-                    };
+                    const toolResult = toToolResultUpdate(c);
 
                     // Update the sidechain tool message
                     const sidechainMessageId = resolveSidechainToolMessage(state, c.tool_use_id, sidechainId)?.messageId;

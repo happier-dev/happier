@@ -8,10 +8,17 @@ import * as accountSettingsModule from '@/settings/accountSettings/bootstrapAcco
 import * as providerSettingsModule from '@/settings/providerSettings';
 import * as authModule from '@/ui/auth';
 import * as directConnectedServicesModule from '@/cli/connectedServices/resolveDirectConnectedServiceEnvironment';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { logger } from '@/ui/logger';
+
+const envKeys = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'DEEPSEEK_AUTH_TOKEN', 'CONNECTED_SERVICE_CLAUDE_TEST',
+  'HAPPIER_SESSION_PROFILE_ID', 'HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON'] as const;
+let envScope = createEnvKeyScope(envKeys);
 
 afterEach(() => {
   vi.restoreAllMocks();
+  envScope.restore();
+  envScope = createEnvKeyScope(envKeys);
 });
 
 describe('handleClaudeCliCommand --profile', () => {
@@ -81,6 +88,49 @@ describe('handleClaudeCliCommand --profile', () => {
     expect(runSpy).toHaveBeenCalledTimes(1);
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect(process.env.CONNECTED_SERVICE_CLAUDE_TEST).toBeUndefined();
+  });
+
+  it.each([
+    { name: 'address and key', profile: 'pair', materializes: false },
+    { name: 'only an address', profile: 'address', materializes: true },
+    { name: 'a built-in address and its key', profile: 'deepseek', materializes: false },
+  ])('starts a profile with $name beside a connected default account (account used: $materializes)', async ({ profile, materializes }) => {
+    envScope.patch({ DEEPSEEK_AUTH_TOKEN: 'deepseek-key' });
+    vi.spyOn(persistenceModule, 'readCredentials').mockResolvedValue({
+      token: 'x', encryption: { type: 'legacy', secret: new Uint8Array(32) },
+    } as any);
+    vi.spyOn(persistenceModule, 'readSettings').mockResolvedValue({ chromeMode: false, machineId: 'machine-1' } as any);
+    vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
+    vi.spyOn(ensureDaemonModule, 'shouldAutoStartDaemonAfterAuth').mockReturnValue(false);
+    vi.spyOn(providerSettingsModule, 'resolveProviderOutgoingMessageMetaExtras').mockReturnValue({});
+    const address = { name: 'ANTHROPIC_BASE_URL', value: 'https://provider.example/anthropic' };
+    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+      source: 'cache', settingsVersion: 1, loadedAtMs: Date.now(), whenRefreshed: null,
+      settings: {
+        profiles: [
+          { id: 'pair', name: 'Pair', environmentVariables: [address, { name: 'ANTHROPIC_AUTH_TOKEN', value: 'profile-key' }] },
+          { id: 'address', name: 'Address', environmentVariables: [address] },
+        ],
+        connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: { claude: { v: 1, bindingsByServiceId: {
+          'claude-subscription': { source: 'connected', selection: 'group', groupId: 'team' },
+        } } } },
+      },
+    } as any);
+    const materialize = vi.spyOn(directConnectedServicesModule, 'resolveDirectConnectedServiceEnvironment').mockResolvedValue({
+      env: { CONNECTED_SERVICE_CLAUDE_TEST: 'selected' }, cleanupOnFailure: vi.fn(), cleanupOnExit: vi.fn(),
+    });
+    let chosen: string[] = [];
+    vi.spyOn(runClaudeModule, 'runClaude').mockImplementation(async () => {
+      expect(process.env.CONNECTED_SERVICE_CLAUDE_TEST).toBe(materializes ? 'selected' : undefined);
+      chosen = JSON.parse(process.env.HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON ?? '[]');
+    });
+
+    await handleClaudeCliCommand({
+      args: ['--profile', profile], rawArgv: ['happier', '--profile', profile], terminalRuntime: null,
+    } as any);
+
+    expect(materialize).toHaveBeenCalledTimes(materializes ? 1 : 0);
+    expect(chosen).toEqual(expect.arrayContaining(materializes ? ['ANTHROPIC_BASE_URL'] : ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN']));
   });
 
   it('logs fatal run errors to the file logger before exiting', async () => {

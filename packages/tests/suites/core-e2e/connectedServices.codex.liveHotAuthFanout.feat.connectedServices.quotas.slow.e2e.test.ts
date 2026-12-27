@@ -112,7 +112,6 @@ async function startFixture(testName: string): Promise<Readonly<{
     idToken: null,
     expiresAt: Date.now() + 60 * 60_000,
     daemonExtraEnv: {
-      HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0',
       HAPPIER_CONNECTED_SERVICES_DISABLE_CODEX_QUOTA_ENDPOINT: '1',
     },
   });

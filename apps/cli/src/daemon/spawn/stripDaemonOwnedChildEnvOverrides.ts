@@ -1,3 +1,4 @@
+import { HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY } from '@/agent/runtime/sessionAttachPaths';
 import { SESSION_MACHINE_WORKSPACE_PATH_ENV } from '@/agent/runtime/sessionWorkspaceLocation';
 import { MACHINE_SESSION_FORWARD_ENV_KEY } from './selectMachineSessionEnvironment';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
@@ -13,6 +14,7 @@ const DAEMON_OWNED_CHILD_ENV_KEYS = new Set<string>([
   'HAPPIER_DAEMON_SERVICE_SERVER_URL',
   MACHINE_SESSION_FORWARD_ENV_KEY,
   HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR,
+  HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY,
   SESSION_MACHINE_WORKSPACE_PATH_ENV,
 ]);
 

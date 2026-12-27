@@ -42,7 +42,6 @@ export type SessionItemTestRowModelInput = Readonly<{
     allKnownTags?: readonly string[];
     tagsEnabled?: boolean;
     hideInactiveSessions?: boolean;
-    activityTimeMode?: 'meaningful' | 'updatedAt';
 }>;
 
 export type SessionItemTestRowModelOverrides = Partial<SessionListRowModel> & Readonly<{
@@ -121,7 +120,6 @@ export function createSessionItemTestRowModel(
             hasPathSubtitle: Boolean(subtitle),
         }),
         activity: {
-            mode: input.activityTimeMode === 'updatedAt' ? 'updatedAt' : 'meaningful',
             timestamp: typeof session.updatedAt === 'number' ? session.updatedAt : null,
             label: '',
             bucket: '',

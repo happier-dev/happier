@@ -224,4 +224,68 @@ describe('buildActivityLocalNotificationContent', () => {
         expect(privateNotice.body).toBe('This session needs your input.');
     });
 
+    it('resolves session titles from SessionListRenderableSession summaryText, name fallback, and default fallback', async () => {
+        const { buildActivityLocalNotificationContent } = await import('./buildActivityLocalNotificationContent');
+
+        const fromSummaryText = buildActivityLocalNotificationContent({
+            event: { kind: 'ready', sessionId: 'bg-1', readyEventSeq: 3 },
+            session: {
+                id: 'bg-1',
+                seq: 3,
+                createdAt: 1,
+                updatedAt: 2,
+                active: true,
+                activeAt: 2,
+                metadataVersion: 1,
+                agentStateVersion: 1,
+                metadata: { summaryText: '  Renderable Summary  ', name: 'Ignored Name', path: '/tmp/repo' },
+                thinking: false,
+                thinkingAt: 0,
+                presence: 'online',
+            },
+            serverUrl: 'https://stack.example.test',
+        });
+        expect(fromSummaryText.title).toBe('Renderable Summary');
+
+        const fromName = buildActivityLocalNotificationContent({
+            event: { kind: 'ready', sessionId: 'bg-2', readyEventSeq: 4 },
+            session: {
+                id: 'bg-2',
+                seq: 4,
+                createdAt: 1,
+                updatedAt: 2,
+                active: true,
+                activeAt: 2,
+                metadataVersion: 1,
+                agentStateVersion: 1,
+                metadata: { summaryText: '   ', name: '  Fallback Name  ', path: '/tmp/repo' },
+                thinking: false,
+                thinkingAt: 0,
+                presence: 'online',
+            },
+            serverUrl: 'https://stack.example.test',
+        });
+        expect(fromName.title).toBe('Fallback Name');
+
+        const fromDefault = buildActivityLocalNotificationContent({
+            event: { kind: 'ready', sessionId: 'bg-3', readyEventSeq: 5 },
+            session: {
+                id: 'bg-3',
+                seq: 5,
+                createdAt: 1,
+                updatedAt: 2,
+                active: true,
+                activeAt: 2,
+                metadataVersion: 1,
+                agentStateVersion: 1,
+                metadata: { summaryText: null, name: '   ', path: '/tmp/repo' },
+                thinking: false,
+                thinkingAt: 0,
+                presence: 'online',
+            },
+            serverUrl: 'https://stack.example.test',
+        });
+        expect(fromDefault.title).toBe('Session');
+    });
+
 });

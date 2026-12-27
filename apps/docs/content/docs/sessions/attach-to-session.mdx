@@ -84,7 +84,7 @@ On macOS and Linux, a Happier CLI with agent-manager support can host sessions i
 agent-manager `0.50.0` or newer. Choose it in Session settings or in a machine override
 when it appears in the picker. Attaching to its rows also needs `tmux` on that machine.
 
-Development builds can also host unified Claude sessions in a running herdr-core (`hc`) server; `happier attach <session-id>` then runs `hc attach` on the session's terminal. See [Herdr Core](/sessions/claude-unified-terminal#herdr-core).
+Development builds can also host unified Claude sessions in a running herdr-core (`hc`) server. For a terminal Happier created, `happier attach <session-id>` runs `hc attach` in the terminal where you invoke the command. From inside the same Core, or for a session you started yourself in a Herdr Core pane, Happier tells you which terminal to switch to. See [Herdr Core](/sessions/claude-unified-terminal#herdr-core).
 
 ### Windows interactive-host sessions
 

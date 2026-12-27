@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, readSync, readdirSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 
 import {
   getProviderCliBinaryNames,
@@ -85,19 +85,14 @@ export { expandHomeDirPath, resolveHomeDirFromEnvironment };
 
 function providerCliCandidatePathExists(agentId: AgentId, candidatePath: string): boolean {
   const runtimeSpec = getProviderCliRuntimeSpec(agentId);
-  const accessMode = process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK;
+  const acceptsScript = runtimeSpec.acceptsJavaScriptFileOverride && /\.(?:c?js|mjs)$/i.test(candidatePath);
+  const accessMode = process.platform === 'win32' || acceptsScript ? fsConstants.F_OK : fsConstants.X_OK;
   try {
+    if (!statSync(candidatePath).isFile()) return false;
     accessSync(candidatePath, accessMode);
     return true;
   } catch {
-    if (!runtimeSpec.acceptsJavaScriptFileOverride || process.platform === 'win32') return false;
-    if (!/\.(?:c?js|mjs)$/i.test(candidatePath)) return false;
-    try {
-      accessSync(candidatePath, fsConstants.F_OK);
-      return true;
-    } catch {
-      return false;
-    }
+    return false;
   }
 }
 
@@ -109,7 +104,7 @@ function resolveProviderCliOverride(agentId: AgentId, processEnv: NodeJS.Process
       (override.includes('/') || override.includes('\\') || override.includes(':'))
         ? resolveWindowsCommandPath(override, processEnv)
         : resolveWindowsCommandOnPath(override, processEnv);
-    if (normalizedOverride) return normalizedOverride;
+    if (normalizedOverride && providerCliCandidatePathExists(agentId, normalizedOverride)) return normalizedOverride;
   }
   const normalizedOverride = override.includes('/') || override.includes('\\')
     ? (isAbsolute(override) ? override : resolve(override))
@@ -251,12 +246,8 @@ function resolveKnownCommandCandidate(agentId: AgentId, candidate: ProviderCliKn
         : homeDir;
       if (!root) return null;
       for (const binaryName of getProviderCliBinaryNames(agentId, processEnv)) {
-        const candidatePath = join(root, candidate.relativeDir, binaryName);
-        const commandPath = process.platform === 'win32'
-          ? resolveWindowsCommandPath(candidatePath, processEnv)
-          : candidatePath;
-        if (!commandPath) continue;
-        if (providerCliCandidatePathExists(agentId, commandPath)) return { command: commandPath, binaryName };
+        const command = resolveExecutableCommand(`${root}${sep}${join(candidate.relativeDir, binaryName)}`, { env: processEnv });
+        if (command) return { command, binaryName };
       }
       return null;
     }
@@ -357,13 +348,7 @@ function resolveProviderCliManagedCommand(agentId: AgentId, processEnv: NodeJS.P
   const runtimeSpec = getProviderCliRuntimeSpec(agentId);
   if (!runtimeSpec.managedInstall) return null;
   const managedPath = resolveProviderCliManagedCommandPath(agentId, { processEnv });
-  const accessMode = process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK;
-  try {
-    accessSync(managedPath, accessMode);
-    return managedPath;
-  } catch {
-    return null;
-  }
+  return providerCliCandidatePathExists(agentId, managedPath) ? managedPath : null;
 }
 
 export function isProviderCliPathRunnable(

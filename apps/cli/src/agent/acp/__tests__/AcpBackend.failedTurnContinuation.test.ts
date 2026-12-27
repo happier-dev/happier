@@ -3,6 +3,7 @@ import type { PromptRequest, PromptResponse } from '@agentclientprotocol/sdk';
 
 import { AcpBackend } from '../AcpBackend';
 import type { AcpTurnOutcome } from '../backend/turn/_types';
+import { loadAcpSdk } from '../connection/acpSdk';
 import { createAcpTestTransportHandler } from '../testkit/subprocessHarness';
 
 const CONTINUATION = 'Continue where you left off';
@@ -55,16 +56,33 @@ describe('AcpBackend failed-turn continuation', () => {
     }
   });
 
-  it('ends the turn on the original answer when the provider refuses the continuation prompt', async () => {
+  it('ends the turn on the original answer when the provider rejects the continuation prompt before processing it', async () => {
+    const { RequestError } = await loadAcpSdk();
     const { backend, prompts } = createBackendWithPeer(async (_request, index) => {
       if (index === 0) return { stopReason: 'end_turn' };
-      throw Object.assign(new Error('Invalid request'), { code: -32600 });
+      throw RequestError.invalidRequest();
     });
     backend.setFailedTurnContinuation(async () => CONTINUATION);
     try {
       await backend.sendPromptWithEvidence('test-session', 'hello');
       await expect(backend.waitForResponseComplete(1_000)).resolves.toEqual({ kind: 'completed', stopReason: 'end_turn' });
       expect(prompts).toEqual(['hello', CONTINUATION]);
+    } finally {
+      await backend.dispose();
+    }
+  });
+
+  it.each([
+    { stopReason: 'refusal', kind: 'refused' },
+    { stopReason: 'cancelled', kind: 'aborted' },
+  ] as const)('settles an explicitly continued turn on its own $stopReason response', async ({ stopReason, kind }) => {
+    const { backend } = createBackendWithPeer(async (_request, index) => ({
+      stopReason: index === 0 ? 'end_turn' : stopReason,
+    }));
+    backend.setFailedTurnContinuation(async ({ outcome }) => outcome.kind === 'completed' ? CONTINUATION : null);
+    try {
+      await backend.sendPromptWithEvidence('test-session', 'hello');
+      await expect(backend.waitForResponseComplete(1_000)).resolves.toEqual({ kind, stopReason });
     } finally {
       await backend.dispose();
     }

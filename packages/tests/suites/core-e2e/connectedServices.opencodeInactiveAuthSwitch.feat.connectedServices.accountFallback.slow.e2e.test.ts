@@ -113,6 +113,7 @@ describe('core e2e: stopped OpenCode connected-service auth switch', () => {
       refreshToken: 'opencode-inactive-refresh-initial',
       idToken: 'opencode-inactive-id-initial',
       expiresAt: Date.now() + 60 * 60_000,
+      serverExtraEnv: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' },
     });
 
     await createConnectedServiceProfile({

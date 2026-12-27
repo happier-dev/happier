@@ -57,3 +57,9 @@ if (!String(process.env.HAPPIER_CLI_UPDATE_CHECK ?? '').trim()) {
 // CLI tests should not inherit embedded build-policy gating (set in CI).
 // Clear it by default so feature tests can opt-in explicitly per case.
 process.env.HAPPIER_FEATURE_POLICY_ENV = '';
+
+// A run started inside a Herdr pane or a herdr-core terminal inherits that host's identity, which
+// session dispatch adopts by contacting the live host. Tests set these variables explicitly.
+for (const key of ['HERDR_ENV', 'HERDR_SOCKET_PATH', 'HERDR_PANE_ID', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'HC_SCOPE']) {
+  delete process.env[key];
+}

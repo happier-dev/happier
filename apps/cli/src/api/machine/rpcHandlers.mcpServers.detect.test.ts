@@ -10,6 +10,43 @@ import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
 
 describe('rpcHandlers.mcpServers (detect)', () => {
+  it('keeps nonempty provider selections scoped when a requested agent has no detector', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-mcp-provider-filter-'));
+    try {
+      vi.stubEnv('CLAUDE_CONFIG_DIR', dir);
+      vi.stubEnv('CODEX_HOME', dir);
+      vi.stubEnv('XDG_CONFIG_HOME', dir);
+      await writeFile(join(dir, '.claude.json'), JSON.stringify({
+        mcpServers: { 'claude-fixture': { command: 'sample-claude-mcp' } },
+      }));
+      await writeFile(join(dir, 'config.toml'), '[mcp_servers.codex-fixture]\ncommand = "sample-codex-mcp"\n');
+
+      const rpcHandlerManager = new RpcHandlerManager({
+        scopePrefix: 'machine-1',
+        encryptionKey: null,
+        encryptionVariant: 'plain',
+      });
+      registerMachineMcpServersRpcHandlers({ rpcHandlerManager });
+      const detect = async (providerScope: { providers?: readonly string[] }) => {
+        const result = DaemonMcpServersDetectResponseSchema.parse(await rpcHandlerManager.invokeLocal(
+          RPC_METHODS.DAEMON_MCP_SERVERS_DETECT,
+          { machineId: 'machine-1', ...providerScope },
+        ));
+        if (!result.ok) throw new Error(result.error);
+        return result.servers.map(({ provider, name }) => [provider, name]);
+      };
+
+      const expectedAll = [['claude', 'claude-fixture'], ['codex', 'codex-fixture']];
+      expect(await detect({})).toEqual(expectedAll);
+      expect(await detect({ providers: [] })).toEqual(expectedAll);
+      expect(await detect({ providers: ['goose', 'codex'] })).toEqual([['codex', 'codex-fixture']]);
+      expect(await detect({ providers: ['goose'] })).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('only exposes project definitions with representable scopes to clients that infer the root', async () => {
     const dir = await realpath(await mkdtemp(join(tmpdir(), 'happier-mcp-scoped-detect-')));
     try {

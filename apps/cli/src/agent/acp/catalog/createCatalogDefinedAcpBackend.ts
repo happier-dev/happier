@@ -86,6 +86,7 @@ export function createCatalogDefinedAcpBackend(
     isAuthenticationSetupFailure: options.isAuthenticationSetupFailure,
     sessionModelAdapter: options.sessionModelAdapter,
     sessionModesEnabled: config.supportsModes !== 'no',
+    permissionModeConfigOptionId: config.permissionModeConfigOptionId,
     isSessionModeAllowed: canUseAgentModes
       ? (modeId, version) => modeId === options.initialSessionModeId
         || permissionModeIds.has(modeId)

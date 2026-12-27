@@ -20,10 +20,12 @@ export function createOidcOAuthProvider(instance: OidcAuthProviderInstanceConfig
                 throw new Error("oauth_not_configured");
             }
             const cfg = await discoverOidcConfiguration(instance);
+            const requestGoogleOfflineConsent = instance.storeRefreshToken && cfg.serverMetadata().issuer === "https://accounts.google.com";
             const url = oidcClient.buildAuthorizationUrl(cfg, {
                 redirect_uri: instance.redirectUrl,
                 scope,
                 state,
+                ...(requestGoogleOfflineConsent ? { access_type: "offline", prompt: "consent" } : {}),
                 ...(codeChallenge && codeChallengeMethod
                     ? { code_challenge: codeChallenge, code_challenge_method: codeChallengeMethod }
                     : {}),

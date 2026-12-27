@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Metadata } from '@/sync/domains/state/storageTypes';
+import { setPreferredLanguageFromSettings } from '@/text';
 
 import { describeEffectivePermissionMode } from './describeEffectivePermissionMode';
 
@@ -187,6 +188,23 @@ describe('describeEffectivePermissionMode', () => {
 
         expect(res.effectiveMode).toBe('read-only');
         expect(reasonCodes(res)).toContain('plan_not_supported_for_provider');
+    });
+
+    it('uses the selected language for legacy Plan guidance', () => {
+        const describePlan = () => describeEffectivePermissionMode({
+            agentType: 'claude', selectedMode: 'plan', metadata: null, applyTiming: 'immediate',
+        });
+        try {
+            setPreferredLanguageFromSettings('en');
+            const english = describePlan();
+            setPreferredLanguageFromSettings('de');
+            const german = describePlan();
+            expect(reasonCodes(english)).toContain('plan_not_supported_for_provider');
+            expect(german.reasons).toEqual(english.reasons);
+            expect(german.notes).not.toEqual(english.notes);
+        } finally {
+            setPreferredLanguageFromSettings(null);
+        }
     });
 
     it('emits provider-native mapping reason when provider canonicalization changes the mode', () => {

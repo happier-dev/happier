@@ -6,15 +6,17 @@ function createReadySession() {
     return {
         sessionId: 'session-test',
         sendSessionEvent: vi.fn(),
+        enqueueSessionEvent: vi.fn(async () => {}),
     };
 }
 
 describe('createClaudeReadyHandler', () => {
-    it('emits the ready session event when nothing is pending or queued', () => {
+    it('admits ready to the transcript journal and sends the configured push', () => {
         const session = createReadySession();
+        const pushSender = { sendToAllDevices: vi.fn() };
         const handler = createClaudeReadyHandler({
             session,
-            pushSender: null,
+            pushSender,
             waitingForCommandLabel: 'Claude',
             logPrefix: '[test]',
             getPending: () => null,
@@ -23,7 +25,11 @@ describe('createClaudeReadyHandler', () => {
 
         handler();
 
-        expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
+        expect(session.enqueueSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
+        expect(session.sendSessionEvent).not.toHaveBeenCalled();
+        expect(pushSender.sendToAllDevices).toHaveBeenCalledWith(
+            expect.any(String), expect.any(String), { sessionId: session.sessionId },
+        );
     });
 
     it('suppresses ready while genuinely-deliverable queued work remains', () => {
@@ -40,7 +46,7 @@ describe('createClaudeReadyHandler', () => {
 
         handler();
 
-        expect(session.sendSessionEvent).not.toHaveBeenCalled();
+        expect(session.enqueueSessionEvent).not.toHaveBeenCalled();
     });
 
     it('still emits ready when the only pending work is blocked/undeliverable', () => {
@@ -60,6 +66,6 @@ describe('createClaudeReadyHandler', () => {
 
         handler();
 
-        expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
+        expect(session.enqueueSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
     });
 });

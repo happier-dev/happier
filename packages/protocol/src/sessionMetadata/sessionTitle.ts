@@ -26,8 +26,17 @@ export function readFirstMessageTitle(text: string): { title: string; body: stri
   return { title, body: body.trim() ? body : '' };
 }
 
+export function createSessionTitleMetadataUpdater(params: Readonly<{ title: string; updatedAt?: number }>) {
+  const updatedAt = params.updatedAt ?? Date.now();
+  return <T extends object>(metadata: T) => ({
+    ...metadata,
+    summary: { text: params.title, updatedAt },
+  });
+}
+
 /** A first-input directive can replace the native preview, while an authored rename survives retry. */
 export function createFirstMessageTitleMetadataUpdater(title: string, updatedAt = Date.now()) {
+  const writeTitle = createSessionTitleMetadataUpdater({ title, updatedAt });
   return <T extends Readonly<{ summary?: { text: string; updatedAt?: number }; providerSessionInfoV1?: unknown }>>(metadata: T): T => {
     if (hasSessionTitleInMetadata(metadata)) {
       const provider = ProviderSessionInfoV1Schema.safeParse(metadata.providerSessionInfoV1);
@@ -35,6 +44,6 @@ export function createFirstMessageTitleMetadataUpdater(title: string, updatedAt 
       if (!provider.success || !summary || summary.text !== provider.data.title
         || summary.updatedAt !== provider.data.observedAt) return metadata;
     }
-    return { ...metadata, summary: { text: title, updatedAt } };
+    return writeTitle(metadata);
   };
 }

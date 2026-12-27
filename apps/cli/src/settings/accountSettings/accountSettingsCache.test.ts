@@ -157,9 +157,9 @@ describe('accountSettingsCache', () => {
       await flushEventLoop();
       expect(settled).toBe(false);
 
-      // Drive retry timers forward in small steps to allow the async fs calls
-      // between retries to resolve deterministically.
-      for (let i = 0; i < 30 && !settled; i += 1) {
+      // Drive retry timers forward until the write settles. A fixed number of steps
+      // can run out while a slow disk still holds one of the real fs calls.
+      while (!settled) {
         await vi.advanceTimersByTimeAsync(100);
         await flushEventLoop();
       }

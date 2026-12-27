@@ -1,4 +1,5 @@
 import { isClaudeAsyncAgentLaunchToolResult } from '@happier-dev/protocol';
+import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
 
 import { sameJsonValue } from '@/utils/json/sameJsonValue';
 
@@ -115,6 +116,10 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
   }
 
   message.tool.state = toolResult.is_error ? 'error' : 'completed';
+  if (!toolResult.is_error && toolResult.subagentModelId && !message.tool.subagentModelId && isGenericSubAgentToolName(message.tool.name)) {
+    // Keep launch identity when the terminal notification replaces the acknowledgement's output.
+    message.tool.subagentModelId = toolResult.subagentModelId;
+  }
   message.tool.result = mergeExistingStdStreamsIntoFinalResultIfMissing(
     message.tool.result,
     toolResult.content

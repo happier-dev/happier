@@ -1,19 +1,20 @@
-import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers/types';
+import { ExecutionRunSendDeliverySchema, type ExecutionRunSendDelivery } from '@happier-dev/protocol';
 
 export function normalizeExecutionRunSendDelivery(input: unknown): ExecutionRunSendDelivery {
-  if (input === 'prompt' || input === 'steer_if_supported' || input === 'interrupt') return input;
-  return 'prompt';
+  const parsed = ExecutionRunSendDeliverySchema.safeParse(input);
+  return parsed.success ? parsed.data : 'prompt';
 }
 
-export type InFlightDeliveryAction = 'busy' | 'steer' | 'cancel_and_send';
+export type InFlightDeliveryAction = 'busy' | 'steer' | 'steering_unavailable' | 'cancel_and_send';
 
 export function resolveInFlightDeliveryAction(args: Readonly<{
   delivery: ExecutionRunSendDelivery;
   hasSteer: boolean;
 }>): InFlightDeliveryAction {
-  if (args.delivery === 'prompt') return 'busy';
+  if (args.delivery === 'steer') return args.hasSteer ? 'steer' : 'steering_unavailable';
   if (args.delivery === 'steer_if_supported') return args.hasSteer ? 'steer' : 'cancel_and_send';
-  return 'cancel_and_send';
+  if (args.delivery === 'interrupt') return 'cancel_and_send';
+  return 'busy';
 }
 
 export function isAbortLikeError(error: unknown): boolean {

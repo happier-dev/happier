@@ -60,6 +60,7 @@ import {
 import { PermissionHandler } from "./utils/permissionHandler";
 import { Future } from "@/utils/future";
 import { AbortError, hasUnverifiedProviderTermination, type SDKAssistantMessage, type SDKMessage, type SDKUserMessage } from "./sdk/types";
+import { readClaudeSdkResultFailureCode } from './remote/resultTurnBoundary';
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
 import { logger } from "@/ui/logger";
 import { SDKToLogConverter } from "./utils/sdkToLogConverter";
@@ -145,6 +146,7 @@ import {
     type NormalizedClaudeRemoteModeKind,
 } from './remote/normalizeClaudeRemoteMode';
 import type { ClaudeCompletionEvent } from './contextCompactionEvents';
+import type { SessionEventMessage } from '@/api/session/sessionMessageTypes';
 import { mergeSessionWorkStateMetadataV1, type SessionWorkStateV1 } from '@/session/workState/sessionWorkStateMetadata';
 import { createClaudeGoalWorkStateSource } from './workState/claudeGoalSource';
 import {
@@ -216,17 +218,6 @@ function getLaunchErrorInfo(e: unknown): LaunchErrorInfo {
     const stack = typeof err.stack === 'string' ? err.stack : undefined;
 
     return { asString, name, message, code, stack };
-}
-
-function sendClaudeCompletionEvent(params: Readonly<{
-    session: Session;
-    event: ClaudeCompletionEvent;
-}>): void {
-    if (typeof params.event === 'string') {
-        params.session.client.sendSessionEvent({ type: 'message', message: params.event });
-        return;
-    }
-    params.session.client.sendSessionEvent(params.event);
 }
 
 function isAbortError(e: unknown): boolean {
@@ -527,6 +518,19 @@ export async function claudeRemoteLauncher(
         await abortFuture?.promise;
     }
 
+    function enqueueTranscriptNotice(event: SessionEventMessage): void {
+        void messageQueue.runInOrder(async () => {
+            if (!session.client.enqueueSessionEvent) {
+                throw new Error('Transcript journal admission is unavailable');
+            }
+            await session.client.enqueueSessionEvent(event);
+        }).catch((error) => logger.warnFile('[remote]: failed to admit transcript notice', { error }));
+    }
+
+    function sendAbortNotice(): void {
+        enqueueTranscriptNotice({ type: 'message', message: 'Aborted by user' });
+    }
+
 	    async function doAbort() {
 	        logger.debug('[remote]: doAbort');
             session.noteUserAbortRequested();
@@ -552,7 +556,7 @@ export async function claudeRemoteLauncher(
             }
             await recordUnifiedPromptTurnCancelled?.();
             session.abortCurrentTaskTurn();
-            session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+            sendAbortNotice();
             return;
         }
 	        session.noteUserAbortRequested();
@@ -634,19 +638,20 @@ export async function claudeRemoteLauncher(
 
     // Create outgoing message queue
     const messageQueue = new OutgoingMessageQueue(
-        async (logMessage, meta) => {
-            const commit = session.client.sendClaudeSessionMessageCommittedExact;
-            if (!commit) {
-                throw new Error('Claude transcript ordering requires exact session message commits');
+        async (observations) => {
+            const admit = session.client.enqueueClaudeTranscriptMessages;
+            if (!admit) {
+                throw new Error('Claude transcript journal admission is unavailable');
             }
-            await commit.call(session.client, logMessage, meta);
+            await admit.call(session.client, observations);
         },
     );
 
     const streamedTranscriptWriter: StreamedTranscriptWriter = createStreamedTranscriptWriter({
-        provider: 'claude' as any,
-        session: createClaudeRemoteStreamedTranscriptSession(session.client),
+        provider: 'claude',
+        session: createClaudeRemoteStreamedTranscriptSession(session.client, messageQueue),
     });
+    streamedTranscriptWriter.setCommitProvenance({ kind: 'non_dependent', source: 'external' });
 
     // Centralized Claude Dynamic Workflow ACTIVITY source (CWF2/CWF3/CWF4). Built at the launcher
     // (which owns credentials + stored-content encryption) and fed the SAME raw transcript channel as
@@ -986,7 +991,7 @@ export async function claudeRemoteLauncher(
         }
 
         if (message.type === 'result') {
-            if (message.subtype === 'success') {
+            if (message.subtype === 'success' && !readClaudeSdkResultFailureCode(message)) {
                 const turnChangeSet = turnChangeTracker.completeTurn({
                     sessionId: session.sessionId ?? session.client.sessionId ?? 'unknown',
                     status: 'completed',
@@ -1646,6 +1651,7 @@ export async function claudeRemoteLauncher(
                     pushSender: session.pushSender,
                     waitingForCommandLabel: 'Claude',
                     logPrefix: '[remote]',
+                    transcriptOrder: messageQueue,
                     assistantPreviewTracker: turnAssistantPreviewTracker,
                     getPending: () => pending?.batch ?? null,
                     getQueueSize: () => session.queue.size(),
@@ -1890,6 +1896,7 @@ export async function claudeRemoteLauncher(
                         );
                     },
                     onThinkingChange: session.onThinkingChange,
+                    onProviderTurnFailed: session.failCurrentTaskTurn,
                     claudeArgs: session.claudeArgs,
                     onMessage,
                     onProviderEvent: () => session.client.sessionTurnLifecycle?.observeProviderTurnEvent(),
@@ -1988,7 +1995,11 @@ export async function claudeRemoteLauncher(
                     },
                     onCompletionEvent: (event: ClaudeCompletionEvent) => {
                         logger.debug('[remote]: Completion event', event);
-                        sendClaudeCompletionEvent({ session, event });
+                        if (typeof event === 'string') {
+                            session.client.sendSessionEvent({ type: 'message', message: event });
+                        } else {
+                            enqueueTranscriptNotice(event);
+                        }
                     },
                     onSessionReset: () => {
                         logger.debug('[remote]: Session reset');
@@ -1996,13 +2007,20 @@ export async function claudeRemoteLauncher(
                         session.clearSessionId();
                     },
                     onReady: async (outcome?: 'interrupted') => {
-                        if (outcome === 'interrupted') session.abortCurrentTaskTurn();
+                        if (outcome === 'interrupted') {
+                            session.abortCurrentTaskTurn();
+                            // Send Now can release the SDK's next prompt while its transcript
+                            // rows continue through the same ordered queue.
+                            void messageQueue.flush().catch((error) => {
+                                logger.infoFile('[remote] Failed to drain Claude transcript after interrupt', { error });
+                            });
+                            return;
+                        }
                         await messageQueue.flush();
                         if (isUnifiedTerminalTranscriptActive()) {
                             await unifiedBinding.sessionOptions.onReady?.();
                             return;
                         }
-                        if (outcome === 'interrupted') return;
                         try {
                             await session.client.sessionTurnLifecycle?.completeTurn({ provider: 'claude' });
                         } catch (error) {
@@ -2082,7 +2100,10 @@ export async function claudeRemoteLauncher(
                             publishClaudeInFlightSteerBackendUnsupported({ session: session.client });
                         }
                         if (runner === null) return;
-                        remoteProviderInputOutcomes = createClaudeRemoteProviderInputOutcomeBridge(session.client);
+                        // Accepted prompts commit their transcript row behind the rows queued before them.
+                        remoteProviderInputOutcomes = createClaudeRemoteProviderInputOutcomeBridge(session.client, {
+                            transcriptCommitOrder: messageQueue,
+                        });
                         reportClaudeSubscriptionAccessTokenRefreshCapability(runner);
                         // Resume sessions know the transcript path up front; new sessions learn it via
                         // onSessionFound (which also starts the tail). Idempotent for the same path.
@@ -2096,7 +2117,10 @@ export async function claudeRemoteLauncher(
                         }>;
                         const providerInputOutcomes = createClaudeRemoteUnifiedProviderInputOutcomeGeneration(
                             session.client,
-                            { isCurrentRuntimeMode: () => mode?.claudeUnifiedTerminalEnabled === true },
+                            {
+                                isCurrentRuntimeMode: () => mode?.claudeUnifiedTerminalEnabled === true,
+                                transcriptCommitOrder: messageQueue,
+                            },
                         );
                         const surfaceGenerationUnifiedTerminalRuntimeIssue = async (
                             error: unknown,
@@ -2314,7 +2338,7 @@ export async function claudeRemoteLauncher(
                 session.consumeOneTimeFlags();
                 
                 if (!exitReason && abortController.signal.aborted) {
-                    session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+                    sendAbortNotice();
                 }
                 if (!exitReason && session.queue.isClosed()) {
                     exitReason = 'exit';
@@ -2395,7 +2419,7 @@ export async function claudeRemoteLauncher(
                     // The launcher or canonical runner lifecycle already owns teardown.
                 } else if (abortError || executionErrorAfterUserAbort) {
                     if (controller.signal.aborted) {
-                        session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+                        sendAbortNotice();
                     }
                     if (errorDisposition === 'preserve-resume-and-wait') {
                         // Aborting a resumed turn must not silently replace its conversation. Wait

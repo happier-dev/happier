@@ -4,17 +4,16 @@ import { applyToolResultUpdateToReducerMessage } from '../helpers/applyToolResul
 import { bufferOrphanToolResult } from '../helpers/orphanToolResults';
 import type { ToolResultUpdate } from '../helpers/toolResultUpdateTypes';
 import { selectToolResultSessionMediaMeta } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
+import type { NormalizedMessage } from '@/sync/typesRaw/normalize';
 
-function toToolResultUpdate(c: Readonly<{
-    tool_use_id: string;
-    content: unknown;
-    is_error: boolean;
-    permissions?: ToolResultUpdate['permissions'];
-}>): ToolResultUpdate {
+type NormalizedToolResult = Extract<Extract<NormalizedMessage, { role: 'agent' }>['content'][number], { type: 'tool-result' }>;
+
+export function toToolResultUpdate(c: NormalizedToolResult): ToolResultUpdate {
     return {
         tool_use_id: c.tool_use_id,
         content: c.content,
         is_error: c.is_error,
+        ...(c.subagentModelId ? { subagentModelId: c.subagentModelId } : {}),
         ...(c.permissions ? { permissions: c.permissions } : {}),
     };
 }

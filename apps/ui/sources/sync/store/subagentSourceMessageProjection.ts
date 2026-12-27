@@ -93,6 +93,7 @@ function areSourceMessagesEqual(left: SourceMessageSnapshot, right: SourceMessag
     const toolA = a.tool;
     const toolB = b.tool;
     if (toolA.id !== toolB.id || toolA.name !== toolB.name || toolA.state !== toolB.state
+        || toolA.subagentModelId !== toolB.subagentModelId
         || toolA.createdAt !== toolB.createdAt || toolA.startedAt !== toolB.startedAt
         || toolA.completedAt !== toolB.completedAt || toolA.description !== toolB.description
         || left.permissionStatus !== right.permissionStatus) return false;

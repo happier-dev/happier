@@ -37,12 +37,13 @@ function fixture(t) {
   write('.git/info/exclude', '/bin/\n/ci.json\n/github-output\n/ci-summary.json\n');
   git('config', 'user.name', 'CI Fixture');
   git('config', 'user.email', 'ci@example.invalid');
-  write('package.json', JSON.stringify({ workspaces: ['apps/ui', 'apps/cli', 'apps/server', 'apps/stack', 'packages/protocol'] }));
+  write('package.json', JSON.stringify({ workspaces: ['apps/ui', 'apps/cli', 'apps/server', 'apps/stack', 'packages/protocol', 'packages/tests'] }));
   manifest('apps/ui', '@happier-dev/app', { '@happier-dev/protocol': '*' });
   manifest('apps/cli', '@happier-dev/cli', { '@happier-dev/protocol': '*' });
   manifest('apps/server', '@happier-dev/server');
   manifest('apps/stack', '@happier-dev/stack');
   manifest('packages/protocol', '@happier-dev/protocol');
+  manifest('packages/tests', '@happier-dev/tests', { '@happier-dev/protocol': '*' });
   write('apps/ui/sources/session.ts', 'original');
   write('apps/cli/src/session.ts', 'original');
   write('apps/ui/CHANGELOG.md', '## Release 2026-10-08.1 - 2026-10-08\n\n<!-- happier-release-note-projections:v1\n' +
@@ -131,7 +132,9 @@ test('ordinary push planning uses complete diffs and inherits only compatible la
     ['apps/ui/sources/session.ts', 'UI leaf', ['run_ui', 'run_typecheck', 'run_e2e_core']],
     ['apps/cli/src/session.ts', 'CLI leaf', ['run_cli', 'run_typecheck', 'run_e2e_core']],
     ['packages/protocol/src/index.ts', 'shared fan-out', ['run_ui', 'run_cli', 'run_shared_packages', 'run_typecheck', 'run_e2e_core']],
-    ...['yarn.lock', '.github/workflows/other.yml', 'unknown.ts', 'apps/ui/CHANGELOG.md', 'apps/ui/sources/changelog/changelog.json'].map((path) => [path, path, Object.keys(groups)]),
+    ['packages/tests/suites/core-e2e/session.slow.e2e.test.ts', 'end-to-end test only', ['run_shared_packages', 'run_typecheck', 'run_e2e_core']],
+    // CLI unit tests import these helpers.
+    ...['packages/tests/src/testkit/daemon.ts', 'yarn.lock', '.github/workflows/other.yml', 'unknown.ts', 'apps/ui/CHANGELOG.md', 'apps/ui/sources/changelog/changelog.json'].map((path) => [path, path, Object.keys(groups)]),
   ]) check([path], title, selected);
 });
 

@@ -20,6 +20,9 @@ import { createClaudeSettingsGuard } from './unifiedTerminal/tuiControls/setting
 import { ClaudeUnifiedDialogChoiceBroker } from './unifiedTerminal/dialogChoice/claudeUnifiedDialogChoiceBroker';
 import { DEFAULT_CLAUDE_TUI_CONTROL_TIMINGS } from './unifiedTerminal/tuiControls/types';
 import { claudeRemoteAgentSdk } from './remote/claudeRemoteAgentSdk';
+import { claudeRemoteLauncher } from './claudeRemoteLauncher';
+import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import type { SessionTurnMutationV1 } from '@/api/session/mutations/sessionMutationTypes';
 import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { z } from 'zod';
@@ -1749,6 +1752,78 @@ describe('Session', () => {
       })?.resume).toBe(nativeId);
     } finally {
       finish();
+      session.cleanup();
+      await boundary.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(Boolean(process.env.HAPPIER_TEST_NATIVE_CLAUDE_PATH))('fails a turn when native Claude reports a tool-call error with a success subtype', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-native-tool-call-failure-'));
+    let malformedToolCall = true;
+    const boundary = await startAnthropicSseBoundary({ toolUseStopWithoutToolCall: () => malformedToolCall });
+    vi.stubEnv('CLAUDE_CONFIG_DIR', root);
+    vi.stubEnv('CLAUDECODE', undefined);
+    vi.stubEnv('HAPPIER_CLAUDE_PATH', process.env.HAPPIER_TEST_NATIVE_CLAUDE_PATH);
+    vi.stubEnv('ANTHROPIC_BASE_URL', boundary.url);
+    vi.stubEnv('ANTHROPIC_API_KEY', 'local-test-key');
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', undefined);
+    vi.stubEnv('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '1');
+    const mutations: SessionTurnMutationV1[] = [];
+    const lifecycle = createSessionTurnLifecycle({
+      sessionId: 'session-test',
+      enqueueSessionTurn: async (mutation) => { mutations.push(mutation); },
+    });
+    const client = createSessionClientStub({
+      sessionTurnLifecycle: lifecycle,
+      enqueueClaudeTranscriptMessages: vi.fn(async () => {}),
+      enqueueSessionEvent: vi.fn(async () => {}),
+      sendAgentMessage: vi.fn((provider, body) => {
+        void lifecycle.observeAcpLifecycleMarker({ provider, body }).pendingWrite;
+      }),
+    });
+    const hookSettingsPath = join(root, 'hooks.json');
+    writeFileSync(hookSettingsPath, '{}');
+    const session = new Session({
+      client,
+      path: root,
+      logPath: join(root, 'happier.log'),
+      sessionId: null,
+      messageQueue: new MessageQueue2<EnhancedMode>(() => 'mode'),
+      onModeChange: () => {},
+      hookSettingsPath,
+      precomputedMcpBridge: { mcpServers: {}, stop: () => {} },
+    });
+    const model = 'nvidia/nemotron-3.5-super-vl:free';
+    const mode: EnhancedMode = {
+      permissionMode: 'default',
+      model,
+      claudeRemoteAgentSdkEnabled: true,
+      claudeUnifiedTerminalEnabled: false,
+      claudeRemoteSettingSourcesV2: [],
+    };
+    session.queue.push('Read the sample file using a tool.', mode, { userMessageLocalId: 'tool-call-input' });
+    const controller = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: controller.signal });
+    try {
+      const readTerminalMutations = () => mutations.filter(({ action }) => action === 'complete' || action === 'fail');
+      await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'message', message: expect.stringContaining("The model's tool call could not be parsed"),
+      })), { timeout: 10_000 });
+      expect(boundary.requestedModels).toContain(model);
+      expect(readTerminalMutations()).toEqual([expect.objectContaining({ action: 'fail' })]);
+      expect(lifecycle.hasActiveTurn()).toBe(false);
+      expect(client.sendAgentMessage).not.toHaveBeenCalledWith('claude', expect.objectContaining({ type: 'task_complete' }));
+
+      malformedToolCall = false;
+      session.queue.push('Reply with a short message.', mode, { userMessageLocalId: 'follow-up-input' });
+      await vi.waitFor(() => expect(readTerminalMutations().map(({ action }) => action)).toEqual([
+        'fail', 'complete',
+      ]), { timeout: 10_000 });
+      expect(lifecycle.hasActiveTurn()).toBe(false);
+    } finally {
+      controller.abort();
+      await launcher;
       session.cleanup();
       await boundary.close();
       rmSync(root, { recursive: true, force: true });

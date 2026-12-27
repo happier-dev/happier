@@ -89,4 +89,77 @@ describe('DesktopPetOverlayRuntime', () => {
 
         expect(syncDesktopPetOverlayState).not.toHaveBeenCalled();
     });
+
+    it('serializes and coalesces rapid sync updates so older payloads never overwrite newer ones', async () => {
+        let resolveFirst!: () => void;
+        syncDesktopPetOverlayState
+            .mockImplementationOnce(
+                () =>
+                    new Promise<void>((resolve) => {
+                        resolveFirst = resolve;
+                    }),
+            )
+            .mockResolvedValueOnce(undefined);
+
+        const { DesktopPetOverlayRuntime } = await import('./DesktopPetOverlayRuntime');
+        const basePolicy = {
+            enabled: true,
+            visibilityMode: 'alwaysWhenEnabled' as const,
+            alwaysOnTop: true,
+            inputLocked: false,
+            anchor: 'bottomRight' as const,
+        };
+
+        const screen = await renderScreen(
+            <DesktopPetOverlayRuntime
+                visible={true}
+                expanded={false}
+                window={{ width: 192, height: 208 }}
+                nativeMouseTrackingEnabled={false}
+                activity={idleActivity}
+                policy={basePolicy}
+            />,
+        );
+
+        expect(syncDesktopPetOverlayState).toHaveBeenCalledTimes(1);
+        expect(syncDesktopPetOverlayState).toHaveBeenLastCalledWith(
+            expect.objectContaining({ visible: true, expanded: false }),
+        );
+
+        // Two updates arrive while the first async invoke is still in flight.
+        await screen.update(
+            <DesktopPetOverlayRuntime
+                visible={true}
+                expanded={true}
+                window={{ width: 192, height: 208 }}
+                nativeMouseTrackingEnabled={false}
+                activity={idleActivity}
+                policy={basePolicy}
+            />,
+        );
+        await screen.update(
+            <DesktopPetOverlayRuntime
+                visible={false}
+                expanded={false}
+                window={{ width: 192, height: 208 }}
+                nativeMouseTrackingEnabled={false}
+                activity={idleActivity}
+                policy={basePolicy}
+            />,
+        );
+
+        // Neither update dispatches concurrently with the first in-flight sync.
+        expect(syncDesktopPetOverlayState).toHaveBeenCalledTimes(1);
+
+        resolveFirst();
+        await vi.waitFor(() => {
+            expect(syncDesktopPetOverlayState).toHaveBeenCalledTimes(2);
+        });
+
+        // Intermediate expanded=true was coalesced; final visible=false runs strictly after visible=true.
+        expect(syncDesktopPetOverlayState).toHaveBeenLastCalledWith(
+            expect.objectContaining({ visible: false, expanded: false }),
+        );
+        await screen.unmount();
+    });
 });

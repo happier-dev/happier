@@ -80,20 +80,29 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
             });
             const localId = `output-${randomUUID()}`;
             const acknowledge = vi.fn();
-            await getSocketHandler(socket, "transcript-observation-v1")({
+            const observe = getSocketHandler(socket, "transcript-observation-v1");
+            const observation = {
                 v: 1,
                 sessionId: session.id,
                 localId,
                 messageRole: "agent",
                 content: "ciphertext",
                 createdAt: 1234,
-                updatedAt: 1234,
+                updatedAt: 1567,
                 provenance: { kind: "non_dependent", source: "history" },
-            }, acknowledge);
+            };
+            await observe(observation, acknowledge);
 
             if (interleaving === "heartbeat") {
                 expect(acknowledge).toHaveBeenCalledWith(expect.objectContaining({ ok: true, localId }));
-                await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(1);
+                const where = { sessionId_localId: { sessionId: session.id, localId } };
+                const stored = await db.sessionMessage.findUniqueOrThrow({ where });
+                acknowledge.mockClear();
+                await observe({ ...observation, content: "older-ciphertext", updatedAt: 1234 }, acknowledge);
+                expect(acknowledge).toHaveBeenCalledWith(expect.objectContaining({
+                    ok: true, id: stored.id, seq: stored.seq, localId, didWrite: false,
+                }));
+                await expect(db.sessionMessage.findUnique({ where })).resolves.toEqual(stored);
             } else {
                 expect(acknowledge).toHaveBeenCalledWith({ ok: false, error: "forbidden" });
                 await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);
@@ -337,7 +346,7 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
         })).resolves.toEqual({ ok: false, error: "forbidden" });
     });
 
-    it("returns typed overload without killing the socket event loop when publisher authority cannot acquire a transaction", async () => {
+    it("uses current publisher acceptance to claim a second Send Now while the first settlement retries", async () => {
         harness.resetEnv({
             HAPPIER_DB_TX_MAX_RETRIES: "0",
             HAPPIER_DB_TX_MAX_WAIT_MS: "1000",
@@ -369,11 +378,7 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
             sessionId: session.id,
             localId,
             ciphertext: "ciphertext",
-            requestedAction: { v: 1, kind: "enqueue" },
-        });
-        await db.sessionPendingMessage.update({
-            where: { sessionId_localId: { sessionId: session.id, localId } },
-            data: { deliveryState: "delivering", providerAction: "send" },
+            requestedAction: { v: 1, kind: "send_now" },
         });
 
         const presence = createSessionPublisherPresence();
@@ -392,8 +397,20 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
         await expect(presence.registerPublisher({
             socket,
             binding,
-            completeActivitySnapshot: { state: "idle", activeCount: 0 },
+            completeActivitySnapshot: { state: "active", activeCount: 1 },
         })).resolves.toMatchObject({ status: "registered" });
+        const current = await presence.resolveCurrentPublisher({ socket, binding });
+        if (current.status !== "current") throw new Error("expected current publisher");
+        const claimNext = () => materializeNextPendingMessageForCurrentPublisher({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            trustedPublisherFence: { ...binding, publisherGeneration: current.publisherGeneration },
+            deliveryTiming: "after_foreground_ready",
+            foregroundState: "active_steerable",
+        });
+        await expect(claimNext()).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId, providerAction: "interrupt_and_send" },
+        });
         const connection = {
             connectionType: "session-scoped",
             socket,
@@ -443,10 +460,64 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
         })).resolves.toEqual(pendingBaseline);
         await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);
 
+        const materialize = getSocketHandler(socket, "pending-materialize-next");
+        const claimWithAcceptance = async (acceptedCustodyLocalIds: readonly string[], custodyLocalIds = [localId]) => {
+            const ack = vi.fn();
+            await materialize({
+                sid: session.id, foregroundState: "active_steerable", deliveryState: "provider",
+                deliveryTiming: "after_foreground_ready", custodyLocalIds, acceptedCustodyLocalIds,
+            }, ack);
+            expect(ack).toHaveBeenCalledTimes(1);
+            return ack.mock.calls[0]?.[0];
+        };
+        const automaticLocalId = `automatic-${randomUUID()}`;
+        await expect(enqueuePendingMessage({
+            actorUserId: owner.id, sessionId: session.id, localId: automaticLocalId,
+            ciphertext: "automatic-steer", requestedAction: { v: 1, kind: "steer_if_active" },
+        })).resolves.toMatchObject({ ok: true });
+        await expect(claimWithAcceptance([localId])).resolves.toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: "waiting_for_predecessor",
+        });
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId: automaticLocalId } },
+        })).resolves.toMatchObject({ status: "queued", deliveryState: null });
+
+        const secondLocalId = `pending-${randomUUID()}`;
+        await expect(enqueuePendingMessage({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            localId: secondLocalId,
+            ciphertext: "second-ciphertext",
+            requestedAction: { v: 1, kind: "send_now" },
+        })).resolves.toMatchObject({ ok: true });
+        await expect(claimNext()).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId, providerAction: "interrupt_and_send" },
+        });
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId: secondLocalId } },
+            select: { status: true, deliveryState: true },
+        })).resolves.toEqual({ status: "queued", deliveryState: null });
+
+        await expect(claimWithAcceptance(["unrelated-input"])).resolves.toEqual({
+            ok: false, error: "invalid-params",
+        });
+        await expect(claimWithAcceptance(["unrelated-input"], [localId, "unrelated-input"])).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId },
+            custodyDeliveryStatuses: [{ localId, deliveryStatus: { status: "delivering" } }],
+        });
+        await expect(claimWithAcceptance([localId])).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: secondLocalId, providerAction: "interrupt_and_send" },
+            custodyDeliveryStatuses: [{ localId, deliveryStatus: { status: "delivering" } }],
+        });
+        await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);
+
         const recoveredAck = vi.fn();
         await expect(handler({ v: 1, sessionId: session.id, localId }, recoveredAck)).resolves.toBeUndefined();
         expect(recoveredAck).toHaveBeenCalledTimes(1);
         expect(recoveredAck).toHaveBeenCalledWith(expect.objectContaining({ ok: true, didResolve: true }));
         await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(1);
+        await expect(claimNext()).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: secondLocalId, providerAction: "interrupt_and_send" },
+        });
     });
 });

@@ -115,6 +115,7 @@
  */
 
 import { Message, ToolCall, type PeerMessageSender } from "../domains/messages/messageTypes";
+import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
 import { AgentEvent, NormalizedMessage, UsageData } from "../typesRaw";
 import { createTracer, traceMessages, TracerState } from "./reducerTracer";
 import { AgentState } from "../domains/state/storageTypes";
@@ -132,7 +133,7 @@ import { coerceStreamingToolResultChunk, mergeExistingStdStreamsIntoFinalResultI
 import type { OrphanToolResultBucket } from "./helpers/orphanToolResults";
 import { isDebugFlagEnabled } from "./helpers/debugFlags";
 import { markRunningToolsUnavailable } from "./helpers/markRunningToolsUnavailable";
-import { compareIncomingTranscriptRowsOldestFirst, normalizeTranscriptSeq } from "../domains/messages/transcriptOrdering";
+import { compareIncomingTranscriptRowsOldestFirst, compareTranscriptMessagesOldestFirst, normalizeTranscriptSeq, type TranscriptOrderFields } from "../domains/messages/transcriptOrdering";
 import {
     applyTranscriptObservationMetadata,
     type TranscriptObservationMetadata,
@@ -257,6 +258,11 @@ export type ReducerState = {
         contextWindowTokens?: number;
         timestamp: number;
     };
+    latestUsageObservations?: {
+        totals?: TranscriptOrderFields;
+        contextSize?: TranscriptOrderFields;
+        contextWindow?: TranscriptOrderFields;
+    };
 };
 
 export function createReducer(): ReducerState {
@@ -297,6 +303,7 @@ export type ReducerResult = {
         contextWindowTokens?: number;
     };
     hasReadyEvent?: boolean;
+    readyEventSeqs?: readonly number[];
     latestReadyEventSeq?: number;
     latestReadyEventAt?: number;
     reducerStateChanged?: boolean;
@@ -484,6 +491,7 @@ export function reducer(
         nonSidechainMessages,
         changed,
         allocateId,
+        processUsageData,
         enableLogging: ENABLE_LOGGING,
     });
 	    nonSidechainMessages = conversion.nonSidechainMessages;
@@ -662,6 +670,7 @@ export function reducer(
                 : {})
         } : undefined,
         hasReadyEvent: hasReadyEvent || undefined,
+        readyEventSeqs: conversion.readyEventSeqs.length > 1 ? conversion.readyEventSeqs : undefined,
         latestReadyEventSeq: latestReadyEventSeq ?? undefined,
         latestReadyEventAt: latestReadyEventAt ?? undefined,
         reducerStateChanged: sidechainStateChanged || undefined,
@@ -690,33 +699,48 @@ function readContextUsedTokensFromUsage(usage: UsageData): number | null {
     return readContextUsageTelemetryNumber(usage, 'context_used_tokens');
 }
 
-function processUsageData(state: ReducerState, usage: UsageData, timestamp: number) {
-    // Only update if this is newer than the current latest usage
-    if (!state.latestUsage || timestamp > state.latestUsage.timestamp) {
-        const reportedContextWindowTokens = readContextWindowTokensFromUsage(usage);
-        const reportedContextUsedTokens = readContextUsedTokensFromUsage(usage);
-        const preserveContextSize =
-            reportedContextUsedTokens === null &&
-            (reportedContextWindowTokens !== null || usage.context_usage_scope === 'turn_aggregate');
-        const contextWindowTokens = reportedContextWindowTokens ?? state.latestUsage?.contextWindowTokens ?? null;
-        const derivedContextSize = (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0) + usage.input_tokens;
-        const contextSize =
-            reportedContextUsedTokens ??
-            (preserveContextSize ? state.latestUsage?.contextSize ?? 0 : derivedContextSize);
-        const contextSizeIsReported =
-            reportedContextUsedTokens !== null ||
-            (preserveContextSize && state.latestUsage?.contextSizeIsReported === true);
-        state.latestUsage = {
-            inputTokens: usage.input_tokens,
-            outputTokens: usage.output_tokens,
-            cacheCreation: usage.cache_creation_input_tokens || 0,
-            cacheRead: usage.cache_read_input_tokens || 0,
-            contextSize,
-            contextSizeIsReported,
-            ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
-            timestamp: timestamp
-        };
-    }
+function processUsageData(state: ReducerState, usage: UsageData, row: TranscriptOrderFields) {
+    const previousUsage = state.latestUsage;
+    const observations = state.latestUsageObservations ?? {};
+    const observation = { id: row.id, seq: row.seq, createdAt: row.createdAt };
+    const isNewerThan = (previous?: TranscriptOrderFields) => (
+        !previous || compareTranscriptMessagesOldestFirst(observation, previous) > 0
+    );
+    const reportedWindow = readContextWindowTokensFromUsage(usage);
+    const reportedContext = readContextUsedTokensFromUsage(usage);
+    const hasTotals = usage.context_only !== true;
+    const canDeriveContext = hasTotals && reportedWindow === null && usage.context_usage_scope !== 'turn_aggregate';
+
+    // Transcript pages can arrive newest first. Only fields supplied by a
+    // record advance their observation time.
+    const updateTotals = hasTotals && isNewerThan(observations.totals);
+    const updateContext = (reportedContext !== null || canDeriveContext) && isNewerThan(observations.contextSize);
+    const updateWindow = reportedWindow !== null && isNewerThan(observations.contextWindow);
+    if (!updateTotals && !updateContext && !updateWindow) return;
+
+    const cacheCreation = usage.cache_creation_input_tokens ?? 0;
+    const cacheRead = usage.cache_read_input_tokens ?? 0;
+    const contextWindowTokens = updateWindow ? reportedWindow : previousUsage?.contextWindowTokens;
+    const updatedObservations = {
+        totals: updateTotals ? observation : observations.totals,
+        contextSize: updateContext ? observation : observations.contextSize,
+        contextWindow: updateWindow ? observation : observations.contextWindow,
+    };
+    state.latestUsage = {
+        inputTokens: updateTotals ? usage.input_tokens : previousUsage?.inputTokens ?? 0,
+        outputTokens: updateTotals ? usage.output_tokens : previousUsage?.outputTokens ?? 0,
+        cacheCreation: updateTotals ? cacheCreation : previousUsage?.cacheCreation ?? 0,
+        cacheRead: updateTotals ? cacheRead : previousUsage?.cacheRead ?? 0,
+        contextSize: updateContext ? reportedContext ?? usage.input_tokens + cacheCreation + cacheRead : previousUsage?.contextSize ?? 0,
+        contextSizeIsReported: updateContext ? reportedContext !== null : previousUsage?.contextSizeIsReported ?? false,
+        ...(contextWindowTokens != null ? { contextWindowTokens } : {}),
+        timestamp: Math.max(
+            updatedObservations.totals?.createdAt ?? -Infinity,
+            updatedObservations.contextSize?.createdAt ?? -Infinity,
+            updatedObservations.contextWindow?.createdAt ?? -Infinity,
+        ),
+    };
+    state.latestUsageObservations = updatedObservations;
 }
 
 
@@ -804,11 +828,16 @@ function convertReducerMessageToMessage(
             toolId.length > 0
                 ? (!state.sidechains.has(toolId) && reducerMsg.realID ? reducerMsg.realID : toolId)
                 : reducerMsg.realID ?? null;
-        let children = sidechainKey ? state.sidechains.get(sidechainKey) || [] : [];
+        const children = sidechainKey ? state.sidechains.get(sidechainKey) || [] : [];
+        let subagentModelId = reducerMsg.tool.subagentModelId;
+        const isNativeSubagent = isGenericSubAgentToolName(reducerMsg.tool.name);
         if (children.length > 0) {
             const childAncestorMessageIds = new Set(ancestorMessageIds);
             childAncestorMessageIds.add(reducerMsg.id);
             for (let child of children) {
+                if (isNativeSubagent && !subagentModelId) {
+                    subagentModelId = firstString(child.meta?.sidechainAssistantModelId) ?? undefined;
+                }
                 let childMessage = convertReducerMessageToMessage(child, state, childAncestorMessageIds);
                 if (childMessage) {
                     childMessages.push(childMessage);
@@ -824,7 +853,7 @@ function convertReducerMessageToMessage(
             localId: reducerMsg.localId,
             createdAt: reducerMsg.createdAt,
             kind: 'tool-call',
-            tool: { ...reducerMsg.tool },
+            tool: { ...reducerMsg.tool, ...(subagentModelId ? { subagentModelId } : {}) },
             children: childMessages,
             meta: reducerMsg.meta,
             ...observationMetadata,

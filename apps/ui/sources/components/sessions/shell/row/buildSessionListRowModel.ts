@@ -3,7 +3,6 @@ import { deriveSessionWorkObservation } from '@/sync/domains/session/attention/d
 import {
     deriveSessionListAttentionState,
     deriveSessionListMeaningfulActivityAt,
-    resolveSessionListUpdatedAt,
     resolveSessionListSecondaryLineMode,
 } from '@/sync/domains/session/listing/deriveSessionListActivity';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -288,15 +287,7 @@ export function buildSessionListRowModel(input: BuildSessionListRowModelInput): 
     const serverId = normalizeNonEmptyString(item.serverId);
     const rowKey = serverId ? sessionTagKey(serverId, sessionId) : sessionId;
     const resolvedSession = resolveSessionListRowSession(input.state?.renderable, item.session);
-    const activityMode: SessionListRowModel['activity']['mode'] = item.groupKind === 'date'
-        ? 'updatedAt'
-        : 'meaningful';
-    const activityTimestamp = activityMode === 'updatedAt'
-        ? normalizeFiniteTimestamp(resolveSessionListUpdatedAt({
-            sessionCreatedAt: resolvedSession.createdAt,
-            sessionUpdatedAt: resolvedSession.updatedAt,
-        }))
-        : resolveMeaningfulActivityAt(input.state ?? {}, resolvedSession);
+    const activityTimestamp = resolveMeaningfulActivityAt(input.state ?? {}, resolvedSession);
     const activityLabel = typeof activityTimestamp === 'number' && activityTimestamp > 0
         ? formatShortRelativeTimeAt(activityTimestamp, settings.relativeNowMs)
         : '';
@@ -420,7 +411,6 @@ export function buildSessionListRowModel(input: BuildSessionListRowModelInput): 
         workingIndicatorPaused: presentsRetainedWorking || (status.state === 'background_active'
             && deriveSessionWorkObservation(resolvedSession, settings.runtimeNowMs).state === 'unobserved'),
         activity: {
-            mode: activityMode,
             timestamp: activityTimestamp,
             label: activityLabel,
             bucket: activityLabel,

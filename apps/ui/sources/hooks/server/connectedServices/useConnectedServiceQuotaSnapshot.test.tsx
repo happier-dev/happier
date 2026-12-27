@@ -678,6 +678,7 @@ describe('useConnectedServiceQuotaSnapshot', () => {
     }));
     machineState.machines = [
       onlineMachine('machine-arbitrary'),
+      { ...onlineMachine('machine-offline'), active: false, activeAt: 1 },
       onlineMachine('machine-owner'),
     ];
     sessionState.sessions = [
@@ -700,6 +701,7 @@ describe('useConnectedServiceQuotaSnapshot', () => {
       serviceId: 'openai-codex',
       profileId: 'work',
       machineId: 'machine-arbitrary',
+      fallbackMachineIds: ['machine-owner'],
       providerCreditId: 'pc-1',
       sourceSnapshotFetchedAtMs: 1,
     }));

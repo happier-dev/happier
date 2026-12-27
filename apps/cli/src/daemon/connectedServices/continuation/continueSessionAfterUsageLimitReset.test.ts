@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import { accountSettingsParse, buildConnectedServiceCredentialRecord, buildUsage
 import { createPiUsageLimitRecoveryControlAdapter } from '@/backends/pi/connectedServices/piUsageLimitRecoveryControlAdapter';
 import { createOpenCodeUsageLimitRecoveryControlAdapter } from '@/backends/opencode/connectedServices/openCodeUsageLimitRecoveryControlAdapter';
 import type { Credentials } from '@/persistence';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/ui/logger';
 import { mergeUsageLimitRecoveryExplicitRearm } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
@@ -44,11 +45,15 @@ import type { ConnectedServiceRuntimeAuthApplyCapability } from '../credentials/
 const transport = vi.hoisted(() => ({
   fetchSessionById: vi.fn(),
   enqueuePendingQueueV2MessageViaHttp: vi.fn(),
+  listQueuedPendingQueueV2RequestedActionsFromServer: vi.fn(),
   callSessionRpc: vi.fn(),
 }));
 // Keep dispatcher, message owner, encryption, and Pending admission real; replace network only.
 vi.mock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionById: transport.fetchSessionById }));
-vi.mock('@/api/session/pendingQueueV2Transport', () => ({ enqueuePendingQueueV2MessageViaHttp: transport.enqueuePendingQueueV2MessageViaHttp }));
+vi.mock('@/api/session/pendingQueueV2Transport', () => ({
+  enqueuePendingQueueV2MessageViaHttp: transport.enqueuePendingQueueV2MessageViaHttp,
+  listQueuedPendingQueueV2RequestedActionsFromServer: transport.listQueuedPendingQueueV2RequestedActionsFromServer,
+}));
 vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc: transport.callSessionRpc }));
 
 const credentials: Credentials = { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } };
@@ -1200,6 +1205,40 @@ describe('continueSessionAfterUsageLimitReset', () => {
     input.rawSession.metadata = JSON.stringify({ sessionUsageLimitRecoveryV1: nativeRecovery });
     expect(await continueSessionAfterUsageLimitReset({ ...input, recovery: nativeRecovery,
       metadata: { sessionUsageLimitRecoveryV1: nativeRecovery } })).toEqual({ status: 'continued' });
+  });
+
+  describe('while background work of the stopped turn still runs', () => {
+    const working = { runtimeActivityState: 'active', runtimeActivityActiveCount: 2, runtimeActivityObservedAt: 90, runtimeActivityRevision: 3 } as const;
+    const done = { ...working, runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 } as const;
+    const enqueuedModes = () => transport.enqueuePendingQueueV2MessageViaHttp.mock.calls.map(([call]) => call.body.deliveryMode);
+    const withQueue = (session: Partial<RawSessionRecord>, kinds: readonly string[], timing: 'after_runtime_idle' | 'after_foreground_ready') => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ sessionPendingQueueDeliveryTiming: timing }),
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+      transport.listQueuedPendingQueueV2RequestedActionsFromServer.mockResolvedValue(kinds.map((kind) => ({ v: 1, kind })));
+      return fixture(session);
+    };
+    afterEach(() => resetActiveAccountSettingsSnapshotForTests());
+
+    it('goes on although a message waits for that work, with one message', async () => {
+      const input = withQueue(working, ['enqueue'], 'after_runtime_idle');
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      expect(enqueuedModes()).toEqual([undefined, undefined]);
+      const bodies = transport.enqueuePendingQueueV2MessageViaHttp.mock.calls.map(([call]) => call.body);
+      expect(bodies[0]).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' } });
+      expect(bodies[1].localId).toBe(bodies[0].localId);
+    });
+
+    it.each([
+      ['that work is done', done, ['enqueue'], 'after_runtime_idle'],
+      ['messages do not wait for it', working, ['enqueue'], 'after_foreground_ready'],
+      ['the message may join it', working, ['steer_if_active'], 'after_runtime_idle'],
+      ['nothing is queued', working, [], 'after_runtime_idle'],
+      ['the Session is stopped', { ...working, active: false }, ['enqueue'], 'after_runtime_idle'],
+    ] as const)('leaves the start to the queue when %s', async (_case, session, kinds, timing) => {
+      await continueSessionAfterUsageLimitReset(withQueue(session, kinds, timing));
+      expect(enqueuedModes()).toEqual(['continuation_if_no_queued_user_input']);
+    });
   });
 
   it('admits native quota-source evidence without requiring a connected account binding', async () => {

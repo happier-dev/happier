@@ -121,7 +121,7 @@ describeReleasedServer(releasedServerSuiteName, () => {
     await server?.stop().catch(() => {});
   });
 
-  test('uses a real new-session submit to enqueue and deliver the first prompt once', async ({ page }) => {
+  test('delivers the first prompt of a real new-session submit once, through the daemon', async ({ page }) => {
     test.setTimeout(180_000);
     if (!server || !uiBaseUrl) throw new Error('missing released-server/UI fixtures');
 
@@ -199,13 +199,9 @@ describeReleasedServer(releasedServerSuiteName, () => {
     const matchingEnqueues = pendingEnqueueRequests.filter((request) => (
       new URL(request.url()).pathname === `/v2/sessions/${sessionId}/pending`
     ));
-    expect(matchingEnqueues).toHaveLength(1);
-    const enqueueBody = matchingEnqueues[0]!.postDataJSON() as Record<string, unknown>;
-    expect(Object.keys(enqueueBody).sort()).toEqual(['ciphertext', 'localId']);
-    expect(typeof enqueueBody.localId).toBe('string');
-    expect(String(enqueueBody.localId).trim()).not.toBe('');
-    expect(typeof enqueueBody.ciphertext).toBe('string');
-    expect(String(enqueueBody.ciphertext).trim()).not.toBe('');
+    // The current daemon takes the first prompt with the spawn and enqueues it itself.
+    // The App must not send it a second time.
+    expect(matchingEnqueues).toHaveLength(0);
 
     const providerInputs = await countFakeClaudeEventsAfterCurrentRunSentinel({
       logPath: fakeClaudeLogPath,

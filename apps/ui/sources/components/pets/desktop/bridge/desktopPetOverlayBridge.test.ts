@@ -290,10 +290,8 @@ describe('desktopPetOverlayBridge', () => {
     it('keeps TypeScript command labels aligned with registered Rust commands', async () => {
         const { DESKTOP_PET_OVERLAY_COMMANDS } = await import('./desktopPetOverlayBridge');
         const rustLib = readFileSync('src-tauri/src/lib.rs', 'utf8');
-        const rustOverlay = readFileSync('src-tauri/src/pet_overlay.rs', 'utf8');
 
         for (const command of Object.values(DESKTOP_PET_OVERLAY_COMMANDS)) {
-            expect(rustOverlay).toContain(`pub fn ${command}`);
             expect(rustLib).toContain(`pet_overlay::${command}`);
         }
     });

@@ -158,8 +158,8 @@ describe('released server-light artifact lifecycle', () => {
       });
 
       expect(downloads).toEqual([
-        'https://github.com/happier-dev/happier/releases/download/server-preview/linux-x64.json',
-        `https://github.com/happier-dev/happier/releases/download/server-preview/${linuxArchiveName}`,
+        'https://github.com/happier-dev/happier/releases/download/server-v0.2.1/linux-x64.json',
+        `https://github.com/happier-dev/happier/releases/download/server-v0.2.1/${linuxArchiveName}`,
       ]);
       expect(prepared).toEqual({
         status: 'ready',

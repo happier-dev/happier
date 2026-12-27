@@ -12,6 +12,7 @@ import { isAbortLikeError, normalizeExecutionRunSendDelivery, resolveInFlightDel
 import {
   EXECUTION_RUN_SEND_OUTCOME_UNKNOWN_CODE,
   EXECUTION_RUN_SEND_OUTCOME_UNKNOWN_MESSAGE,
+  EXECUTION_RUN_STEER_UNSUPPORTED,
 } from '@/agent/executionRuns/runtime/executionRunErrors';
 import { recoverFailedExecutionRunTurn, readExecutionRunFailureClassification, type ExecutionRunRecoveryContext } from './recoverFailedTurn';
 
@@ -161,6 +162,7 @@ export async function sendPreparedBackendLongLivedRun(
     if (action === 'busy') {
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
+    if (action === 'steering_unavailable') return { ok: false, ...EXECUTION_RUN_STEER_UNSUPPORTED };
     if (action === 'steer') {
       const activeEpoch = ctrl2.turnEpoch;
       try {

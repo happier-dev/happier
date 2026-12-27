@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 import { resolveYarnCommandInvocation } from '../../../scripts/workspaces/execYarnCommand.mjs';
-import { resolveProviderRunPreset } from '../src/testkit/providers/presets/presets.mjs';
+import { PROVIDER_PRESET_IDS, resolveProviderRunPreset } from '../src/testkit/providers/presets/presets.mjs';
 import { terminateProcessTreeByPid } from './processTree.mjs';
 
 const KNOWN_FLAGS = new Set(['--update-baselines', '--strict-keys', '--flake-retry', '--no-flake-retry']);
@@ -73,7 +73,7 @@ function usage(exitCode, message) {
       'Usage:',
       '  yarn providers:run <preset> <tier> [--update-baselines] [--strict-keys] [--flake-retry|--no-flake-retry]',
       '',
-      'Presets: opencode | claude | codex | kilo | gemini | qwen | kimi | auggie | pi | cursor | grok | all',
+      `Presets: ${[...PROVIDER_PRESET_IDS, 'all'].join(' | ')}`,
       'Tiers:   smoke | extended',
       '',
       'Examples:',

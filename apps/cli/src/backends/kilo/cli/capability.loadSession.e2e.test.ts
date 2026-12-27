@@ -102,6 +102,7 @@ describe('cli.kilo capability (ACP)', () => {
             fx: makeUnavailableCliEntry(),
             droid: makeUnavailableCliEntry(),
             codebuddy: makeUnavailableCliEntry(),
+            goose: makeUnavailableCliEntry(),
           },
           tmux: { available: false },
           windowsTerminal: { available: false },

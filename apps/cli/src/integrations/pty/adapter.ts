@@ -29,9 +29,10 @@ import {
 } from '../terminalHost/promptSubmitVerification';
 import { wrapBracketedPaste } from '@/agent/runtime/terminal/injection/bracketedPaste';
 import { resolveTerminalPromptWriteTimeoutMs } from '@/agent/runtime/terminal/injection/promptWriteTimeout';
-import type { Disposable, PtyProcess, PtyProvider } from '@/integrations/pty/ptyProvider';
+import type { Disposable, PtyExitEvent, PtyProcess, PtyProvider } from '@/integrations/pty/ptyProvider';
 import { createNodePtyProvider } from '@/integrations/pty/ptyProvider';
 import { delay } from '@/utils/time';
+import { attachPtyForegroundView, type PtyForegroundViewOptions } from './foregroundView';
 import { createVirtualTerminalScreen, type VirtualTerminalScreen } from './virtualTerminalScreen';
 
 const DEFAULT_COLS = 120;
@@ -43,6 +44,9 @@ type PtyTerminalHostSession = {
   pty: PtyProcess;
   disposables: Disposable[];
   screen: VirtualTerminalScreen;
+  foregroundView?: Disposable;
+  displayOutput?: (text: string) => void;
+  whenExited: Promise<PtyExitEvent>;
   ended: boolean;
   exitCode?: number;
   signal?: number;
@@ -95,10 +99,13 @@ function resolveSpecialKeyBytes(key: TerminalSpecialKey): string {
 }
 
 function disposeSession(session: PtyTerminalHostSession): void {
-  try {
-    session.pty.kill();
-  } catch {
-    // best-effort
+  session.foregroundView?.dispose();
+  if (!session.ended) {
+    try {
+      session.pty.kill();
+    } catch {
+      // best-effort
+    }
   }
   for (const disposable of session.disposables) {
     try {
@@ -111,14 +118,24 @@ function disposeSession(session: PtyTerminalHostSession): void {
 
 export function createPtyTerminalHostAdapter(params?: Readonly<{
   ptyProvider?: PtyProvider;
+  presentation?: TerminalHostHandle;
+  providerTerminalEnvKeys?: readonly string[];
   cols?: number;
   rows?: number;
   inputStabilityDelayMs?: number;
   postWriteLivenessDelayMs?: number;
   promptSubmitVerification?: TerminalPromptSubmitVerificationPolicy | undefined;
   now?: () => number;
-}>): TerminalHostAdapter {
+}>): TerminalHostAdapter & Readonly<{
+  createControlPort: (handle: TerminalHostHandle) => TerminalControlPort | null;
+  attachForeground: (handle: TerminalHostHandle, options: PtyForegroundViewOptions) => Disposable;
+  processFor: (handle: TerminalHostHandle) => Readonly<{
+    whenExited: Promise<PtyExitEvent>;
+    terminate: () => void;
+  }>;
+}> {
   const ptyProvider = params?.ptyProvider ?? createNodePtyProvider();
+  const kind = params?.presentation?.kind ?? 'windows_console';
   const cols = Math.max(2, Math.trunc(params?.cols ?? DEFAULT_COLS));
   const rows = Math.max(2, Math.trunc(params?.rows ?? DEFAULT_ROWS));
   const inputStabilityDelayMs = Math.max(0, Math.trunc(params?.inputStabilityDelayMs ?? INPUT_STABILITY_DELAY_MS));
@@ -126,6 +143,23 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
   const promptSubmitVerification = params?.promptSubmitVerification;
   const now = params?.now ?? (() => Date.now());
   const sessions = new Map<string, PtyTerminalHostSession>();
+
+  function makeHandle(sessionName: string): TerminalHostHandle {
+    if (params?.presentation) return params.presentation;
+    return {
+      kind,
+      sessionName,
+      paneId: sessionName,
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        topology: 'shared',
+        locality: 'same_machine',
+        maxClients: null,
+        requiresLocalAttachmentInfo: false,
+        liveProbe: 'required',
+      },
+    };
+  }
 
   function readSession(handle: TerminalHostHandle): PtyTerminalHostSession | null {
     return sessions.get(handle.sessionName) ?? null;
@@ -172,7 +206,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
   function createControlPort(handle: TerminalHostHandle): TerminalControlPort | null {
     if (!readSession(handle)) return null;
     return {
-      hostKind: 'windows_console',
+      hostKind: kind,
       async sendLiteralText(text) {
         const session = readSession(handle);
         if (!session) return { status: 'host_dead', recoverable: true };
@@ -204,7 +238,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
           capture: buildTerminalControlCapture({
             rawText: screen.text,
             cursor: screen.cursor,
-            hostKind: 'windows_console',
+            hostKind: kind,
             capturedAtMs: now(),
           }),
         };
@@ -213,75 +247,59 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
   }
 
   return {
-    kind: 'windows_console',
+    kind,
+    ...(params?.providerTerminalEnvKeys ? { providerTerminalEnvKeys: params.providerTerminalEnvKeys } : {}),
     async createOrAttachHost(opts) {
-      const existing = sessions.get(opts.sessionName);
-      if (existing && !existing.ended) {
-        return {
-          kind: 'windows_console',
-          sessionName: opts.sessionName,
-          paneId: opts.sessionName,
-          attachMetadata: {
-            attachStrategy: 'terminal_host',
-            topology: 'shared',
-            locality: 'same_machine',
-            maxClients: null,
-            requiresLocalAttachmentInfo: false,
-            liveProbe: 'required',
-          },
-        };
+      if (params?.presentation && opts.sessionName !== params.presentation.sessionName) {
+        throw new Error('PTY does not own the requested terminal presentation');
       }
+      const existing = sessions.get(opts.sessionName);
+      if (existing && !existing.ended) return makeHandle(opts.sessionName);
 
       const command = opts.spawnArgv[0];
       if (!command) {
         throw new Error('PTY terminal host requires a command to spawn');
       }
+      const term = opts.spawnEnv.TERM ?? (opts.isolatedEnv ? undefined : process.env.TERM) ?? 'xterm-256color';
       const screen = createVirtualTerminalScreen({ cols, rows });
       const pty = ptyProvider.spawn({
         file: command,
         args: [...opts.spawnArgv.slice(1)],
         options: {
-          name: 'xterm-256color',
+          name: term,
           cols,
           rows,
           cwd: opts.workingDirectory,
           env: {
-            ...process.env,
+            ...(!opts.isolatedEnv ? process.env : {}),
             ...opts.spawnEnv,
-            TERM: opts.spawnEnv.TERM ?? process.env.TERM ?? 'xterm-256color',
+            TERM: term,
           },
           encoding: 'utf8',
         },
       });
+      let resolveExit!: (event: PtyExitEvent) => void;
       const session: PtyTerminalHostSession = {
         pty,
         disposables: [],
         screen,
         ended: false,
+        whenExited: new Promise(resolve => { resolveExit = resolve; }),
       };
       session.disposables.push(pty.onData((data) => {
-        screen.write(String(data ?? ''));
+        screen.write(data);
+        session.displayOutput?.(data);
       }));
       session.disposables.push(pty.onExit((event) => {
         session.ended = true;
         session.exitCode = event.exitCode;
         if (typeof event.signal === 'number') session.signal = event.signal;
+        resolveExit(event);
+        session.foregroundView?.dispose();
       }));
       sessions.set(opts.sessionName, session);
 
-      return {
-        kind: 'windows_console',
-        sessionName: opts.sessionName,
-        paneId: opts.sessionName,
-        attachMetadata: {
-          attachStrategy: 'terminal_host',
-          topology: 'shared',
-          locality: 'same_machine',
-          maxClients: null,
-          requiresLocalAttachmentInfo: false,
-          liveProbe: 'required',
-        },
-      };
+      return makeHandle(opts.sessionName);
     },
     async injectUserPrompt(handle, input, writeBoundary?: TerminalPromptWriteBoundaryV1) {
       const deferral = scheduledDeferral(input);
@@ -398,6 +416,39 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
     },
     captureInputState,
     createControlPort,
+    processFor(handle) {
+      const session = readSession(handle);
+      if (!session) throw new Error('PTY does not own the requested process');
+      return {
+        whenExited: session.whenExited,
+        terminate: () => { if (!session.ended) session.pty.kill(); },
+      };
+    },
+    attachForeground(handle, options) {
+      const session = readSession(handle);
+      if (!session || session.ended || session.foregroundView) throw new Error('PTY is unavailable for foreground viewing');
+      const view = attachPtyForegroundView({
+        ...options,
+        writeInput: text => writeToSession(session, text),
+        resize: (width, height) => {
+          session.pty.resize(width, height);
+          session.screen.resize(width, height);
+        },
+        displayModes: session.screen.displayModes,
+        subscribeOutput: listener => {
+          session.displayOutput = listener;
+          return { dispose: () => { delete session.displayOutput; } };
+        },
+      });
+      const foregroundView = {
+        dispose: () => {
+          view.dispose();
+          if (session.foregroundView === foregroundView) delete session.foregroundView;
+        },
+      };
+      session.foregroundView = foregroundView;
+      return foregroundView;
+    },
     async dispose(handle) {
       const session = readSession(handle);
       if (!session) return;

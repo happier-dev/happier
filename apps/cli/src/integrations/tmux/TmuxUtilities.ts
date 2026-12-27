@@ -630,11 +630,8 @@ export class TmuxUtilities {
         baseCreateWindowArgs.push('-t', sessionName);
       }
 
-      // Add environment variables using -e flag (sets them in the window's environment)
-      // Note: tmux windows inherit environment from tmux server, but we need to ensure
-      // the daemon's environment variables (especially expanded auth variables) are available
+      // Windows inherit the environment of the tmux server, so the launch script sets the values this command needs.
       const envForWindow: Record<string, string> = {};
-      const windowEnvArgs: string[] = [];
       if (env && Object.keys(env).length > 0) {
         for (const [key, value] of Object.entries(env)) {
           // Skip undefined/null values with warning
@@ -649,21 +646,19 @@ export class TmuxUtilities {
             continue;
           }
 
-          // `new-window -e` takes KEY=VALUE literally (no shell parsing).
-          // Do NOT quote or escape values intended for shell parsing.
           envForWindow[key] = value;
-          windowEnvArgs.push('-e', `${key}=${value}`);
         }
         logger.debug(`[TMUX] Setting ${Object.keys(envForWindow).length} environment variables in tmux window`);
       }
 
       // Add the command to run in the window (runs immediately when window is created)
-      const inlineCreateWindowArgs = [...baseCreateWindowArgs, ...windowEnvArgs, fullCommand];
+      const inlineCreateWindowArgs = [...baseCreateWindowArgs, fullCommand];
       const inlineArgsLength = measureTmuxCommandArgsLength(inlineCreateWindowArgs);
       const inlineArgsLimit = resolveTmuxInlineSpawnMaxChars();
       let createWindowArgs = inlineCreateWindowArgs;
-      if (inlineArgsLength > inlineArgsLimit) {
-        logger.debug(`[TMUX] Externalizing oversized spawn command (${inlineArgsLength} bytes > ${inlineArgsLimit} bytes)`);
+      // Values can be keys, so they go through the private script and never onto a command line.
+      if (Object.keys(envForWindow).length > 0 || inlineArgsLength > inlineArgsLimit) {
+        logger.debug(`[TMUX] Starting through a private launch script (command: ${inlineArgsLength} bytes, inline limit: ${inlineArgsLimit} bytes)`);
         spawnScriptPath = await writeTmuxSpawnScript(fullCommand, envForWindow);
         createWindowArgs = [...baseCreateWindowArgs, buildTmuxSpawnScriptCommand(spawnScriptPath)];
       }

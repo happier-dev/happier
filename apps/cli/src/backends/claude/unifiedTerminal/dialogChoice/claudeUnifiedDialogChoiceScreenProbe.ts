@@ -7,6 +7,7 @@ import {
 } from '../tuiControls/controlRuntime';
 import { answerClaudeUnifiedRegisteredDialog } from '../tuiControls/dialogAnswer';
 import { answerClaudeNativeQuestion } from '../tuiControls/nativeQuestion';
+import { CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON } from '@happier-dev/agents';
 import { PublicRpcHandlerError, PUBLIC_RPC_HANDLER_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
   getClaudeUnifiedDialogIdentity,
@@ -92,7 +93,7 @@ export function createClaudeUnifiedDialogChoiceScreenProbe(params: Readonly<{
     ) {
       return;
     }
-    await params.broker.noteDialogResolvedInTerminal('claude_dialog_resolved_in_terminal');
+    await params.broker.noteDialogResolvedInTerminal(CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON);
   };
 
   const startAnswerTask = (
@@ -164,7 +165,7 @@ export function createClaudeUnifiedDialogChoiceScreenProbe(params: Readonly<{
         });
         if (result.status === 'not_visible') {
           params.broker.noteTerminalAnswerFailed(dialog);
-          params.broker.noteDialogResolvedInTerminal('claude_dialog_resolved_in_terminal');
+          params.broker.noteDialogResolvedInTerminal(CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON);
         } else if (result.status === 'answered') {
           params.broker.noteTerminalAnswerSucceeded(dialog);
         } else if (result.status === 'dialog_changed') {

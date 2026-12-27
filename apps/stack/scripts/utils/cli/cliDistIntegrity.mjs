@@ -2,11 +2,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { DEFAULT_CLI_RUNTIME_IMPORT_TIMEOUT_MS } from '@happier-dev/cli-common/runtimeImportProbePolicy';
-
 export const CLI_DIST_INTEGRITY_PROBE_ENV = 'HAPPIER_CLI_DIST_INTEGRITY_PROBE';
 export const CLI_DIST_BUILD_MANIFEST = '.build-manifest.json';
-export const DEFAULT_CLI_DIST_RUNTIME_IMPORT_TIMEOUT_MS = DEFAULT_CLI_RUNTIME_IMPORT_TIMEOUT_MS;
 
 export function isCliScriptEntrypoint(pathLike) {
   const value = String(pathLike ?? '').trim().toLowerCase();
@@ -103,11 +100,13 @@ export async function probeCliDistRuntimeImport(entrypoint, options = {}) {
   if (!entry) {
     throw new Error('[cli-dist] runtime import probe missing entrypoint');
   }
+  // The installer can read dist manifests before the runtime probe dependencies exist.
+  const { DEFAULT_CLI_RUNTIME_IMPORT_TIMEOUT_MS } = await import('@happier-dev/cli-common/runtimeImportProbePolicy');
   const nodeExecutable = options.nodeExecutable ?? process.execPath;
-  const timeoutMsRaw = Number(options.timeoutMs ?? DEFAULT_CLI_DIST_RUNTIME_IMPORT_TIMEOUT_MS);
+  const timeoutMsRaw = Number(options.timeoutMs ?? DEFAULT_CLI_RUNTIME_IMPORT_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0
     ? Math.trunc(timeoutMsRaw)
-    : DEFAULT_CLI_DIST_RUNTIME_IMPORT_TIMEOUT_MS;
+    : DEFAULT_CLI_RUNTIME_IMPORT_TIMEOUT_MS;
   const env = {
     ...process.env,
     ...(options.env ?? {}),

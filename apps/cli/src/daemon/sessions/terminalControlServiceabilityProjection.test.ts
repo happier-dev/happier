@@ -181,8 +181,14 @@ describe('applyTerminalControlServiceabilityProjection', () => {
         observedAt: 200,
       },
     })).toEqual(retired);
-    expect(applyTerminalControlServiceabilityProjection({
+    const retried = clearTerminalControlServiceabilityProjection({
       metadata: retired,
+      retiredAttachmentId: 'attachment-retired',
+      retiredAt: 250,
+    });
+    expect(retried).toBe(retired);
+    expect(applyTerminalControlServiceabilityProjection({
+      metadata: retried,
       evidence: {
         attachmentId: 'attachment-replacement',
         state: 'servable',

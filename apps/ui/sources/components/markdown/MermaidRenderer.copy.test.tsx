@@ -1,6 +1,9 @@
 import React from 'react';
+import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { createOnShouldStartLoadWithRequest } from 'react-native-webview/lib/WebViewShared.js';
+import { act } from 'react-test-renderer';
+import { pressTestInstanceAsync } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installMarkdownCommonModuleMocks } from './markdownTestHelpers';
 
@@ -12,6 +15,7 @@ const clipboardMocks = vi.hoisted(() => ({
 }));
 const modalMocks = vi.hoisted(() => ({
   alert: vi.fn(),
+  show: vi.fn((_config: unknown) => 'mermaid-viewer'),
 }));
 const linkingMocks = vi.hoisted(() => ({
   canOpenURL: vi.fn(async () => true),
@@ -53,13 +57,6 @@ installMarkdownCommonModuleMocks({
     },
 });
 
-vi.mock('./mermaidWebViewBundle.generated', () => ({
-  MERMAID_WEBVIEW_BUNDLE_JS: [
-    'globalThis.HAPPIER_MERMAID = {};',
-    'globalThis.HAPPIER_MERMAID_REMOVE_NAVIGATION = () => {};',
-  ].join('\n'),
-}));
-
 let lastWebViewHtml: string | null = null;
 let lastWebViewProps: Record<string, unknown> | null = null;
 vi.mock('react-native-webview', () => ({
@@ -71,6 +68,57 @@ vi.mock('react-native-webview', () => ({
 }));
 
 describe('MermaidRenderer', () => {
+  it('opens the viewer only after the native diagram renders', async () => {
+    const { MermaidRenderer } = await import('./MermaidRenderer');
+    const screen = await renderScreen(<MermaidRenderer content={'graph LR\nA-->B'} />);
+    try {
+      expect(screen.findByTestId('mermaid-expand-button')).toBeNull();
+      const onMessage = lastWebViewProps?.onMessage;
+      if (typeof onMessage !== 'function') throw new Error('Missing native diagram bridge');
+      await act(async () => {
+        onMessage({ nativeEvent: { data: JSON.stringify({ type: 'dimensions', height: 200, viewBox: '0 0 640 120' }) } });
+      });
+      modalMocks.show.mockClear();
+      await pressTestInstanceAsync(screen.findByTestId('mermaid-expand-button'), 'expand diagram');
+      expect(modalMocks.show).toHaveBeenCalledOnce();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('renders the diagram when the WebView runs the runtime after parsing the page', async () => {
+    const { MermaidRenderer } = await import('./MermaidRenderer');
+    const screen = await renderScreen(<MermaidRenderer content={'flowchart TD\n  A[开始] --> B[处理中] --> C[结束]'} />);
+    const messages = vi.fn();
+    const dom = new JSDOM(lastWebViewHtml ?? '', {
+      runScripts: 'dangerously',
+      beforeParse(window: Pick<typeof globalThis, 'HTMLElement' | 'SVGElement'>) {
+        Object.defineProperty(window, 'ReactNativeWebView', { value: { postMessage: messages } });
+        // jsdom provides the SVG DOM but does not calculate layout.
+        Object.defineProperty(window.SVGElement.prototype, 'getBBox', {
+          value: () => ({ x: 0, y: 0, width: 100, height: 20 }),
+        });
+        Object.defineProperty(window.HTMLElement.prototype, 'scrollHeight', { get: () => 240 });
+      },
+    });
+    try {
+      expect(messages).not.toHaveBeenCalled();
+      const { injectedJavaScript } = lastWebViewProps ?? {};
+      if (typeof injectedJavaScript !== 'string') throw new Error('Missing document-end script');
+      dom.window.eval(injectedJavaScript);
+
+      await vi.waitFor(() => {
+        expect(dom.window.document.querySelectorAll('#mermaid-container svg .node')).toHaveLength(3);
+        expect(dom.window.document.querySelectorAll('#mermaid-container svg .flowchart-link')).toHaveLength(2);
+        const svg = dom.window.document.querySelector('#mermaid-container svg');
+        expect(messages.mock.calls).toEqual([[JSON.stringify({ type: 'dimensions', height: 240, viewBox: svg?.getAttribute('viewBox') })]]);
+      });
+    } finally {
+      dom.window.close();
+      await screen.unmount();
+    }
+  });
+
   it('copies raw Mermaid source to clipboard', async () => {
     const { MermaidRenderer } = await import('./MermaidRenderer');
 

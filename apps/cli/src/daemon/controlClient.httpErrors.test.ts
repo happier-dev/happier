@@ -80,6 +80,24 @@ describe('daemon control client (HTTP error responses)', () => {
     }
   });
 
+  it('names the transport cause of a failed call without its request content', async () => {
+    const server = http.createServer((req) => { req.socket.destroy(); });
+    const { port } = await listen(server);
+    try {
+      tmpHomeDir = await createTempDir('happier-control-cause-');
+      envScope.patch({ HAPPIER_HOME_DIR: tmpHomeDir });
+      reloadConfiguration();
+      writeDaemonState({ pid: process.pid, httpPort: port, startedAt: Date.now(), startedWithCliVersion: '0.0.0-test', controlToken: 'control-token-secret' });
+
+      const result = await notifyDaemonConnectedServiceTurnLifecycle({ sessionId: 'session-secret', event: 'turn_started' } as never) as { error?: string };
+
+      expect(result.error).toMatch(/fetch failed \(\S*(UND_ERR_SOCKET|ECONNRESET)/);
+      expect(result.error).not.toContain('secret');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('uses authenticated daemon control when the caller cannot observe the daemon PID namespace', async () => {
     let observedToken: string | undefined;
     const server = http.createServer((req, res) => {

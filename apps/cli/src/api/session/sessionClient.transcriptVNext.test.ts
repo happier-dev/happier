@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
-import { SessionMediaMessageMetaEnvelopeV1Schema } from '@happier-dev/protocol';
+import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionMediaMessageMetaEnvelopeV1Schema } from '@happier-dev/protocol';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 import type { RawJSONLines } from '@/backends/claude/types';
@@ -12,6 +12,7 @@ import {
   type ApiSessionSocketStub,
   createApiSessionSocketStub,
   flushApiSessionClientMessageCommitQueue,
+  resolveApiSessionTranscriptObservationAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 
 type ClientWithQueuedCommits = {
@@ -64,9 +65,12 @@ vi.mock('@happier-dev/connection-supervisor', () => ({
 }));
 
 describe('ApiSessionClient transcript vNext transport', () => {
-  it.each(['best-effort', 'exact'] as const)('persists Claude tool-result images before %s transcript delivery', async (delivery) => {
+  it('persists Claude tool-result images before transcript delivery', async () => {
     vi.resetModules();
-    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true, id: 'm1', seq: 1, localId: 'claude-jsonl:task-1:user:image-result', didWrite: true } });
+    sessionSocketStub = createApiSessionSocketStub({
+      connected: true,
+      emitWithAck: resolveApiSessionTranscriptObservationAck,
+    });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
     const directory = await mkdtemp(join(tmpdir(), 'happier-claude-media-'));
     const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lU6w9wAAAABJRU5ErkJggg==';
@@ -81,17 +85,22 @@ describe('ApiSessionClient transcript vNext transport', () => {
         } }] },
       };
       const meta = { happier: { kind: 'existing-provenance' } };
-      if (delivery === 'exact') await client.sendClaudeSessionMessageCommittedExact(body, meta);
-      else client.sendClaudeSessionMessage(body, meta);
-      await flushQueuedCommits(client as unknown as ClientWithQueuedCommits);
-      const message = sessionSocketStub.emitWithAck.mock.calls.find(call => call[0] === 'message')?.[1];
-      expect(message).toMatchObject({ sidechainId: 'task-1', message: { t: 'plain', v: { meta } } });
-      const envelope = SessionMediaMessageMetaEnvelopeV1Schema.parse(message?.message.v.meta.happierMedia);
-      expect(envelope.payload.media).toMatchObject([{ role: 'output', category: 'tool-artifact', mimeType: 'image/png', origin: { source: 'tool-output', toolCallId: 'read-1' } }]);
-      expect(await readFile(join(directory, envelope.payload.media[0]!.path))).toEqual(Buffer.from(data, 'base64'));
-      expect(JSON.stringify(message)).not.toContain(data);
-      expect(JSON.stringify(message)).toContain('comparison');
-      expect(JSON.stringify(body)).toContain(data);
+      try {
+        await client.enqueueClaudeTranscriptMessage(body, meta);
+        await client.flush();
+        const message = sessionSocketStub.emitWithAck.mock.calls.find(call => call[0] === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1)?.[1];
+        const content = message?.content;
+        expect(message).toMatchObject({ sidechainId: 'task-1' });
+        expect(content).toMatchObject({ t: 'plain', v: { meta } });
+        const envelope = SessionMediaMessageMetaEnvelopeV1Schema.parse(content.v.meta.happierMedia);
+        expect(envelope.payload.media).toMatchObject([{ role: 'output', category: 'tool-artifact', mimeType: 'image/png', origin: { source: 'tool-output', toolCallId: 'read-1' } }]);
+        expect(await readFile(join(directory, envelope.payload.media[0]!.path))).toEqual(Buffer.from(data, 'base64'));
+        expect(JSON.stringify(message)).not.toContain(data);
+        expect(JSON.stringify(message)).toContain('comparison');
+        expect(JSON.stringify(body)).toContain(data);
+      } finally {
+        await client.close();
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -187,48 +196,48 @@ describe('ApiSessionClient transcript vNext transport', () => {
 
   it('stamps Claude user text as user', async () => {
     vi.resetModules();
-    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true, id: 'm1', seq: 1, localId: 'l1', didWrite: true } });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: resolveApiSessionTranscriptObservationAck });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
 
     const { ApiSessionClient } = await import('./sessionClient');
 
     const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
-    client.sendClaudeSessionMessage({
+    await client.enqueueClaudeTranscriptMessage({
       type: 'user',
       uuid: 'user-1',
       message: { content: 'hello' },
     } as RawJSONLines);
 
-    await flushQueuedCommits(client as unknown as ClientWithQueuedCommits);
+    await client.flush();
 
     expect(sessionSocketStub.emitWithAck).toHaveBeenCalledWith(
-      'message',
+      SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
       expect.objectContaining({ messageRole: 'user' }),
     );
   });
 
   it('sends Claude peer messages as agent output that keeps their sender provenance', async () => {
     vi.resetModules();
-    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true, id: 'm1', seq: 1, localId: 'l1', didWrite: true } });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: resolveApiSessionTranscriptObservationAck });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
 
     const { ApiSessionClient } = await import('./sessionClient');
 
     const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
-    client.sendClaudeSessionMessage({
+    await client.enqueueClaudeTranscriptMessage({
       type: 'user',
       uuid: 'peer-1',
       origin: { kind: 'peer', from: 'a1', name: 'general-purpose', handback: true },
       message: { role: 'user', content: 'From general-purpose:\n\nReport' },
     } as RawJSONLines);
 
-    await flushQueuedCommits(client as unknown as ClientWithQueuedCommits);
+    await client.flush();
 
     expect(sessionSocketStub.emitWithAck).toHaveBeenCalledWith(
-      'message',
+      SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
       expect.objectContaining({
         messageRole: 'agent',
-        message: expect.objectContaining({
+        content: expect.objectContaining({
           t: 'plain',
           v: expect.objectContaining({
             role: 'agent',
@@ -244,56 +253,53 @@ describe('ApiSessionClient transcript vNext transport', () => {
 
   it('stamps Claude assistant prose as agent', async () => {
     vi.resetModules();
-    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true, id: 'm1', seq: 1, localId: 'l1', didWrite: true } });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: resolveApiSessionTranscriptObservationAck });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
 
     const { ApiSessionClient } = await import('./sessionClient');
 
     const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
-    client.sendClaudeSessionMessage({
+    await client.enqueueClaudeTranscriptMessage({
       type: 'assistant',
       uuid: 'assistant-1',
       message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] },
     } as RawJSONLines);
 
-    await flushQueuedCommits(client as unknown as ClientWithQueuedCommits);
+    await client.flush();
 
     expect(sessionSocketStub.emitWithAck).toHaveBeenCalledWith(
-      'message',
+      SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
       expect.objectContaining({ messageRole: 'agent' }),
     );
   });
 
   it('uses deterministic local ids for raw Claude JSONL rows', async () => {
     vi.resetModules();
-    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true, id: 'm1', seq: 1, localId: 'l1', didWrite: true } });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: resolveApiSessionTranscriptObservationAck });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
 
     const { ApiSessionClient } = await import('./sessionClient');
 
     const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
-    client.sendClaudeSessionMessage({
+    await client.enqueueClaudeTranscriptMessage({
       type: 'assistant',
       uuid: 'assistant-1',
       sidechainId: 'toolu_1',
       message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] },
     } as RawJSONLines);
-    client.sendClaudeSessionMessage({
+    await client.enqueueClaudeTranscriptMessage({
       type: 'assistant',
       uuid: 'assistant-1',
       sidechainId: 'toolu_1',
       message: { role: 'assistant', content: [{ type: 'text', text: 'hello again' }] },
     } as RawJSONLines);
 
-    await flushQueuedCommits(client as unknown as ClientWithQueuedCommits);
+    await client.flush();
 
     const localIds = sessionSocketStub.emitWithAck.mock.calls
-      .filter((call) => call[0] === 'message')
+      .filter((call) => call[0] === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1)
       .map((call) => call[1]?.localId);
-    expect(localIds).toEqual([
-      'claude-jsonl:toolu_1:assistant:assistant-1',
-      'claude-jsonl:toolu_1:assistant:assistant-1',
-    ]);
+    expect([...new Set(localIds)]).toEqual(['claude-jsonl:toolu_1:assistant:assistant-1']);
   });
 
   it('records consumed Claude JSONL rows as non-visible event markers keyed by the raw row id', async () => {
@@ -359,37 +365,37 @@ describe('ApiSessionClient transcript vNext transport', () => {
 
   it('stamps Claude structured rows as event', async () => {
     vi.resetModules();
-    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true, id: 'm1', seq: 1, localId: 'l1', didWrite: true } });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: resolveApiSessionTranscriptObservationAck });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
 
     const { ApiSessionClient } = await import('./sessionClient');
 
     const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
-    client.sendClaudeSessionMessage({
+    await client.enqueueClaudeTranscriptMessage({
       type: 'assistant',
       uuid: 'tool-use-1',
       message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: {} }] },
     } as RawJSONLines);
-    client.sendClaudeSessionMessage({
+    await client.enqueueClaudeTranscriptMessage({
       type: 'user',
       uuid: 'tool-result-1',
       message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] },
     } as RawJSONLines);
-    client.sendClaudeSessionMessage({
+    await client.enqueueClaudeTranscriptMessage({
       type: 'summary',
       summary: 'previous context',
       leafUuid: 'leaf-1',
     } as RawJSONLines);
-    client.sendClaudeSessionMessage({
+    await client.enqueueClaudeTranscriptMessage({
       type: 'system',
       uuid: 'system-1',
       message: 'init',
     } as RawJSONLines);
 
-    await flushQueuedCommits(client as unknown as ClientWithQueuedCommits);
+    await client.flush();
 
     const roles = sessionSocketStub.emitWithAck.mock.calls
-      .filter((call) => call[0] === 'message')
+      .filter((call) => call[0] === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1)
       .map((call) => call[1]?.messageRole);
     expect(roles).toEqual(['event', 'event', 'event', 'event']);
   });
@@ -505,18 +511,18 @@ describe('ApiSessionClient transcript vNext transport', () => {
     ]]);
   });
 
-  it('forwards Claude sidechainId on durable commits for imported sidechain messages', async () => {
+  it('preserves imported Claude sidechain and native identity bytes through the journal', async () => {
     vi.resetModules();
-    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true, id: 'm1', seq: 1, localId: 'l1', didWrite: true } });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: resolveApiSessionTranscriptObservationAck });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
 
     const { ApiSessionClient } = await import('./sessionClient');
 
     const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
-    client.sendClaudeSessionMessage(
+    await client.enqueueClaudeTranscriptMessage(
       {
         type: 'assistant',
-        uuid: 'sidechain-uuid',
+        uuid: 'sidechain-uuid\n',
         sidechainId: ' tool_agent_1\n',
         isSidechain: true,
         message: {
@@ -527,13 +533,20 @@ describe('ApiSessionClient transcript vNext transport', () => {
       { importedFrom: 'claude-team-inbox' },
     );
 
-    await flushQueuedCommits(client as unknown as ClientWithQueuedCommits);
+    try {
+      await client.flush();
 
-    const messageCalls = sessionSocketStub.emitWithAck.mock.calls.filter((call) => call[0] === 'message');
-    expect(messageCalls).toEqual([[
-      'message',
-      expect.objectContaining({ sidechainId: ' tool_agent_1\n' }),
-    ]]);
+      const messageCalls = sessionSocketStub.emitWithAck.mock.calls.filter((call) => call[0] === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1);
+      expect(messageCalls).toEqual([[
+        SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+        expect.objectContaining({
+          localId: 'claude-jsonl: tool_agent_1\n:assistant:sidechain-uuid\n',
+          sidechainId: ' tool_agent_1\n',
+        }),
+      ]]);
+    } finally {
+      await client.close();
+    }
   });
 
   it('does not expose transcript-draft ephemerals (legacy partial streaming removed)', async () => {

@@ -64,25 +64,17 @@ export function resolveAgentActivityEntryFromSubagent(
     const status = resolveSubagentEntryStatus(params);
     const inProgress = subagent.isActive !== false && isInProgressAgentActivityStatus(status);
     const endedAtMs = timestamps.finishedAtMs ?? null;
+    const preview = inProgress ? normalizeMetaDetail(params.activityPreview) : null;
+    const secondaryTitle = resolveSessionSubagentSecondaryTitle(subagent);
+    const showNativeIdentity = subagent.kind === 'subagent_sidechain' && Boolean(subagent.display.subtitle?.trim());
 
     return {
         id: subagent.id,
         status,
         ...(subagent.isActive !== undefined ? { isActive: subagent.isActive } : {}),
         title: resolveSessionSubagentPrimaryTitle(subagent),
-        // The live line when there is one, otherwise the agent's identity. Never both: the row has
-        // one meta line, and "what it is doing" outranks "what it is" whenever it is doing
-        // something.
-        //
-        // "Whenever it is doing something" is load-bearing. The preview is the newest line of the
-        // agent's sidechain, and the newest line of a FINISHED delegate run is its sign-off — real
-        // rows read `OK` as their subtitle, which says nothing and looks like a caption. Outcomes
-        // are not in that text either: `sidechainStreamText.ts` deliberately strips the trailing
-        // result JSON for review/plan/delegate intents and routes it to `structuredMeta` (S-5), so
-        // mining the tail for a summary would fight its owner. A finished row therefore says what
-        // the agent WAS, which is the one thing still true about it.
-        metaDetail: (inProgress ? normalizeMetaDetail(params.activityPreview) : null)
-            ?? resolveSessionSubagentSecondaryTitle(subagent),
+        // Keep native identity at the start of the compact line when live work adds a preview.
+        metaDetail: showNativeIdentity && preview ? `${secondaryTitle} · ${preview}` : preview ?? secondaryTitle,
         // Raw, exactly as derived. Whether an elapsed value may be CLAIMED from these two instants
         // is `resolveAgentActivityElapsedStartMs`'s question, asked once at the row so every entry
         // source inherits the same answer — and asked there rather than here so the section model

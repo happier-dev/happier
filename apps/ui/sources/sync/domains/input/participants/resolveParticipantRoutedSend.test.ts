@@ -42,14 +42,21 @@ describe('resolveParticipantRoutedSend', () => {
         expect((outbound as any).metaOverrides?.happier?.payload?.recipient?.kind).toBe('agent_team_member');
     });
 
-    it('routes execution runs to execution.run.send with delivery=steer_if_supported', () => {
+    it.each([undefined, 'steer_if_supported'] as const)('uses safe steering for execution-run delivery %s', (executionRunDelivery) => {
         const outbound = resolveParticipantRoutedSend({
             text: 'steer',
             recipient: { kind: 'execution_run', runId: 'run_1' },
+            executionRunDelivery,
         });
-        expect(outbound.type).toBe('execution_run_send');
-        expect((outbound as any).runId).toBe('run_1');
-        expect((outbound as any).delivery).toBe('steer_if_supported');
+        expect(outbound).toEqual({ type: 'execution_run_send', runId: 'run_1', message: 'steer', delivery: 'steer' });
+    });
+
+    it('sends an ordinary prompt to the selected idle Run', () => {
+        expect(resolveParticipantRoutedSend({
+            text: 'continue',
+            recipient: { kind: 'execution_run', runId: 'run_1' },
+            targetRunTurnInFlight: false,
+        })).toEqual({ type: 'execution_run_send', runId: 'run_1', message: 'continue', delivery: 'prompt' });
     });
 
     it('allows overriding execution-run delivery mode', () => {

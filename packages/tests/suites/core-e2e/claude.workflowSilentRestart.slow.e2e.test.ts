@@ -35,9 +35,6 @@ const ACTIVITY_NAMESPACE = 'activity';
 const WORKFLOW_RUN_KIND = 'workflow_run.v1';
 // The `progress` fixture preset (mid-run, no terminal) leaves this run active indefinitely.
 const SILENT_ACTIVE_RUN_ID = 'toolu_wf_progress';
-// This exceeds the removed 30-second startup-grace heuristic. The run must remain active because
-// elapsed time and a runner restart are not workflow terminal evidence.
-const SILENCE_ASSERTION_MS = 45_000;
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -101,7 +98,7 @@ async function fetchWorkflowRunSnapshots(ctx: ReadAccess): Promise<SessionWorkfl
     .filter((snapshot): snapshot is SessionWorkflowRunSnapshotV1 => snapshot !== null);
 }
 
-describe('core e2e: Claude workflow restart preserves silent active work', () => {
+describe('core e2e: Claude workflow restart resolves work its dead process left running', () => {
   let server: StartedServer | null = null;
   let proc: SpawnedProcess | null = null;
   let cliHomeForCleanup: string | null = null;
@@ -121,7 +118,7 @@ describe('core e2e: Claude workflow restart preserves silent active work', () =>
   // SIGKILLs the first runtime after persisting an active workflow, restarts the same Happier session
   // with no new workflow evidence, waits beyond the former grace heuristic, and requires the durable
   // record and headline to remain active and mutually consistent.
-  it('keeps a SIGKILL-surviving workflow active after restart and arbitrary silence', async () => {
+  it('marks a silent workflow as interrupted, in its record and the headline, after a crash and restart', async () => {
     const testName = 'claude-workflow-silent-restart-preserves-active';
     const testDir = run.testDir(testName);
     const startedAt = new Date().toISOString();
@@ -253,16 +250,13 @@ describe('core e2e: Claude workflow restart preserves silent active work', () =>
     const secondFakeSessionId = `fake-claude-session-${randomUUID()}`;
     proc = await bootSession({ fakeClaudeSessionId: secondFakeSessionId, label: 'cli-2' });
 
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, SILENCE_ASSERTION_MS));
+    // The new process waits 30 seconds for a sign of life before it settles the run.
+    await waitFor(async () => {
+      const snapshots = await fetchWorkflowRunSnapshots(ctx);
+      const headlineRun = findHeadlineRun(readWorkflowHeadline(await readMetadata(ctx)), SILENT_ACTIVE_RUN_ID);
+      const record = snapshots.find((s) => s.runId === SILENT_ACTIVE_RUN_ID);
+      return [record, headlineRun].every((run) => run?.status === 'stopped' && run.statusReason === 'interrupted');
+    }, { timeoutMs: 120_000, context: 'the restarted session settles the silent run as interrupted' });
     expect(proc.child.exitCode).toBeNull();
-
-    const snapshots = await fetchWorkflowRunSnapshots(ctx);
-    const record = snapshots.find((s) => s.runId === SILENT_ACTIVE_RUN_ID);
-    const headlineRun = findHeadlineRun(readWorkflowHeadline(await readMetadata(ctx)), SILENT_ACTIVE_RUN_ID);
-    expect(record && !isTerminalWorkflowRunStatus(record.status)).toBe(true);
-    expect(record?.statusReason).toBeUndefined();
-    expect(headlineRun && !isTerminalWorkflowRunStatus(headlineRun.status)).toBe(true);
-    expect(headlineRun?.statusReason).toBeUndefined();
-    expect(headlineRun?.runId).toBe(record?.runId);
   }, 480_000);
 });

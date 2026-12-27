@@ -156,6 +156,7 @@ export async function claudeLocalLauncher(
             pushSender: null,
             waitingForCommandLabel: 'Claude',
             logPrefix: '[local]',
+            transcriptOrder: transcriptProjector,
             getPending: () => null,
             getQueueSize: () => session.queue.size(),
             hasOnlyBlockedPendingWork: () => session.client.hasOnlyBlockedPendingWork?.() === true,
@@ -232,8 +233,9 @@ export async function claudeLocalLauncher(
         replaySuppressRowsBeforeMs: replayBaseline?.replaySuppressRowsBeforeMs ?? null,
         prepareHistoricalMessages: transcriptProjector.prepareCommitted,
         onMessage: async (message) => {
+            const admission = transcriptProjector.observe(message);
             lifecycleTracker.observeTranscript(message);
-            await transcriptProjector.observe(message);
+            await admission;
         },
         // Native Claude `/goal` source (plan H7): goal_status attachments + the
         // system/init slash_commands are dropped before `onMessage` (F2 gate), so

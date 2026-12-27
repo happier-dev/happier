@@ -9,6 +9,8 @@ type EnvLike = Readonly<Record<string, string | undefined>>;
 
 type JsonObject = Record<string, unknown>;
 
+// Native MCP grants stay in their source home. Gemini keys them by server name,
+// which can refer to a different endpoint in a Happier ACP session.
 const GEMINI_SOURCE_FILE_SELECTORS = [
   (paths: ReturnType<typeof resolveGeminiConfigPaths>) => paths.userOauthCredsPath,
   (paths: ReturnType<typeof resolveGeminiConfigPaths>) => paths.userConfigPath,
@@ -138,35 +140,28 @@ function scrubCopiedGeminiSettingsMcpServers(targetEnv: EnvLike): void {
 }
 
 export function createGeminiMcpCliEnvironment(params: {
-  cwd: string;
   processEnv?: EnvLike;
 }): Readonly<{
   cliHomeDir: string;
   env: Readonly<Record<string, string>>;
   cleanup: () => void;
 }> {
+  const sourceEnv = params.processEnv ?? process.env;
   const cliHomeDir = mkdtempSync(join(tmpdir(), 'happier-gemini-mcp-home-'));
-  const baseEnv = {
+  const env = {
     GEMINI_CLI_HOME: cliHomeDir,
     HOME: cliHomeDir,
     XDG_CONFIG_HOME: join(cliHomeDir, '.config'),
-  } as const;
-
-  copyKnownGeminiConfigFiles({
-    sourceEnv: params.processEnv ?? process.env,
-    targetEnv: baseEnv,
-  });
-  scrubCopiedGeminiSettingsMcpServers(baseEnv);
-
-  const env = {
-    ...baseEnv,
   };
+  const cleanup = () => rmSync(cliHomeDir, { recursive: true, force: true });
 
-  return {
-    cliHomeDir,
-    env,
-    cleanup: () => {
-      rmSync(cliHomeDir, { recursive: true, force: true });
-    },
-  };
+  try {
+    copyKnownGeminiConfigFiles({ sourceEnv, targetEnv: env });
+    scrubCopiedGeminiSettingsMcpServers(env);
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+
+  return { cliHomeDir, env, cleanup };
 }

@@ -1,4 +1,5 @@
 import snapshot from '../data/financesSnapshot.json';
+import { plansRelease } from '../data/plansRelease';
 import { useI18n, type Locale } from '../i18n';
 import { rich, substitute } from '../i18n/rich';
 import { useSiteData } from '../i18n/siteData';
@@ -246,7 +247,7 @@ function Paid({ last, currency }: { last: FinancesMonth; currency: string }) {
               `${p.supportersRecurring + p.supportersOneTime} ${OPEN_MONEY.peopleSupporter}`,
               ...(p.lite !== null ? [`${p.lite} ${OPEN_MONEY.peopleLite}`] : []),
               `${p.plus} ${OPEN_MONEY.peoplePlus}`,
-              `${p.teamSeats} ${OPEN_MONEY.peopleTeamSeats}`,
+              ...(plansRelease.teamsLive ? [`${p.teamSeats} ${OPEN_MONEY.peopleTeamSeats}`] : []),
           ]
         : null;
     return (

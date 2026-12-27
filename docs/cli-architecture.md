@@ -234,6 +234,16 @@ segments and releases only drained writers. Codex tool boundaries wait for admis
 into the existing session commit queue, while acknowledgement settles in the writer;
 turn-end flushes await settlement and return the durable delivery summaries.
 
+Claude's live provider rows, streamed text revisions, and ordered transcript
+notices use the session mutation journal. The SDK runner's existing message queue orders local
+admission at tool boundaries, interruptions, and turn completion. Output keeps
+its place through reconnect once journal admission succeeds, so a held relay
+reply does not hold up admission of subsequent output. Live text previews
+continue over the ephemeral stream. Relay acknowledgement supplies the exact
+committed sequence for consumers of the transcript. The terminal transcript
+scanner uses the same journal for live rows, and recovered history reuses
+matching live custody by exact transcript identity.
+
 In development source, ACP output observations enter the existing session mutation
 journal with explicit external provenance. Assistant and thinking snapshots,
 provider-observed input, media-only rows, and lifecycle mutations share that
@@ -786,8 +796,10 @@ before it failed. CLI self-update callers are ≥ 0.2.13; current desktop hsetup
 an installed 0.2.12 CLI to satisfy its 0.2.13 setup floor. The persisted
 formats a new daemon may migrate at start are forward-tolerant within 0.2 (settings
 `SUPPORTED_SCHEMA_VERSION` 6 is unchanged since 0.2.12 and a newer schema only logs a warning). No
-0.2 release forbids rollback; the first release whose migration an older reader cannot read must add
-a rollback floor to this transaction before it ships.
+0.2 release forbids automatic rollback. An incompatible migration must wait until the activation
+transaction commits or establish a rollback floor. The first borrowed-terminal descendant
+checkpoint can take the existing home-wide activation lock only outside an active update,
+and checks that the running managed CLI is still selected before it writes.
 
 **K5 — per-machine update facts.** `readCliUpdateFacts` (`apps/cli/src/cli/runtime/update/cliUpdateFacts.ts`,
 schema `CliUpdateFactsSchema` in `@happier-dev/protocol`) reports `currentVersion`, the ring-filtered
@@ -1434,6 +1446,20 @@ accounts, including a pool rotation; the storage change does not relax it.
 Configuration inheritance remains a separate policy. Discovery probes and other
 temporary materializers retain disposable roots.
 
+For an interactive Gemini session using native authentication, each ACP launch
+gets private settings and its own project registry. On an orderly stop,
+Happier waits for the ACP child to close and saves the matching conversation
+journal in protected local state. Before resume, the Gemini journal importer
+restores that file into the new private launch home. The checkpoint is consumed
+once Gemini opens the same conversation, so an abrupt stop cannot resume an
+older copy. This handoff is local to the same Happier session and native profile
+home. Standalone Gemini keeps its own history. Happier delivers MCP servers
+through ACP and leaves native MCP OAuth grants in the source home.
+Connected-service Gemini sessions and execution runs use disposable ACP homes.
+For connected resume, the same importer stages the exact conversation from the
+verified materialized home into the private launch. Direct ACP loads and the
+interactive replay-capture path use the same journal handoff.
+
 Direct linking recovers a connected-service runtime snapshot only from a marker
 for the same Agent and native conversation. A matching working directory does
 not authorize borrowing another Session's binding or materialization identity,
@@ -1807,8 +1833,10 @@ and its `schema/README.md`, observed on `0.1.22`):
   the environment) as `not_started`. The adapter keeps the handoff when a launch error
   could have occurred after dispatch. Liveness, adoption, input and `happier attach`
   (`terminal/attachment/herdrCoreAttach.ts`) require a live process, the session label, and
-  the managed runner's command. Herdr Core can restart a lost kept terminal as a shell
+  the managed runner's command, or, for a terminal-started session's own terminal (below),
+  the root program it was adopted with. Herdr Core can restart a lost kept terminal as a shell
   with the same address and labels. Happier retires the attachment and leaves that shell available.
+  `dispose` and `releaseEndedHost` act only on terminals Happier launched.
   Herdr Core keeps a
   finished terminal (its last screen and exit code) until it is removed, which tmux, zellij and
   Herdr panes do not, so the shared confirmed-dead retirement in
@@ -1831,9 +1859,32 @@ host; a provider with no terminal presentation starts headless, as with every ot
 daemon also admits the running core before spawning the runner, resolving the socket from the
 runner's environment (a session or profile environment can name another core), so a missing or
 unsupported core is a spawn refusal (`terminal_host_unavailable`) and not a failure inside the
-runner. Running a provider manually inside an `hc` terminal does not adopt that terminal.
-Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`, and
-`happier attach` runs `hc attach <terminalId>` against the recorded socket.
+runner.
+
+`runClaude` calls `terminal/runtime/inheritedHerdrCoreRuntime.ts` for sessions started from a
+terminal with the unified runtime enabled and both input and output attached to a TTY. CLI
+dispatch resolves classic Herdr panes, and the Core resolver preserves an existing terminal
+mode. Other agent commands use their existing startup paths. The launch-origin parser checks
+the provider's option arity before treating `--started-by` as a runner flag.
+Herdr Core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
+it did not start (a tmux server, for example) can inherit them, so adoption requires the core to
+report the terminal live, its root program to be an OS ancestor of the process, and the runner to
+hold that controlling terminal's foreground (`terminal/runtime/processAncestry.ts`, shared with native
+client custody). An inherited shell and the runner have distinct job-control process groups. A process running in an
+`hc` terminal cannot outlive the core that owns it, so a core that cannot be reached or admitted
+means stale inherited variables: the command warns on the console and keeps the normal host. A
+terminal that is gone, finished or not an ancestor is not adopted. The adopted identity's session
+name is `adopted-<address>-<root pid>-<process group>` (`adoptedHerdrCoreSessionName`). The root PID
+identifies where the session is displayed, and the process group controls the foreground viewer's
+suspend and resume. Claude runs in Happier's private PTY. The existing PTY host adapter owns app
+prompt delivery, controls, screen capture, and liveness. `launchForegroundPtyProcess` relays the
+private PTY's input and output in the current terminal. Claude keeps the `HC_*` variables used for
+its own status reports. The child startup receipt identifies the native client for the borrowed
+attachment, and Stop retires that process before removing the attachment. The shell can be reused
+after Claude exits. Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`.
+`happier attach` runs `hc attach` in the invoking terminal against the recorded Core socket for a
+managed session. From inside that Core or for a borrowed attachment, it names the terminal to
+switch to in Herdr.
 
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe
@@ -1923,7 +1974,41 @@ In the development source, daemon startup reattachment uses the same terminal
 serviceability publication owner as live session reports. This retains the exact
 attachment identity and borrowed lifecycle before runner exit, even if the runner
 releases its local descriptor first; exit retirement cannot clear a replacement
-attachment's serviceability.
+attachment's serviceability. A borrowed terminal can outlive its runner. Stop
+recovery (`daemon/sessions/recoverStrandedTerminalControlServiceability.ts`) uses
+runner absence when the local borrowed descriptor matches the session's attachment metadata
+or when that metadata records retirement and the local descriptor is absent. If the
+exact borrowed descriptor remains, Stop retries release through the existing
+terminal disposition owner and leaves the user's shell open. Release requires
+confirmed exit of any recorded native client process before publishing retirement
+and removing the descriptor. A cleanup failure keeps Stop available for retry
+and yields an incomplete result. A failed process census or newly observed child
+leaves a retained launcher running so its descendants can still be found on retry.
+Before a successful census can authorize signaling, the shared process-tree owner
+records its verified descendants in the exact borrowed descriptor under the existing
+attachment lock. If discovery loses a descendant's ancestry mid-check, the
+descriptor retains its observed birth identity as evidence. A live child with an
+unreadable birth can also keep retirement pending. Stop preserves any birth
+already recorded for that PID. A PID-only observation cannot authorize a signal.
+If the child is reparented before Stop can prove its birth and ancestry, Stop
+keeps the descriptor until the PID exits. Closing that client makes Stop retryable.
+A retry in the runner or daemon rechecks the recorded birth identities
+even after the launcher dies and a child is reparented. The descriptor stays in
+place until every retained generation is gone. A concurrent caller with a
+captured descriptor can confirm an earlier release when the file is absent and
+its captured identities have exited.
+The first descendant checkpoint advances the on-disk descriptor from v3 to
+v4. While managed activation holds the home lock, Stop remains incomplete and can be retried.
+A managed candidate left running after rollback also cannot advance the descriptor. The restored
+CLI can still read the v3 attachment. If a manual downgrade encounters an already committed v4
+checkpoint, the older CLI leaves it in place. Use a CLI that supports v4 to finish Stop.
+Retrying an already published retirement keeps its original observation.
+Runner absence requires a dead `hostPid` and a conclusive absence result from
+`classifySessionRunnerLockPresence`. A resumed runner claims that lock before
+it connects or rewrites `hostPid`, so metadata can still name the departed
+runner. A live or suspended holder blocks recovery, and unreadable lock
+evidence produces a missing-topology result. An older borrowed descriptor without
+native client custody can also use a positively dead exact pane and an absent lock.
 Owned runner exit also invokes the existing disconnected-host supervisor: a
 positively dead pane retires its exact attachment, while an alive independent
 provider host remains recoverable rather than being closed on controller loss.
@@ -1949,6 +2034,12 @@ deadlines and cancellation remain available. A guarded refusal to signal never
 authorizes an unsafe kill: Stop rechecks positive runner exit before deciding
 that termination is incomplete. Transport timeout or disconnect still does not
 prove physical termination.
+A successful explicit Resume clears the Stop it observed, including when it
+adopts a live runner. A newer Stop still prevents automatic respawn. If a
+newer runner exit replaces an in-flight respawn, the supervisor settles the
+older restart request as superseded. The local respawn descriptor retains an
+explicit refusal to create a missing workspace. Older descriptors without a
+directory decision keep the previous default.
 When a hosted launch reports a separate runner PID, Stop and planned restart
 use that runner's own process witness for signaling and exit observation. The
 launcher remains the tracking key until exit or promotion, so cleanup settles
@@ -1969,7 +2060,9 @@ per-surface action availability and approvals remain the policy owners.
 After proving runner exit, Stop supplies its captured attachment to that owner:
 if normal exit already removed the descriptor, the same owned-host disposal and
 metadata-retirement pipeline still completes. Borrowed attachments release control
-without closing the user's pane. The canonical descriptor reader distinguishes
+without closing the user's pane. When the descriptor retains a native launcher,
+the process-tree terminator rechecks the launcher and its captured children's
+process identities before each signal. The canonical descriptor reader distinguishes
 absence from unreadable evidence; a replacement or unreadable descriptor never
 counts as successful completion. No separate supervisor-deferral mechanism is
 needed for this overlap.
@@ -2255,6 +2348,24 @@ read fails, or the consumer cancels it. The quota store has no authoritative dae
 availability fact; if no daemon serves an accepted request, that request can
 remain pending. The [compatibility notes](compatibility.md#quota-refresh-outcomes-02-development)
 describe the released plain/sealed wire shapes and mixed-version limits.
+
+### Connected-service refresh failure classification (development)
+
+A profile's credential health is shared through the server. Confirmed refresh
+failures, including `invalid_grant`, `invalid_client`, a token-endpoint 401,
+and a missing refresh token, can mark the profile `needs_reauth`. Provider
+checks can also establish that reconnect is required, for example when a
+Claude credential lacks the Claude Code scope.
+
+A token-endpoint 403 without `invalid_grant` or `invalid_client` leaves the
+grant's status uncertain. An edge or network policy can return that status.
+The refresh classifier reports `unknown` and records `refresh_failed_retryable`
+with the HTTP status and provider code. Other machines remain eligible to
+refresh the profile. A forced reprobe preserves an existing reconnect latch
+when its result is inconclusive. A successful eligible refresh or a reconnect
+can clear the latch. A quota-endpoint 403 still triggers a refresh probe. The
+quota coordinator can also require reconnect when the provider marks the quota
+failure itself as terminal.
 
 ### Claude pool launch settings (development)
 
@@ -2919,10 +3030,15 @@ are reported in the normal file log without request contents.
 A settlement that still exceeds the relay packet budget after the Agent-state write
 path retired all published plain decisions (`agent_state_too_large`) is quarantined
 the same way, so the transcript and turn mutations ordered behind it keep delivering.
-On restart the journal replays through the same write path. When the outbox drops an
-authoritative mutation, or one keeps blocking later mutations past the retry budget
-(including thrown delivery failures, logged with their error code), it reports the
-issue to the session client, which posts a session event message in the transcript.
+On restart the journal replays through the same write path. In development source, when a trusted transcript
+observation matches the stored row's identity, provenance, and source creation time,
+the relay acknowledges an older revision as already covered by the newer row.
+The acknowledgement leaves the stored row and participant cursors as they are.
+Retryable failures remain in the journal. If a failure persists through the existing
+attempt threshold and blocks later writes, the session client posts a delay notice.
+When a delivery pass commits quarantined authoritative mutations, the client posts
+one notice for that batch. The normal runner log retains each affected mutation's
+identity, kind, disposition, and reason.
 Envelope markers are parsed explicitly. An older reader that does not recognize
 the marker uses its existing journal quarantine path rather than another key.
 Released CLI v0.2.15 does not recognize this private mutation kind; its existing

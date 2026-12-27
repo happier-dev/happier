@@ -8,6 +8,7 @@ import {
 
 import type { Metadata } from '@/api/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { readInitialSessionTitleFromEnv } from '@/agent/runtime/sessionAttach';
 import { resolveSessionUserMessageRequestedAction } from '@/session/services/resolveSessionUserMessageRequestedAction';
 
 export const HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY = 'HAPPIER_DAEMON_PENDING_FIRST_INPUT';
@@ -66,13 +67,15 @@ export type PendingFirstInputCommitter = Readonly<{
   commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage'>, signal?: AbortSignal): Promise<void>;
 }>;
 
-export function createPendingFirstInputCommitter(
+export async function createPendingFirstInputCommitter(
   env: NodeJS.ProcessEnv = process.env,
   options?: Readonly<{ existingSession?: boolean }>,
-): PendingFirstInputCommitter {
+): Promise<PendingFirstInputCommitter> {
+  const initialTitle = await readInitialSessionTitleFromEnv(env);
   const pendingFirstInput = readPendingFirstInputFromEnv(env);
   const directive = pendingFirstInput && !options?.existingSession ? readFirstMessageTitle(pendingFirstInput.text) : null;
-  const applyInitialTitle = directive ? createFirstMessageTitleMetadataUpdater(directive.title) : null;
+  const title = options?.existingSession ? null : initialTitle ?? directive?.title;
+  const applyInitialTitle = title ? createFirstMessageTitleMetadataUpdater(title) : null;
   let committed = pendingFirstInput === null;
   let inFlight: Promise<void> | null = null;
 

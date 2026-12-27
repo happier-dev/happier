@@ -170,7 +170,7 @@ describe('sessionExecutionRuns', () => {
         expect(sessionRpcMock).toHaveBeenCalledWith(
             'session-1',
             SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
-            { runId: 'run_1', message: 'hello', delivery: 'steer_if_supported' },
+            { runId: 'run_1', message: 'hello', delivery: 'steer' },
             expectRpcTimeout,
         );
         expect(response.ok).toBe(true);
@@ -203,7 +203,7 @@ describe('sessionExecutionRuns', () => {
         expect(sessionRpcMock).toHaveBeenCalledWith(
             'session-inactive',
             SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
-            { runId: 'run_1', message: 'hello', delivery: 'steer_if_supported' },
+            { runId: 'run_1', message: 'hello', delivery: 'steer' },
             expectRpcTimeout,
         );
         expect(response).toEqual({ ok: true });

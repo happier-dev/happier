@@ -19,10 +19,18 @@ Every session in Happier is one of two kinds, shown as the **Happier** and
 | Source of truth | Happier | The agent, on your machine |
 | Visible across devices | Yes | Only while that machine is reachable |
 | If the machine goes offline | Still readable | Unavailable until it returns |
-| Transcript stored | In Happier, encrypted | Stays with the agent |
+| Transcript stored | In Happier | With the agent. Happier also keeps a copy once you start or continue the session from Happier |
 
 Both keep durable history — "direct" does not mean unsaved. It means the agent's
-own logs remain canonical and Happier is reading them rather than owning them.
+own logs remain canonical, and that is where Happier reads the conversation from.
+
+<Callout type="warn">
+  "Direct" is not a way to keep a conversation off your Happier server. When you
+  start a direct session in Happier, or take one over, its messages are also
+  stored on the server, like those of a Happier session. If your account is
+  encrypted, that copy is encrypted too. A conversation that you only open and
+  read has no copy there.
+</Callout>
 
 Which kind new sessions start as is up to you:
 **Settings → Session → Default session type**.
@@ -56,8 +64,10 @@ Opening someone's — or rather, your own — agent session directly lets you re
 and follow it. When you want to *drive* it from Happier, you take it over, and
 Happier asks how:
 
-- **Take over** — control the session from Happier without importing the
-  transcript. It stays a direct session, and the agent's logs stay canonical.
+- **Take over** — control the session from Happier without a full import. It
+  stays a direct session, and the agent's logs stay canonical. From then on
+  messages are also stored on your Happier server, and earlier ones can be among
+  them.
 - **Take over + import** — bring the transcript into Happier and continue as a
   normal Happier session, synced across your devices.
 

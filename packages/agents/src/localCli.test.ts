@@ -71,6 +71,14 @@ describe('AGENT_LOCAL_CLI_CONFIG', () => {
     expect(getAgentLocalCliConfig('droid')).toMatchObject({ authLaunches: [{ command: 'droid', args: [] }] });
   });
 
+  it('configures goose through its interactive provider setup', () => {
+    expect(getAgentLocalCliConfig('goose')).toMatchObject({
+      machineLoginKey: 'goose',
+      authSupport: 'login_terminal',
+      authLaunches: [{ kind: 'primary', command: 'goose', args: ['configure'] }],
+    });
+  });
+
   it('signs CodeBuddy Code in through its interactive /login command', () => {
     expect(getAgentLocalCliConfig('codebuddy')).toMatchObject({
       machineLoginKey: 'codebuddy',

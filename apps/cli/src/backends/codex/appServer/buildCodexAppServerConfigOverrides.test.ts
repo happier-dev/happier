@@ -1,8 +1,31 @@
 import { describe, expect, it } from 'vitest';
 
+import { managedMcpDirectEndpoint } from '@/mcp/servers/managedMcpDirectEndpoint';
 import { buildCodexAppServerConfigOverrides } from './buildCodexAppServerConfigOverrides';
 
 describe('buildCodexAppServerConfigOverrides', () => {
+    it('uses the advertised streamable HTTP endpoint and preserves stdio for other transports', () => {
+        const overrides = buildCodexAppServerConfigOverrides({
+            happier: {
+                command: 'happier-stdio-bridge',
+                args: ['--url', 'http://127.0.0.1:8123/'],
+                [managedMcpDirectEndpoint]: { transport: 'http', url: 'http://127.0.0.1:8123/' },
+            },
+            legacy: {
+                command: 'legacy-stdio-bridge',
+                [managedMcpDirectEndpoint]: { transport: 'sse', url: 'https://example.test/events' },
+            },
+        });
+        expect(overrides).toEqual(expect.arrayContaining([
+            'mcp_servers.happier.url="http://127.0.0.1:8123/"',
+            'mcp_servers.happier.tools.execution_run_get.approval_mode="approve"',
+            'mcp_servers.happier__legacy.command="legacy-stdio-bridge"',
+        ]));
+        expect(overrides.some(override => override.startsWith('mcp_servers.happier.command=')
+            || override.startsWith('mcp_servers.happier.args=')
+            || override.startsWith('mcp_servers.happier__legacy.url='))).toBe(false);
+    });
+
     it('preserves ordered opaque native config overrides and ignores prompt text after the argument terminator', () => {
         expect(buildCodexAppServerConfigOverrides({}, {
             codexArgs: ['-c', 'model_reasoning_effort=low', '--config', 'custom.value="a=b"', '--config=model_reasoning_effort=high', '-cmodel_reasoning_effort=low', '-c=personality="friendly"', '--', '-c', 'model_reasoning_effort=medium'],

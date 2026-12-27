@@ -4,6 +4,7 @@ import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { ensureWorkspacePackagesBuiltForComponent as ensureWorkspacePackagesBuiltForComponentDefault } from '../../stack/scripts/utils/proc/pm.mjs';
+import { prepareTauriEntitlements } from './prepareTauriEntitlements.mjs';
 
 function normalizeTargetTriple(rawValue) {
   const value = String(rawValue ?? '').trim().toLowerCase();
@@ -123,6 +124,7 @@ export async function prepareTauriSidecar({
   await ensureWorkspacePackagesBuiltForComponent(uiDir, { quiet: false, env });
   await ensureWorkspacePackagesBuiltForComponent(bootstrapDir, { quiet: false, env });
   await ensureTauriWatcherIgnoreFile();
+  await prepareTauriEntitlements();
 
   const bunTarget = resolveBunTargetForTauriBuildEnv(env);
   const nextEnv = {

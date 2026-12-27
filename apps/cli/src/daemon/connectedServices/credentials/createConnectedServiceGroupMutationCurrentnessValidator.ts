@@ -6,7 +6,7 @@ import type {
 import type { ApiClient } from '@/api/api';
 import type { Credentials } from '@/persistence';
 
-import { resolveConnectedServiceCredentialsWithRevisions } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
+import { resolveConnectedServiceCredentialsWithRevisions, type ResolvedConnectedServiceCredential } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import type { ConnectedServiceSharedGenerationMutationCurrentness } from './lifecycleTypes';
 
 export type ConnectedServiceGroupMutationTarget = Readonly<{
@@ -25,32 +25,37 @@ export type ConnectedServiceGroupMutationTarget = Readonly<{
 export function createConnectedServiceGroupMutationCurrentnessValidator(deps: Readonly<{
   api: ApiClient;
   credentials: Credentials;
-}>): (input: ConnectedServiceGroupMutationTarget) => Promise<ConnectedServiceSharedGenerationMutationCurrentness> {
+}>): (input: ConnectedServiceGroupMutationTarget) => Promise<
+  | { current: true }
+  | (Extract<ConnectedServiceSharedGenerationMutationCurrentness, { current: false }> & (
+      | { reason: 'group_read_unavailable' | 'group_unavailable' | 'credential_read_unavailable' }
+      | { reason: 'group_generation_superseded' | 'credential_revision_superseded'; resolvedCredential: ResolvedConnectedServiceCredential }
+    ))
+> {
   return async (input) => {
     const currentGroup = await deps.api.getConnectedServiceAuthGroup({
       serviceId: input.serviceId,
       groupId: input.groupId,
-    }).catch(() => null);
-    if (!currentGroup?.activeProfileId) return { current: false };
+    }).catch(() => undefined);
+    if (currentGroup === undefined) return { current: false, reason: 'group_read_unavailable' };
+    if (!currentGroup?.activeProfileId) return { current: false, reason: 'group_unavailable' };
     const currentResolved = await resolveConnectedServiceCredentialsWithRevisions({
       credentials: deps.credentials,
       api: deps.api,
       bindings: [{ serviceId: input.serviceId, profileId: currentGroup.activeProfileId }],
     }).then((byServiceId) => byServiceId.get(input.serviceId) ?? null).catch(() => null);
-    const authoritativeTarget = currentResolved
-      ? {
-          profileId: currentGroup.activeProfileId,
-          generation: currentGroup.generation,
-          credentialRevision: currentResolved.credentialRevision,
-        }
-      : undefined;
-    return currentGroup.activeProfileId === input.profileId
-      && currentGroup.generation === input.generation
-      && currentResolved?.credentialRevision === input.credentialRevision
-      ? { current: true }
-      : {
-          current: false,
-          ...(authoritativeTarget ? { authoritativeTarget } : {}),
-        };
+    if (!currentResolved) return { current: false, reason: 'credential_read_unavailable' };
+    const groupChanged = currentGroup.activeProfileId !== input.profileId || currentGroup.generation !== input.generation;
+    if (!groupChanged && currentResolved.credentialRevision === input.credentialRevision) return { current: true };
+    return {
+      current: false,
+      reason: groupChanged ? 'group_generation_superseded' : 'credential_revision_superseded',
+      authoritativeTarget: {
+        profileId: currentGroup.activeProfileId,
+        generation: currentGroup.generation,
+        credentialRevision: currentResolved.credentialRevision,
+      },
+      resolvedCredential: currentResolved,
+    };
   };
 }

@@ -90,6 +90,7 @@ export function projectCodexRolloutActions(
                 prompt: action.prompt,
                 nickname: action.nickname,
                 role: action.role,
+                model: action.model,
             });
             projected.push({
                 type: 'tool-call',

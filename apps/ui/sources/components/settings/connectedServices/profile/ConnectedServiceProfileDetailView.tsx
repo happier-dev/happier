@@ -227,7 +227,7 @@ export const ConnectedServiceProfileDetailView = React.memo(function ConnectedSe
       : [];
     const cleanupGroupReferences = groupReferenceLabels.length > 0;
     const ok = await Modal.confirm(
-      t('modals.disconnect'),
+      t('common.remove'),
       cleanupGroupReferences
         ? t('connectedServices.detail.disconnectGroupCleanupConfirmBody', {
           service: serviceLabel,
@@ -235,7 +235,7 @@ export const ConnectedServiceProfileDetailView = React.memo(function ConnectedSe
           groups: formatConnectedServiceProfileGroupReferenceLabels(groupReferenceLabels),
         })
         : t('connectedServices.detail.disconnectConfirmBody', { service: serviceLabel, profileId: profileConfirmationLabel }),
-      { confirmText: t('modals.disconnect'), cancelText: t('common.cancel') },
+      { confirmText: t('common.remove'), cancelText: t('common.cancel') },
     );
     if (!ok) return;
     const disconnect = async (cleanup: boolean) => {
@@ -371,7 +371,6 @@ export const ConnectedServiceProfileDetailView = React.memo(function ConnectedSe
   // reconnect-required profiles fall through to the re-auth section below.
   const headerActions = buildConnectedServiceAccountRowActions({
     kind,
-    status,
     onReplaceToken: () => void handleReplaceToken(),
     onReconnect: handleReconnect,
   });
@@ -513,7 +512,7 @@ export const ConnectedServiceProfileDetailView = React.memo(function ConnectedSe
       <ItemGroup title={t('connectedServices.profile.removeGroupTitle')}>
         <Item
           testID="connected-service-profile-action:disconnect"
-          title={t('modals.disconnect')}
+          title={t('common.remove')}
           subtitle={t('connectedServices.profile.disconnectSubtitle')}
           icon={<Icon name="trash" size={20} color={theme.colors.state.danger.foreground} />}
           onPress={() => void handleDisconnect()}

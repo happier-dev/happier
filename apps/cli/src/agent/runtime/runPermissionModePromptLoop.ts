@@ -169,6 +169,7 @@ export async function runPermissionModePromptLoop(opts: {
   let currentModeHash: string | null = null;
   let currentMode: QueuedPermissionModeMessage['mode'] | null = null;
   let liveModeApply: Promise<void> = Promise.resolve();
+  let openedPermissionMode: PermissionMode | null = null;
   let launchPermissionMode: PermissionMode | null = null;
   let lastRequestedPermissionMode: PermissionMode | null = null;
   let previousAppendSystemPrompt: ReturnType<typeof resolveAppendSystemPromptQueueKeyValue> | undefined;
@@ -184,7 +185,9 @@ export async function runPermissionModePromptLoop(opts: {
     storedSessionIdForResume = { value: normalizedResumeId, origin: 'initial' };
   }
 
-  const overrideSync = opts.createOverrideSynchronizer(() => wasStarted);
+  // A reset runtime has forgotten the chosen mode, model and options; a new synchronizer applies them again.
+  const createOverrideSync = () => opts.createOverrideSynchronizer(() => wasStarted);
+  let overrideSync = createOverrideSync();
   const shouldDeferPostStartPendingDrain = () => typeof opts.runtime.drainPendingAfterStartOrLoad === 'function';
   const buildStartOrLoadOptions = (
     base: { resumeId?: string; importHistory?: boolean } = {},
@@ -442,6 +445,7 @@ export async function runPermissionModePromptLoop(opts: {
       opts.permissionHandler.setPermissionMode(launchPermissionMode);
     }
     overrideSync.syncFromMetadata();
+    openedPermissionMode = opts.getCurrentPermissionMode?.() ?? null;
     const eagerStart = await ensureRuntimeStarted();
     if (opts.shouldExit()) return;
     pendingFreshSessionSystemPrompt = eagerStart.startedFreshSessionForTurn;
@@ -498,6 +502,11 @@ export async function runPermissionModePromptLoop(opts: {
       currentModeHash = message.hash;
     } else {
       opts.permissionHandler.setPermissionMode(message.mode.permissionMode);
+      if (wasStarted && currentModeHash === null && openedPermissionMode !== null) {
+        // The session was opened before its first message, in the permission mode chosen then.
+        currentModeHash = opts.messageQueue.modeHasher({ ...message.mode, permissionMode: openedPermissionMode });
+        previousAppendSystemPrompt = appendSystemPromptKey;
+      }
       if (wasStarted && currentModeHash && message.hash !== currentModeHash) {
         if (opts.describeUnavailableRuntimeReset) {
           currentModeHash = message.hash;
@@ -526,7 +535,8 @@ export async function runPermissionModePromptLoop(opts: {
       await opts.runtime.reset();
       if (opts.shouldExit()) break;
       wasStarted = false;
-      pendingFreshSessionSystemPrompt = false;
+      overrideSync = createOverrideSync();
+      // A fresh session that got no message yet still needs its system prompt after this.
       await opts.onAfterReset?.();
       if (opts.shouldExit()) break;
       opts.permissionHandler.reset();
@@ -566,6 +576,7 @@ export async function runPermissionModePromptLoop(opts: {
       await opts.runtime.reset();
       confirmQueuedUserMessageDeliveredToProvider(message, undefined, { kind: 'command' });
       wasStarted = false;
+      overrideSync = createOverrideSync();
       pendingFreshSessionSystemPrompt = false;
       await opts.onAfterReset?.();
       opts.permissionHandler.reset();

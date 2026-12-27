@@ -733,4 +733,30 @@ export const AGENTS_CORE = {
             nativeImageGeneration: NO_NATIVE_IMAGE_GENERATION,
         },
     },
+    goose: {
+        id: 'goose',
+        cliSubcommand: 'goose',
+        detectKey: providerDetectKey('goose'),
+        flavorAliases: [],
+        cloudConnect: null,
+        connectedServices: null,
+        resume: { vendorResume: 'supported', vendorResumeIdField: 'gooseSessionId' },
+        sessionStorage: { direct: false, persisted: true },
+        // goose 1.63.0 advertises `loadSession` and ACP `sessionCapabilities.list`; the live
+        // handshake gates listing before dispatch.
+        sessionCapabilities: {
+            sessionListing: 'supported',
+            sessionListingSource: 'acp',
+            sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+            sessionRollback: { conversation: 'unsupported' },
+        },
+        handoff: { vendorStateTransfer: 'unsupported' },
+        localControl: { supported: true, topology: 'exclusive', attachStrategy: 'tmux' },
+        tools: { delivery: 'native_mcp', support: 'experimental' },
+        media: {
+            acceptsImageInput: 'experimental',
+            emitsSessionMedia: GENERIC_SESSION_MEDIA_OUTPUT,
+            nativeImageGeneration: NO_NATIVE_IMAGE_GENERATION,
+        },
+    },
 } as const satisfies Record<AgentId, AgentCore>;

@@ -41,6 +41,7 @@ export function resolveAgentNativeSpawnDefinitiveRejection(params: Readonly<{
   const sessionModeDescriptor = getAgentSessionModeDescriptor(params.agentId);
   if (
     acpSessionModeId != null
+    && acpSessionModeId !== 'default'
     && (sessionModeDescriptor.source === 'none' || sessionModeDescriptor.semantics === 'none')
   ) {
     return { ok: false };

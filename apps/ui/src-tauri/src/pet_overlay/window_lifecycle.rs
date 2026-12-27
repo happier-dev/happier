@@ -57,27 +57,6 @@ pub(crate) fn build_pet_overlay_window_spec(always_on_top: bool) -> DesktopPetOv
     }
 }
 
-pub(crate) fn build_pet_overlay_window_navigation_url(
-    current_url: &tauri::Url,
-) -> Result<tauri::Url, String> {
-    let preserved_query_pairs: Vec<(String, String)> = current_url
-        .query_pairs()
-        .filter(|(key, _)| key != "desktopPetOverlayWindow")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    let mut next = current_url.clone();
-    next.set_path("/desktop/pet-overlay");
-    next.set_query(None);
-    {
-        let mut query = next.query_pairs_mut();
-        query.append_pair("desktopPetOverlayWindow", "1");
-        for (key, value) in preserved_query_pairs {
-            query.append_pair(&key, &value);
-        }
-    }
-    Ok(next)
-}
-
 pub(crate) fn resolve_pet_overlay_ignore_cursor_events(input_locked: bool) -> bool {
     input_locked
 }
@@ -215,13 +194,9 @@ pub(crate) fn resolve_pet_overlay_monitor_rect<R: Runtime>(
 pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
     app: &AppHandle<R>,
     always_on_top: bool,
-) -> Result<WebviewWindow<R>, String> {
+) -> Result<(WebviewWindow<R>, bool), String> {
     if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
-        let _ = window.set_always_on_top(always_on_top);
-        let _ = window.set_visible_on_all_workspaces(true);
-        apply_pet_overlay_macos_mouse_settings(&window)?;
-        navigate_pet_overlay_window_to_route(&window)?;
-        return Ok(window);
+        return Ok((window, false));
     }
 
     let spec = build_pet_overlay_window_spec(always_on_top);
@@ -243,13 +218,28 @@ pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
     };
 
     let window = builder.build().map_err(|error| error.to_string())?;
+    if let Err(error) = window.set_background_color(spec.background_color) {
+        discard_unapplied_pet_overlay_window(&window);
+        return Err(error.to_string());
+    }
+    Ok((window, true))
+}
 
-    window
-        .set_background_color(spec.background_color)
-        .map_err(|error| error.to_string())?;
-    apply_pet_overlay_macos_mouse_settings(&window)?;
-    navigate_pet_overlay_window_to_route(&window)?;
-    Ok(window)
+pub(crate) fn configure_visible_pet_overlay_window_on_main_thread<R: Runtime>(
+    window: &WebviewWindow<R>,
+    created: bool,
+) -> Result<(), String> {
+    if !created {
+        let _ = window.set_visible_on_all_workspaces(true);
+    }
+    // The builder owns navigation. The webview can still report about:blank here.
+    apply_pet_overlay_macos_mouse_settings(window)
+}
+
+pub(crate) fn discard_unapplied_pet_overlay_window<R: Runtime>(window: &WebviewWindow<R>) {
+    if let Err(error) = window.destroy() {
+        log::warn!("failed to release an unapplied pet overlay window: {error}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -286,8 +276,7 @@ pub(crate) fn park_pet_overlay_window_offscreen<R: Runtime>(
         },
         1.0,
         1.0,
-    )?;
-    show_pet_overlay_window_if_hidden(window)
+    )
 }
 
 pub(crate) fn show_pet_overlay_window_if_hidden<R: Runtime>(
@@ -315,20 +304,6 @@ pub(crate) fn set_pet_overlay_window_frame<R: Runtime>(
         .map_err(|error| error.to_string())?;
     window
         .set_position(LogicalPosition::new(position.x, position.y))
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) fn navigate_pet_overlay_window_to_route<R: Runtime>(
-    window: &WebviewWindow<R>,
-) -> Result<(), String> {
-    let current_url = window.url().map_err(|error| error.to_string())?;
-    let target_url = build_pet_overlay_window_navigation_url(&current_url)?;
-    if current_url.as_str() == target_url.as_str() {
-        return Ok(());
-    }
-
-    window
-        .navigate(target_url)
         .map_err(|error| error.to_string())
 }
 
@@ -380,19 +355,22 @@ mod tests {
         );
     }
 
+    // MockRuntime cannot apply native AppKit mouse configuration.
+    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn pet_overlay_navigation_url_preserves_existing_query_and_targets_overlay_route() {
-        let current_url =
-            tauri::Url::parse("http://localhost:8081/sessions?serverId=srv-1").expect("valid URL");
+    fn pet_overlay_presentation_does_not_replace_a_pending_navigation() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let (window, _) = ensure_pet_overlay_window(app.handle(), true).unwrap();
+        let pending_url = tauri::Url::parse("about:blank").unwrap();
+        // WebView2 can expose the blank document until the builder's route commits.
+        window.navigate(pending_url.clone()).unwrap();
 
-        let target_url = build_pet_overlay_window_navigation_url(&current_url)
-            .expect("navigation URL should build");
-
-        assert_eq!(target_url.path(), "/desktop/pet-overlay");
-        assert_eq!(
-            target_url.query(),
-            Some("desktopPetOverlayWindow=1&serverId=srv-1"),
-        );
+        for created in [true, false] {
+            configure_visible_pet_overlay_window_on_main_thread(&window, created).unwrap();
+            assert_eq!(window.url().unwrap(), pending_url);
+        }
     }
 
     #[test]
@@ -432,6 +410,7 @@ mod tests {
             )
         });
 
+        let source = source.replace("\r\n", "\n");
         let overlay_current = source
             .find("overlay_window\n        .current_monitor()")
             .expect("overlay current monitor lookup should exist");

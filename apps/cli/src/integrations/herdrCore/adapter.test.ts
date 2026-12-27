@@ -70,7 +70,10 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
   it('starts the managed command in the matching space without sending its environment through the core', async () => {
     await withHerdrCoreApi(async (api) => {
       api.addTerminal({ address: 't9', cwd: '/repo', labels: { 'herdr.space': 'sp-repo' } });
-      const handle = await adapterFor(api.socketPath).createOrAttachHost(launch);
+      const handle = await adapterFor(api.socketPath).createOrAttachHost({
+        ...launch,
+        spawnEnv: { ...launch.spawnEnv, HC_TERMINAL_ID: 'parent-terminal', HC_SCOPE: 'parent-scope' },
+      });
       const specPath = submittedSpecPath(api);
       try {
         expect(handle).toMatchObject({
@@ -88,6 +91,8 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
           command: '/managed/claude', args: ['--model', 'sonnet'], env: { ANTHROPIC_API_KEY: 'test-key' },
           envPassthroughKeys: expect.arrayContaining(['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET']),
         });
+        expect(spec.env).not.toHaveProperty('HC_TERMINAL_ID');
+        expect(spec.env).not.toHaveProperty('HC_SCOPE');
       } finally {
         await discardSpec(specPath);
       }
@@ -358,6 +363,30 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
       api.addTerminal({ address: 't1', state: 'finished', ...managedHerdrCoreTerminal('s') });
       await adapter.dispose(handle);
       expect(api.terminals.has('t1')).toBe(false);
+    });
+  });
+
+  it('keeps borrowed shell I/O out of the Core adapter even when Claude is in front', async () => {
+    await withHerdrCoreApi(async (api) => {
+      const adapter = adapterFor(api.socketPath);
+      api.addTerminal({
+        address: 't7', pid: 5150, argv: ['bash', '-l'],
+        foreground: { pid: 5200, name: 'happier', argv: ['happier', 'claude'], cwd: '/repo' },
+      });
+      const handle = {
+        kind: 'herdr_core' as const, sessionName: 'adopted-t7-5150-5200', terminalId: 't7', socketPath: api.socketPath,
+        attachMetadata: { attachStrategy: 'terminal_host' as const, topology: 'shared' as const,
+          locality: 'same_machine' as const, maxClients: null, requiresLocalAttachmentInfo: true,
+          liveProbe: 'required' as const },
+      };
+      expect(await adapter.injectUserPrompt(handle, prompt('from the app'))).toMatchObject({ status: 'failed' });
+      expect(await adapter.captureInputState?.(handle)).toMatchObject({ stable: false, currentInput: '' });
+      expect(adapter.createControlPort?.(handle)).toBeNull();
+      await expect(adapter.interruptTurn(handle)).rejects.toThrow();
+      await adapter.dispose(handle);
+      await adapter.releaseEndedHost?.(handle);
+      expect(api.terminals.get('t7')).toMatchObject({ state: 'live' });
+      expect(api.requests.map(({ method }) => method).filter((method) => method !== 'terminal.get')).toEqual([]);
     });
   });
 

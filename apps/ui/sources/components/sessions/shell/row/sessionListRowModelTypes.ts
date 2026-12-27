@@ -103,7 +103,6 @@ export type SessionListRowModel = Readonly<{
     }>;
     presentation: SessionRowPresentation;
     activity: Readonly<{
-        mode: 'meaningful' | 'updatedAt';
         timestamp: number | null;
         label: string;
         bucket: string;

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Disposable, PtyExitEvent, PtyProcess, PtyProvider, PtySpawnParams } from '@/integrations/pty/ptyProvider';
@@ -73,6 +74,73 @@ function createFakeProviderWithProcess(factory: () => FakePtyProcess) {
   };
   return { provider, processes, spawnCalls };
 }
+
+it('relays the current terminal and app controls through the same private PTY', async () => {
+  const { provider, processes } = createFakeProvider();
+  const input = Object.assign(new EventEmitter(), {
+    isTTY: true as const,
+    isRaw: false,
+    setRawMode: vi.fn(),
+    resume: vi.fn(),
+    pause: vi.fn(),
+  });
+  const output = Object.assign(new EventEmitter(), {
+    isTTY: true as const,
+    columns: 80,
+    rows: 24,
+    write: vi.fn(() => true),
+  });
+  const adapter = createPtyTerminalHostAdapter({ ptyProvider: provider });
+  const handle = await adapter.createOrAttachHost({ sessionName: 'private', workingDirectory: '/work',
+    spawnArgv: ['provider'], spawnEnv: {}, isolatedEnv: true });
+  const suspend = vi.fn();
+  const isForeground = vi.fn(async () => true);
+  const view = adapter.attachForeground(handle, { input, output, job: { isForeground, suspend } });
+  try {
+    input.emit('data', Buffer.from('local input'));
+    await adapter.createControlPort(handle)!.sendSpecialKey('Escape');
+    expect(processes[0]?.writes).toEqual(['local input', '\u001b']);
+
+    const report = '\u001b]7501;Claude is working\u0007';
+    processes[0]?.emitData(`${report}Claude output`);
+    expect(output.write).toHaveBeenCalledWith(`${report}Claude output`);
+    expect(await adapter.createControlPort(handle)!.captureScreen()).toMatchObject({
+      status: 'captured', capture: { text: expect.stringContaining('Claude output') },
+    });
+
+    input.emit('data', Buffer.from('\x1b[20'));
+    input.emit('data', Buffer.from('0~literal\x1a\x1b[201~'));
+    expect(suspend).not.toHaveBeenCalled();
+    const writesBeforeSuspend = [...processes[0]!.writes];
+    processes[0]?.emitData('\u001b[?1049h\u001b[?1006h\u001b[?2031h\u001b[?25l');
+    input.emit('data', Buffer.from('before suspend\x1a'));
+    expect(suspend).toHaveBeenCalledOnce();
+    expect(input.setRawMode).toHaveBeenLastCalledWith(false);
+    expect(output.write).toHaveBeenLastCalledWith('\u001b[?1049l\u001b[?1006l\u001b[?2031l\u001b[?25h\u001b[0m');
+    const writesAtSuspension = output.write.mock.calls.length;
+    processes[0]?.emitData('private background output');
+    input.emit('data', Buffer.from('shell input'));
+    expect(output.write).toHaveBeenCalledTimes(writesAtSuspension);
+    expect(processes[0]?.writes).toEqual([...writesBeforeSuspend, 'before suspend']);
+    process.emit('SIGCONT', 'SIGCONT');
+    await vi.waitFor(() => expect(output.write).toHaveBeenLastCalledWith('\u001b[?1049h\u001b[?1006h\u001b[?2031h\u001b[?25l'));
+    const utf8 = Buffer.from('é');
+    input.emit('data', utf8.subarray(0, 1));
+    input.emit('data', utf8.subarray(1));
+    expect(processes[0]?.writes).toEqual([...writesBeforeSuspend, 'before suspend', 'é']);
+
+    await adapter.dispose(handle);
+    const writesAtExit = output.write.mock.calls.length;
+    input.emit('data', Buffer.from('shell input'));
+    processes[0]?.emitData('late output');
+    expect(processes[0]?.writes).toEqual([...writesBeforeSuspend, 'before suspend', 'é']);
+    expect(output.write).toHaveBeenCalledTimes(writesAtExit);
+    expect(input.setRawMode).toHaveBeenLastCalledWith(false);
+  } finally {
+    view.dispose();
+    await adapter.dispose(handle);
+  }
+});
 
 type RecordedPtyStream = Readonly<{ cols: number; rows: number; chunks: readonly string[] }>;
 

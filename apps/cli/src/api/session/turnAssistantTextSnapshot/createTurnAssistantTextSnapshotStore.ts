@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 
 import { normalizeTurnAssistantText } from './normalizeTurnAssistantText';
 import type {
-  TurnAssistantTextCandidate,
   TurnAssistantTextSnapshot,
   TurnAssistantTextSnapshotSource,
   TurnAssistantTextSnapshotStore,
@@ -17,7 +16,8 @@ type ActiveTurn = Readonly<{
 const SOURCE_PRIORITY: Record<TurnAssistantTextSnapshotSource, number> = {
   ephemeral: 1,
   transcript: 2,
-  committed: 3,
+  admitted: 3,
+  committed: 4,
 };
 
 function normalizeSeq(value: number | null | undefined): number | null {
@@ -49,12 +49,6 @@ export function createTurnAssistantTextSnapshotStore(params: Readonly<{
   let activeTurn: ActiveTurn | null = null;
   let activeSnapshot: TurnAssistantTextSnapshot | null = null;
 
-  const getTurnTokenForCandidate = (candidate: TurnAssistantTextCandidate): string | null => {
-    const explicit = normalizeNullableString(candidate.turnToken);
-    if (explicit) return explicit;
-    return activeTurn?.turnToken ?? null;
-  };
-
   return {
     beginTurn(beginParams = {}) {
       const turnToken = normalizeNullableString(beginParams.turnToken) ?? randomUUID();
@@ -70,16 +64,20 @@ export function createTurnAssistantTextSnapshotStore(params: Readonly<{
       return turnToken;
     },
 
+    getActiveTurnToken() {
+      return activeTurn?.turnToken ?? null;
+    },
+
     observe(candidate) {
-      const turnToken = getTurnTokenForCandidate(candidate);
-      if (!turnToken) return;
-      if (activeTurn && turnToken !== activeTurn.turnToken) return;
+      if (!activeTurn) return;
+      const turnToken = normalizeNullableString(candidate.turnToken) ?? activeTurn.turnToken;
+      if (turnToken !== activeTurn.turnToken) return;
       const sidechainId = normalizeNullableString(candidate.sidechainId);
       if (sidechainId !== null) return;
       const text = normalizeTurnAssistantText(candidate.text, { maxTextChars: params.maxTextChars });
       if (!text) return;
       const seq = normalizeSeq(candidate.seq);
-      const startSeqExclusive = activeTurn?.startSeqExclusive ?? null;
+      const { startSeqExclusive } = activeTurn;
       if (seq !== null && startSeqExclusive !== null && seq <= startSeqExclusive) return;
       const snapshot: TurnAssistantTextSnapshot = {
         turnToken,

@@ -91,6 +91,43 @@ describe('createKeyedStreamedTranscriptBridge', () => {
     },
   );
 
+  it.each([
+    { sidechainId: null, source: 'external' },
+    { sidechainId: 'side-1', source: 'sidechain' },
+  ])('writes every snapshot of an answer the same way through the outbox ($source)', async ({ sidechainId, source }) => {
+    vi.useFakeTimers();
+    const direct: string[] = [];
+    const queued: Array<{ localId: string; text: unknown; provenance: unknown }> = [];
+    const bridge = createKeyedStreamedTranscriptBridge({
+      provider: 'codex',
+      initialCheckpointDelayMs: 0,
+      checkpointIntervalMs: 60_000,
+      checkpointMinChars: 1_000_000,
+      commitThroughOutbox: true,
+      createSessionForStream: () => ({
+        sendAgentMessageCommitted: async (_provider, _body, opts) => { direct.push(opts.localId); },
+        enqueueAgentMessageCommitted: async (_provider, body, opts) => {
+          queued.push({ localId: opts.localId, text: (body as { message?: unknown }).message, provenance: opts.provenance });
+          return { persisted: true, delivered: false };
+        },
+      }),
+    });
+    const stream = { streamKey: 'assistant-demo', sidechainId };
+    bridge.appendAssistantDelta({ ...stream, deltaText: 'Hello ' });
+    await vi.advanceTimersByTimeAsync(0);
+    bridge.appendAssistantDelta({ ...stream, deltaText: 'world' });
+    await bridge.flushAll({ reason: 'turn-end' });
+
+    // The Home refuses a row whose snapshots disagree about their provenance.
+    const localId = queued[0]?.localId;
+    const provenance = { kind: 'non_dependent', source };
+    expect(queued).toEqual([
+      { localId, text: 'Hello ', provenance },
+      { localId, text: 'Hello world', provenance },
+    ]);
+    expect(direct).toEqual([]);
+  });
+
   it('keeps a successor appended while flushAll awaits acknowledgement', async () => {
     vi.useFakeTimers();
     const acknowledgement = createDeferred<void>();

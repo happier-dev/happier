@@ -73,11 +73,6 @@ function clampTokenCountTokensForForwarding(tokens: Record<string, number>): Rec
     count++;
   }
 
-  if (out.total == null) {
-    out.total =
-      (out.input ?? 0) + (out.output ?? 0) + (out.cache_creation ?? 0) + (out.cache_read ?? 0) + (out.thought ?? 0);
-  }
-
   return out;
 }
 

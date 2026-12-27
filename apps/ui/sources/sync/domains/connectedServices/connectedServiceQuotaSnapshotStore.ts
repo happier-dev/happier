@@ -67,6 +67,7 @@ export type QuotaSnapshotLoadContext = Readonly<{
 
 export type QuotaRecoveryConsumeContext = QuotaSnapshotLoadContext & Readonly<{
     machineId: string;
+    fallbackMachineIds?: ReadonlyArray<string>;
     serverId?: string | null;
     providerCreditId?: string | null;
 }>;
@@ -525,6 +526,7 @@ export async function consumeQuotaRecoveryCredit(
     try {
         const result = await connectedServiceQuotaRecoveryCreditConsume({
             machineId: ctx.machineId,
+            ...(ctx.fallbackMachineIds ? { fallbackMachineIds: ctx.fallbackMachineIds } : {}),
             ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
             serviceId: ctx.serviceId,
             profileId: ctx.profileId,

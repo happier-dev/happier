@@ -30,6 +30,19 @@ describe.skipIf(process.platform === 'win32')('herdr-core attach', () => {
     });
   });
 
+  it('names a borrowed terminal without attaching another viewer to the shell', async () => {
+    await withHerdrCoreApi(async (core) => {
+      core.addTerminal({ address: 't7', pid: 5150, argv: ['bash', '-l'] });
+      const terminal = terminalOn(core.socketPath);
+      terminal.herdrCore.sessionName = 'adopted-t7-5150-5200';
+      const calls: unknown[] = [];
+      await expect(runHerdrCoreAttach({
+        terminal, env: {}, runForeground: async (call) => { calls.push(call); return 0; },
+      })).rejects.toThrow(/t7/);
+      expect(calls).toEqual([]);
+    });
+  });
+
   it('refuses an address that no longer runs this session', async () => {
     await withHerdrCoreApi(async (core) => {
       const calls: unknown[] = [];

@@ -2,17 +2,104 @@ import { describe, expect, it } from 'vitest';
 import * as tmp from 'tmp';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import {
+  installVersionedPayload,
+  planServiceDaemonsRestartAfterCliUpdate,
+  resolveFirstPartyInstallLayout,
+  runManagedCliUpdate,
+} from '@happier-dev/cli-common/firstPartyRuntime';
 
 import {
+  createTerminalAttachmentId,
   readTerminalAttachmentInfo,
   readTerminalAttachmentState,
   terminalMetadataMatchesHostHandle,
   removeTerminalAttachmentInfo,
+  withBorrowedTerminalClientCustody,
   writeTerminalAttachmentInfo,
 } from './terminalAttachmentInfo';
 import { buildTerminalAttachmentMetadataFromHostHandle } from '@/agent/runtime/terminal/attachmentMetadata';
+import { configuration } from '@/configuration';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 describe('terminalAttachmentInfo', () => {
+  it('keeps the previous CLI descriptor readable if a later service forces managed activation to roll back', async () => {
+    await withTempDir('borrowed-activation-', async happyHomeDir => {
+      const channel = configuration.publicReleaseRing;
+      const versionId = configuration.currentCliVersion;
+      const previousVersion = '0.2.27';
+      const processEnv = { ...process.env, HAPPIER_HOME_DIR: happyHomeDir };
+      const install = { componentId: 'happier-cli', processEnv, channel } as const;
+      const binary = process.platform === 'win32' ? 'happier.exe' : 'happier';
+      const makePayload = async (version: string) => {
+        const path = join(happyHomeDir, `payload-${version}`);
+        await mkdir(join(path, 'package-dist'), { recursive: true });
+        await writeFile(join(path, binary), version);
+        await writeFile(join(path, 'package-dist', 'index.mjs'), 'export {};');
+        return path;
+      };
+      await installVersionedPayload({ ...install, versionId: previousVersion, payloadRoot: await makePayload(previousVersion) });
+      const previousDefaultChannel = channel === 'stable' ? 'preview' : 'stable';
+      const previousDefaultVersion = '0.2.26';
+      await installVersionedPayload({ ...install, channel: previousDefaultChannel, versionId: previousDefaultVersion,
+        selectAsDefaultReleaseChannel: true, payloadRoot: await makePayload(previousDefaultVersion) });
+      const layout = resolveFirstPartyInstallLayout(install);
+      const attachmentId = createTerminalAttachmentId();
+      const sessionId = 'borrowed-during-activation';
+      const identity = { pid: 4321, processInstanceFingerprint: 'verified-launcher' };
+      await writeTerminalAttachmentInfo({ happyHomeDir, sessionId, attachmentId, lifecycle: 'borrowed', nativeClientProcess: identity,
+        terminal: { mode: 'tmux', tmux: { target: 'user:shell', tmpDir: happyHomeDir } },
+        handle: { attachmentId, kind: 'tmux', sessionName: 'user', paneId: 'shell', socketDir: happyHomeDir,
+          attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine',
+            maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' } },
+      });
+      const path = join(happyHomeDir, 'terminal', 'sessions', `${sessionId}.json`);
+      const previousRecord = await readFile(path, 'utf8');
+      const checkpoint = async () => await withBorrowedTerminalClientCustody({ happyHomeDir, sessionId, attachmentId, identity },
+        async custody => { await custody.retainDescendants([{ pid: 4322, processInstanceFingerprint: 'verified-child' }]); });
+      const running = { serviceInstalled: true, daemonRunning: true, serviceManaged: true, managedBy: 'desktop' } as const;
+      const restarted: string[] = [];
+      const checkpointFailures: unknown[] = [];
+      const restart = planServiceDaemonsRestartAfterCliUpdate({
+        defaultFollowing: { ...running, label: 'first', target: 'first' },
+        pinned: [{ ...running, label: 'second', target: 'second' }],
+        restartAndProve: async (target, version) => {
+          restarted.push(`${target}:${version}`);
+          if (version === versionId && target === 'first') {
+            await checkpoint().catch(error => { checkpointFailures.push(error); });
+          }
+          if (version === versionId && target === 'second') throw new Error('Second service failed');
+        },
+        reportUnownedRestartFailure: () => { throw new Error('Expected both services to be managed'); },
+      }).restart;
+      const update = async (restartServiceDaemon: typeof restart) => await runManagedCliUpdate({
+        channel, processEnv, restartServiceDaemon, selectAsDefaultReleaseChannel: true,
+        preparePayload: async () => ({ versionId, payloadRoot: await makePayload(versionId), cleanup: async () => {} }),
+        readVersion: async path => await readFile(path, 'utf8'),
+      });
+      const executable = Object.getOwnPropertyDescriptor(process, 'execPath')!;
+      // The service boundary supplies the default-following alias, as with a
+      // Windows process launched from the managed shim instead of a symlink target.
+      Object.defineProperty(process, 'execPath', { ...executable, value: join(layout.shimDir, binary) });
+      try {
+        await expect(update(restart)).resolves.toMatchObject({ outcome: 'rolledBack', previousVersion });
+        expect(restarted).toEqual([`first:${versionId}`, `second:${versionId}`, `first:${previousVersion}`, `second:${previousVersion}`]);
+        expect(checkpointFailures).toEqual([expect.objectContaining({ code: 'FIRST_PARTY_PAYLOAD_MUTATION_IN_PROGRESS' })]);
+        await expect(readFile(path, 'utf8')).resolves.toBe(previousRecord);
+        await expect(readFile(join(layout.currentPath, binary), 'utf8')).resolves.toBe(previousVersion);
+        await expect(readFile(join(layout.shimDir, binary), 'utf8')).resolves.toBe(previousDefaultVersion);
+        // A candidate process that survived service recovery also lacks authority.
+        await expect(checkpoint()).rejects.toThrow('cli_activation_not_selected');
+        await expect(readFile(path, 'utf8')).resolves.toBe(previousRecord);
+        await expect(update(null)).resolves.toMatchObject({ outcome: 'succeeded' });
+        await expect(checkpoint()).resolves.toBe('settled');
+        expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ version: 4, nativeClientDescendants: [{ pid: 4322 }] });
+      } finally {
+        Object.defineProperty(process, 'execPath', executable);
+      }
+    });
+  });
+
   it('persists a Herdr attachment by stable terminal ID despite pane moves', async () => {
     const dir = tmp.dirSync({ unsafeCleanup: true });
     try {

@@ -40,7 +40,7 @@ export {
 export type { DesktopResourceOwnership } from './desktopResourceOwnership.js';
 export { uninstallManagedFirstPartyComponent, uninstallDesktopOwnedCli } from './uninstallManagedFirstPartyComponent.js';
 export type { UninstallManagedFirstPartyComponentResult } from './uninstallManagedFirstPartyComponent.js';
-export { doesCliLauncherUseInstallation } from './managedCliShimInstall.js';
+export { doesCliLauncherUseInstallation, readManagedCliLauncherSelection } from './managedCliShimInstall.js';
 export type { InstalledFirstPartyComponentPaths } from './resolveInstalledComponentPaths.js';
 export { resolveJunctionFreeCurrentPath } from './resolveJunctionFreeCurrentPath.js';
 export {

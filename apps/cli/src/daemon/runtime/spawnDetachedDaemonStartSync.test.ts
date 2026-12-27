@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
 const spawnMock = vi.fn((..._args: any[]) => ({ unref() {} }));
@@ -26,7 +27,7 @@ vi.mock('./resolveDaemonLaunchSpec', () => ({
 describe('spawnDetachedDaemonStartSync', () => {
   it('adds successor-specific bounded authorization for self-restart launches', async () => {
     const mod = await import('./spawnDetachedDaemonStartSync');
-    await mod.spawnDetachedDaemonStartSync({ startupSource: 'self-restart', env: {} });
+    await mod.spawnDetachedDaemonStartSync({ startupSource: 'self-restart', env: { HAPPIER_HOME_DIR: home } });
 
     expect(spawnMock).toHaveBeenCalledWith(
       expect.any(String),
@@ -49,7 +50,14 @@ describe('spawnDetachedDaemonStartSync', () => {
   ]);
   const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
 
+  let home: string;
+  beforeEach(() => {
+    home = createTempDirSync('daemon-launch-');
+    envScope.patch({ HAPPIER_HOME_DIR: home });
+  });
+
   afterEach(() => {
+    removeTempDirSync(home);
     envScope.restore();
     spawnMock.mockClear();
     execFileMock.mockReset();
@@ -69,7 +77,6 @@ describe('spawnDetachedDaemonStartSync', () => {
     envScope.patch({
       HAPPIER_RELEASE_RING: 'dev',
       HAPPIER_PUBLIC_RELEASE_CHANNEL: undefined,
-      HAPPIER_HOME_DIR: '/tmp/happier-cli-test-home',
       DBUS_SESSION_BUS_ADDRESS: undefined,
     });
 
@@ -91,7 +98,7 @@ describe('spawnDetachedDaemonStartSync', () => {
 
     const mod = await import('./spawnDetachedDaemonStartSync');
     await mod.spawnDetachedDaemonStartSync({
-      env: { DBUS_SESSION_BUS_ADDRESS: userBus },
+      env: { HAPPIER_HOME_DIR: home, DBUS_SESSION_BUS_ADDRESS: userBus },
     });
 
     expect(spawnMock).toHaveBeenCalledWith(
@@ -111,7 +118,7 @@ describe('spawnDetachedDaemonStartSync', () => {
       ],
       expect.objectContaining({
         detached: true,
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', expect.any(Number)],
         env: expect.objectContaining({ DBUS_SESSION_BUS_ADDRESS: userBus }),
       }),
     );
@@ -137,14 +144,14 @@ describe('spawnDetachedDaemonStartSync', () => {
     Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'linux' });
 
     const mod = await import('./spawnDetachedDaemonStartSync');
-    await mod.spawnDetachedDaemonStartSync({ env: {} });
+    await mod.spawnDetachedDaemonStartSync({ env: { HAPPIER_HOME_DIR: home } });
 
     expect(spawnMock).toHaveBeenCalledWith(
       '/usr/bin/node',
       ['--no-warnings', '--no-deprecation', '/opt/happier/package-dist/index.mjs', 'daemon', 'start-sync'],
       expect.objectContaining({
         detached: true,
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', expect.any(Number)],
       }),
     );
     expect(execFileMock).not.toHaveBeenCalled();
@@ -154,7 +161,6 @@ describe('spawnDetachedDaemonStartSync', () => {
     Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'linux' });
     envScope.patch({
       HAPPIER_DAEMON_STARTUP_SOURCE: 'manual',
-      HAPPIER_HOME_DIR: '/tmp/happier-cli-test-home',
       DBUS_SESSION_BUS_ADDRESS: undefined,
     });
 
@@ -229,6 +235,9 @@ describe('spawnDetachedDaemonStartSync', () => {
     expect(script).toContain('-WorkingDirectory');
     expect(script).toContain('-WindowStyle Hidden');
     expect(script).toContain('-PassThru');
+    expect(script).toContain('-RedirectStandardError');
+    expect(script).toContain('-stderr-daemon.log');
+    expect(script).toContain("-RedirectStandardOutput 'NUL'");
     expect(options).toEqual(expect.objectContaining({
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

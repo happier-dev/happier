@@ -1,4 +1,10 @@
 import { vi } from 'vitest';
+import {
+    SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
+    SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1,
+    SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+    SessionTranscriptObservationV1Schema,
+} from '@happier-dev/protocol';
 
 type SocketEventHandler = (...args: unknown[]) => void;
 
@@ -59,6 +65,17 @@ export function resolveApiSessionSocketDefaultAck(event: string, payload: unknow
         };
     }
     return { ok: true, id: 'm1', seq: 1, localId: 'l1' };
+}
+
+export function resolveApiSessionTranscriptObservationAck(event: string, payload: unknown): unknown {
+    if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+        return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+    }
+    if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+        const { localId } = SessionTranscriptObservationV1Schema.parse(payload);
+        return { ok: true, status: 'observed', id: localId, localId, seq: 1, didWrite: true, ingestedAt: 1 };
+    }
+    return resolveApiSessionSocketDefaultAck(event, payload);
 }
 
 export function createApiSessionSocketStub(options: {
@@ -125,7 +142,14 @@ export function createApiSessionSocketStub(options: {
             handlers.clear();
             return socket;
         }),
-        emit: vi.fn((event: string, ...args: unknown[]) => options.emit?.(event, args, socket)),
+        emit: vi.fn((event: string, ...args: unknown[]) => {
+            if (options.emit) return options.emit(event, args, socket);
+            const callback = args.at(-1);
+            if (event === 'ping' && typeof callback === 'function') {
+                callback(resolveApiSessionSocketDefaultAck(event, args[0]));
+            }
+            return undefined;
+        }),
         timeout: vi.fn(() => socket),
         emitWithAck: vi.fn(async (event: string, payload: unknown) => {
             if (options.emitWithAck) {

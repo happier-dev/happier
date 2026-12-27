@@ -364,6 +364,7 @@ export async function claudeLocal(opts: {
                 cwd: opts.path,
                 env: { ...processEnv, ...env },
                 settingsPath: opts.hookSettingsPath,
+                interactiveTerminal: true,
                 launchSettings: buildClaudePermissionModeLaunchSettings(permissionMode),
             });
             if (settingsOverlay) {

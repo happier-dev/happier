@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type SessionMarkerReadResult = Awaited<ReturnType<typeof import('../sessionRegistry').readSessionMarkerForPid>>;
@@ -102,6 +104,60 @@ describe('startDaemonHeartbeatLoop process-missing delegation', () => {
     expect(onChildExitedMock).toHaveBeenCalledTimes(1);
     expect(onChildExitedMock).toHaveBeenCalledWith(pid, expect.objectContaining({ reason: 'process-missing' }));
     expect(pidToTrackedSession.has(pid)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('removes a tracked runner that is only a zombie', async () => {
+    vi.mocked(readDaemonState).mockResolvedValue({
+      pid: process.pid,
+      httpPort: 4001,
+      startedAt: Date.now(),
+      startedWithCliVersion: '1.0.0',
+      lastHeartbeatAt: Date.now(),
+    });
+    let tick: (() => Promise<void>) | undefined;
+    vi.spyOn(global, 'setInterval').mockImplementation(((handler: () => Promise<void>) => {
+      tick = handler;
+      return 1;
+    }) as unknown as typeof setInterval);
+
+    // The shell replaces itself with a program that never collects its finished child.
+    const parent = spawn('sh', ['-c', 'sleep 0 & echo $!; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      const pid = await new Promise<number>((resolve) => {
+        parent.stdout.once('data', (chunk: Buffer) => resolve(Number.parseInt(chunk.toString('utf8'), 10)));
+      });
+      const { readProcessRunState } = await import('../processRunState');
+      await vi.waitFor(async () => expect(await readProcessRunState(pid)).toBe('zombie'), { timeout: 10_000 });
+
+      const pidToTrackedSession = new Map<number, any>([[pid, { pid, happySessionId: 'sess-zombie' }]]);
+      const exits: Array<Readonly<{ pid: number; reason: string }>> = [];
+      const { startDaemonHeartbeatLoop } = await import('./heartbeat');
+      startDaemonHeartbeatLoop({
+        pidToTrackedSession,
+        spawnResourceCleanupByPid: new Map(),
+        sessionAttachCleanupByPid: new Map(),
+        getApiMachineForSessions: () => null,
+        onChildExited: (exitedPid, exit) => {
+          exits.push({ pid: exitedPid, reason: exit.reason });
+          pidToTrackedSession.delete(exitedPid);
+        },
+        controlPort: 8765,
+        fileState: {
+          pid: process.pid,
+          httpPort: 8765,
+          startedAt: Date.now(),
+          startedWithCliVersion: '1.0.0',
+          daemonLogPath: '/tmp/daemon.log',
+        },
+        currentCliVersion: '1.0.0',
+        requestShutdown: vi.fn(),
+      });
+      await tick!();
+
+      expect(exits).toEqual([{ pid, reason: 'process-missing' }]);
+    } finally {
+      parent.kill('SIGKILL');
+    }
   });
 
   it('does not treat legacy command drift as proof that a live pid was reused', async () => {

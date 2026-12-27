@@ -482,6 +482,7 @@ export async function startExecutionRun(args: Readonly<{
       terminalPromise,
       resolveTerminal,
     };
+    ctrl.streamWriter?.setCommitProvenance({ kind: 'non_dependent', source: 'sidechain' });
     args.controllers.set(runId, ctrl);
     controllerOccurrence = ctrl;
 

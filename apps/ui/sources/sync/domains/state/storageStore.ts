@@ -57,7 +57,7 @@ export const storage = create<StorageState>()((set, get) => {
     };
 });
 
-registerStorageStateReader(() => storage.getState());
+registerStorageStateReader(storage.getState, storage.subscribe);
 
 export function getStorage() {
     return storage;

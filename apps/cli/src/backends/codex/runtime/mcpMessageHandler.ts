@@ -67,6 +67,7 @@ export function createCodexMcpMessageHandler(opts: {
     provider: 'codex',
     session: opts.session,
   });
+  streamedTranscriptWriter.setCommitProvenance({ kind: 'non_dependent', source: 'external' });
   const shapeLogger = createEventShapeLoggerForLog({ logger: opts.logger, scope: 'codex' });
 
   return (msg: unknown): void => {

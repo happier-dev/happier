@@ -11,6 +11,7 @@ import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveSessionStartAccountSettingsContext } from '@/settings/accountSettings/resolveSessionStartAccountSettingsContext';
 import { resolveSessionStartAccountSettingsRefreshMode } from '@/settings/accountSettings/resolveSessionStartAccountSettingsRefreshMode';
+import { profileBringsClaudeEndpoint } from '../auth/claudeProfileEndpoint';
 import { applyProfileToProcessEnv } from '@/settings/profiles/applyProfileToProcessEnv';
 import { buildProfileEnvOverlay } from '@/settings/profiles/buildProfileEnvOverlay';
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -330,8 +331,15 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
     })) {
       options.startingMode = 'local';
     }
+    const profile = profileQuery
+      ? resolveProfileForAgent({
+        agentId: 'claude', query: profileQuery,
+        customProfiles: readProfilesFromAccountSettings(effectiveSnapshot.settings).customProfiles,
+      })
+      : null;
     if (
       startedBy !== 'daemon'
+      && !profileBringsClaudeEndpoint({ profile, accountSettings: effectiveSnapshot.settings, processEnv: process.env })
       && !process.env[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY]
     ) {
       const connectedServices = await resolveDirectCliConnectedServiceBindings({
@@ -357,9 +365,7 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
         }
       }
     }
-    if (profileQuery) {
-      const { customProfiles } = readProfilesFromAccountSettings(effectiveSnapshot.settings);
-      const profile = resolveProfileForAgent({ agentId: 'claude', query: profileQuery, customProfiles });
+    if (profile) {
       const promptSecretFn = startedBy !== 'daemon' && isInteractiveTerminal()
         ? promptSecret
         : null;

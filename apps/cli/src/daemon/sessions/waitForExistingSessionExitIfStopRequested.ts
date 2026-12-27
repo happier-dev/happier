@@ -52,6 +52,7 @@ export async function waitForExistingSessionExitIfStopRequested(params: Readonly
   timeoutMs: number;
   pollIntervalMs: number;
   trackedPids?: ReadonlyArray<number>;
+  readCurrentTrackedSession?: (tracked: TrackedSession) => TrackedSession;
   onExitObserved?: (pid: number, exit: ExitObservation) => void | Promise<void>;
 }>): Promise<boolean> {
   const normalizedSessionId = String(params.sessionId ?? '').trim();
@@ -71,6 +72,7 @@ export async function waitForTrackedSessionRunnersExit(params: Readonly<{
   readRunState?: (pid: number) => Promise<ProcessRunState>;
   timeoutMs: number;
   pollIntervalMs: number;
+  readCurrentTrackedSession?: (tracked: TrackedSession) => TrackedSession;
   onExitObserved?: (pid: number, exit: ExitObservation) => void | Promise<void>;
 }>): Promise<boolean> {
   const captured = params.trackedPids.flatMap((trackingPid) => {
@@ -87,13 +89,15 @@ export async function waitForTrackedSessionRunnersExit(params: Readonly<{
     onExitObserved: async (runnerPid, exit) => {
       for (const { trackingPid, tracked, runner } of captured) {
         if (runner.pid !== runnerPid) continue;
-        const current = params.pidToTrackedSession.get(trackingPid);
+        const transferred = params.readCurrentTrackedSession?.(tracked);
+        const currentTrackingPid = transferred?.pid ?? trackingPid;
+        const current = params.pidToTrackedSession.get(currentTrackingPid);
         if (!current) continue;
-        if (current !== tracked || !isTrackedSessionRunnerCurrent(current, runner)) {
+        if (current !== (transferred ?? tracked) || !isTrackedSessionRunnerCurrent(current, runner)) {
           replaced = true;
           continue;
         }
-        await params.onExitObserved?.(trackingPid, exit);
+        await params.onExitObserved?.(currentTrackingPid, exit);
       }
     },
   });

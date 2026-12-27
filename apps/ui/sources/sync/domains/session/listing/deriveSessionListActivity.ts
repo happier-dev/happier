@@ -15,21 +15,6 @@ export type SessionListAttentionState =
     | 'permission_required'
     | 'action_required';
 
-export function resolveSessionListUpdatedAt(params: Readonly<{
-    sessionCreatedAt: number | null | undefined;
-    sessionUpdatedAt: number | null | undefined;
-}>): number {
-    return typeof params.sessionUpdatedAt === 'number'
-        && Number.isFinite(params.sessionUpdatedAt)
-        && params.sessionUpdatedAt > 0
-        ? params.sessionUpdatedAt
-        : typeof params.sessionCreatedAt === 'number'
-            && Number.isFinite(params.sessionCreatedAt)
-            && params.sessionCreatedAt > 0
-            ? params.sessionCreatedAt
-            : 0;
-}
-
 export function deriveSessionListMeaningfulActivityAt(params: Readonly<{
     sessionCreatedAt: number | null | undefined;
     sessionMeaningfulActivityAt?: number | null | undefined;
@@ -73,14 +58,17 @@ export function deriveSessionListAttentionState(input: Readonly<{
     const sessionAttention = deriveSessionAttentionState({
         latestTurnStatus: input.latestTurnStatus,
         lastRuntimeIssue: input.lastRuntimeIssue,
-        isRunning: input.sessionState === 'thinking' || input.sessionState === 'resuming',
+        isRunning: input.sessionState === 'thinking'
+            || input.sessionState === 'resuming'
+            || input.sessionState === 'background_active',
     });
     if (input.sessionState === 'action_required') return 'action_required';
     if (input.sessionState === 'permission_required') return 'permission_required';
     if (sessionAttention === 'failed') return 'failed';
     if ((input.pendingBlockedCount ?? 0) > 0) return 'action_required';
     // Legacy list/session internals call active turn work "thinking"; row presentation maps this to product "working".
-    if (sessionAttention === 'running') return 'thinking';
+    // Background work goes on to the person's own choice of how it is shown.
+    if (sessionAttention === 'running' && input.sessionState !== 'background_active') return 'thinking';
     const unseenCompletion = hasUnseenSessionTurnCompletion(input);
     const backgroundAttention = resolveSessionListBackgroundWorkAttention({
         backgroundActive: input.sessionState === 'background_active',

@@ -1,3 +1,6 @@
+import { z } from 'zod';
+import { lazySchema } from '../lazySchema.js';
+import { PendingLocalIdSchema, readPendingLocalId } from './pendingLocalId.js';
 import type { PendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
 import { normalizePendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
 
@@ -171,4 +174,42 @@ export function isPendingDeliveryStatusTransitionAllowedV1(
   }
 
   return to.status === 'queued';
+}
+
+export type PendingClaimCustody = Readonly<{
+  custodyLocalIds?: readonly string[];
+  acceptedCustodyLocalIds?: readonly string[];
+}>;
+
+export const PendingClaimCustodySchema = lazySchema(() => z.object({
+  custodyLocalIds: z.array(PendingLocalIdSchema).optional(),
+  acceptedCustodyLocalIds: z.array(PendingLocalIdSchema).optional(),
+}).refine(({ custodyLocalIds, acceptedCustodyLocalIds }) => {
+  if (!acceptedCustodyLocalIds?.length) return true;
+  const held = new Set(custodyLocalIds);
+  return acceptedCustodyLocalIds.every(localId => held.has(localId));
+}, { path: ['acceptedCustodyLocalIds'], message: 'Accepted localIds must be held by the claiming publisher' }));
+
+export type PendingCustodyDeliveryStatus = Readonly<{
+  localId: string;
+  deliveryStatus: PendingDeliveryStatusV1;
+}>;
+
+/** An omitted or malformed reply cannot establish that a held row is absent. */
+export function readPendingCustodyDeliveryStatuses(
+  value: unknown,
+  requestedLocalIds: readonly string[] | undefined,
+): PendingCustodyDeliveryStatus[] | undefined {
+  if (!requestedLocalIds || !Array.isArray(value)) return undefined;
+  const remaining = new Set(requestedLocalIds);
+  const statuses: PendingCustodyDeliveryStatus[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') return undefined;
+    const record = entry as Record<string, unknown>;
+    const localId = readPendingLocalId(record.localId);
+    const deliveryStatus = parsePendingDeliveryStatusV1(record.deliveryStatus);
+    if (localId === null || !remaining.delete(localId) || !deliveryStatus) return undefined;
+    statuses.push({ localId, deliveryStatus });
+  }
+  return statuses;
 }

@@ -53,6 +53,11 @@ export const AcpBackendCapabilitiesV1Schema = lazySchema(() => z.object({
   supportsModels: AcpCatalogSupportHintV1Schema.default('unknown'),
   supportsConfigOptions: AcpCatalogSupportHintV1Schema.default('unknown'),
   promptImageSupport: AcpCatalogSupportHintV1Schema.default('unknown'),
+  /**
+   * The agent takes a second `session/prompt` into its running turn. ACP has no way to negotiate this, and
+   * agents without it refuse or misplace the message, so only the person who configures the agent can say so.
+   */
+  supportsInFlightSteer: z.boolean().optional(),
 }));
 
 export type AcpBackendCapabilitiesV1 = z.infer<typeof AcpBackendCapabilitiesV1Schema>;

@@ -113,6 +113,12 @@ export type TerminalHostAdapter = Readonly<{
    * its attachment is retired; it never ends a process. Hosts that keep nothing omit it.
    */
   releaseEndedHost?(handle: TerminalHostHandle): Promise<void>;
+  /**
+   * Variables naming the host terminal that a provider keeps when it runs in that terminal,
+   * whether the host launched it or the provider runs as a child in a borrowed terminal.
+   * Hosts whose identity must not reach provider tools omit it.
+   */
+  readonly providerTerminalEnvKeys?: readonly string[];
 }>;
 
 export type TerminalHostResolverPlatform = Readonly<{

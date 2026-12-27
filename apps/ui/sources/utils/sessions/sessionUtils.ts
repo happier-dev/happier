@@ -29,9 +29,11 @@ import {
 import { t } from '@/text';
 import { getCachedIntlDateTimeFormat } from '@/utils/datetime/cachedIntlFormatters';
 import { formatPathRelativeToHome } from './formatPathRelativeToHome';
+import { getSessionDisplayTitle, type SessionNameSource } from './sessionDisplayTitle';
 import { useUnistyles } from 'react-native-unistyles';
 import { resolveTerminalControlServiceabilityPolicy } from '@happier-dev/protocol';
 export { formatPathRelativeToHome } from './formatPathRelativeToHome';
+export { getSessionDisplayTitle, type SessionNameSource } from './sessionDisplayTitle';
 export {
     SESSION_RESUMING_PRESENTATION_TIMEOUT_MS,
     SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS,
@@ -55,11 +57,6 @@ export const OPTIMISTIC_SESSION_THINKING_TIMEOUT_MS = 15_000;
 export type PendingPermissionRequest = SessionPendingRequest;
 
 type SessionStatusSource = Session | SessionListRenderableSession;
-/**
- * `getSessionName` reads only the id and metadata, so it accepts that projection directly.
- * Callers that only need the name can then subscribe to metadata instead of the whole record.
- */
-export type SessionNameSource = Pick<SessionStatusSource, 'id' | 'metadata'>;
 type SessionWorkingTextMode = 'animated' | 'static';
 type SessionStatusColors = Readonly<{
     connected: string;
@@ -241,6 +238,17 @@ export function deriveSessionRuntimePresentationStateForSession(
     }, nowMs);
 }
 
+/** What a Session that works on says about the turn that failed before, or `null` when its last turn didn't fail. */
+export function describeSessionLastTurnFailure(
+    session: Pick<SessionStatusSource, 'latestTurnStatus' | 'lastRuntimeIssue'>,
+): string | null {
+    const issue = session.lastRuntimeIssue;
+    if (session.latestTurnStatus !== 'failed' || issue == null) return null;
+    if (issue.source === 'auth_error') return t('status.lastTurnFailedBecause', { reason: t('status.failureSignInRequired') });
+    if (issue.source === 'usage_limit') return t('status.lastTurnFailedBecause', { reason: t('status.failureUsageLimit') });
+    return t('status.lastTurnFailed');
+}
+
 export function getSessionStatus(session: SessionStatusSource, nowMs: number = Date.now(), options?: GetSessionStatusOptionsInput): SessionStatus {
     const { vibingIndex, workingTextMode = 'animated', statusColors = DEFAULT_SESSION_STATUS_COLORS } = resolveGetSessionStatusOptions(options);
     const isOnline = session.presence === "online";
@@ -378,7 +386,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     if (deriveSessionAttentionState({
         latestTurnStatus: session.latestTurnStatus,
         lastRuntimeIssue: session.lastRuntimeIssue,
-        isRunning: isThinking,
+        isRunning: isThinking || runtimeStatus.backgroundActive,
     }) === 'failed') {
         return {
             state: 'failed',
@@ -489,20 +497,6 @@ export function getSessionName(session: SessionNameSource): string {
         return lastSegment;
     }
     return t('status.unknown');
-}
-
-export function getSessionDisplayTitle(session: SessionNameSource): string | null {
-    const metadata = session.metadata as Readonly<{
-        summary?: Readonly<{ text?: unknown }> | null;
-        summaryText?: unknown;
-        name?: unknown;
-    }> | null | undefined;
-    const summaryText = metadata?.summary?.text ?? metadata?.summaryText;
-    if (typeof summaryText === 'string' && summaryText.trim()) {
-        return summaryText.trim();
-    }
-    const name = metadata?.name;
-    return typeof name === 'string' && name.trim() ? name.trim() : null;
 }
 
 /**

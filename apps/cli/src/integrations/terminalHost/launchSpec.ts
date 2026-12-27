@@ -34,7 +34,7 @@ export async function createTerminalHostLaunchSpec(input: Readonly<{
     isBunRuntime: isBun(),
     targetLabel: `${input.hostLabel} terminal launch`,
   });
-  const excluded = new Set(input.unsetEnvKeys ?? []);
+  const excluded = new Set([...(input.unsetEnvKeys ?? []), ...input.hostEnvPassthroughKeys]);
   const env = Object.fromEntries(Object.entries(input.spawnEnv).filter(([key]) => !excluded.has(key)));
   let specPath: string;
   try {

@@ -75,6 +75,21 @@ async function classifyLockPresence(params: {
   });
 }
 
+/**
+ * Lock-holder evidence alone. Unlike `probeSessionRunnerPresence`, a suspended holder stays
+ * `recoverable_stopped`: only a lock claimer may treat it as gone, because claiming kills it.
+ */
+export async function classifySessionRunnerLockPresence(params: Readonly<{
+  sessionId: string;
+  readSessionRunnerLockStatus: (args: { sessionId: string }) => Promise<SessionRunnerLockStatus>;
+}>): Promise<SessionRunnerProcessPresence> {
+  return await classifyLockPresence({
+    sessionId: normalizeSessionId(params.sessionId),
+    readProcessRunState: readProcessRunStateDefault,
+    readSessionRunnerLockStatus: params.readSessionRunnerLockStatus,
+  });
+}
+
 export async function classifyTrackedSessionRunnerPresence(params: {
   tracked: TrackedSession;
   readProcessRunState?: ReadProcessRunState;

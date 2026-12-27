@@ -295,6 +295,7 @@ const acpCatalogTranslationExtension = {
     acpCatalogCapabilities: 'Capacidades',
     acpCatalogTransportProfile: 'Perfil de transporte',
     acpCatalogSupportsLoadSession: 'Admite reanudar sesiones',
+    acpCatalogSupportsInFlightSteer: 'Admite mensajes durante un turno',
     acpCatalogSupportsModes: 'Admite modos',
     acpCatalogSupportsModels: 'Admite modelos',
     acpCatalogSupportsConfigOptions: 'Admite opciones de configuración',
@@ -839,6 +840,8 @@ export const es: TranslationStructure = {
         codeNotFound: 'Todavía no encontramos ese código. Si acabas de terminar la compra, inténtalo de nuevo en un minuto.',
         codeConflict: 'Esta cuenta ya tiene otro código de colaborador.',
         thanksTitle: 'Gracias.',
+        thanksAgainTitle: 'Gracias, otra vez.',
+        thanksNumberPending: 'Tu número aparecerá en tu pase en cuanto la tienda confirme tu compra.',
         thanksNumberLine: ({ number }: { number: string }) => `Colaborador N.º ${number}`,
         thanksBody: ({ number }: { number: string }) => `Eres el colaborador N.º ${number}. El pack es tuyo para siempre.`,
         contributorHeadline: 'Colaborador de Happier',
@@ -1660,6 +1663,10 @@ export const es: TranslationStructure = {
     working: "trabajando...",
     workingRetained: "trabajando, esperando actualizaciones…",
     keptInAttention: "mantenida en atención",
+    lastTurnFailed: 'El último turno falló',
+    lastTurnFailedBecause: ({ reason }: { reason: string }) => `El último turno falló: ${reason}`,
+    failureSignInRequired: 'se requiere iniciar sesión',
+    failureUsageLimit: 'límite de uso alcanzado',
     archiving: "archivando…",
     backgroundActive: ({ count }: { count: number }) => `${count} en ejecución en segundo plano`,
     activityUnknown: "estado de actividad no disponible",
@@ -2405,6 +2412,7 @@ export const es: TranslationStructure = {
     systemTaskCurrentStepLabel: "Paso actual",
     systemTaskLatestUpdateLabel: "Última actualización",
     systemTaskBridgeUnavailable: "Las tareas del sistema aún no están disponibles en esta compilación.",
+    desktopSetupHelperMissing: "Happier Desktop no encuentra la herramienta de configuración incluida (hsetup). Abre la aplicación instalada. Si el problema persiste, vuelve a ejecutar el instalador oficial.",
     systemTaskStartFailed: "No se pudo iniciar la tarea del sistema.",
     appearance: "Apariencia",
     appearanceSubtitle: "Personaliza como se ve la app",
@@ -2817,8 +2825,8 @@ export const es: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resuelto: ${resolved}`,
       },
       accountMismatch: {
-        title: "Desajuste de cuenta (UI vs daemon)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Daemon: ${machine}`,
+        title: "La aplicación y la CLI usan cuentas distintas",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Aplicación: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Asegúrate de que UI y CLI estén en la misma cuenta y servidor.",
           cliReauth: "En CLI: cierra sesión y autentica de nuevo en el servidor correcto.",
@@ -3327,9 +3335,9 @@ export const es: TranslationStructure = {
       openGithubTokenTemplateTitle: "Crear token de GitHub",
       openGithubTokenTemplateSubtitle: "Abre GitHub con los permisos que Happier necesita ya rellenados",
       disconnectConfirmBody: ({ service, profileId }: { service: string; profileId: string }) =>
-        `¿Desconectar ${service} (${profileId})?`,
+        `¿Eliminar ${service} (${profileId})?`,
       disconnectGroupCleanupConfirmBody: ({ service, profileId, groups }: { service: string; profileId: string; groups: string }) =>
-        `¿Desconectar ${service} (${profileId}) y quitarlo de ${groups}?`,
+        `¿Eliminar ${service} (${profileId}) y quitarlo de ${groups}?`,
       prompts: {
         profileIdTitle: "ID de perfil",
         profileIdBody: "Usa una etiqueta corta como work, personal o alt.",
@@ -3377,8 +3385,8 @@ export const es: TranslationStructure = {
         runtimeCooldownOverrideConfirm: "Cambiar de todos modos",
         disconnectGroupCleanupRetryTitle: "¿Quitar de los Pools?",
         disconnectGroupCleanupRetryBody: ({ service, profileId }: { service: string; profileId: string }) =>
-          `${service} (${profileId}) todavía se usa en un Pool de cuentas. ¿Quitarla de los Pools y desconectarla?`,
-        disconnectGroupCleanupRetryConfirm: "Quitar y desconectar",
+          `${service} (${profileId}) todavía se usa en un Pool de cuentas. ¿Quitarla de los Pools y eliminarla?`,
+        disconnectGroupCleanupRetryConfirm: "Quitar y eliminar",
       },
       profiles: {
         empty: "Aún no hay perfiles.",
@@ -4830,6 +4838,7 @@ export const es: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -6444,7 +6453,6 @@ export const es: TranslationStructure = {
             viewLess: "Ver menos",
           steerNow: "Insertar ahora",
           sendNow: "Enviar ahora",
-          sendToAgentNow: "Enviar al agente ahora",
           sendNowInterrupt: "Enviar ahora (interrumpir)",
           interruptAndRunNow: "Interrumpir y ejecutar ahora",
           continueWaiting: "Seguir esperando",
@@ -6481,9 +6489,7 @@ export const es: TranslationStructure = {
         sendConfirm: {
           title: "¿Enviar ahora?",
           interruptTitle: "¿Enviar ahora (interrumpir)?",
-          backgroundTitle: "¿Enviar al agente ahora?",
           body: "Esto detendrá el turno actual y enviará este mensaje inmediatamente.",
-          backgroundBody: "El agente recibirá este mensaje ahora. El trabajo en segundo plano continuará.",
           resumeBody: "Esto reanudará la sesión y enviará este mensaje inmediatamente.",
         },
         discarded: {
@@ -6528,7 +6534,7 @@ export const es: TranslationStructure = {
       viewOnlyMode: "Solo ver (sesión compartida)",
       noEditPermission: "Tienes acceso de solo lectura a esta sesión.",
       canEdit: "Puede editar",
-      canEditDescription: "Puede enviar mensajes.",
+      canEditDescription: "Puede enviar mensajes. El agente los lleva a cabo en tu computadora con tu acceso, así que comparte esto solo con personas de confianza.",
       canManage: "Puede administrar",
       canManageDescription:
         "Puede administrar la configuración de uso compartido.",
@@ -7100,6 +7106,7 @@ export const es: TranslationStructure = {
         browseNoSearchResults: "Ninguna sesión coincide todavía con esta búsqueda.",
     browseLoadMore: "Cargar más sesiones",
     browseFailedToLoad: "No se pudieron cargar las sesiones del proveedor.",
+    browseRequiresDaemonUpgrade: "Actualiza Happier en esta máquina para explorar las sesiones del proveedor.",
     browseLinkFailed: "No se pudo vincular la sesión del proveedor seleccionada.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Más acciones para ${title}`,
     deleteCandidateConfirmTitle: "¿Eliminar la sesión del proveedor?",
@@ -7177,8 +7184,10 @@ export const es: TranslationStructure = {
     fxSessionIdCopied: "ID de sesión de FX copiado al portapapeles",
     droidSessionId: "ID de sesión de Factory Droid",
     codebuddySessionId: "ID de sesión de CodeBuddy",
+    gooseSessionId: "ID de sesión de goose",
     droidSessionIdCopied: "ID de sesión de Factory Droid copiado al portapapeles",
     codebuddySessionIdCopied: "ID de sesión de CodeBuddy copiado al portapapeles",
+    gooseSessionIdCopied: "ID de sesión de goose copiado al portapapeles",
     customAcpSessionId: "ID de sesión de ACP personalizado",
     grokSessionId: "ID de sesión de Grok",
     grokSessionIdCopied: "ID de sesión de Grok copiado al portapapeles",
@@ -7413,8 +7422,19 @@ export const es: TranslationStructure = {
     },
     permissionMode: {
       title: "MODO DE PERMISOS",
+      approvalPresets: {
+        manualApproval: {
+          label: "Pedir aprobación",
+          description: "El agente pregunta antes de usar herramientas que requieren aprobación. Sus propias reglas siguen vigentes.",
+        },
+        smartApproval: {
+          label: "Aprobación inteligente",
+          description: "El agente evalúa qué usos de herramientas necesitan aprobación. Sus propias reglas siguen vigentes.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Efectivo: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `El modo del agente ${mode} tiene prioridad sobre este permiso. Borra la selección de Modo para usar el permiso.`,
+      planModeGuidance: "Usa el control independiente «Modo» para cambiar a Plan cuando el proveedor lo ofrezca.",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `El modo predeterminado usa la configuración de aprobación de ${agent}.`,
       default: "Por defecto",
       readOnly: "Solo lectura",
@@ -7447,6 +7467,7 @@ export const es: TranslationStructure = {
       fx: "FX",
       droid: "Factory Droid",
       codebuddy: "CodeBuddy",
+      goose: "goose",
       customAcp: "ACP personalizado",
       pi: "Pi",
       copilot: "Copilot",
@@ -7712,6 +7733,7 @@ export const es: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} más`,
     },
     taskLikeSummary: {
+        submitted: 'Enviado',
       createTaskWithSubject: ({ subject }: { subject: string }) => `Crear subagente: ${subject}`,
       createTask: "Crear subagente",
       listTasks: "Listar subagentes",
@@ -7829,6 +7851,7 @@ export const es: TranslationStructure = {
         question: "Claude muestra un diálogo. Abre la terminal para revisarlo y elegir cómo continuar.",
         openTerminal: "Abrir terminal",
         description: "Revisa y responde el diálogo en la terminal de Claude.",
+        closedInTerminal: "Cerrado en la terminal de Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, singular: "pregunta", plural: "preguntas" })}`,
@@ -11518,6 +11541,13 @@ settingsSession: {
       codeCopied: "Código copiado",
       copyFailed: "Error al copiar",
       mermaidRenderFailed: "Error al renderizar el diagrama mermaid",
+      mermaidViewer: {
+          title: "Diagrama Mermaid",
+          open: "Ampliar diagrama",
+          fit: "Ajustar diagrama a la pantalla",
+          zoomIn: "Acercar",
+          zoomOut: "Alejar",
+      },
       table: {
           open: "Abrir tabla",
           copyCsv: "Copiar como CSV",
@@ -11992,6 +12022,7 @@ settingsSession: {
       fxSubtitleExperimental: "CLI de FX (experimental)",
       droidSubtitleExperimental: "CLI de Factory Droid (experimental)",
       codebuddySubtitleExperimental: "CLI de CodeBuddy Code (experimental)",
+      gooseSubtitleExperimental: "CLI de goose (experimental)",
       customAcpSubtitleExperimental: "CLI de ACP personalizado (experimental)",
       grokSubtitleExperimental: "CLI de Grok Build (experimental)",
       piSubtitleExperimental: "CLI de Pi (experimental)",

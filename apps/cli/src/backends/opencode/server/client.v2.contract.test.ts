@@ -47,6 +47,18 @@ async function makeReleasedV2Client(env: NodeJS.ProcessEnv = {}) {
 describe('OpenCodeServerRuntimeClient released V2 contract', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('projects V2 running sessions into the shared busy status', async () => {
+    stubReleasedV2Server((call) => call.path === '/api/session/active'
+      ? Response.json({ data: { ses_running: { type: 'running' } } })
+      : undefined);
+    const client = await makeReleasedV2Client();
+    try {
+      await expect(client.sessionStatusList()).resolves.toEqual({ ses_running: { type: 'busy' } });
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it('retains V1 frontend-local selection without writing unsupported native model routes', async () => {
     const writes: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -63,6 +75,25 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
       });
       await client.sessionSetAgent({ sessionId: 'ses_v1', agent: 'plan' });
       expect(writes).toEqual([]);
+    } finally {
+      await client.dispose();
+    }
+  });
+
+  it('distinguishes a V2 prompt refusal before admission from a conflict with durable input', async () => {
+    let response: Response;
+    stubReleasedV2Server((call) => call.path.endsWith('/prompt') ? response : undefined);
+    const client = await makeReleasedV2Client();
+    try {
+      const input = { sessionId: 'ses_1', messageId: 'msg_1', parts: [{ type: 'text', text: 'Follow up' }], delivery: 'steer' as const };
+      // OpenCode 2.6.4 validates attachments before writing to the inbox.
+      response = Response.json({ _tag: 'InvalidRequestError', field: 'files', message: 'untrusted response text' }, { status: 400 });
+      const refusal: unknown = await client.sessionPromptAsync(input).catch((error: unknown) => error);
+      expect(refusal).toMatchObject({ name: 'ProviderPromptSubmissionRejectedBeforeEffectError', reason: 'provider_rejected_before_acceptance' });
+      expect(String(refusal)).not.toContain('untrusted response text');
+
+      response = Response.json({ _tag: 'ConflictError', resource: 'msg_1', message: 'input already exists' }, { status: 409 });
+      await expect(client.sessionPromptAsync(input)).rejects.toMatchObject({ name: 'Error', message: expect.stringContaining('409') });
     } finally {
       await client.dispose();
     }
@@ -242,13 +273,13 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
             cursor: { next: 'next' },
           });
       }
-      if (call.path === '/api/session/ses_1/prompt') return Response.json({ data: { id: 'msg_u2', type: 'user' } });
+      if (call.path === '/api/session/ses_1/prompt') return Response.json({ data: { id: 'msg_u2', type: 'user', sessionID: 'ses_1' } });
       return undefined;
     });
 
     const client = await makeReleasedV2Client();
 
-    await client.sessionPromptAsync({
+    await expect(client.sessionPromptAsync({
       sessionId: 'ses_1',
       messageId: 'msg_u2',
       parts: [
@@ -260,7 +291,7 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
       variant: 'high',
       agent: 'build',
       delivery: 'steer',
-    });
+    })).resolves.toBe('msg_u2');
 
     // `PromptInput` is flat: nesting it under `prompt` is rejected by the released schema.
     expect(calls.find((c) => c.path === '/api/session/ses_1/prompt')?.body).toEqual({
@@ -281,6 +312,52 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     expect(messages[2]!.info.parentID).toBe('msg_u1');
     expect(messages[2]!.parts).toMatchObject([{ type: 'text', text: 'hi' }]);
     await client.dispose();
+  });
+
+  it('keeps a background notification reply out of an already answered prompt in V2 history', async () => {
+    stubReleasedV2Server((call, url) => {
+      if (call.path !== '/api/session/ses_1/message') return undefined;
+      const assistant = (id: string, created: number, finish: string, parentID?: string) => ({
+        id, type: 'assistant', time: { created, completed: created + 1 }, finish, content: [],
+        ...(parentID ? { parentID } : {}),
+      });
+      return url.searchParams.has('cursor') ? Response.json({
+        data: [
+          { id: 'notice-after-reply', type: 'synthetic', time: { created: 10 }, metadata: { source: 'subagent' } },
+          assistant('notification-reply', 11, 'stop'),
+          assistant('provider-linked', 13, 'stop', 'explicit-parent'),
+          { id: 'next-prompt', type: 'user', time: { created: 15 }, text: 'next' },
+          assistant('next-reply', 16, 'stop'),
+        ],
+        cursor: {},
+      }) : Response.json({
+        data: [
+          { id: 'prompt', type: 'user', time: { created: 1 }, text: 'start' },
+          assistant('tool-step', 2, 'tool-calls'),
+          assistant('length-limited-step', 4, 'length'),
+          { id: 'notice-during-reply', type: 'synthetic', time: { created: 6 }, metadata: { source: 'subagent' } },
+          assistant('prompt-reply', 7, 'stop'),
+        ],
+        cursor: { next: 'background-page' },
+      });
+    });
+    const client = await makeReleasedV2Client();
+    try {
+      const messages = await client.sessionMessagesList({ sessionId: 'ses_1' }) as Array<{
+        info: { id: string; role: string; parentID?: string };
+      }>;
+      expect(messages.filter(({ info }) => info.role === 'assistant').map(({ info }) => [info.id, info.parentID]))
+        .toEqual([
+          ['tool-step', 'prompt'],
+          ['length-limited-step', 'prompt'],
+          ['prompt-reply', 'prompt'],
+          ['notification-reply', undefined],
+          ['provider-linked', 'explicit-parent'],
+          ['next-reply', 'next-prompt'],
+        ]);
+    } finally {
+      await client.dispose();
+    }
   });
 
   it('reads one released V2 assistant message by session and message ID', async () => {
@@ -700,7 +777,7 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     // that carry `durable` would discard every terminal, text and tool event.
     const frames = [
       { id: 'evt_0', type: 'server.connected', data: {} },
-      { id: 'evt_1', type: 'session.execution.started', durable: { aggregateID: 'ses_1', seq: 1, version: 1 }, data: { sessionID: 'ses_1' } },
+      { id: 'evt_1', type: 'session.execution.started', created: 12, durable: { aggregateID: 'ses_1', seq: 1, version: 1 }, data: { sessionID: 'ses_1' } },
       { id: 'evt_2', type: 'session.text.started', durable: { aggregateID: 'ses_1', seq: 2, version: 1 }, data: { sessionID: 'ses_1', assistantMessageID: 'msg_a1', ordinal: 0 }, location: { directory: '/repo' } },
       { id: 'evt_3', type: 'session.text.delta', data: { sessionID: 'ses_1', assistantMessageID: 'msg_a1', ordinal: 0, delta: 'hel' }, location: { directory: '/repo' } },
       { id: 'evt_4', type: 'session.reasoning.delta', data: { sessionID: 'ses_1', assistantMessageID: 'msg_a1', ordinal: 1, delta: 'thinking' }, location: { directory: '/repo' } },
@@ -756,7 +833,7 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     // live delta never depends on the `*.started` frame having arrived first.
     expect(received[3]!.properties).toEqual({ sessionID: 'ses_1', messageID: 'msg_a1', partID: 'msg_a1:text:0', delta: 'hel', partType: 'text' });
     expect(received[4]!.properties).toEqual({ sessionID: 'ses_1', messageID: 'msg_a1', partID: 'msg_a1:reasoning:1', delta: 'thinking', partType: 'reasoning' });
-    expect(received[1]!.properties).toEqual({ sessionID: 'ses_1', status: { type: 'busy' } });
+    expect(received[1]!.properties).toEqual({ sessionID: 'ses_1', status: { type: 'busy' }, executionStarted: true });
     expect(received[5]!.properties).toMatchObject({ id: 'call_1', assistantMessageID: 'msg_a1' });
     expect(received[6]!.properties).toMatchObject({ id: 'per_1', permission: 'bash', patterns: ['git status'] });
     expect(received[7]!.properties).toMatchObject({ id: 'frm_1', sessionID: 'ses_1' });

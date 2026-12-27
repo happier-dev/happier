@@ -187,10 +187,7 @@ The light flavor runs an embedded Postgres-compatible server (`pglite-socket`) b
 
 This is specific to the PGlite provider under either preset. If your external Postgres requires TLS, keep using a normal `postgresql://...` `DATABASE_URL` (the server will not force-disable TLS for real Postgres URLs).
 
-Light DB version pairing note:
-
-- This repo is tested with `@electric-sql/pglite@0.3.15` + `@electric-sql/pglite-socket@0.0.20` (see `yarn.lock`).
-- If you change these versions, run `yarn --cwd packages/happy-server migrate:light:deploy` and `yarn --cwd packages/happy-server start:light` as a smoke check.
+The PGlite and socket versions are pinned together in `yarn.lock`. When you update either package, run the PGlite integration test in `sources/storage/prisma.pglite.integration.spec.ts`. It exercises the real socket through Prisma, including large query parameters.
 
 ## Production scaling (multi-core / multi-replica)
 

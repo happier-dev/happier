@@ -37,7 +37,12 @@ describe('AcpBackendEditorScreen', () => {
         state.setSettings.mockReset();
     });
 
-    it.each([false, true])('saves the edited resume declaration for a backend initially set to %s', async (initialSupport) => {
+    it.each([
+        { capability: 'supportsLoadSession', initialSupport: false },
+        { capability: 'supportsLoadSession', initialSupport: true },
+        { capability: 'supportsInFlightSteer', initialSupport: false },
+        { capability: 'supportsInFlightSteer', initialSupport: true },
+    ] as const)('saves the edited $capability declaration for a backend initially set to $initialSupport', async ({ capability, initialSupport }) => {
         const backend = {
             ...createDraftAcpBackend(),
             id: 'resumable-agent',
@@ -45,7 +50,7 @@ describe('AcpBackendEditorScreen', () => {
             title: 'Resumable agent',
             command: 'acp-agent',
         };
-        backend.capabilities.supportsLoadSession = initialSupport;
+        if (initialSupport) backend.capabilities[capability] = true;
         if (initialSupport) {
             state.settings = { v: 2, backends: [backend] };
             state.backendId = backend.id;
@@ -60,7 +65,7 @@ describe('AcpBackendEditorScreen', () => {
                 screen.changeTextByTestId('settings.acpCatalog.backendEditor.command', backend.command);
             });
         }
-        const toggleId = 'settings.acpCatalog.backendEditor.supportsLoadSession';
+        const toggleId = `settings.acpCatalog.backendEditor.${capability}`;
         const toggle = screen.findByTestId(toggleId);
         expect(toggle).not.toBeNull();
         expect(toggle?.props.value).toBe(initialSupport);
@@ -73,7 +78,7 @@ describe('AcpBackendEditorScreen', () => {
         expect(saved?.backends).toHaveLength(1);
         expect(saved?.backends[0].capabilities).toEqual({
             ...backend.capabilities,
-            supportsLoadSession: !initialSupport,
+            [capability]: !initialSupport,
         });
     });
 });

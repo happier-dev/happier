@@ -660,6 +660,7 @@ export default React.memo(function SessionSettingsScreen() {
                         subtitle: t('settingsFeatures.sessionListActiveGroupingSubtitle'),
                         icon: <Icon name="folder-open" size={29} color={theme.colors.accent.blue} />,
                         showSelectedSubtitle: false,
+                        itemProps: { testID: 'settings-session-activeGrouping-trigger' },
                     }}
                     items={groupingMenuItems}
                     onSelect={(itemId) => selectGrouping(itemId, 'active')}

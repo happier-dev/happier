@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
 import { makeMode } from './claudeRemoteAgentSdk.testkit';
+import { createClaudeRemoteStreamedTranscriptSession } from './createClaudeRemoteStreamedTranscriptSession';
+import { OutgoingMessageQueue } from '../utils/OutgoingMessageQueue';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import { createStreamedTranscriptWriter, type StreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 
 describe('claudeRemoteAgentSdk stream events', () => {
     it('keeps rejected allowance availability and sidechain errors out of parent failure recovery', async () => {
@@ -285,14 +288,21 @@ describe('claudeRemoteAgentSdk stream events', () => {
         });
     });
 
-    it('streams an exact steer action into the active Agent SDK turn without interrupting it', async () => {
+    it('streams a steer without interrupting and publishes the earlier tool call and result before its acceptance', async () => {
         let nextMessageCall = 0;
         let receivedSecondPrompt: any = null;
         let secondPromptArrivedBeforeResult = false;
         const steerabilityChanges: boolean[] = [];
         const interrupt = vi.fn(async () => {});
-        const accepted = vi.fn();
-        const onMessage = vi.fn();
+        const published: string[] = [];
+        const accepted = vi.fn(({ userMessageLocalIds }: { userMessageLocalIds: readonly string[] }) => {
+            published.push(...userMessageLocalIds);
+        });
+        const onMessage = vi.fn((message: SDKMessage) => {
+            if (message.type === 'assistant' || message.type === 'user') {
+                published.push(`${message.type}:${message.uuid}`);
+            }
+        });
         const createQuery = vi.fn((params: any) => ({
             async *[Symbol.asyncIterator]() {
                 const promptIterator = (params.prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
@@ -307,6 +317,27 @@ describe('claudeRemoteAgentSdk stream events', () => {
                 if (second !== timeout && !second.done) {
                     receivedSecondPrompt = second.value;
                     secondPromptArrivedBeforeResult = true;
+                    const streamRow = {
+                        type: 'stream_event',
+                        session_id: 'native-session',
+                        parent_tool_use_id: null,
+                    };
+                    yield {
+                        ...streamRow,
+                        event: {
+                            type: 'content_block_start',
+                            content_block: { type: 'tool_use', id: 'incumbent-tool', name: 'Read', input: {} },
+                        },
+                    };
+                    yield { ...streamRow, event: { type: 'content_block_stop' } };
+                    yield {
+                        ...streamRow,
+                        event: {
+                            type: 'content_block_start',
+                            content_block: { type: 'tool_result', tool_use_id: 'incumbent-tool', content: 'done' },
+                        },
+                    };
+                    yield { ...streamRow, event: { type: 'content_block_stop' } };
                     yield { ...(second.value as object), isReplay: true, session_id: 'native-session' };
                 }
                 yield { type: 'result' } as any;
@@ -359,7 +390,8 @@ describe('claudeRemoteAgentSdk stream events', () => {
         expect(interrupt).not.toHaveBeenCalled();
         expect(steerabilityChanges).toContain(true);
         expect(accepted.mock.calls.map(([outcome]) => outcome.userMessageLocalIds)).toEqual([['initial-local'], ['steer-local']]);
-        expect(onMessage.mock.calls.some(([message]) => message.type === 'user')).toBe(false);
+        // The native prompt echoes are suppressed. The tool rows retain their order ahead of the steer.
+        expect(published).toEqual(['initial-local', 'assistant:incumbent-tool', 'user:incumbent-tool', 'steer-local']);
     });
 
     it('interrupts the active Agent SDK turn before streaming an exact interrupt-and-send action', async () => {
@@ -2845,5 +2877,245 @@ describe('claudeRemoteAgentSdk stream events', () => {
 
         expect(onMessage.mock.calls.map(([message]) => JSON.stringify(message)).join('\n')).not.toContain('<local-command-stdout>');
         expect(onMessage.mock.calls.map(([message]) => JSON.stringify(message)).join('\n')).not.toContain('PreCompact');
+    });
+});
+
+describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
+    const createClaudeTranscript = () => {
+        const admittedRows: string[] = [];
+        const messageQueue = new OutgoingMessageQueue(rows => {
+            for (const { message } of rows) admittedRows.push(`sdk:${String(message.uuid ?? message.type)}`);
+        });
+        let segmentCount = 0;
+        const writer = createStreamedTranscriptWriter({
+            provider: 'claude',
+            session: createClaudeRemoteStreamedTranscriptSession({
+                sendAgentMessageEphemeral: () => ({ accepted: true, epoch: 0 }),
+                enqueueAgentMessageCommitted: async (_provider, body) => {
+                    admittedRows.push(body.type === 'message' ? `text:${body.message}` : body.type);
+                    return { persisted: true, delivered: false };
+                },
+            }, messageQueue),
+            makeLocalId: () => `segment-${++segmentCount}`,
+            initialCheckpointDelayMs: 10_000,
+            checkpointIntervalMs: 10_000,
+            checkpointMinChars: 999,
+        });
+        writer.setCommitProvenance({ kind: 'non_dependent', source: 'external' });
+        messageQueue.enqueue({ type: 'assistant', uuid: 'earlier-row', message: { role: 'assistant', content: [] } });
+        return { admittedRows, messageQueue, writer };
+    };
+
+    const createGate = () => {
+        let open = () => {};
+        const opened = new Promise<void>((resolve) => {
+            open = resolve;
+        });
+        return { open: () => open(), opened };
+    };
+
+    const rootTextDelta = (text: string) => ({
+        type: 'stream_event',
+        session_id: 'sess_1',
+        parent_tool_use_id: null,
+        event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+    });
+
+    const runClaude = (params: {
+        stream: (prompt: AsyncIterable<SDKUserMessage>) => AsyncGenerator<unknown>;
+        writer: StreamedTranscriptWriter;
+        onMessage: (message: any) => void;
+        setTurnInterrupt?: (next: (() => Promise<void>) | null) => void;
+        onReady?: (outcome?: 'interrupted') => void;
+        onPromptAcceptedByProvider?: () => void;
+    }) => {
+        let didSendPrompt = false;
+        // The external Agent SDK query is the boundary; the runner, writer and queue are real.
+        const query = {
+            interrupt: async () => {},
+            close: () => {},
+            setPermissionMode: async () => {},
+            setModel: async () => {},
+            setMaxThinkingTokens: async () => {},
+            supportedCommands: async () => [],
+            supportedModels: async () => [],
+        };
+        return claudeRemoteAgentSdk({
+            sessionId: null,
+            transcriptPath: null,
+            path: '/tmp',
+            claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            isAborted: () => false,
+            nextMessage: async () => {
+                if (didSendPrompt) return null;
+                didSendPrompt = true;
+                return { message: 'hello', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }), userMessageLocalIds: ['pending-input'] };
+            },
+            onReady: params.onReady ?? (() => {}),
+            onSessionFound: () => {},
+            onMessage: params.onMessage,
+            onPromptAcceptedByProvider: params.onPromptAcceptedByProvider,
+            setTurnInterrupt: params.setTurnInterrupt,
+            streamedTranscriptWriter: params.writer,
+            createQuery: ({ prompt }: { prompt: AsyncIterable<SDKUserMessage> }) => ({
+                ...query, [Symbol.asyncIterator]: () => params.stream(prompt),
+            }) as unknown as Query,
+        } as any);
+    };
+
+    it('admits streamed text between the earlier SDK row and the next tool call', async () => {
+        const { admittedRows, messageQueue, writer } = createClaudeTranscript();
+        const emitted: any[] = [];
+        const streamEnd = createGate();
+        const run = runClaude({
+            writer,
+            onMessage: (message) => {
+                emitted.push(message);
+                messageQueue.enqueue(message);
+            },
+            stream: async function* () {
+                yield rootTextDelta('I will inspect that.');
+                yield {
+                    type: 'stream_event',
+                    session_id: 'sess_1',
+                    parent_tool_use_id: null,
+                    event: { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tool_1', name: 'Read', input: {} } },
+                };
+                yield {
+                    type: 'assistant',
+                    uuid: 'tool-row',
+                    session_id: 'sess_1',
+                    parent_tool_use_id: null,
+                    message: {
+                        role: 'assistant',
+                        content: [
+                            { type: 'text', text: 'I will inspect that.' },
+                            { type: 'tool_use', id: 'tool_1', name: 'Read', input: {} },
+                        ],
+                    },
+                };
+                await streamEnd.opened;
+                yield { type: 'result', subtype: 'success', session_id: 'sess_1' };
+            },
+        });
+        try {
+            await vi.waitFor(() => expect(emitted.map((message) => message.uuid)).toContain('tool-row'), { timeout: 1_000 });
+        } finally {
+            streamEnd.open();
+            await run.finally(() => messageQueue.flush());
+            messageQueue.destroy();
+        }
+
+        expect(admittedRows.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:I will inspect that.', 'sdk:tool-row']);
+    });
+
+    it('admits dirty streamed output before an attributed result settles the next Pending input', async () => {
+        const { admittedRows, messageQueue, writer } = createClaudeTranscript();
+        await runClaude({
+            writer,
+            onMessage: (message) => messageQueue.enqueue(message),
+            onPromptAcceptedByProvider: () => {
+                void messageQueue.runInOrder(async () => { admittedRows.push('settled:pending-input'); });
+            },
+            stream: async function* (prompt) {
+                const submitted = (await prompt[Symbol.asyncIterator]().next()).value;
+                yield rootTextDelta('Output before acceptance');
+                yield { type: 'result', subtype: 'success', session_id: 'sess_1', user_message_uuid: submitted?.uuid };
+            },
+        }).finally(() => messageQueue.flush());
+        messageQueue.destroy();
+        expect(admittedRows.slice(0, 3)).toEqual([
+            'sdk:earlier-row', 'text:Output before acceptance', 'settled:pending-input',
+        ]);
+    });
+
+    it('admits interrupted text ahead of the interruption marker and settles the turn', async () => {
+        const { admittedRows, messageQueue, writer } = createClaudeTranscript();
+        const turnInterrupt: { current: (() => Promise<void>) | null } = { current: null };
+        const textConsumed = createGate();
+        const interruptRequested = createGate();
+        const streamEnd = createGate();
+        let settledOutcome: string | null = null;
+        const run = runClaude({
+            writer,
+            onMessage: (message) => messageQueue.enqueue(message),
+            setTurnInterrupt: (next) => {
+                if (next) turnInterrupt.current = next;
+            },
+            onReady: (outcome) => {
+                settledOutcome = outcome ?? 'ready';
+            },
+            stream: async function* () {
+                yield rootTextDelta('Partial answer');
+                textConsumed.open();
+                await interruptRequested.opened;
+                // Claude answers an accepted interrupt with this row and an error result.
+                yield {
+                    type: 'user',
+                    uuid: 'interrupt-marker',
+                    session_id: 'sess_1',
+                    parent_tool_use_id: null,
+                    message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
+                };
+                yield { type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'sess_1' };
+                await streamEnd.opened;
+            },
+        });
+        try {
+            await textConsumed.opened;
+            const interrupt = turnInterrupt.current;
+            if (!interrupt) throw new Error('Expected the runner to register its turn interrupt');
+            await interrupt();
+            interruptRequested.open();
+            await vi.waitFor(() => expect(settledOutcome).toBe('interrupted'), { timeout: 1_000 });
+        } finally {
+            streamEnd.open();
+            await run.finally(() => messageQueue.flush());
+            messageQueue.destroy();
+        }
+
+        expect(admittedRows.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:Partial answer', 'sdk:interrupt-marker']);
+    });
+
+    it.each([
+        { streamedText: 'Answer one', resultTextRows: 0 },
+        { streamedText: null, resultTextRows: 1 },
+    ])('keeps reading past a result that retains queued prompts (streamed text: $streamedText)', async ({ streamedText, resultTextRows }) => {
+        const { messageQueue, writer } = createClaudeTranscript();
+        const emitted: any[] = [];
+        const streamEnd = createGate();
+        const run = runClaude({
+            writer,
+            onMessage: (message) => {
+                emitted.push(message);
+                messageQueue.enqueue(message);
+            },
+            stream: async function* () {
+                if (streamedText) yield rootTextDelta(streamedText);
+                // Claude still owes answers to queued prompts, so it keeps working after this result.
+                yield { type: 'result', subtype: 'success', session_id: 'sess_1', result: 'Answer one', queued_turn_count: 1 };
+                yield {
+                    type: 'assistant',
+                    uuid: 'next-answer-row',
+                    session_id: 'sess_1',
+                    parent_tool_use_id: null,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'Answer two' }] },
+                };
+                await streamEnd.opened;
+            },
+        });
+        try {
+            await vi.waitFor(() => expect(emitted.map((message) => message.uuid)).toContain('next-answer-row'), { timeout: 1_000 });
+        } finally {
+            streamEnd.open();
+            await run.finally(() => messageQueue.flush());
+            messageQueue.destroy();
+        }
+
+        // Admitted streamed text is the answer, so the result text is only a fallback when nothing streamed.
+        const resultTextMessages = emitted.filter((message) => message.type === 'assistant'
+            && message.message?.content?.some((block: any) => block?.type === 'text' && block.text === 'Answer one'));
+        expect(resultTextMessages).toHaveLength(resultTextRows);
     });
 });

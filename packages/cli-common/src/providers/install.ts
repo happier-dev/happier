@@ -959,6 +959,8 @@ export async function installProviderCli(params: Readonly<{
   try {
     params.signal?.throwIfAborted();
     if (plan.installMode === 'vendor_recipe') {
+      const resolveInstalledCli = () => resolveProviderCliCommand(params.providerId, { processEnv: env });
+      const existingCli = resolveInstalledCli();
       onProgress({ t: 'progress', phase: 'installing' });
       for (const c of plan.commands) {
         if (!commandExistsOnPath(c.cmd, { env })) {
@@ -991,7 +993,7 @@ export async function installProviderCli(params: Readonly<{
         }
         const { status, signal } = outcome;
         if (status !== 0) {
-          const resolvedAfterFailure = resolveProviderCliCommand(params.providerId, { processEnv: childEnv });
+          const resolvedAfterFailure = existingCli ? null : resolveInstalledCli();
           if (resolvedAfterFailure) {
             appendLogLine(
               logPath,
@@ -1012,6 +1014,11 @@ export async function installProviderCli(params: Readonly<{
             logPath,
           };
         }
+      }
+      if (!resolveInstalledCli()) {
+        const errorMessage = `Vendor installer completed without a runnable ${plan.title}.`;
+        appendLogLine(logPath, errorMessage);
+        return { ok: false, errorCode: 'command-failed', errorMessage, plan, logPath };
       }
       return { ok: true, plan, alreadyInstalled: false, logPath };
     }

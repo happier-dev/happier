@@ -19,21 +19,17 @@ import { enqueueSessionPromptForScenario, waitForAssistantMessageContaining } fr
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchAllMessages, fetchSessionV2, type SessionMessageRow } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
-import { enqueueEncryptedUiTextMessage } from '../../src/testkit/uiMessages';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 import { resolveAcpSdkTestRuntime } from "../../src/testkit/providers/acpSdkTestRuntime";
 
 const run = createRunDirs({ runLabel: 'core' });
 
-type WakeSubmitPath = 'pending_queue' | 'direct_commit';
 type FakeClaudePromptEventType = 'sdk_stdin' | 'local_stdin_turn_completed';
 
 type WakeProviderCase = Readonly<{
   backend: 'fake-claude' | 'fake-gemini-acp';
   agentId: 'claude' | 'gemini';
-  submitPath: WakeSubmitPath;
-  supportsServerPending: boolean;
   assistantSubstring: string;
 }>;
 
@@ -41,22 +37,11 @@ const WAKE_PROVIDER_CASES = [
   {
     backend: 'fake-claude',
     agentId: 'claude',
-    submitPath: 'pending_queue',
-    supportsServerPending: true,
-    assistantSubstring: 'FAKE_CLAUDE_OK_',
-  },
-  {
-    backend: 'fake-claude',
-    agentId: 'claude',
-    submitPath: 'direct_commit',
-    supportsServerPending: false,
     assistantSubstring: 'FAKE_CLAUDE_OK_',
   },
   {
     backend: 'fake-gemini-acp',
     agentId: 'gemini',
-    submitPath: 'pending_queue',
-    supportsServerPending: true,
     assistantSubstring: 'FAKE_GEMINI_OK_',
   },
 ] as const satisfies readonly WakeProviderCase[];
@@ -401,7 +386,6 @@ async function spawnProviderSession(params: {
   harness: RunningWakeHarness;
   agentId: WakeProviderCase['agentId'];
   existingSessionId?: string;
-  initialTranscriptAfterSeq?: number;
 }): Promise<string> {
   const { harness } = params;
   const res = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
@@ -411,9 +395,6 @@ async function spawnProviderSession(params: {
     body: {
       directory: harness.workspaceDir,
       ...(params.existingSessionId ? { existingSessionId: params.existingSessionId } : {}),
-      ...(typeof params.initialTranscriptAfterSeq === 'number'
-        ? { initialTranscriptAfterSeq: params.initialTranscriptAfterSeq }
-        : {}),
       backendTarget: { kind: 'builtInAgent', agentId: params.agentId },
       terminal: { mode: 'plain' },
       environmentVariables: createProviderEnv({
@@ -522,66 +503,24 @@ async function enqueueWakePrompt(params: {
   harness: RunningWakeHarness;
   sessionId: string;
   prompt: string;
-  submitPath: WakeSubmitPath;
   meta?: Record<string, unknown>;
-}): Promise<number | undefined> {
-  if (params.submitPath === 'pending_queue') {
-    await enqueueSessionPromptForScenario({
-      baseUrl: params.harness.server.baseUrl,
-      token: params.harness.authToken,
-      sessionId: params.sessionId,
-      secret: params.harness.secret,
-      text: params.prompt,
-      meta: params.meta,
-    });
-    await waitFor(async () => {
-      const pending = await listPendingQueueV2({
-        baseUrl: params.harness.server.baseUrl,
-        token: params.harness.authToken,
-        sessionId: params.sessionId,
-      });
-      return pending.status === 200 && pending.data.pending?.some((item) => item.localId) === true;
-    }, { timeoutMs: 30_000, context: 'wake prompt queued in pending queue' });
-    return undefined;
-  }
-
-  await enqueueEncryptedUiTextMessage({
+}): Promise<void> {
+  await enqueueSessionPromptForScenario({
     baseUrl: params.harness.server.baseUrl,
     token: params.harness.authToken,
     sessionId: params.sessionId,
     secret: params.harness.secret,
     text: params.prompt,
-    timeoutMs: 20_000,
+    meta: params.meta,
   });
   await waitFor(async () => {
-    const matches = await readTranscriptUserTextMatches({
+    const pending = await listPendingQueueV2({
       baseUrl: params.harness.server.baseUrl,
       token: params.harness.authToken,
       sessionId: params.sessionId,
-      secret: params.harness.secret,
-      text: params.prompt,
     });
-    return matches.length === 1;
-  }, { timeoutMs: 30_000, context: 'direct-commit wake prompt committed once' });
-
-  const pending = await listPendingQueueV2({
-    baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
-    sessionId: params.sessionId,
-  });
-  expect(pending.status).toBe(200);
-  expect(pending.data.pending ?? []).toHaveLength(0);
-
-  const matches = await readTranscriptUserTextMatches({
-    baseUrl: params.harness.server.baseUrl,
-    token: params.harness.authToken,
-    sessionId: params.sessionId,
-    secret: params.harness.secret,
-    text: params.prompt,
-  });
-  expect(matches).toHaveLength(1);
-  const wakeSeq = matches[0]!.row.seq;
-  return Math.max(0, wakeSeq - 1);
+    return pending.status === 200 && pending.data.pending?.some((item) => item.localId) === true;
+  }, { timeoutMs: 30_000, context: 'wake prompt queued in pending queue' });
 }
 
 async function assertWakePromptProcessedExactlyOnce(params: {
@@ -706,15 +645,15 @@ describe('wake/resume: first message processed', () => {
   }, 240_000);
 
   it.each(WAKE_PROVIDER_CASES)(
-    'processes the first wake prompt exactly once through $backend ($submitPath, supportsServerPending=$supportsServerPending)',
+    'processes the first wake prompt exactly once through $backend',
     async (caseItem) => {
-      const testDir = run.testDir(`wake-first-message-${caseItem.backend}-${caseItem.submitPath}`);
+      const testDir = run.testDir(`wake-first-message-${caseItem.backend}`);
       const harness = await startWakeHarness({ testDir });
       server = harness.server;
       daemon = harness.daemon;
 
       const sessionId = await spawnProviderSession({ harness, agentId: caseItem.agentId });
-      const baselinePrompt = `E2E_WAKE_BASELINE_${caseItem.submitPath}_${randomBytes(8).toString('hex')}`;
+      const baselinePrompt = `E2E_WAKE_BASELINE_${randomBytes(8).toString('hex')}`;
       await seedBaselineTurn({ harness, providerCase: caseItem, sessionId, prompt: baselinePrompt });
 
       await stopSession({ harness, sessionId });
@@ -723,19 +662,13 @@ describe('wake/resume: first message processed', () => {
       const beforeWakeSeq = beforeWakeRows.length > 0
         ? Math.max(...beforeWakeRows.map((row) => row.seq))
         : 0;
-      const wakePrompt = `E2E_WAKE_FIRST_ONCE_${caseItem.submitPath}_${randomBytes(8).toString('hex')}`;
-      const initialTranscriptAfterSeq = await enqueueWakePrompt({
-        harness,
-        sessionId,
-        prompt: wakePrompt,
-        submitPath: caseItem.submitPath,
-      });
+      const wakePrompt = `E2E_WAKE_FIRST_ONCE_${randomBytes(8).toString('hex')}`;
+      await enqueueWakePrompt({ harness, sessionId, prompt: wakePrompt });
 
       const resumedSessionId = await spawnProviderSession({
         harness,
         agentId: caseItem.agentId,
         existingSessionId: sessionId,
-        initialTranscriptAfterSeq,
       });
       expect(resumedSessionId).toBe(sessionId);
 
@@ -763,7 +696,7 @@ describe('wake/resume: first message processed', () => {
     daemon = harness.daemon;
 
     const baseProviderCase = WAKE_PROVIDER_CASES.find((item) =>
-      item.backend === 'fake-claude' && item.submitPath === 'pending_queue'
+      item.backend === 'fake-claude'
     );
     if (!baseProviderCase) throw new Error('Missing fake Claude pending-queue wake provider case');
     const providerCase = { ...baseProviderCase, assistantSubstring: 'FAKE_CLAUDE_LOCAL_OK_' };
@@ -799,7 +732,6 @@ describe('wake/resume: first message processed', () => {
       harness,
       sessionId,
       prompt: wakePrompt,
-      submitPath: 'pending_queue',
       meta: accountSettings,
     });
 
@@ -829,7 +761,6 @@ describe('wake/resume: first message processed', () => {
       harness,
       sessionId,
       prompt: wakePrompt,
-      submitPath: 'pending_queue',
       meta: accountSettings,
     });
 

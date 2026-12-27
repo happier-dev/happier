@@ -15,8 +15,10 @@ import { openCodeTransport } from '@/backends/opencode/acp/transport';
 import { logger } from '@/ui/logger';
 import type { PermissionMode } from '@/api/types';
 import { buildOpenCodeFamilyPermissionEnv } from '@/backends/openCodeFamily/permission/openCodeFamilyPermissionEnv';
+import { resolveOpenCodeFamilyPermissionConfig } from '@/backends/openCodeFamily/permission/openCodeFamilyPermissionPolicy';
 import { resolveOpenCodeCliLaunchSpec } from '@/backends/opencode/utils/resolveOpenCodeCliCommand';
 import { parseBooleanEnv } from '@happier-dev/protocol';
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 
 export interface OpenCodeBackendOptions extends AgentFactoryOptions {
   /** MCP servers to make available to the agent */
@@ -25,6 +27,36 @@ export interface OpenCodeBackendOptions extends AgentFactoryOptions {
   permissionHandler?: AcpPermissionHandler;
   /** Optional Happier permission mode (applied to provider-native permissions). */
   permissionMode?: PermissionMode;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/**
+ * Adds the permission rules to the config an ACP launch hands to OpenCode. OpenCode 2 reads them
+ * only there, not from OPENCODE_PERMISSION. Both versions read the rules of their default agent
+ * `build` after the shared ones, so ours are set there too.
+ */
+function withPermissionRules(configContent: string | undefined, permissionMode: PermissionMode | undefined): string {
+  // OpenCode itself accepts comments and trailing commas here.
+  const errors: ParseError[] = [];
+  const config: unknown = configContent?.trim() ? parseJsonc(configContent, errors, { allowTrailingComma: true }) : {};
+  if (errors.length > 0 || !config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error('OpenCode cannot start: OPENCODE_CONFIG_CONTENT is not a valid JSON object. Correct or remove that environment variable.');
+  }
+  const permission = resolveOpenCodeFamilyPermissionConfig(permissionMode);
+  const { agent, agents, mode } = Object.fromEntries(['agent', 'agents', 'mode']
+    .map((key) => [key, asRecord((config as Record<string, unknown>)[key])]));
+  return JSON.stringify({
+    ...config,
+    permission,
+    agent: { ...agent, build: { ...asRecord(agent.build), permission } },
+    // Where the inherited config describes `build` under these keys too, OpenCode takes that entry over the one above.
+    ...(mode.build ? { mode: { ...mode, build: { ...asRecord(mode.build), permission } } } : {}),
+    ...(agents.build ? { agents: { ...agents, build: { ...asRecord(agents.build),
+      permissions: Object.entries(permission).map(([action, effect]) => ({ action, resource: '*', effect })) } } } : {}),
+  });
 }
 
 export function createOpenCodeBackend(options: OpenCodeBackendOptions): AgentBackend {
@@ -39,6 +71,7 @@ export function createOpenCodeBackend(options: OpenCodeBackendOptions): AgentBac
     NODE_ENV: 'production',
     DEBUG: '',
   };
+  mergedEnv.OPENCODE_CONFIG_CONTENT = withPermissionRules(mergedEnv.OPENCODE_CONFIG_CONTENT, options.permissionMode);
 
   const shouldPrintLogs = parseBooleanEnv(mergedEnv['HAPPIER_OPENCODE_ACP_PRINT_LOGS'], true);
 

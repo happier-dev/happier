@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import gooseSpec from '../../../../apps/cli/src/backends/goose/e2e/providerSpec.json';
 import { resolveProviderRunPreset } from '../../src/testkit/providers/presets/presets';
 
 describe('providers: run presets', () => {
@@ -18,6 +19,7 @@ describe('providers: run presets', () => {
       'HAPPIER_E2E_PROVIDER_QWEN',
       'HAPPIER_E2E_PROVIDER_KIMI',
       'HAPPIER_E2E_PROVIDER_AUGGIE',
+      gooseSpec.enableEnvVar,
     ] as const;
 
     const cases: Array<{
@@ -33,6 +35,7 @@ describe('providers: run presets', () => {
       { provider: 'qwen', tier: 'smoke', enabledFlags: ['HAPPIER_E2E_PROVIDER_QWEN'] },
       { provider: 'kimi', tier: 'extended', enabledFlags: ['HAPPIER_E2E_PROVIDER_KIMI'] },
       { provider: 'auggie', tier: 'smoke', enabledFlags: ['HAPPIER_E2E_PROVIDER_AUGGIE'] },
+      { provider: gooseSpec.id, tier: 'smoke', enabledFlags: [gooseSpec.enableEnvVar] },
       {
         provider: 'all',
         tier: 'smoke',
@@ -45,6 +48,7 @@ describe('providers: run presets', () => {
           'HAPPIER_E2E_PROVIDER_QWEN',
           'HAPPIER_E2E_PROVIDER_KIMI',
           'HAPPIER_E2E_PROVIDER_AUGGIE',
+          gooseSpec.enableEnvVar,
         ],
       },
     ];

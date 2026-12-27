@@ -296,6 +296,13 @@ export interface TransportHandler {
    */
   readToolCallAutoReview?(meta: Readonly<Record<string, unknown>>): AcpToolCallAutoReview | null;
 
+  /**
+   * The agent's own name for a tool call, read from the `_meta` of a tool-call update. For agents
+   * that report the exact tool identity there instead of a specific ACP `kind`; the call keeps the
+   * name across later updates and `determineToolName` still receives it as the initial name.
+   */
+  readToolCallName?(meta: Readonly<Record<string, unknown>>): string | null;
+
 }
 
 /** An agent's own auto-review verdict for one tool call (provider-neutral). */

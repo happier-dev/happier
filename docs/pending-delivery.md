@@ -15,13 +15,13 @@ list and socket payloads do not carry the additional detail-only count.
 
 ## Explicit non-interrupting delivery (development)
 
-**Steer now** requests immediate delivery of the exact Pending row without
-interrupting the agent. The server claims it as `send` when the foreground is
+**Send now** and **Steer now** request immediate delivery of the exact Pending
+row without interrupting the agent. The server claims it as `send` when the foreground is
 ready and `steer` while a turn is active. An idle live runner accepts it through
 its ordinary prompt path. If active steering is unavailable before provider
 effect, the runner retains the same prompt and identity in its existing queue
-for the next safe input slot. **Send now** retains its separate interrupt-and-send
-behavior.
+for the next safe input slot. **Send now (interrupt)** is the separate action
+that authorizes interruption of the foreground turn.
 
 The server's existing requested action accompanies the claimed provider action
 through the runner queue. This preserves the distinction from automatic
@@ -73,16 +73,21 @@ settings screen exposes one choice (**Steer into the current turn**, **Queue
 until the turn ends**, **Interrupt and send**) through
 `resolveSessionBusySendBehavior` / `getSessionBusySendBehaviorSettings` in
 `submitMode.ts`. It writes the two existing keys, so older clients keep reading
-them. A `steer_immediately` busy policy durably enqueues `steer_if_active` when
-the session supports steering; an explicit per-send Pending intent or the
-`server_pending` busy policy keeps `enqueue`. Runtime readiness and payload
-steerability still gate delivery through the existing Pending owner, and a
+them. A `steer_immediately` policy durably enqueues `steer_if_active` when the
+session supports in-turn steering or the foreground can start a turn. A ready
+foreground can claim that input while ordinary Pending inputs wait for tracked
+activity to become idle. The claim owner retains FIFO order among eligible inputs
+and respects unresolved provider custody. Explicit Queue and the
+`server_pending` busy policy use `enqueue`. Runtime readiness and payload
+steerability still gate delivery through the Pending owner, and a
 `steer_if_active` row that cannot steer the active turn shows the
 `steer_unavailable_waiting_for_turn` wait reason.
 
 The existing-session composer's send button offers per-message choices on long
-press (or right-click on web): **Steer now** when steering is supported, **Queue**,
-and **Send now (interrupt)**. Selecting a choice submits the current draft through
+press (or right-click on web). **Send now** is available when the foreground is
+ready. During a foreground turn the menu offers **Send now (interrupt)** and, when
+available, **Steer now**. **Queue** follows the saved Pending delivery timing.
+Selecting a choice submits the current draft through
 the same submission owner, overriding the saved send preference for that message.
 A normal tap keeps the saved behavior; dismissing the menu preserves the draft.
 Voice, Stop, pending-message editing, participant routing, and armed Agent
@@ -90,13 +95,11 @@ continuations retain their own actions without this menu.
 
 Composer shortcuts in development source use the platform modifier: Command on
 Apple platforms and Control elsewhere. Normal submit follows the saved delivery
-preference. `Mod+Enter` selects the other noninterrupting action (steer when the
-default queues; queue when the default steers). `Mod+Shift+Enter` explicitly
-interrupts and sends. With no composer text or attachments, these two shortcuts
-instead steer or interrupt-and-send the first queued row, respectively; they do
-not replay history or create a new copy. An unavailable row or empty queue is a
-no-op. Pending interrupt actions retain their confirmation, and failures leave
-queued custody intact.
+preference. `Mod+Enter` queues when the default steers. When the default queues,
+it requests immediate non-interrupting delivery. `Mod+Shift+Enter` sends immediately
+and can interrupt an active foreground turn. With no composer text or attachments, these shortcuts
+act on the first queued row and preserve its message identity. Pending interrupt
+actions retain their confirmation, and failures leave queued custody intact.
 
 The send menu and hover/focus tooltip show the effective shortcuts, including
 custom bindings. The existing persisted `composer.sendImmediate` command id now
@@ -177,7 +180,10 @@ transcript acceptance, and echo suppression. In development source it accounts
 for native paste wrappers, line endings, and Claude's expansion of each pasted
 tab to four spaces (observed in Claude Code 2.1.316). A replay seed containing
 tab-indented history must therefore correlate with the provider's space-expanded
-prompt; other indentation and content differences remain distinct.
+prompt. Identity also accounts for the zero-width space, word joiner, and byte
+order mark that Claude Code 2.1.346 removed from pastes, and for its removal of
+joiners in ASCII text. Joiners in emoji and non-ASCII text remain significant.
+These rules compare identity and leave the submitted prompt intact.
 
 An in-flight Claude unified-terminal steer stays pending while Claude holds it in
 its native queue. `UserPromptSubmit` can fire at enqueue and does not prove that
@@ -259,7 +265,31 @@ unavailability, and lost socket acknowledgements through the same exact-`localId
 operation while its session/runtime authority remains current. This retries only
 the idempotent server settlement, never provider input. Existing server-directed
 delays and the acknowledgement-loss retry cadence govern retry waits; reconnect,
-runtime replacement, and close retain their existing cancellation fences.
+runtime replacement, and close use the existing Session lifecycle.
+
+The relay assigns the committed transcript sequence. Claude's Agent SDK, legacy
+remote runner, and Unified Terminal admit transcript observations and exact
+accepted Pending settlements to the same Session mutation outbox. A settlement
+enters after the transcript rows already admitted and depends on its exact Turn
+begin when a Turn is present. Later output stays behind a retryable settlement.
+On reconnect in the same process, the outbox resumes delivery using the current
+transport. Ending the Session client ends this live custody. A process exit or
+downgrade before settlement uses the existing delivery-uncertain recovery.
+
+A current publisher can include exact live acceptance for a held Pending row in
+its next claim. The relay can then select a different eligible explicit Send Now
+or Steer Now while the earlier accepted row awaits settlement. Automatic
+delivery still waits for settlement, with the existing exception for pipelining
+steers behind held native steers. A held row with unknown or inherited custody
+follows the existing rejoin rule. The claim returns held-row statuses and the
+selected body through the same transaction.
+
+The Agent SDK runner publishes buffered tool calls and results before an SDK echo
+or attributed result reports acceptance. Publishing these rows enters the launcher
+queue without waiting for relay acknowledgements. Retained streamed text whose
+first write is already queued keeps that place when relay readiness returns.
+After Send Now interrupts an SDK turn, the launcher records the aborted turn and
+lets the SDK accept the replacement prompt while the ordered transcript drains.
 
 The session runner records each scheduled retry in its file log. When an accepted
 row remains unresolved after a non-retryable outcome, it records a file-only info

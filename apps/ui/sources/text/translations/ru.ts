@@ -297,6 +297,7 @@ const acpCatalogTranslationExtension = {
     acpCatalogCapabilities: 'Возможности',
     acpCatalogTransportProfile: 'Профиль транспорта',
     acpCatalogSupportsLoadSession: 'Поддержка возобновления сеансов',
+    acpCatalogSupportsInFlightSteer: 'Поддержка сообщений во время хода',
     acpCatalogSupportsModes: 'Поддержка режимов',
     acpCatalogSupportsModels: 'Поддержка моделей',
     acpCatalogSupportsConfigOptions: 'Поддержка параметров конфигурации',
@@ -858,6 +859,8 @@ export const ru: TranslationStructure = {
         codeNotFound: 'Мы пока не нашли этот код. Если вы только что завершили оформление, попробуйте ещё раз через минуту.',
         codeConflict: 'У этого аккаунта уже есть другой код сторонника.',
         thanksTitle: 'Спасибо.',
+        thanksAgainTitle: 'Спасибо ещё раз.',
+        thanksNumberPending: 'Ваш номер появится на карте, как только магазин подтвердит покупку.',
         thanksNumberLine: ({ number }: { number: string }) => `Сторонник № ${number}`,
         thanksBody: ({ number }: { number: string }) => `Ваш номер сторонника — ${number}. Набор остаётся у вас навсегда.`,
         contributorHeadline: 'Участник Happier',
@@ -2372,6 +2375,7 @@ export const ru: TranslationStructure = {
     systemTaskCurrentStepLabel: "Текущий шаг",
     systemTaskLatestUpdateLabel: "Последнее обновление",
     systemTaskBridgeUnavailable: "Системные задачи пока недоступны в этой сборке.",
+    desktopSetupHelperMissing: "Happier Desktop не нашёл встроенную программу настройки (hsetup). Откройте установленное приложение. Если ошибка повторится, запустите официальный установщик ещё раз.",
     systemTaskStartFailed: "Не удалось запустить системную задачу.",
     appearance: "Внешний вид",
     appearanceSubtitle: "Настройка внешнего вида приложения",
@@ -2773,8 +2777,8 @@ export const ru: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolved: ${resolved}`,
       },
       accountMismatch: {
-        title: "Несоответствие аккаунта (UI vs демон)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Демон: ${machine}`,
+        title: "Приложение и CLI используют разные учётные записи",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Приложение: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Убедитесь, что UI и CLI входят в один и тот же аккаунт на одном сервере.",
           cliReauth: "В CLI: выйдите и заново выполните авторизацию на нужном сервере.",
@@ -3283,9 +3287,9 @@ export const ru: TranslationStructure = {
       openGithubTokenTemplateTitle: "Создать токен GitHub",
       openGithubTokenTemplateSubtitle: "Открыть GitHub с уже заполненными разрешениями, нужными Happier",
       disconnectConfirmBody: ({ service, profileId }: { service: string; profileId: string }) =>
-        `Отключить ${service} (${profileId})?`,
+        `Удалить ${service} (${profileId})?`,
       disconnectGroupCleanupConfirmBody: ({ service, profileId, groups }: { service: string; profileId: string; groups: string }) =>
-        `Отключить ${service} (${profileId}) и удалить из ${groups}?`,
+        `Удалить ${service} (${profileId}) и убрать из ${groups}?`,
       prompts: {
         profileIdTitle: "ID профиля",
         profileIdBody: "Используйте короткую метку, например work, personal, alt.",
@@ -3334,8 +3338,8 @@ export const ru: TranslationStructure = {
         runtimeCooldownOverrideConfirm: "Все равно переключиться",
         disconnectGroupCleanupRetryTitle: "Удалить из пулов?",
         disconnectGroupCleanupRetryBody: ({ service, profileId }: { service: string; profileId: string }) =>
-          `${service} (${profileId}) все еще используется пулом аккаунтов. Удалить из пулов и отключить?`,
-        disconnectGroupCleanupRetryConfirm: "Удалить и отключить",
+          `${service} (${profileId}) все еще используется пулом аккаунтов. Убрать из пулов и удалить?`,
+        disconnectGroupCleanupRetryConfirm: "Убрать и удалить",
       },
       profiles: {
         empty: "Профилей пока нет.",
@@ -4787,6 +4791,7 @@ export const ru: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -6043,6 +6048,7 @@ export const ru: TranslationStructure = {
         browseNoSearchResults: "Ни одна сессия пока не соответствует этому поиску.",
     browseLoadMore: "Загрузить ещё сессии",
     browseFailedToLoad: "Не удалось загрузить сессии провайдера.",
+    browseRequiresDaemonUpgrade: "Обновите Happier на этом компьютере, чтобы просматривать сессии провайдера.",
     browseLinkFailed: "Не удалось привязать выбранную сессию провайдера.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Другие действия для ${title}`,
     deleteCandidateConfirmTitle: "Удалить сессию провайдера?",
@@ -6120,8 +6126,10 @@ export const ru: TranslationStructure = {
     fxSessionIdCopied: "ID сессии FX скопирован в буфер обмена",
     droidSessionId: "ID сессии Factory Droid",
     codebuddySessionId: "ID сессии CodeBuddy",
+    gooseSessionId: "ID сессии goose",
     droidSessionIdCopied: "ID сессии Factory Droid скопирован в буфер обмена",
     codebuddySessionIdCopied: "ID сессии CodeBuddy скопирован в буфер обмена",
+    gooseSessionIdCopied: "ID сессии goose скопирован в буфер обмена",
     customAcpSessionId: "ID пользовательской ACP-сессии",
     grokSessionId: "ID сессии Grok",
     grokSessionIdCopied: "ID сессии Grok скопирован в буфер обмена",
@@ -6298,6 +6306,10 @@ export const ru: TranslationStructure = {
     working: "работаю...",
     workingRetained: "работает, ожидание обновлений…",
     keptInAttention: "оставлено в разделе внимания",
+    lastTurnFailed: 'Последний ход не удался',
+    lastTurnFailedBecause: ({ reason }: { reason: string }) => `Последний ход не удался: ${reason}`,
+    failureSignInRequired: 'требуется вход',
+    failureUsageLimit: 'достигнут лимит использования',
     archiving: "архивация…",
     backgroundActive: ({ count }: { count: number }) => `${count} выполняется в фоне`,
     activityUnknown: "статус активности недоступен",
@@ -7008,7 +7020,6 @@ export const ru: TranslationStructure = {
             viewLess: "Показать меньше",
           steerNow: "Направить сейчас",
           sendNow: "Отправить сейчас",
-          sendToAgentNow: "Отправить агенту сейчас",
           sendNowInterrupt: "Отправить сейчас (прервать)",
           interruptAndRunNow: "Прервать и запустить сейчас",
           continueWaiting: "Продолжить ожидание",
@@ -7045,9 +7056,7 @@ export const ru: TranslationStructure = {
         sendConfirm: {
           title: "Отправить сейчас?",
           interruptTitle: "Отправить сейчас (прервать)?",
-          backgroundTitle: "Отправить агенту сейчас?",
           body: "Это остановит текущий ход и отправит сообщение немедленно.",
-          backgroundBody: "Агент получит это сообщение сейчас. Фоновая работа продолжится.",
           resumeBody: "Это возобновит сеанс и немедленно отправит сообщение.",
         },
         discarded: {
@@ -7092,7 +7101,7 @@ export const ru: TranslationStructure = {
       viewOnlyMode: "Только просмотр (общая сессия)",
       noEditPermission: "У вас доступ только для чтения к этой сессии.",
       canEdit: "Можно редактировать",
-      canEditDescription: "Можно отправлять сообщения.",
+      canEditDescription: "Можно отправлять сообщения. Агент выполняет их на вашем компьютере с вашим доступом, поэтому делитесь только с теми, кому доверяете.",
       canManage: "Можно управлять",
       canManageDescription: "Можно управлять настройками общего доступа.",
       manageSharingDenied:
@@ -7418,8 +7427,19 @@ export const ru: TranslationStructure = {
     },
     permissionMode: {
       title: "РЕЖИМ РАЗРЕШЕНИЙ",
+      approvalPresets: {
+        manualApproval: {
+          label: "Запрашивать разрешение",
+          description: "Агент спрашивает разрешение перед вызовом инструментов, если оно требуется. Собственные правила агента остаются в силе.",
+        },
+        smartApproval: {
+          label: "Умное одобрение",
+          description: "Агент оценивает, какие вызовы инструментов требуют разрешения. Собственные правила агента остаются в силе.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Эффективно: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `Режим агента ${mode} имеет приоритет над этой настройкой разрешений. Сбросьте выбор режима, чтобы использовать настройку разрешений.`,
+      planModeGuidance: "Если провайдер поддерживает режим планирования, выберите его в отдельном меню «Режим».",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `В режиме по умолчанию используются настройки подтверждения ${agent}.`,
       default: "По умолчанию",
       readOnly: "Только чтение",
@@ -7452,6 +7472,7 @@ export const ru: TranslationStructure = {
       fx: "FX",
       droid: "Factory Droid",
       codebuddy: "CodeBuddy",
+      goose: "goose",
       customAcp: "Пользовательский АКП",
       pi: "Pi",
       copilot: "Copilot",
@@ -7718,6 +7739,7 @@ export const ru: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} ещё`,
     },
     taskLikeSummary: {
+        submitted: 'Отправлено',
       createTaskWithSubject: ({ subject }: { subject: string }) => `Создать субагента: ${subject}`,
       createTask: "Создать субагента",
       listTasks: "Показать субагентов",
@@ -7836,6 +7858,7 @@ export const ru: TranslationStructure = {
         question: "Claude показывает диалог. Откройте терминал, чтобы проверить его и выбрать, как продолжить.",
         openTerminal: "Открыть терминал",
         description: "Проверьте диалог и ответьте на него в терминале Claude.",
+        closedInTerminal: "Закрыто в терминале Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, one: "вопрос", few: "вопроса", many: "вопросов" })}`,
@@ -11424,6 +11447,13 @@ settingsSession: {
       codeCopied: "Код скопирован",
       copyFailed: "Ошибка копирования",
       mermaidRenderFailed: "Не удалось отобразить диаграмму mermaid",
+      mermaidViewer: {
+          title: "Диаграмма Mermaid",
+          open: "Развернуть диаграмму",
+          fit: "Вписать диаграмму в экран",
+          zoomIn: "Увеличить",
+          zoomOut: "Уменьшить",
+      },
       table: {
           open: "Открыть таблицу",
           copyCsv: "Копировать как CSV",
@@ -11908,6 +11938,7 @@ settingsSession: {
       fxSubtitleExperimental: "FX CLI (экспериментально)",
       droidSubtitleExperimental: "Factory Droid CLI (экспериментально)",
       codebuddySubtitleExperimental: "CodeBuddy Code CLI (экспериментально)",
+      gooseSubtitleExperimental: "goose CLI (экспериментально)",
       customAcpSubtitleExperimental: "Пользовательский ACP CLI (экспериментально)",
       grokSubtitleExperimental: "Grok Build CLI (экспериментально)",
       piSubtitleExperimental: "Pi CLI (экспериментально)",

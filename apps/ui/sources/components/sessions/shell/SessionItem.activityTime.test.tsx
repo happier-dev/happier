@@ -258,7 +258,6 @@ function createSessionRowModel(overrides: Partial<SessionListRowModel> = {}): Se
             secondaryLine: 'status',
         },
         activity: {
-            mode: 'meaningful',
             timestamp: 1_700_000_000_000,
             label: '7m',
             bucket: '7m',
@@ -337,7 +336,6 @@ function createSessionRowModelForProps(props: SessionItemForTestProps): SessionL
             hasPathSubtitle: Boolean(subtitle),
         }),
         activity: {
-            mode: props.activityTimeMode === 'updatedAt' ? 'updatedAt' : 'meaningful',
             timestamp: typeof props.session.updatedAt === 'number' ? props.session.updatedAt : null,
             label: '1m',
             bucket: '1m',
@@ -592,7 +590,6 @@ describe('SessionItem activity time', () => {
         const rowModel = createSessionRowModel({
             isSelected: false,
             activity: {
-                mode: 'meaningful',
                 timestamp: 1_700_000_000_000,
                 label: '9m',
                 bucket: '9m',
@@ -631,7 +628,6 @@ describe('SessionItem activity time', () => {
                 meaningfulActivityAt: 1_700_000_000_000 - 2 * 60 * 60 * 1000,
             },
             activity: {
-                mode: 'updatedAt',
                 timestamp: 1_700_000_000_000 - 2 * 60 * 60 * 1000,
                 label: '2h',
                 bucket: '2h',
@@ -673,7 +669,6 @@ describe('SessionItem activity time', () => {
         const screen = await renderScreen(
             <SessionItem
                 session={createSession('sess_date_working')}
-                activityTimeMode="updatedAt"
                 secondaryLineMode="path"
                 serverId="server_a"
                 pinned={false}

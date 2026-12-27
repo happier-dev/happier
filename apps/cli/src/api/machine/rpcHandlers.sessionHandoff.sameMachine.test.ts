@@ -15,7 +15,10 @@ afterEach(() => { vi.doUnmock('@/configuration'); vi.unstubAllEnvs(); vi.resetMo
 
 async function withLocalHandoff(run: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>) {
   const root = await mkdtemp(join(os.tmpdir(), 'happier-local-handoff-'));
-  try { await run(await createFixture(root)); } finally { await rm(root, { recursive: true, force: true }); }
+  try { await run(await createFixture(root)); } finally {
+    // A cancelled prepare job can still write its last record while the tree is removed; rm retries ENOTEMPTY.
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  }
 }
 
 async function createFixture(root: string) {

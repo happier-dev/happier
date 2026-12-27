@@ -21,7 +21,7 @@ import { resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidecha
 import { isSubAgentTranscriptToolName } from '@happier-dev/protocol/tools/v2';
 import { resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
-import { resolveToolPermissionTerminalErrorMessage } from '../permissions/resolveToolPermissionTerminalErrorMessage';
+import { resolveToolPermissionTerminalOutcome } from '../permissions/resolveToolPermissionTerminalOutcome';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useHistoricalTranscriptAgentId } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
@@ -50,8 +50,8 @@ export function ToolFullView({ tool, owningMessageId, sessionId, metadata, messa
         });
     }, [interaction?.permissionDisabledReason, tool]);
 
-    const permissionTerminalErrorMessage = React.useMemo(() => {
-        return resolveToolPermissionTerminalErrorMessage({
+    const permissionTerminalOutcome = React.useMemo(() => {
+        return resolveToolPermissionTerminalOutcome({
             tool: toolForRendering,
             metadata: metadata ?? null,
             permissionDisabledReason: interaction?.permissionDisabledReason,
@@ -59,9 +59,9 @@ export function ToolFullView({ tool, owningMessageId, sessionId, metadata, messa
         });
     }, [historicalAgentId, interaction?.permissionDisabledReason, metadata, toolForRendering]);
 
-    const permissionTerminalError = permissionTerminalErrorMessage ? (
+    const permissionTerminalError = permissionTerminalOutcome ? (
         <TextSelectabilityScope selectable>
-            <ToolError message={permissionTerminalErrorMessage} />
+            <ToolError message={permissionTerminalOutcome.message} tone={permissionTerminalOutcome.tone} />
         </TextSelectabilityScope>
     ) : null;
 

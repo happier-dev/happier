@@ -82,10 +82,9 @@ export type ProviderCliInstallSource = 'managed' | 'native' | 'npm' | 'pnpm' | '
 
 /**
  * The vendor's own updater, verified from vendor documentation or source. It runs
- * against the resolved executable only when that executable lives under one of
- * `installPaths` (home-relative, `/`-separated; the resolved path or its real
- * path must equal or sit under an entry), so Happier never asks a vendor updater
- * to replace an install that a package manager owns.
+ * against the resolved executable when its real file is at or under an
+ * `installPaths` entry (relative to the canonical home) and package-manager
+ * ownership has not been established.
  */
 export type ProviderCliNativeUpdateSpec = Readonly<{
   args: ReadonlyArray<string>;
@@ -118,8 +117,9 @@ export type ProviderCliRuntimeSpec = Readonly<{
   nativeUpdate?: ProviderCliNativeUpdateSpec | null;
 }>;
 
-function bashCurlPipe(url: string): ProviderCliInstallCommand {
-  return { cmd: 'bash', args: ['-lc', `curl -fsSL ${url} | bash`] };
+function bashCurlPipe(url: string, installerShell = 'bash'): ProviderCliInstallCommand {
+  // An empty input after a failed download can otherwise look like a successful install.
+  return { cmd: 'bash', args: ['-lc', `set -o pipefail; curl -fsSL ${url} | ${installerShell}`] };
 }
 
 function powershellInstall(command: string): ProviderCliInstallCommand {
@@ -128,6 +128,11 @@ function powershellInstall(command: string): ProviderCliInstallCommand {
     args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command],
   };
 }
+
+const GOOSE_UNIX_INSTALL = bashCurlPipe(
+  'https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh',
+  'CONFIGURE=false bash',
+);
 
 export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRuntimeSpec>> = {
   claude: {
@@ -479,7 +484,10 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
     id: 'agy',
     title: 'Antigravity CLI',
     binaryName: 'agy',
-    knownCommandCandidates: [{ kind: 'homeBinDir', relativeDir: '.local/bin' }],
+    knownCommandCandidates: [
+      { kind: 'envBinDir', envVar: 'LOCALAPPDATA', relativeDir: 'agy/bin' },
+      { kind: 'homeBinDir', relativeDir: '.local/bin' },
+    ],
     sourcePreferenceDefault: 'system-first',
     // `agy` stays system/vendor installed and serves every Happier session (`agy acp`).
     managedInstall: null,
@@ -556,6 +564,36 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
     acceptsJavaScriptFileOverride: false,
     installGuideUrl: 'https://www.codebuddy.ai/docs/cli/quickstart',
     docsUrl: 'https://www.codebuddy.ai/docs/cli/acp',
+  },
+  goose: {
+    id: 'goose',
+    title: 'goose CLI',
+    binaryName: 'goose',
+    // Both official installers honor GOOSE_BIN_DIR and default to the user's .local/bin.
+    knownCommandCandidates: [
+      { kind: 'envBinDir', envVar: 'GOOSE_BIN_DIR', relativeDir: '.' },
+      { kind: 'homeBinDir', relativeDir: '.local/bin' },
+    ],
+    sourcePreferenceDefault: 'system-first',
+    managedInstall: null,
+    manualInstallKind: 'vendor_recipe',
+    // CONFIGURE=false: the scripts otherwise end in the interactive `goose configure`.
+    manualInstallRecipes: {
+      darwin: [GOOSE_UNIX_INSTALL],
+      linux: [GOOSE_UNIX_INSTALL],
+      win32: [powershellInstall(
+        "$env:CONFIGURE='false'; Invoke-RestMethod https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | Invoke-Expression",
+      )],
+    },
+    acceptsJavaScriptFileOverride: false,
+    installGuideUrl: 'https://goose-docs.ai/docs/getting-started/installation',
+    docsUrl: 'https://goose-docs.ai/docs/guides/goose-cli-commands',
+    githubReleaseRepo: 'aaif-goose/goose',
+    // `goose update` (goose 1.63.0 `goose --help`) replaces the release binary in place.
+    nativeUpdate: {
+      args: ['update'],
+      installPaths: ['.local/bin/goose', '.local/bin/goose.exe'],
+    },
   },
 } as const;
 

@@ -15,15 +15,15 @@ export function createNativeThemePreferenceTransitionController(
     dependencies: NativeThemePreferenceTransitionControllerDependencies,
 ) {
     return {
-        async run(mutation: () => void): Promise<void> {
+        async run(mutation: () => void | Promise<void>): Promise<void> {
             const uri = await dependencies.captureSurface();
             if (!uri) {
-                mutation();
+                await mutation();
                 return;
             }
 
             dependencies.recordBreadcrumb?.({ phase: 'mutation-before-overlay' });
-            mutation();
+            await mutation();
             dependencies.recordBreadcrumb?.({ phase: 'overlay-shown' });
             dependencies.showOverlay(uri);
             try {

@@ -557,9 +557,11 @@ async function handleRequest(req, res) {
     return;
   }
 
-  // MCP add/disconnect — no-ops.
+  // MCP add/disconnect.
   if (pathname === '/mcp' && method === 'POST') {
-    sendJson(res, 200, {});
+    // OpenCode answers with the status of each server; without one the App refuses to send a prompt.
+    const body = await readJsonBody(req);
+    sendJson(res, 200, { [body.name]: { status: 'connected' } });
     return;
   }
   if (/^\/mcp\/[^/]+\/disconnect$/.test(pathname) && method === 'POST') {

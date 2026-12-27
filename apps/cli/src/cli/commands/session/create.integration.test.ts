@@ -28,6 +28,7 @@ describe('happier session create (integration)', () => {
   function expectSpawnFirstInput(
     body: Record<string, unknown> | null,
     backendTarget: Readonly<{ kind: 'builtInAgent'; agentId: string }>,
+    text = 'Plan the refactor',
   ): void {
     const spawnNonce = typeof body?.spawnNonce === 'string' ? body.spawnNonce : '';
     expect(spawnNonce).not.toBe('');
@@ -35,7 +36,7 @@ describe('happier session create (integration)', () => {
       directory: process.cwd(),
       backendTarget,
       spawnNonce,
-      pendingFirstInput: createPendingFirstInput({ text: 'Plan the refactor', spawnNonce }),
+      pendingFirstInput: createPendingFirstInput({ text, spawnNonce }),
     }));
     expect(body).not.toHaveProperty('initialPrompt');
   }
@@ -469,8 +470,8 @@ describe('happier session create (integration)', () => {
       expectSpawnFirstInput(observedSpawnBody, {
         kind: 'builtInAgent',
         agentId: DEFAULT_CATALOG_AGENT_ID,
-      });
-      expect(observedSpawnBody).toEqual(expect.objectContaining({ permissionMode: 'yolo' }));
+      }, 'Plan the refactor');
+      expect(observedSpawnBody).toEqual(expect.objectContaining({ initialTitle: 'My Title', permissionMode: 'yolo' }));
       expect(callerSessionGetAttempts).toBeGreaterThan(0);
       expect(observedInitialMessageRpc).toBe(false);
     } finally {
@@ -595,7 +596,8 @@ describe('happier session create (integration)', () => {
       expectSpawnFirstInput(observedSpawnBody, {
         kind: 'builtInAgent',
         agentId: DEFAULT_CATALOG_AGENT_ID,
-      });
+      }, 'Plan the refactor');
+      expect(observedSpawnBody).toEqual(expect.objectContaining({ initialTitle: 'My Title' }));
       expect(observedInitialMessageRpc).toBe(false);
     } finally {
       output.restore();

@@ -2,15 +2,18 @@ import type { Context } from "@/context";
 import type { AuthPolicy } from "@/app/auth/authPolicy";
 import type { LoginEligibilityResult } from "@/app/auth/loginEligibilityResult";
 
+export type IdentityConnection = Readonly<{
+    ctx: Context;
+    profile: unknown;
+    accessToken: string;
+    refreshToken?: string;
+    preferredUsername?: string | null;
+}>;
+
 export type IdentityProvider = Readonly<{
     id: string;
-    connect: (params: {
-        ctx: Context;
-        profile: unknown;
-        accessToken: string;
-        refreshToken?: string;
-        preferredUsername?: string | null;
-    }) => Promise<void>;
+    connect: (params: IdentityConnection) => Promise<void>;
+    reauthorize?: (params: IdentityConnection & { existingIdentityId: string }) => Promise<void>;
     disconnect: (params: { ctx: Context }) => Promise<void>;
     enforceLoginEligibility?: (params: {
         accountId: string;

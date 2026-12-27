@@ -8,13 +8,16 @@ import { partitionProviderSessionArgs, type ProviderSessionArgPartitionResult } 
 import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
 import { prepareProfileSessionStart } from '@/cli/profileDefaultAgentRouting';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
+import { readStartedByArg, type StartedByArg } from './readStartedByArg';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { argvForHeadlessTmuxChild, extractTmuxLaunchFlag } from '@/terminal/tmux/headlessTmuxArgs';
 import { applyDaemonAutostartEnvForSession } from '@/daemon/ensureDaemon';
 import { applyEphemeralServerSelectionFromPrefixArgs } from '@/server/serverSelection';
 import packageJson from '../../package.json';
 import { fail } from '@happier-dev/cli-common/output';
-import { argvBeforeOptionTerminator, argvOptionIndices, readRootPromptFlag } from '@/cli/commands/shared/argvFlags';
+import {
+  argvBeforeOptionTerminator, argvOptionIndices, readRootPromptFlag,
+} from '@/cli/commands/shared/argvFlags';
 
 function getCommandHandler(command: string | undefined): CommandHandler | undefined {
   return command && Object.hasOwn(commandRegistry, command) ? commandRegistry[command] : undefined;
@@ -28,9 +31,12 @@ function isRegisteredSessionCommand(command: string | undefined, entry: AgentCat
   return command === 'resume' || command === 'acp-catalog' || entry !== undefined;
 }
 
-function applySessionInvocationEnvironment(entry: AgentCatalogEntry | undefined, args: readonly string[]): void {
+function applySessionInvocationEnvironment(
+  entry: AgentCatalogEntry | undefined,
+  startedBy: StartedByArg,
+): void {
   applyDaemonAutostartEnvForSession({
-    args,
+    startedBy,
     env: process.env,
     autostartInInteractiveTerminal: entry?.autostartDaemonInInteractiveTerminal,
   });
@@ -76,6 +82,7 @@ function editDistance(a: string, b: string): number {
   }
   return previous[b.length];
 }
+
 
 export async function dispatchCli(params: Readonly<{
   args: string[];
@@ -176,7 +183,7 @@ export async function dispatchCli(params: Readonly<{
 
     try {
       // Let the child resolve implicit profiles before it sets daemon policy.
-      if (commandHandler) applySessionInvocationEnvironment(agent, optionArgs);
+      if (commandHandler) applySessionInvocationEnvironment(agent, readStartedByArg(args, optionValueCount));
       const { startHappyHeadlessInTmux } = await import('@/terminal/tmux/startHappyHeadlessInTmux');
       const childArgs = initialPrompt !== undefined && parsed
         ? argvForHeadlessTmuxChild(inputArgs, tmux, parsed.providerPositionalIndices)
@@ -223,8 +230,15 @@ export async function dispatchCli(params: Readonly<{
     agent = commandHandler ? findAgentCommand(command) : undefined;
   }
   const startsSession = !commandHandler || isRegisteredSessionCommand(command, agent);
-  if (startsSession && !helpRequested && !versionRequested) {
-    applySessionInvocationEnvironment(agent ?? (!commandHandler ? defaultEntry : undefined), optionArgs);
+  // Help and version requests start nothing, so they never resolve or contact a terminal host.
+  const launchesSession = startsSession && !helpRequested && !versionRequested;
+  let sessionTerminalRuntime = terminalRuntime;
+  if (launchesSession) {
+    const startedBy = parsed
+      ? { present: parsed.startedBy !== undefined, value: parsed.startedBy ?? null }
+      : readStartedByArg(args, optionValueCount);
+    applySessionInvocationEnvironment(agent ?? (!commandHandler ? defaultEntry : undefined), startedBy);
+    sessionTerminalRuntime = await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env });
   }
   const commandArgs = initialPrompt !== undefined || (firstAgent && invocationPolicy)
     ? { args: inputArgs, omittedArgIndices }
@@ -235,9 +249,7 @@ export async function dispatchCli(params: Readonly<{
       rawArgv,
       initialPrompt,
       ...(sessionStart ? { sessionStart } : {}),
-      terminalRuntime: startsSession
-        ? await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env })
-        : terminalRuntime,
+      terminalRuntime: sessionTerminalRuntime,
     });
     return;
   }
@@ -251,6 +263,6 @@ export async function dispatchCli(params: Readonly<{
     rawArgv,
     initialPrompt,
     ...(sessionStart ? { sessionStart } : {}),
-    terminalRuntime: await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env }),
+    terminalRuntime: sessionTerminalRuntime,
   });
 }

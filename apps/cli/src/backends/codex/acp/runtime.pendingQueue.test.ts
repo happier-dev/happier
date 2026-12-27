@@ -89,6 +89,7 @@ describe('Codex ACP runtime pending queue wiring', () => {
     };
     const providerInputConsumer = createSessionProviderInputConsumerFixture();
     const drainPending = vi.spyOn(providerInputConsumer, 'drainPending');
+    const pumpPendingWhileActive = vi.spyOn(providerInputConsumer, 'pumpPendingWhileActive');
 
     const { createCodexAcpRuntime } = await import('./runtime');
     const runtime = createCodexAcpRuntime({
@@ -107,6 +108,13 @@ describe('Codex ACP runtime pending queue wiring', () => {
       abortSignal: expect.any(AbortSignal),
       logPrefix: '[ACP]',
       reason: 'acp-pending-pump',
+    }));
+
+    // "Steer now" and "Send now" can only reach a running turn through this pump.
+    runtime.beginTurn();
+    expect(pumpPendingWhileActive).toHaveBeenCalledWith(expect.objectContaining({
+      abortSignal: expect.any(AbortSignal),
+      reason: 'acp-active-turn',
     }));
     expect(materializeNextPendingMessageSafely).not.toHaveBeenCalled();
     expect(popPendingMessage).not.toHaveBeenCalled();

@@ -10,6 +10,7 @@ import { CodexAcpTransport } from '@/backends/codex/acp/transport';
 import { GeminiTransport } from '@/backends/gemini/acp/transport';
 import { KimiTransport } from '@/backends/kimi/acp/transport';
 import { AgyTransport } from '@/backends/agy/acp/transport';
+import { GooseTransport } from '@/backends/goose/acp/transport';
 import { createAcpToolCallLifecycle } from '../updates/toolCalls/createAcpToolCallLifecycle';
 
 function createCtx(opts?: { transport?: HandlerContext['transport'] }): HandlerContext & { emitted: any[] } {
@@ -131,6 +132,31 @@ describe('sessionUpdateHandlers tool call tracking', () => {
     expect(latest.args._acp.autoReview).toEqual({ decision: 'escalated', mode: 'accept-edits', trigger: 'default_fallback' });
     const normalized = normalizeToolCallV2({ protocol: 'acp', provider: 'agy', toolName: latest.toolName, rawInput: latest.args });
     expect(normalized.input).toMatchObject({ _acp: { autoReview: { decision: 'escalated' } } });
+  });
+
+  // goose 1.63.0 sends no ACP `kind` on `tool_call`; its exact tool identity is `_meta.goose.toolCall`.
+  it.each([
+    [{ toolName: 'shell', extensionName: 'developer' }, 'shell · echo ok', { command: 'echo ok' }, 'shell', 'Bash'],
+    [{ toolName: 'edit', extensionName: 'developer' }, 'edit · /src/main.rs', { path: '/src/main.rs', before: 'a', after: 'b' }, 'edit', 'Edit'],
+    [{ toolName: 'happier__change_title', extensionName: 'happier' }, 'happier: change title', { title: 'T' }, 'mcp__happier__change_title', 'change_title'],
+    [{ toolName: 'lookup', extensionName: 'docs_server' }, 'docs server: lookup', { query: 'q' }, 'mcp__docs_server__lookup', 'mcp__docs_server__lookup'],
+  ] as const)('names a goose tool call from the identity goose reports (%j)', (toolCall, title, rawInput, toolName, canonicalToolName) => {
+    const ctx = createCtx({ transport: new GooseTransport() });
+
+    handleToolCall({ sessionUpdate: 'tool_call', toolCallId: 'call_goose', status: 'pending', title, rawInput, _meta: { goose: { toolCall } } }, ctx);
+    // Later updates omit the identity; the call keeps its name.
+    handleToolCallUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'call_goose', status: 'in_progress' }, ctx);
+
+    const calls = ctx.emitted.filter((message) => message.type === 'tool-call' && message.callId === 'call_goose');
+    expect(calls.map((call) => call.toolName)).toEqual(calls.map(() => toolName));
+    const normalized = normalizeToolCallV2({ protocol: 'acp', provider: 'goose', toolName, rawInput: calls[calls.length - 1].args });
+    expect(normalized.canonicalToolName).toBe(canonicalToolName);
+  });
+
+  it('keeps the generic tool identity for a goose call that reports no identity', () => {
+    const ctx = createCtx({ transport: new GooseTransport() });
+    handleToolCall({ sessionUpdate: 'tool_call', toolCallId: 'call_plain', status: 'in_progress', kind: 'execute', rawInput: { command: 'ls' } }, ctx);
+    expect(ctx.emitted.find((message) => message.type === 'tool-call')?.toolName).toBe('execute');
   });
 
   it('attaches minimal _acp metadata and default locations for tool calls that omit input', () => {

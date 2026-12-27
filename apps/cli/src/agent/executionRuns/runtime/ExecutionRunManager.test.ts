@@ -1505,7 +1505,9 @@ describe('ExecutionRunManager (streaming sidechain)', () => {
       body: unknown;
       localId: string;
       meta?: Record<string, unknown>;
+      provenance?: unknown;
     }> = [];
+    const direct: string[] = [];
 
     let handler: AgentMessageHandler | null = null;
     const backend: AgentBackend = {
@@ -1543,7 +1545,11 @@ describe('ExecutionRunManager (streaming sidechain)', () => {
       },
       streamedTranscriptSession: {
         sendAgentMessageCommitted: async (provider, body, opts) => {
-          commits.push({ provider, body, localId: opts.localId, meta: opts.meta });
+          direct.push(opts.localId);
+        },
+        enqueueAgentMessageCommitted: async (provider, body, opts) => {
+          commits.push({ provider, body, localId: opts.localId, meta: opts.meta, provenance: opts.provenance });
+          return { persisted: true, delivered: false };
         },
       },
       getNowMs: () => 1_700_000_000_000,
@@ -1567,6 +1573,10 @@ describe('ExecutionRunManager (streaming sidechain)', () => {
       (row) => (row.body as any)?.type === 'message' && (row.body as any)?.sidechainId === started.sidechainId,
     );
     expect(sidechainCommits.length).toBeGreaterThanOrEqual(1);
+    expect(direct).toEqual([]);
+    expect(new Set(sidechainCommits.map((row) => JSON.stringify(row.provenance)))).toEqual(
+      new Set([JSON.stringify({ kind: 'non_dependent', source: 'sidechain' })]),
+    );
     const concatenatedStreamingText = sidechainCommits.map((row) => String((row.body as any)?.message ?? '')).join('');
     expect(concatenatedStreamingText).toContain('Plan in progress');
     expect((sidechainCommits[0]?.meta as any)?.happierStreamSegmentV1?.segmentState).toBe('streaming');
@@ -2344,8 +2354,9 @@ describe('ExecutionRunManager (bounded external send)', () => {
     }
   });
 
-  it('rebuilds bounded interrupt prompts using the intent profile (preserves strict JSON guidance)', async () => {
+  it('keeps bounded turns on unsupported steering and rebuilds an explicit interrupt prompt using the intent profile', async () => {
     const prompts: string[] = [];
+    const cancel = vi.fn(async (_sessionId: SessionId): Promise<void> => {});
     let handler: AgentMessageHandler | null = null;
     let waitResolve: (() => void) | null = null;
     let currentWait: Promise<void> = new Promise(() => {});
@@ -2370,7 +2381,7 @@ describe('ExecutionRunManager (bounded external send)', () => {
         } as any);
         waitResolve?.();
       },
-      async cancel(_sessionId: SessionId): Promise<void> {},
+      cancel,
       onMessage(next: AgentMessageHandler): void {
         handler = next;
       },
@@ -2401,11 +2412,20 @@ describe('ExecutionRunManager (bounded external send)', () => {
 
     await expect.poll(() => prompts.length, { timeout: 1_000 }).toBe(1);
 
+    await expect(manager.send(started.runId, {
+      message: 'Keep the original instructions if steering is unavailable.',
+      delivery: 'steer',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_steer_unsupported' });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(prompts).toHaveLength(1);
+    expect(manager.getPublic(started.runId)?.turnInFlight).toBe(true);
+
     const sendResult = await manager.send(started.runId, {
       message: 'User update: finish immediately.',
       delivery: 'interrupt',
     });
     expect(sendResult.ok).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
 
     await expect.poll(() => prompts.length, { timeout: 1_000 }).toBe(2);
     expect(prompts[1]).toContain('deliverables');

@@ -8,7 +8,7 @@
  * the --acp flag for ACP mode.
  */
 
-import { AcpBackend, type AcpBackendOptions, type AcpPermissionHandler } from '@/agent/acp/AcpBackend';
+import type { AcpBackendOptions, AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { AcpAuthentication } from '@/agent/acp/AcpAuthentication';
 import type { AgentBackend, McpServerConfig, AgentFactoryOptions } from '@/agent/core';
 import { geminiTransport } from '@/backends/gemini/acp/transport';
@@ -26,7 +26,8 @@ import {
   getGeminiModelSource
 } from '@/backends/gemini/utils/config';
 import { createGeminiMcpCliEnvironment } from '@/backends/gemini/mcp/createGeminiMcpCliEnvironment';
-import { wrapBackendDisposeWithCleanup } from '@/backends/gemini/mcp/wrapBackendDisposeWithCleanup';
+import { GeminiAcpBackend } from '@/backends/gemini/runtime/GeminiAcpBackend';
+import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
 import {
   GEMINI_ACP_AUTH_METHOD_ENV,
   GEMINI_ACP_AUTH_META_ENV,
@@ -100,6 +101,9 @@ export interface GeminiBackendOptions extends AgentFactoryOptions {
   /** Discover controls with existing authentication without opening an OAuth browser. */
   readinessOnly?: boolean;
 
+  /** Identifies an interactive Happier session eligible for local native resume. */
+  happierSessionId?: string;
+
   /** API key for Gemini (defaults to GEMINI_API_KEY or GOOGLE_API_KEY env var) */
   apiKey?: string;
   
@@ -126,7 +130,7 @@ export interface GeminiBackendOptions extends AgentFactoryOptions {
  */
 export interface GeminiBackendResult {
   /** The concrete ACP backend; Gemini prompt delivery requires typed submission evidence. */
-  backend: AcpBackend;
+  backend: GeminiAcpBackend;
   /** The concrete model when Gemini is not left to auto-route. */
   model?: string;
   /** Source of the model selection for logging */
@@ -261,7 +265,6 @@ export function createGeminiBackend(options: GeminiBackendOptions): GeminiBacken
     }
   }
   const preparedGeminiCliEnvironment = createGeminiMcpCliEnvironment({
-    cwd: options.cwd,
     processEnv: mergedSourceEnv,
   });
 
@@ -323,8 +326,20 @@ export function createGeminiBackend(options: GeminiBackendOptions): GeminiBacken
     mcpServerCount: options.mcpServers ? Object.keys(options.mcpServers).length : 0,
   });
 
+  const connectedResumeEnv = hasExactConnectedGeminiSelection && scopedEnv.GEMINI_CLI_HOME?.trim()
+    ? mergedSourceEnv
+    : undefined;
+  const localSessionId = hasExactConnectedGeminiSelection ? undefined : options.happierSessionId;
   return {
-    backend: wrapBackendDisposeWithCleanup(new AcpBackend(backendOptions), preparedGeminiCliEnvironment.cleanup),
+    backend: new GeminiAcpBackend(
+      backendOptions,
+      preparedGeminiCliEnvironment,
+      connectedResumeEnv
+        ? { kind: 'connected', materializedEnv: connectedResumeEnv }
+        : localSessionId
+          ? { kind: 'local', happierSessionId: localSessionId, configHome: resolveGeminiConfigPaths(mergedSourceEnv).geminiDir }
+          : undefined,
+    ),
     model: reportedModel,
     modelSource,
   };

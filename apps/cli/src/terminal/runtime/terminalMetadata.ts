@@ -1,3 +1,5 @@
+import { normalizeHerdrCoreTerminalIdentity } from '@happier-dev/protocol';
+
 import type { Metadata } from '@/api/types';
 
 import { isSelectableTerminalHost, isTerminalMode } from './terminalConfig';
@@ -53,6 +55,9 @@ export function buildTerminalMetadataFromRuntimeFlags(
       ...(flags.herdrPaneId?.trim() ? { paneId: flags.herdrPaneId.trim() } : {}),
     };
   }
+
+  const herdrCore = mode === 'herdr_core' ? normalizeHerdrCoreTerminalIdentity(flags.herdrCore) : null;
+  if (herdrCore) terminal.herdrCore = herdrCore;
 
   if (mode === 'windows_terminal' || mode === 'windows_console') {
     terminal.windows = {

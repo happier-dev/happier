@@ -1,24 +1,18 @@
 import type { Context } from "@/context";
 import { findIdentityProviderById } from "./identityProviders/registry";
+import type { IdentityConnection } from "./identityProviders/types";
 
-export async function connectExternalIdentity(params: {
+export async function connectExternalIdentity(params: IdentityConnection & {
     providerId: string;
-    ctx: Context;
-    profile: unknown;
-    accessToken: string;
-    refreshToken?: string;
-    preferredUsername?: string | null;
+    existingIdentityId?: string;
 }): Promise<void> {
-    const providerId = params.providerId.toString().trim().toLowerCase();
-    const provider = findIdentityProviderById(process.env, providerId);
+    const { providerId, existingIdentityId, ...connection } = params;
+    const provider = findIdentityProviderById(process.env, providerId.toString().trim().toLowerCase());
     if (!provider) throw new Error("unsupported-provider");
-    return await provider.connect({
-        ctx: params.ctx,
-        profile: params.profile,
-        accessToken: params.accessToken,
-        refreshToken: params.refreshToken,
-        preferredUsername: params.preferredUsername,
-    });
+    if (existingIdentityId) {
+        return await provider.reauthorize?.({ ...connection, existingIdentityId });
+    }
+    return await provider.connect(connection);
 }
 
 export async function disconnectExternalIdentity(params: { providerId: string; ctx: Context }): Promise<void> {

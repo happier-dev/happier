@@ -1,15 +1,18 @@
 import { chmod, mkdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { readManagedCliLauncherSelection, withFirstPartyActivationLock } from '@happier-dev/cli-common/firstPartyRuntime';
 
 import { buildTerminalHostHandleFromAttachmentMetadata } from '@/agent/runtime/terminal/attachmentMetadata';
 import type { Metadata } from '@/api/types';
+import { configuration } from '@/configuration';
 import type { TerminalAttachmentId, TerminalHostHandle } from '@/integrations/terminalHost/_types';
 import { isTerminalHostKind } from '@/integrations/terminalHost/registry';
 import { isTerminalMode } from '@/terminal/runtime/terminalConfig';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import type { OwnedTerminalProcessIdentity } from '@/terminal/runtime/ownedTerminalProcess';
+import type { RetainedProcessDescendant } from '../../../scripts/process_tree.cjs';
 
 const TERMINAL_ATTACHMENT_LOCK_TIMEOUT_MS = 5_000;
 const TERMINAL_ATTACHMENT_LOCK_STALE_AFTER_MS = 30_000;
@@ -40,6 +43,8 @@ export type BorrowedTerminalAttachmentInfo = {
   lifecycle: 'borrowed';
   /** Optional native client only; never ownership of the surrounding shell pane. */
   nativeClientProcess?: OwnedTerminalProcessIdentity;
+  /** Exact descendants admitted during native cleanup, including reparented survivors. */
+  nativeClientDescendants?: readonly RetainedProcessDescendant[];
   attachmentId: TerminalAttachmentId;
   sessionId: string;
   handle: TerminalHostHandle & Readonly<{ attachmentId: TerminalAttachmentId }>;
@@ -166,19 +171,30 @@ export function terminalAttachmentMatchesTerminal(
 }
 
 function parseTerminalAttachmentInfo(raw: string, sessionId: string): TerminalAttachmentInfo | null {
-  const parsed = JSON.parse(raw) as Partial<TerminalAttachmentInfo> | null;
+  const parsed = JSON.parse(raw) as Partial<Omit<BorrowedTerminalAttachmentInfo, 'version'>> & { version?: number } | null;
   if (!parsed || typeof parsed !== 'object') return null;
   if (parsed.sessionId !== sessionId) return null;
   if (!parsed.terminal || typeof parsed.terminal !== 'object') return null;
   if (!isTerminalMode(parsed.terminal.mode)) return null;
   if (parsed.version === 1) return parsed as LegacyTerminalAttachmentInfo;
-  if (parsed.version !== 2 && parsed.version !== 3) return null;
-  const candidate = parsed as Partial<ExactTerminalAttachmentInfo>;
+  if (parsed.version !== 2 && parsed.version !== 3 && parsed.version !== 4) return null;
+  if (parsed.version === 4 && (!Array.isArray(parsed.nativeClientDescendants) || !parsed.nativeClientDescendants.length)) return null;
+  // The checkpoint format protects recovery on rollback. Runtime custody is
+  // still the same borrowed attachment.
+  const candidate = (parsed.version === 4 ? { ...parsed, version: 3 } : parsed) as Partial<ExactTerminalAttachmentInfo>;
   if (candidate.version === 3 && candidate.lifecycle !== 'borrowed') return null;
   if ('nativeClientProcess' in candidate) {
     const process = candidate.version === 3 ? candidate.nativeClientProcess : undefined;
-    if (candidate.version !== 3 || !process || !Number.isInteger(process.pid) || process.pid <= 1
-      || typeof process.processInstanceFingerprint !== 'string' || !process.processInstanceFingerprint.trim()) return null;
+    if (!isNativeProcessIdentity(process)) return null;
+  }
+  if ('nativeClientDescendants' in candidate) {
+    if (candidate.version !== 3 || parsed.version !== 4) return null;
+    const { nativeClientProcess, nativeClientDescendants } = candidate;
+    if (!nativeClientProcess || !Array.isArray(nativeClientDescendants)
+      || !nativeClientDescendants.every(member => isRetainedProcessDescendant(member)
+        && (member.pid !== nativeClientProcess.pid
+          || member.processInstanceFingerprint !== nativeClientProcess.processInstanceFingerprint))
+      || new Set(nativeClientDescendants.map(member => member.pid)).size !== nativeClientDescendants.length) return null;
   }
   if (!candidate.terminal) return null;
   if (typeof candidate.attachmentId !== 'string' || candidate.attachmentId.trim().length === 0) return null;
@@ -188,6 +204,73 @@ function parseTerminalAttachmentInfo(raw: string, sessionId: string): TerminalAt
   if (typeof candidate.handle.sessionName !== 'string' || candidate.handle.sessionName.trim().length === 0) return null;
   if (!terminalMetadataMatchesHostHandle(candidate.terminal, candidate.handle)) return null;
   return candidate as ExactTerminalAttachmentInfo;
+}
+
+function isNativeProcessIdentity(value: unknown): value is OwnedTerminalProcessIdentity {
+  if (typeof value !== 'object' || value === null) return false;
+  const process = value as Partial<OwnedTerminalProcessIdentity>;
+  return typeof process.pid === 'number' && Number.isSafeInteger(process.pid) && process.pid > 1
+    && typeof process.processInstanceFingerprint === 'string' && Boolean(process.processInstanceFingerprint.trim());
+}
+
+function isRetainedProcessDescendant(value: unknown): value is RetainedProcessDescendant {
+  if (!value || typeof value !== 'object') return false;
+  const member = value as Partial<RetainedProcessDescendant>;
+  if (member.processInstanceFingerprint === null) {
+    return typeof member.pid === 'number' && Number.isSafeInteger(member.pid) && member.pid > 1
+      && !('ancestryUnverified' in member);
+  }
+  return isNativeProcessIdentity(member) && (!('ancestryUnverified' in member) || member.ancestryUnverified === true);
+}
+
+/** Hold the existing descriptor lock while admitting and settling the exact native process tree. */
+export async function withBorrowedTerminalClientCustody(input: Readonly<{
+  happyHomeDir: string;
+  sessionId: string;
+  attachmentId: TerminalAttachmentId;
+  identity: OwnedTerminalProcessIdentity;
+}>, effect: (custody: Readonly<{
+  retainedDescendants: readonly RetainedProcessDescendant[];
+  retainDescendants: (descendants: readonly RetainedProcessDescendant[]) => Promise<boolean>;
+}>) => Promise<void>): Promise<'absent' | 'settled'> {
+  const { sessionId, attachmentId, identity } = input;
+  const path = sessionFilePath(input.happyHomeDir, sessionId);
+  return await withTerminalAttachmentLock(path, async () => {
+    const state = await readAttachmentFileState(path, sessionId);
+    if (state.status === 'absent') return 'absent';
+    if (state.status !== 'present' || state.info.version !== 3 || state.info.attachmentId !== attachmentId
+      || state.info.nativeClientProcess?.pid !== identity.pid
+      || state.info.nativeClientProcess.processInstanceFingerprint !== identity.processInstanceFingerprint) {
+      throw new Error('terminal_native_client_custody_changed');
+    }
+    let current = state.info;
+    await effect({
+      retainedDescendants: current.nativeClientDescendants ?? [],
+      retainDescendants: async descendants => {
+        if (JSON.stringify(descendants) === JSON.stringify(current.nativeClientDescendants ?? [])) return false;
+        const next = { ...current, nativeClientDescendants: descendants, version: 4 };
+        if (current.nativeClientDescendants) {
+          await writeJsonAtomic(path, next);
+        } else {
+          // An incumbent updater can restore a v3 reader after starting this binary.
+          // Serialize the format change with commit/restore, and refuse a candidate
+          // still running after its managed installation has selected another version.
+          await withFirstPartyActivationLock({ happyHomeDir: input.happyHomeDir, operation: async () => {
+            const selection = readManagedCliLauncherSelection({
+              homeDir: input.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, execPath: process.execPath,
+            });
+            if (selection && selection.currentVersionId !== configuration.currentCliVersion) {
+              throw new Error('cli_activation_not_selected');
+            }
+            await writeJsonAtomic(path, next);
+          } });
+        }
+        current = { ...current, nativeClientDescendants: descendants };
+        return true;
+      },
+    });
+    return 'settled';
+  });
 }
 
 function terminalMatchesExpected(
@@ -285,6 +368,9 @@ export async function writeTerminalAttachmentInfo(params: {
     }
     if (current.status === 'unreadable') {
       throw new Error('terminal_attachment_descriptor_unreadable');
+    }
+    if (current.status === 'present' && current.info.version === 3 && current.info.nativeClientDescendants?.length) {
+      throw new Error('terminal_native_client_retirement_in_progress');
     }
     await writeJsonAtomic(path, info);
     return info;

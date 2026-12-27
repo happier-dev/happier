@@ -271,7 +271,7 @@ describe('createClaudeUnifiedInputArbiter', () => {
     arbiter.observeLifecycle({ type: 'turn_state', state: 'running', observedAtMs: 10_000 });
 
     const first = {
-      message: 'identical accepted steer\n\tindented detail',
+      message: 'identical accepted steer\n\tindented de\u200btail',
       origin: { kind: 'ui_pending' as const },
       pendingProviderAction: 'steer' as const,
       userMessageLocalIds: ['first-local'],

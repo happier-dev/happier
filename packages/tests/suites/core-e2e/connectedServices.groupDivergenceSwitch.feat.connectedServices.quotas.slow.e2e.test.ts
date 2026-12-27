@@ -14,6 +14,7 @@ import {
   type StartedConnectedServicesCodexDaemonFixture,
 } from '../../src/testkit/connectedServicesCodexDaemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
+import { readAuthGroupRuntimeStateRevision } from '../../src/testkit/connectedServicesRecovery';
 import { fetchJson } from '../../src/testkit/http';
 import { type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -176,8 +177,10 @@ async function patchMemberQuotaState(params: Readonly<{
   quotaExhaustedUntilMs: number;
 }>): Promise<UnknownRecord> {
   const now = Date.now();
+  const groupUrl = `${params.fixture.serverBaseUrl}/v3/connect/${serviceId}/groups/${params.groupId}`;
+  const expectedRuntimeStateRevision = await readAuthGroupRuntimeStateRevision(groupUrl, params.fixture.auth.token);
   const response = await fetchJson<AuthGroupResponse>(
-    `${params.fixture.serverBaseUrl}/v3/connect/${serviceId}/groups/${params.groupId}/runtime-state`,
+    `${groupUrl}/runtime-state`,
     {
       method: 'PATCH',
       headers: {
@@ -186,6 +189,7 @@ async function patchMemberQuotaState(params: Readonly<{
       },
       body: JSON.stringify({
         expectedGeneration: params.expectedGeneration,
+        expectedRuntimeStateRevision,
         state: {
           status: 'exhausted',
           lastSwitchReason: 'usage_limit',

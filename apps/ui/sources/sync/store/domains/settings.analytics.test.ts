@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/sync/domains/state/persistence', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/domains/state/persistence')>();
     const { installPersistenceModuleMock } = await import('@/dev/testkit');
     const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
     return installPersistenceModuleMock({
@@ -34,7 +35,10 @@ vi.mock('@/sync/domains/state/persistence', async (importOriginal) => {
             connectedServicesV2: [],
             connectedServiceCredentialRevisionsV1: [],
         }),
-        saveLocalSettings: mocks.saveLocalSettings,
+        saveLocalSettings: (...args: Parameters<typeof actual.saveLocalSettings>) => {
+            mocks.saveLocalSettings(...args);
+            return actual.saveLocalSettings(...args);
+        },
         saveSettings: mocks.saveSettings,
         saveProfile: vi.fn(),
         loadSessionDrafts: () => ({}),

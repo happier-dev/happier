@@ -150,13 +150,10 @@ function inspectNativeOauthContract() {
   const hasCredentialFile = fs.existsSync(credentialsPath);
   const hasAccessToken = typeof claudeAiOauth?.accessToken === 'string' && claudeAiOauth.accessToken.length > 0;
   const hasRefreshToken = typeof claudeAiOauth?.refreshToken === 'string' && claudeAiOauth.refreshToken.length > 0;
-  // Agent SDK auth leases intentionally materialize access-only native credentials.
-  const allowAccessOnly = process.env.HAPPIER_E2E_FAKE_CLAUDE_ALLOW_ACCESS_ONLY_NATIVE_OAUTH === '1';
   const ok =
     hasClaudeConfigDirEnv &&
     hasCredentialFile &&
     hasAccessToken &&
-    (hasRefreshToken || allowAccessOnly) &&
     missingScopes.length === 0 &&
     !hasOauthEnvToken &&
     !hasSetupEnvToken;
@@ -414,7 +411,7 @@ function appendLocalStdinTurn(promptText, turn) {
     turn,
     userTextLength: promptText.length,
     userTextSha256: sha256Text(promptText),
-    userTextPreview: promptText.slice(0, 800),
+    userTextPreview: promptText.slice(0, 8000),
   });
 }
 
@@ -796,7 +793,7 @@ async function runSdkStreamUntilEof() {
       hasUserText: Boolean(promptText),
       userTextLength: typeof promptText === 'string' ? promptText.length : null,
       userTextSha256: typeof promptText === 'string' ? sha256Text(promptText) : null,
-      userTextPreview: typeof promptText === 'string' ? promptText.slice(0, 800) : null,
+      userTextPreview: typeof promptText === 'string' ? promptText.slice(0, 8000) : null,
     });
     if (!promptText) continue;
 
@@ -1105,7 +1102,19 @@ async function runSdkStreamUntilEof() {
       emitSdk(createAssistantMessage([{ type: 'thinking', thinking: part1 }]));
       emitSdk(createAssistantMessage([{ type: 'thinking', thinking: part2 }]));
       emitSdk(createAssistantMessage([{ type: 'thinking', thinking: part3 }]));
-      emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
+      emitSdk(createAssistantMessage([{
+        type: 'text',
+        text: [
+          `FAKE_CLAUDE_OK_${turn}`,
+          '',
+          '```mermaid',
+          'flowchart LR',
+          'A[Collect requirements] --> B[Compare approaches] --> C[Draft implementation]',
+          'C --> D[Review the proposal] --> E[Make the changes] --> F[Verify existing behavior]',
+          'F --> G[Run validation] --> H[Review the results] --> I[Ready for release]',
+          '```',
+        ].join('\n'),
+      }]));
       emitSdk(createResultSuccess());
       continue;
     }
@@ -1450,7 +1459,7 @@ if (isSdkStreamJson) {
         turn: localStdinTurn,
         userTextLength: promptText.length,
         userTextSha256: sha256Text(promptText),
-        userTextPreview: promptText.slice(0, 800),
+        userTextPreview: promptText.slice(0, 8000),
       });
       return;
     }
@@ -1463,7 +1472,7 @@ if (isSdkStreamJson) {
         turn: localStdinTurn,
         userTextLength: promptText.length,
         userTextSha256: sha256Text(promptText),
-        userTextPreview: promptText.slice(0, 800),
+        userTextPreview: promptText.slice(0, 8000),
       });
       return;
     }

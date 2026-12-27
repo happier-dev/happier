@@ -8,7 +8,7 @@ import { isPrismaErrorCode } from "@/storage/db";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient } from "./revenueCatClient";
-import { combineBillingFacts, deriveRevenueCatFacts } from "./revenueCatFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs } from "./revenueCatFacts";
 
 /** Polar statuses that still grant access. `past_due` keeps paid state until Polar ends it. */
 const LIVE_SUBSCRIPTION_STATUSES = new Set(["active", "trialing", "past_due"]);
@@ -163,6 +163,7 @@ async function readAndApplyBillingFacts(refs: readonly string[], deps: Reconcile
     // An unreadable plan config must not turn paying people into unknown-plan rows or end their plan.
     if (!table.ok) throw new Error(`Billing reconciliation stopped: ${table.error}`);
     const now = deps.now?.() ?? new Date();
+    const sandboxSupporterRefs = readSandboxSupporterRefs(deps.env);
     const [destination, ...sources] = await Promise.all(refs.map(async (id) => {
         const [subscriptions, orders, subscriber] = await Promise.all([
             deps.polar?.listSubscriptionsForRef(id) ?? [],
@@ -170,7 +171,7 @@ async function readAndApplyBillingFacts(refs: readonly string[], deps: Reconcile
             deps.revenueCat?.readSubscriber(id) ?? null,
         ]);
         const polar = deriveBillingFacts({ subscriptions, orders, planOrder: table.planOrder });
-        const revenueCat = deriveRevenueCatFacts(subscriber, table.planOrder, now);
+        const revenueCat = deriveRevenueCatFacts(subscriber, table.planOrder, now, { sandboxEarnsSupporter: sandboxSupporterRefs.has(id) });
         return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder) };
     }));
 

@@ -1,6 +1,6 @@
 import type { SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { markSessionParticipantsChanged } from "@/app/session/changeTracking/markSessionParticipantsChanged";
-import { inTx } from "@/storage/inTx";
+import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { mapPendingActivationAuthorization } from "@/app/session/pending/pendingActivationAuthorization";
 
 export type TimeoutPublisherResult =
@@ -14,7 +14,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
 }>): Promise<TimeoutPublisherResult[]> {
     const results: TimeoutPublisherResult[] = [];
     for (const candidate of params.candidates) {
-        results.push(await inTx(async (tx): Promise<TimeoutPublisherResult> => {
+        results.push(await inSessionWriteTx(candidate.sessionId, async (tx): Promise<TimeoutPublisherResult> => {
             const updated = await tx.session.updateMany({
                 where: {
                     id: candidate.sessionId,
@@ -57,7 +57,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                     },
                 } : {}),
             };
-        }));
+        }, { postgresIsolationLevel: "ReadCommitted" }));
     }
     return results;
 }

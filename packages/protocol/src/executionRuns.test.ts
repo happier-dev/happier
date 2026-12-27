@@ -505,6 +505,7 @@ describe('executionRuns protocol', () => {
     expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_invalid_action_input')).toBe('execution_run_invalid_action_input');
     expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_stream_not_found')).toBe('execution_run_stream_not_found');
     expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_busy')).toBe('execution_run_busy');
+    expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_steer_unsupported')).toBe('execution_run_steer_unsupported');
     expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_failed')).toBe('execution_run_failed');
     expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_send_outcome_unknown')).toBe('execution_run_send_outcome_unknown');
     expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_budget_exceeded')).toBe('execution_run_budget_exceeded');
@@ -516,13 +517,13 @@ describe('executionRuns protocol', () => {
     expect(() => ExecutionRunTransportErrorCodeSchema.parse('execution_run_send_failed')).toThrow();
   });
 
-  it('validates optional delivery on send requests', () => {
+  it.each(['steer', 'steer_if_supported'])('validates %s delivery on send requests', (delivery) => {
     const parsed = ExecutionRunSendRequestSchema.parse({
       runId: 'run_1',
       message: 'steer me',
-      delivery: 'steer_if_supported',
+      delivery,
     });
-    expect((parsed as any).delivery).toBe('steer_if_supported');
+    expect(parsed.delivery).toBe(delivery);
 
     // Back-compat: missing delivery remains valid.
     expect(() => ExecutionRunSendRequestSchema.parse({ runId: 'run_1', message: 'hi' })).not.toThrow();

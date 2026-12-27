@@ -152,6 +152,19 @@ describe('agents/registryCore', () => {
         });
     });
 
+    it('provides goose as an experimental resumable ACP agent whose modes are approval levels', () => {
+        expect(getAgentCore('goose')).toMatchObject({
+            id: 'goose',
+            availability: { experimental: true },
+            cli: { detectKey: 'goose', machineLoginKey: 'goose', spawnAgent: 'goose' },
+            sessionModes: { kind: 'acpAgentModes' },
+            model: { dynamicProbe: 'auto', acpModelConfigOptionId: 'model', acpModelSetMethod: 'config_option' },
+            resume: { vendorResumeIdField: 'gooseSessionId', supportsVendorResume: true },
+            sessionStorage: { direct: false, persisted: true },
+            tools: { delivery: 'native_mcp', support: 'experimental' },
+        });
+    });
+
     it('provides CodeBuddy Code as a resumable ACP agent with persisted transcripts', () => {
         expect(getAgentCore('codebuddy')).toMatchObject({
             id: 'codebuddy',

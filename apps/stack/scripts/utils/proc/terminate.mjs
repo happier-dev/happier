@@ -1,10 +1,16 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 
-import {
+import { isPidAlive, observePidLiveness } from './pids.mjs';
+
+// Source setup loads the process utilities before cli-common is installed.
+const processInstanceSource = new URL('../../../../../packages/cli-common/processInstance.mjs', import.meta.url);
+const {
   processInstanceFingerprintMatches,
   readProcessInstanceFingerprintSync,
-} from '@happier-dev/cli-common/processInstance';
-import { isPidAlive, observePidLiveness } from './pids.mjs';
+} = existsSync(processInstanceSource)
+  ? await import(processInstanceSource.href)
+  : await import('@happier-dev/cli-common/processInstance');
 
 function resolveProcessBoundary(boundary = {}) {
   return {

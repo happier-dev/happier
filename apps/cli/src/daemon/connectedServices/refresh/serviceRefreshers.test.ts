@@ -159,6 +159,33 @@ describe('serviceRefreshers', () => {
     expect(String(caught)).not.toMatch(/secret-refresh-token|secret-access-token|old-refresh/);
   });
 
+  it('treats a token-endpoint 403 as inconclusive while a 401 grant rejection still requires reauth', async () => {
+    const refreshFailure = async (serviceId: 'claude-subscription' | 'openai-codex', status: number, body: unknown) => {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json(body, { status })));
+      try {
+        await refreshConnectedAccountOauthTokens({ serviceId, refreshToken: 'old-refresh', now: 1000 });
+      } catch (error) {
+        return error;
+      }
+      throw new Error('expected the refresh to fail');
+    };
+
+    expect(await refreshFailure('claude-subscription', 403, { error: 'forbidden' })).toMatchObject({
+      category: 'unknown',
+      status: 403,
+      providerErrorCode: 'forbidden',
+    });
+    expect(await refreshFailure('claude-subscription', 403, { error: 'invalid_grant' })).toMatchObject({
+      category: 'invalid_grant',
+      status: 403,
+    });
+    expect(await refreshFailure('openai-codex', 401, { error: { code: 'refresh_token_invalidated' } })).toMatchObject({
+      category: 'provider_401',
+      status: 401,
+      providerErrorCode: 'refresh_token_invalidated',
+    });
+  });
+
   it('refreshes Claude subscription tokens via refresh_token grant', async () => {
     const previousTokenUrl = process.env.HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_TOKEN_URL;
     const previousClientId = process.env.HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_CLIENT_ID;

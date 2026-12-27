@@ -45,6 +45,7 @@ function makeCliSnapshot(overrides: Partial<DetectCliSnapshot['clis']>): DetectC
       fx: makeUnavailableCliEntry(),
       droid: makeUnavailableCliEntry(),
       codebuddy: makeUnavailableCliEntry(),
+      goose: makeUnavailableCliEntry(),
       ...overrides,
     },
     tmux: { available: false },

@@ -11,6 +11,33 @@ import { logger } from '@/ui/logger';
 import { createUnreadTerminalArtifactsCleanup, prepareOwnedTerminalSpawn } from './terminalLaunchSpec';
 import { launchOwnedTerminalProcess } from './ownedTerminalProcess';
 
+it.skipIf(process.platform === 'win32')('records the launched provider identity in the native startup receipt', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-native-custody-'));
+  const pidPath = join(directory, 'pid');
+  const releasePath = join(directory, 'release');
+  const prepared = await prepareOwnedTerminalSpawn({
+    command: process.execPath,
+    args: ['-e', `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)); const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(releasePath)})) clearInterval(timer); }, 10);`],
+    cwd: directory, env: process.env, reportNativeSpawn: true,
+    diagnostics: { sessionId: 'native-custody', logsDir: directory, sessionExitDir: directory },
+  });
+  let processExit: ReturnType<typeof launchOwnedTerminalProcess> | undefined;
+  try {
+    processExit = launchOwnedTerminalProcess({ spawn: prepared, cwd: directory });
+    await processExit;
+    expect(await prepared.awaitNativeSpawnResult!(Date.now() + 10_000)).toBe('spawned');
+    const pid = await vi.waitFor(async () => Number(await readFile(pidPath, 'utf8')));
+    expect(JSON.parse(await readFile(join(dirname(prepared.launchSpecPath), 'native-startup.json'), 'utf8'))).toMatchObject({
+      status: 'spawned', nativeClientProcess: { pid, processInstanceFingerprint: expect.any(String) },
+    });
+  } finally {
+    await writeFile(releasePath, '');
+    await (await processExit)?.whenExited;
+    await prepared.cleanupUnreadArtifacts();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 describe('unread terminal launch artifacts', () => {
   it('does not pass managed Herdr hook authority to an owned native provider process', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-native-env-'));

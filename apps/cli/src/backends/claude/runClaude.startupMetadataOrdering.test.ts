@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { createInitialSessionTitleFile } from '@/daemon/sessionAttachFile';
 import axios from 'axios';
 
 import type { Credentials } from '@/persistence';
@@ -691,10 +692,12 @@ describe('runClaude startup metadata ordering', () => {
             return { id: 'session-start', metadataVersion: currentMetadataVersion };
         });
         vi.stubEnv('HAPPIER_DAEMON_PENDING_FIRST_INPUT', JSON.stringify({
-            text: 'TITLE: Claude startup\nCommit this first turn before launch.',
+            text: 'Commit this first turn before launch.',
             localId: 'spawn-first:claude-direct',
             meta: { model: 'opus' },
         }));
+        const { filePath: startupFile } = await createInitialSessionTitleFile('Claude startup');
+        vi.stubEnv('HAPPIER_DAEMON_INITIAL_TITLE_FILE', startupFile);
         initializeRuntimeOverridesSynchronizerMock.mockImplementationOnce(async (params: RuntimeOverridesSynchronizerParams) => {
             lastRuntimeOverridesSynchronizerParams = params;
             return createRuntimeOverridesSynchronizer({
@@ -711,6 +714,8 @@ describe('runClaude startup metadata ordering', () => {
         });
         const startProvider = vi.fn();
         vi.mocked(loop).mockImplementationOnce(async (params) => {
+            expect(process.env.HAPPIER_DAEMON_INITIAL_TITLE_FILE).toBeUndefined();
+            await expect(access(startupFile)).rejects.toMatchObject({ code: 'ENOENT' });
             const { Session } = await import('./session');
             await params.onSessionReady?.(new Session({
                 client: params.session,

@@ -351,7 +351,6 @@ const SessionListRowModelBoundaryContent = React.memo(function SessionListRowMod
             isLast={rowModel.adjacency.isLast}
             isSingle={rowModel.adjacency.isSingle}
             variant={rowModel.variant ?? undefined}
-            activityTimeMode={rowModel.activity.mode === 'updatedAt' ? 'updatedAt' : undefined}
             folderDepth={rowModel.folder.depth}
             forkActionContext={props.forkActionContext}
             onMoveToFolder={props.folderActionsEnabled ? moveActionHandlers.onMoveToFolder : undefined}

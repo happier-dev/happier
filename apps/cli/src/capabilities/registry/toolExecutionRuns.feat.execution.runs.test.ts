@@ -61,8 +61,6 @@ describe('executionRunsCapability', () => {
       available: true,
       supportsVendorResume: true,
     });
-    expect(res.backends.kiro).toBeTruthy();
-    expect(typeof res.backends.kiro.supportsVendorResume).toBe('boolean');
     expect(res.backends.customAcp).toMatchObject({
       available: true,
       supportsVendorResume: false,
@@ -124,10 +122,15 @@ describe('executionRunsCapability', () => {
     });
   });
 
-  it('reuses the common intent list for catalog-backed execution runs', async () => {
+  it('advertises only admitted execution-run backends even when interactive agents are installed', async () => {
     const res = await executionRunsCapability.detect({
       context: {
-        cliSnapshot: makeCliSnapshot({ claude: { available: true }, codex: { available: true } }),
+        cliSnapshot: makeCliSnapshot({
+          claude: { available: true },
+          codex: { available: true },
+          goose: { available: true },
+          kiro: { available: true },
+        }),
       },
       request: { id: 'tool.executionRuns' },
     }) as {
@@ -138,7 +141,12 @@ describe('executionRunsCapability', () => {
 
     expect(Object.keys(res.backends).slice().sort()).toEqual([...Object.keys(AGENTS), 'coderabbit'].sort());
 
-    for (const backendId of Object.keys(AGENTS)) {
+    for (const backendId of ['goose', 'kiro']) {
+      expect(res.backends[backendId]).toEqual({ available: false, intents: [], supportsVendorResume: false });
+    }
+
+    for (const backendId of ['claude', 'codex', 'customAcp']) {
+      expect(res.backends[backendId]?.available).toBe(true);
       expect(res.backends[backendId]?.intents).toBe(res.intents);
     }
 

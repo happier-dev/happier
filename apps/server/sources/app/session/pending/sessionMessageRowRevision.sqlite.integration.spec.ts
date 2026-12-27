@@ -151,7 +151,7 @@ describe("SessionMessage row revision (SQLite integration)", () => {
             localId,
             ciphertext: "cipher-stale",
             sourceUpdatedAt: 1_700_000_000_000,
-        })).resolves.toEqual({ ok: false, error: "invalid-params" });
+        })).resolves.toMatchObject({ ok: true, didWrite: false, didUpdate: false });
         await expect(readRevision(sessionId, localId)).resolves.toEqual({
             rowRevision: 1n,
             sourceUpdatedAt: new Date(1_700_000_000_001),

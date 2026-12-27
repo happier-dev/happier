@@ -22,6 +22,7 @@ import {
   surfaceClaudeRuntimeAuthFailure,
   surfaceClaudeRateLimitRuntimeIssue,
 } from '../connectedServices/surfaceClaudeRuntimeIssues';
+import { isClaudeSidechainRuntimeEvidence } from '../utils/sessionHookAttribution';
 import {
   createClaudeInFlightSteerCapabilityPublisher,
   type ClaudeInFlightSteerAvailabilitySnapshot,
@@ -233,7 +234,7 @@ function resolveCurrentTerminalHost(session: Session): Readonly<{
   handle: import('@/integrations/terminalHost/_types').TerminalHostHandle;
   lifecycle: 'owned' | 'borrowed';
 }> | null {
-  if (session.terminalRuntime?.mode !== 'herdr') return null;
+  if (!session.terminalRuntime) return null;
   const terminal = buildTerminalMetadataFromRuntimeFlags(session.terminalRuntime);
   const handle = terminal ? buildTerminalHostHandleFromAttachmentMetadata(terminal) : null;
   const lifecycle = resolveInheritedTerminalHostLifecycle({ terminal, startedBy: session.startedBy });
@@ -376,6 +377,7 @@ export async function claudeUnifiedTerminalLauncher(
     pushSender: session.pushSender,
     waitingForCommandLabel: 'Claude',
     logPrefix: '[unified]',
+    transcriptOrder: transcriptProjector,
     getPending: () => null,
     getQueueSize: () => session.queue.size(),
     hasOnlyBlockedPendingWork: () => session.client.hasOnlyBlockedPendingWork?.() === true,
@@ -517,16 +519,23 @@ export async function claudeUnifiedTerminalLauncher(
     if (turnInterrupt) {
       try {
         await turnInterrupt();
-        await binding.recordPromptTurnCancelled();
-        session.abortCurrentTaskTurn();
-        session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
-        return true;
       } catch (error) {
         logger.debug('[unified]: failed to interrupt Claude terminal turn; keeping unified host alive', error);
         await binding.recordPromptTurnCancelled();
         session.abortCurrentTaskTurn();
         return true;
       }
+      await binding.recordPromptTurnCancelled();
+      session.abortCurrentTaskTurn();
+      try {
+        await transcriptProjector.runInOrder(async () => {
+          if (!session.client.enqueueSessionEvent) throw new Error('Transcript journal admission is unavailable');
+          await session.client.enqueueSessionEvent({ type: 'message', message: 'Aborted by user' });
+        });
+      } catch (error) {
+        logger.warnFile('[unified]: failed to admit the abort notice', { error });
+      }
+      return true;
     }
     logger.debug('[unified]: UI abort requested before Claude terminal turn interrupt handler was ready');
     await binding.recordPromptTurnCancelled();
@@ -1235,14 +1244,12 @@ export async function claudeUnifiedTerminalLauncher(
       onUsageLimitDetails: surfaceRateLimit,
       onQuotaEvidence: (windows) => recordClaudeRateLimitQuotaEvidence(session, windows, '[unified-terminal]'),
       onRuntimeAuthFailureEvent: async (error) => {
-        try {
-          const surfaced = await surfaceClaudeRuntimeAuthFailure(session, error, '[unified]');
-          if (surfaced) {
-            lastSurfacedRuntimeAuthFailureAtMs = Date.now();
-            lastSurfacedRuntimeAuthRecoveryWillContinue = isClaudeRuntimeAuthRecoveryContinuing(error);
-          }
-        } finally {
-          binding.notePromptTurnTerminal();
+        const surfacing = surfaceClaudeRuntimeAuthFailure(session, error, '[unified]');
+        // The refused turn has ended; the report below can settle during a later turn.
+        if (!isClaudeSidechainRuntimeEvidence(error)) binding.notePromptTurnTerminal();
+        if (await surfacing) {
+          lastSurfacedRuntimeAuthFailureAtMs = Date.now();
+          lastSurfacedRuntimeAuthRecoveryWillContinue = isClaudeRuntimeAuthRecoveryContinuing(error);
         }
       },
       onPromptTurnTerminal: surfacePromptTurnTerminal,

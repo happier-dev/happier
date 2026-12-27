@@ -2541,6 +2541,29 @@ describe('SessionView (direct sessions)', () => {
     expect(findAgentInput(screen).props.showAbortButton).toBe(false);
   });
 
+  it('keeps a failed last turn readable while background work goes on', async () => {
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      active: true,
+      presence: 'online',
+      thinking: false,
+      latestTurnStatus: 'failed',
+      lastRuntimeIssue: {
+        v: 1, scope: 'primary_session', status: 'failed',
+        code: 'auth_error', source: 'auth_error', occurredAt: Date.now(),
+      },
+      runtimeActivityState: 'active',
+      runtimeActivityActiveCount: 1,
+      runtimeActivityObservedAt: Date.now(),
+      runtimeActivityRevision: 1,
+    };
+
+    const screen = await renderSessionViewAndSettle();
+
+    expect(findAgentInput(screen).props.connectionStatus?.text)
+      .toMatch(/^status\.backgroundActive · status\.lastTurnFailedBecause/);
+  });
+
   it('shows the main status as restarting while quota recovery is switching accounts', async () => {
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,

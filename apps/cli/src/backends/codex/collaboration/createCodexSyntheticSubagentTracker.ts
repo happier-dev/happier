@@ -22,12 +22,15 @@ type SessionLike = Readonly<{
 type SubagentOccurrenceState = Readonly<{
     rootToolCallSent: boolean;
     rootToolResultSent: boolean;
+    metadata?: SubagentMetadata;
 }>;
 
 export function createCodexSyntheticSubagentTracker(params: Readonly<{
     session: SessionLike;
 }>) {
     const stateByOccurrenceId = new Map<string, SubagentOccurrenceState>();
+    // The model each child reports for itself; it can precede or follow the child's first card.
+    const modelByThreadId = new Map<string, string>();
 
     const ensureStarted = async (
         metadata: SubagentMetadata,
@@ -36,7 +39,7 @@ export function createCodexSyntheticSubagentTracker(params: Readonly<{
         const current = stateByOccurrenceId.get(resolveCodexSubagentOccurrenceId(metadata));
         if (current?.rootToolCallSent) return;
 
-        const body = buildCodexSyntheticSubagentToolCall(metadata);
+        const body = buildCodexSyntheticSubagentToolCall({ ...metadata, model: modelByThreadId.get(metadata.threadId) ?? metadata.model });
         if (opts) {
             await params.session.sendAgentMessageCommitted('codex', body, opts);
         } else {
@@ -45,7 +48,27 @@ export function createCodexSyntheticSubagentTracker(params: Readonly<{
         stateByOccurrenceId.set(resolveCodexSubagentOccurrenceId(metadata), {
             rootToolCallSent: true,
             rootToolResultSent: current?.rootToolResultSent ?? false,
+            metadata,
         });
+    };
+
+    const observeModel = async (
+        threadId: string,
+        model: string,
+        opts?: Readonly<{ localId: string }>,
+    ): Promise<void> => {
+        if (modelByThreadId.has(threadId)) return;
+        // Publish the new field on the existing call ID, including completed occurrences.
+        for (const { metadata } of stateByOccurrenceId.values()) {
+            if (metadata?.threadId !== threadId) continue;
+            const body = buildCodexSyntheticSubagentToolCall({ ...metadata, model });
+            if (opts) {
+                await params.session.sendAgentMessageCommitted('codex', body, opts);
+            } else {
+                params.session.sendAgentMessage('codex', body);
+            }
+        }
+        modelByThreadId.set(threadId, model);
     };
 
     const finalize = async (
@@ -71,12 +94,14 @@ export function createCodexSyntheticSubagentTracker(params: Readonly<{
         stateByOccurrenceId.set(resolveCodexSubagentOccurrenceId(metadata), {
             rootToolCallSent: true,
             rootToolResultSent: true,
+            metadata: latest?.metadata,
         });
     };
 
     return {
         ensureStarted,
         finalize,
+        observeModel,
 
         hasStarted(threadId: string, providerTurnId?: string | null): boolean {
             return stateByOccurrenceId.get(resolveCodexSubagentOccurrenceId({ threadId, providerTurnId }))?.rootToolCallSent === true;

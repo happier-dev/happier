@@ -1,10 +1,16 @@
 import {
   isConnectedServiceQuotaObservationFresh,
+  type ConnectedServiceAuthGroupV1,
   type ConnectedServiceQuotaMeterV1,
   type ProviderAccountUsageSnapshotV1,
 } from '@happier-dev/protocol';
 
-import { normalizeConnectedServiceAuthGroupQuotaMeter } from '../accountGroups/quotas/projection';
+import type { ProviderAccountUsageStore } from '../accountUsage/store';
+import {
+  normalizeConnectedServiceAuthGroupQuotaMeter,
+  projectProviderAccountUsageSnapshotToAuthGroupRuntimeState,
+} from '../accountGroups/quotas/projection';
+import { connectedServiceAuthGroupSnapshotProvesQuotaUsable } from '../accountGroups/quotas/quotaUsability';
 
 function usageMeters(meters: readonly ConnectedServiceQuotaMeterV1[]) {
   return meters.map(normalizeConnectedServiceAuthGroupQuotaMeter).filter((meter) =>
@@ -32,4 +38,23 @@ export function readQuotaRecoveryTrigger(
   if (improved.size === 0) return null;
   return (providerLimitId) => [...improved].some(meter =>
     providerLimitId === null || meter.providerLimitId === providerLimitId || meter.meterId === providerLimitId);
+}
+
+/**
+ * The enabled members of a pool that sign in with the observed account, when that account now has
+ * quota under the limits the pool uses. A session parked on another member can continue on them.
+ */
+export function listQuotaUsablePoolMembers(input: Readonly<{
+  group: ConnectedServiceAuthGroupV1;
+  snapshot: ProviderAccountUsageSnapshotV1;
+  accountUsageStore: Pick<ProviderAccountUsageStore, 'resolveBySource'>;
+}>): string[] {
+  const { group, snapshot } = input;
+  const quotaSnapshot = projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(
+    snapshot, group.policy.quotaLimitSelection,
+  )?.quotaSnapshot;
+  if (!quotaSnapshot || !connectedServiceAuthGroupSnapshotProvesQuotaUsable(quotaSnapshot)) return [];
+  return group.members.filter(member => member.enabled && input.accountUsageStore.resolveBySource({
+    serviceId: group.serviceId, profileId: member.profileId, bindingKind: 'profile',
+  })?.recordId === snapshot.recordId).map(member => member.profileId);
 }

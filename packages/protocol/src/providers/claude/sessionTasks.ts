@@ -174,6 +174,16 @@ function readClaudeToolResultRecord(value: unknown): Record<string, unknown> | n
     : null;
 }
 
+/** Native Agent replies retain their initial model in the tool result metadata. */
+export function readClaudeAgentToolResultModelId(value: unknown): string | null {
+  if (typeof value === 'string') return null;
+  const record = readClaudeToolResultRecord(value);
+  if (!record || record.is_error === true || record.isError === true || record.success === false) return null;
+  const model = record.resolvedModel ?? record.model;
+  if (typeof model === 'string' && model.trim() && !model.includes('<')) return model.trim();
+  return readClaudeAgentToolResultModelId(record.tool_use_result ?? record.toolUseResult);
+}
+
 /**
  * Does this tool result merely acknowledge that a subagent was launched?
  *
