@@ -565,7 +565,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const roleSettingsCustody = createRoleSettingsCustody(params.savedSecretOperationContext);
   const { readRawRoleSettings, mutateRawAccountSettings } = roleSettingsCustody;
   const machineReferenceServerUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-  const managedMachineReferences = createCliManagedMachineReferences(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, readRawRoleSettings, roleArtifactStore });
+  const managedMachineReferences = createCliManagedMachineReferences(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, roleArtifactStore });
   const machineRebootReferences = createCliMachineRebootReferenceReader(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId });
   const sourceReader = params.readRoleSources ?? createRoleSourceReader({
     artifactStore: roleArtifactStore, readPluginRoles: params.readPluginRoles,

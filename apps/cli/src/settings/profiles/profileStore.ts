@@ -59,7 +59,7 @@ export interface CliProfileStore {
   assertCurrent(): void;
   prepareAttachmentConversion(): Promise<RetainedProfileAttachmentConversionV1 | undefined>;
   readStorageContext(usage?: 'identity' | 'fresh-authority'): Promise<ProfileStorageContext>;
-  readProfileCatalog(options?: Readonly<{ migrateSkills: true }>): Promise<ProfileCatalogSnapshotV1>;
+  readProfileCatalog(options?: Readonly<{ migrateSkills?: true; readSourceBaseline?: true }>): Promise<ProfileCatalogSnapshotV1>;
   readSourceSnapshot(admitted?: ProfileStorageContext): Promise<ProfileSourceSnapshot>;
   replaceSource(value: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number;
     expectedProfileTransferRevision: number }>): Promise<
@@ -104,6 +104,17 @@ export function createCliProfileStoreForOperation(input: Readonly<{
   return createCapturedCliProfileStore({ credentials: context.credentials, serverHttpBaseUrl: context.serverHttpBaseUrl,
     operationContext: context,
     signal: input.signal, assertCurrent });
+}
+
+/** Read for the finite requester and Home already bound by Machine reference admission. */
+export async function readCliProfileCatalogForMachineReferences(input: Readonly<{
+  credentials: StoredCredentials; serverHttpBaseUrl: string; operationContext?: SavedSecretOperationContextV1; signal?: AbortSignal;
+}>): Promise<ProfileCatalogSnapshotV1> {
+  const { operationContext, signal } = input;
+  if (operationContext && !await operationContext.isCurrent(signal)) return { status: 'unavailable', reason: 'cancelled' };
+  const store = operationContext ? createCliProfileStoreForOperation({ operationContext, signal })
+    : createCapturedCliProfileStore({ ...input, assertCurrent: () => signal?.throwIfAborted() });
+  return store.readProfileCatalog({ readSourceBaseline: true });
 }
 
 export async function registerCliSignedStorePresetV1(input: Readonly<{
@@ -222,10 +233,11 @@ function createCapturedCliProfileStore(input: Readonly<{
       return headers;
     })) };
   };
-  const readProfileCatalogCapture = async (migrateAttachments = false) => {
+  const readProfileCatalogCapture = async (migrateAttachments = false, readSourceBaseline = false) => {
     const context = await readStorageContext('identity');
     const attachmentConversion = migrateAttachments ? await prepareAttachmentConversion() : undefined;
-    const catalog = await loadProfileCatalogV1({ ...context, signal: input.signal, readPage, readReferenceGuard, readTransfer, rowsAuthoritative: true,
+    const catalog = await loadProfileCatalogV1({ ...context, signal: input.signal, readPage, readReferenceGuard, readTransfer,
+      ...(readSourceBaseline ? { readSource: async () => (await readSourceSnapshot()).raw } : { rowsAuthoritative: true }),
       ...(attachmentConversion ? { attachmentMigration: {
         ...attachmentConversion,
         writeRecord: async (record, expectedRevision) => (async () => {
@@ -242,7 +254,8 @@ function createCapturedCliProfileStore(input: Readonly<{
       : catalog;
     return result;
   };
-  const readProfileCatalog = async (options?: Readonly<{ migrateSkills: true }>) => readProfileCatalogCapture(options?.migrateSkills);
+  const readProfileCatalog = async (options?: Readonly<{ migrateSkills?: true; readSourceBaseline?: true }>) =>
+    readProfileCatalogCapture(options?.migrateSkills, options?.readSourceBaseline);
   const readSourceSnapshot = async (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => {
     const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {

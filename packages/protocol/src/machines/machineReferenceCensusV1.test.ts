@@ -12,7 +12,6 @@ describe('readMachineReferenceCensusV1', () => {
     const selections: unknown[] = [];
     const ports: MachineReferenceCensusPortsV1 = {
       artifacts: { list: async () => ({ coverage: 'complete', items: [] }), read: async () => null, readMany: async () => [] },
-      readSettings: async () => ({}),
       readProfileCatalog: async () => ({ status: 'ready', source: 'destination', records: [], diagnostics: [],
         referenceGuardRevision: 'absent', authority: 'active', control: null, controlRevision: 'absent' }),
       readPools: async () => ({ pools: [] }), readAssignments: async () => ({ automations: [], nextCursor: null }),
@@ -62,8 +61,8 @@ describe('readMachineReferenceCensusV1', () => {
               ownerAccountId: 'another-account', access: 'view' }] : [] }),
         read: async () => null, readMany: async ids => ids.map(() => ({ status: 'fulfilled' as const, value: null })),
       },
-      readSettings: async () => failure === 'malformed-source' ? { profiles: 'unreadable' } : {},
       readProfileCatalog: async () => ({ status: 'ready', source: failure === 'malformed-source' ? 'legacy' : 'destination',
+        ...(failure === 'malformed-source' ? { legacyProfiles: 'unreadable' } : {}),
         records: [], diagnostics: [], referenceGuardRevision: 'absent', authority: 'active', control: null, controlRevision: 'absent' }),
       readPools: async () => ({ pools: [] }),
       readAssignments: async () => ({ automations: [], nextCursor: null }),
@@ -81,7 +80,7 @@ describe('readMachineReferenceCensusV1', () => {
         list: async () => { started.push('boards'); await gate; return { items: [], coverage: 'complete' }; },
         read: async () => null, readMany: async () => [],
       },
-      readSettings: async () => { started.push('profiles'); throw new Error('settings_unavailable'); },
+      readProfileCatalog: async () => { started.push('profiles'); throw new Error('settings_unavailable'); },
       readPools: async () => { started.push('pools'); return { pools: [] }; },
       readAssignments: async () => { started.push('assignments'); return { automations: [], nextCursor: null }; },
       readDeployments: async input => ({ ...input, coverage: 'complete', references: [], nextCursor: null }),
@@ -167,7 +166,6 @@ describe('readMachineReferenceCensusV1', () => {
         },
       },
       readDeployments: async input => ({ ...input, coverage: 'complete', references: [], nextCursor: null }),
-      readSettings: async () => ({}),
       readProfileCatalog: async () => ({
         status: 'ready', records: [{ record: { v: 1, id: 'profile-one',
           definition: { kind: 'artifact', artifactId: 'profile-one' }, enabled: true,
@@ -232,7 +230,6 @@ describe('readMachineReferenceCensusV1', () => {
         },
         readMany: async () => [],
       },
-      readSettings: async () => ({}),
       readProfileCatalog: async () => ({
         status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 'absent',
         authority: 'active', source: 'destination', control: null, controlRevision: 'absent',

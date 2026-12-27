@@ -164,7 +164,6 @@ describe('CLI managed Machine reference Pool labels', () => {
     const census = async (readPools: () => ReturnType<typeof openCliMachineReferencePoolList>) =>
       await readMachineReferenceCensusV1({ homeId: 'home', machineId: 'machine-1' }, {
         artifacts: { list: async () => ({ coverage: 'complete' as const, items: [] }), read: async () => null, readMany: async () => [] },
-        readSettings: async () => { throw new Error('profiles_not_needed'); },
         readPools: async () => {
           const opened = await readPools();
           if (!opened) throw new Error('machine_pool_private_label_unavailable');

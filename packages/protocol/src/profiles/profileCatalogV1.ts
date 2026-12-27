@@ -34,6 +34,7 @@ type ProfileCatalogInventoryV1 = Readonly<{
       authority: 'inactive' | 'active';
       /** Captured read selection; absent on a pure row/reference census, never a persisted phase. */
       source?: 'destination' | 'legacy';
+      legacyProfiles?: unknown;
       control: Readonly<{ record: ProfileTransferControlV1; revision: number }> | null;
       controlRevision: number | 'absent';
 }>;
@@ -198,6 +199,7 @@ async function readProfileCatalogV1(input: ProfileCatalogLoadInputV1,
     return { status: 'unavailable', reason: currentTransfer.status };
   }
   let source: ProfileCatalogInventoryV1['source'];
+  let legacyProfiles: unknown;
   if (input.rowsAuthoritative) {
     source = 'destination';
   } else if (control?.record.phase === 'active') {
@@ -214,10 +216,13 @@ async function readProfileCatalogV1(input: ProfileCatalogLoadInputV1,
       return { status: 'unavailable', reason: 'reference-conflict' };
     }
     source = resolveProfileCatalogAuthorityV1({ rawSettings, control: control?.record ?? null });
+    if (source === 'legacy' && rawSettings && typeof rawSettings === 'object' && 'profiles' in rawSettings) {
+      legacyProfiles = rawSettings.profiles;
+    }
   }
   const inventory = { records, tombstones, diagnostics, referenceGuardRevision: guard.revision,
     authority: control?.record.phase === 'active' ? 'active' as const : 'inactive' as const, control, controlRevision,
-    ...(source ? { source } : {}) };
+    ...(source ? { source } : {}), ...(legacyProfiles !== undefined ? { legacyProfiles } : {}) };
   if (complete && diagnostics.length === 0 && input.attachmentMigration
     && (source === 'destination' || control?.record.phase === 'active')) {
     const migration = input.attachmentMigration;
