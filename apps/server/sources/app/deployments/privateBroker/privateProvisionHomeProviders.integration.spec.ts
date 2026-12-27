@@ -422,8 +422,12 @@ it('gives a computer whose Run goes on its next hours, up to the signed longest 
     await vi.waitFor(async () => { expect((await lease())!.expiresAt.getTime(), why()).toBe(firstEnd + 60 * minute); expect(vendor.losesRenewal).toBe(false); }, soon);
     await worker.settled();
     expect(await endsAt()).toBe(firstEnd);
+    const callsBeforeReplay = vendor.calls.length;
+    vendor.answersSandbox = () => Response.json({ ok: false }, { status: 503 });
     await wakeComputer();
     await vi.waitFor(async () => { expect(await endsAt(), why()).toBe(firstEnd + 60 * minute); }, soon);
+    expect(vendor.calls).toHaveLength(callsBeforeReplay);
+    delete vendor.answersSandbox;
     expect((await lease())!.expiresAt.getTime()).toBe(firstEnd + 60 * minute);
     // The provider would otherwise delete it at the first end.
     expect([...web.sandboxes.values()][0]!.ttlSeconds).toBeGreaterThan(79 * 60);

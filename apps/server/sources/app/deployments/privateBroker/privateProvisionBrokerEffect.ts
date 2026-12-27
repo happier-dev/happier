@@ -268,6 +268,7 @@ export async function renewPrivateProvisionBrokerOperation(input: Readonly<{
     if (!receipt || !resource) return null;
     const present = { state: 'renewed', receipt } as const;
     const deadlineAt = Math.min(input.leaseExpiresAt, readPrivateProvisionLatestEndV1({ arm, scheduledFor }));
+    if (deadlineAt <= receipt.expiresAt) return present;
     const { provisioner, invoke } = openManagedMachineProviderEffectHost({
         ...await openRecordedProvider({ env: input.env, provider, launch }), signal: input.signal, fetch: input.fetchProvider });
     const renew = provisioner.actions?.renew;
