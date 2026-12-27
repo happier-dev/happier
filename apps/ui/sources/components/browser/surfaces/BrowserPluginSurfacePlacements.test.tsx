@@ -214,6 +214,8 @@ async function withBrowserPanelHarness(
     }> = {},
 ): Promise<void> {
     const { BrowserPluginSurfacePlacements } = await import('./BrowserPluginSurfacePlacements');
+    // The panel loads its host's code on first use; these cases judge the mounted host, not that download.
+    await import('@/components/plugins/surfaces/PluginSurfaceHost');
     const iframeSource = { postMessage: vi.fn(), document: new EventTarget() } as unknown as WindowProxy;
     const previousWindow = (globalThis as { window?: Window }).window;
     const executeAction = vi.fn(async () => runtimeResult());
@@ -265,6 +267,9 @@ async function withBrowserPanelHarness(
         );
         // Allow hosted-frame bridge effects to settle before dispatching.
         await flushHookEffects({ cycles: 3 });
+        if (options.panelOpen !== false && (options.isFeatureEnabled?.('plugins.ui.hostedWeb') ?? true)) {
+            await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy());
+        }
         const frame = screen.root.findAllByType('iframe')[0];
         const nonce = new URL(String(frame?.props.src ?? 'https://unused.test/')).searchParams.get('happierBridgeNonce') ?? '';
         await run({ screen, iframeSource, executeAction, nonce, sessionId: executionSessionId,
@@ -324,7 +329,7 @@ describe('BrowserPluginSurfacePlacements', () => {
             expect(paneUiState.readAll()['browser-panels:browser-test']?.right.tabState)
                 .toMatchObject({ [browserPanelPlacement.id]: { isOpen: true } });
             await remount();
-            expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
+            await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy());
             await act(async () => readPane().setRightTabState(browserPanelPlacement.id, { isOpen: false }));
             expect(screen.findByTestId('plugin-hosted-web-frame')).toBeNull();
             expect(paneUiState.readAll()['browser-panels:browser-test']?.right.tabState)
