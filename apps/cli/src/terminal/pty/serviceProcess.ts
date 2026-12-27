@@ -1,10 +1,10 @@
 import { Buffer } from 'node:buffer';
-import { constants } from 'node:os';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedServiceNativeLogReadV1, ManagedServiceNativeLogWatchV1 } from '@happier-dev/plugin-sdk/managed-services';
 import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import { associateSupervisedPluginProcessHandleForHost } from '@/plugins/runtime/exec/processSupervisor';
+import { readPtyExitSignalName } from './exitSignalName';
 import type { TerminalProcessExitObservation, TerminalProcessStopObservation } from './sessions';
 
 /** Adapts the incumbent PTY's retained bytes and native settlement, never a second process. */
@@ -24,8 +24,7 @@ export function createTerminalServiceProcess(port: Readonly<{
     const observed: PluginProcessResult['termination']['observed'] = observation.kind === 'unavailable'
       ? { kind: 'failed', diagnostic: { code: 'PLUGIN_EXEC_PROCESS_FAILED', severity: 'error', message: 'Service terminal is unavailable' } }
       : observation.exit.signal !== null
-        ? { kind: 'signal', signal: Object.entries(constants.signals).find(([, value]) => value === observation.exit.signal)?.[0]
-          ?? String(observation.exit.signal) }
+        ? { kind: 'signal', signal: readPtyExitSignalName(observation.exit.signal) }
         : observation.exit.exitCode !== null ? { kind: 'exit', exitCode: observation.exit.exitCode }
           : { kind: 'failed', diagnostic: { code: 'PLUGIN_EXEC_PROCESS_FAILED', severity: 'error', message: 'Service exit is unavailable' } };
     return { observed, requestedBy };

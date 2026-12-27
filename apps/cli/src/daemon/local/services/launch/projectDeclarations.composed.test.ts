@@ -194,7 +194,7 @@ class ObservedSetupPty implements PtyProcess {
     kill() {}
     onData() { return { dispose() {} }; }
     onExit(listener: (event: PtyExitEvent) => void) { this.exits.add(listener); this.observed?.(); return { dispose: () => this.exits.delete(listener) }; }
-    exit(exitCode: number) { for (const listener of this.exits) listener({ exitCode, signal: 0 }); }
+    exit(exitCode: number, signal = 0) { for (const listener of this.exits) listener({ exitCode, signal }); }
 }
 
 describe('accepted Project Service declaration starter', () => {
@@ -4062,7 +4062,11 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(h.setupProcesses).toEqual([]);
     });
 
-    it('reports the Setup exit code to the Start caller without launching a service', async () => {
+    it.each([
+        { exit: [3] as const, ended: { exitCode: 3 } },
+        // A PTY reports a placeholder code beside the signal that ended the command.
+        { exit: [0, 15] as const, ended: { signal: 'SIGTERM' } },
+    ])('reports how Setup ended to the Start caller without launching a service ($ended)', async ({ exit, ended }) => {
         const h = await fixture(true);
         const setupReview = await h.starter.resolveStartTarget(h.request, h.ingress, h.context);
         if (setupReview.ok || !setupReview.reviewedEffectDigest) throw new Error('Expected Setup review');
@@ -4071,12 +4075,12 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         const completion = h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
         await Promise.race([h.setupStarted, completion]);
         expect(h.setupProcesses).toHaveLength(1);
-        h.setupProcesses[0]!.pty.exit(3);
+        h.setupProcesses[0]!.pty.exit(...exit);
 
         expect(await completion).toMatchObject({
             status: 'failed',
             reasonCode: 'project_setup_step_failed',
-            establishmentFailure: { cause: 'process_exited', exitCode: 3 },
+            establishmentFailure: { cause: 'process_exited', ...ended },
         });
         expect(h.owner.listProjectServices()).toEqual([]);
     });
