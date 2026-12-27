@@ -387,6 +387,28 @@ describe('createDefaultActionExecutor approvals', () => {
         }
     });
 
+    it('records an approved diagnosis as failed when its route is unmounted', async () => {
+        const actionId = 'diagnostics.diagnosis.run';
+        const artifactId = 'unmounted-diagnosis';
+        const direct = await executor.execute(actionId, {}, context());
+        expect(direct).toEqual({ ok: true, result: { status: 'unavailable' } });
+        await seedApproval(artifactId, ApprovalRequestSchema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'system' }, requestedSurface: 'ui',
+            approval: { flow: 'deferred', result: 'required' },
+            executionOriginV1: {
+                v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+                serverId: homeId, serverIdentityId: 'srv_approval_home', accountId: 'account-a',
+                actionId, requestId: artifactId,
+            },
+            actionId, actionArgs: {}, summary: 'Run diagnostics',
+        }));
+        const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context());
+        const failure = { status: 'failed', execution: { ok: false, errorCode: 'unavailable', effectAttempted: false } };
+        expect(decision).toMatchObject({ ok: true, result: failure });
+        expect(persistedApproval(artifactId)).toMatchObject(failure);
+    });
+
     it('executes a stored Account approval in the approving app regardless of plugin origin', async () => {
         const artifactId = 'plugin-account-placement';
         await seedApproval(artifactId, ApprovalRequestSchema.parse({

@@ -10,6 +10,7 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV
 import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowMachineCommandOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
 import { isFilesystemActionId } from '../actions/filesystemActionFamily.js';
+import { DiagnosticsActionIdSchema, DiagnosticsActionOutputSchemas } from '../actions/diagnosticsActionFamily.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from '../actions/accountLifecycleActionIdsV1.js';
 import { ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS } from '../actions/accountLifecycleActionFamily.js';
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '../actions/projectActionFamily.js';
@@ -680,6 +681,12 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
     const error = 'error' in result && typeof result.error === 'string' && result.error.trim()
       ? result.error : errorCode;
     return { ok: false, errorCode, error };
+  }
+  const diagnostic = DiagnosticsActionIdSchema.safeParse(request.actionId);
+  if (diagnostic.success) {
+    const result = createStoredReadSchema(DiagnosticsActionOutputSchemas[diagnostic.data]).safeParse(request.execution?.result);
+    return result.success && result.data.status === 'unavailable'
+      ? { ok: false, errorCode: 'unavailable', error: 'unavailable', effectAttempted: false } : null;
   }
   const preset = MachinePresetActionIdV1Schema.safeParse(request.actionId);
   const managed = ManagedMachineActionIdV1Schema.safeParse(request.actionId);
