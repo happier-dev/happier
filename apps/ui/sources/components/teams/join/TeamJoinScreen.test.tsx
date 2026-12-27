@@ -47,6 +47,7 @@ vi.mock('socket.io-client', async (importOriginal) => (
 ).createSocketIoClientBoundary(importOriginal));
 
 import { createDeferred, renderScreen as renderScreenBase, standardCleanup } from '@/dev/testkit';
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import {
     primeServerFeaturesSnapshot,
@@ -193,6 +194,7 @@ beforeEach(() => {
     routePathname.current = '/';
     restoreWebLockManager = installWebLockManagerMock().restore;
     restoreStorage = installLocalStorageMock().restore;
+    installPasswordKdfWorkerBoundary();
     runtimeFetchMock.mockReset();
     runtimeFetchMock.mockResolvedValue(new Response('', { status: 503 }));
     setRuntimeFetch(async (input, init) => {

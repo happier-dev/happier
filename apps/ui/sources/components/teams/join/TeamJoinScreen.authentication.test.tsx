@@ -1,5 +1,6 @@
 import { teamInvitationPreviewFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { MMKV } from 'react-native-mmkv';
@@ -287,6 +288,7 @@ beforeEach(() => {
     navigation.replace.mockClear();
     installHomeGovernanceBoundaries(home);
     vi.stubGlobal('localStorage', browserStorage.backend);
+    installPasswordKdfWorkerBoundary();
     browserStorage.store.clear();
     restoreLocks = installWebLockManagerMock().restore;
 });
