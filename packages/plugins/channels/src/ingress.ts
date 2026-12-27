@@ -1422,6 +1422,7 @@ function ingressAdmissionDecision(input: Readonly<{
     allowBotSenders: binding.payload.allowBotSenders,
     targetKind: binding.payload.target.kind,
     approvalCommandsEnabled,
+    approvalsOfferedToOthers: approvalPolicy.kind === 'enabled',
     newSessionEnabled,
     senderFeedback: binding.payload.senderFeedback,
     audience: shell.endpoint.audience,
@@ -3559,6 +3560,7 @@ type ApprovalControlResponseText =
   (typeof APPROVAL_CONTROL_RESPONSE_TEXT)[keyof typeof APPROVAL_CONTROL_RESPONSE_TEXT];
 
 const USER_ACTION_CONTROL_RESPONSE_TEXT = {
+  answered: 'Answered the pending question.',
   settled: 'That question is no longer pending.',
   refused: 'That answer could not be accepted.',
 } as const;
@@ -4039,7 +4041,7 @@ async function dispatchUserActionAnswerMediation(input: Readonly<{
     obligation,
     disposition: 'userActionConsumed',
     controlKind: 'userAction',
-    content: USER_ACTION_CONTROL_RESPONSE_TEXT.settled,
+    content: USER_ACTION_CONTROL_RESPONSE_TEXT.answered,
   });
 }
 
@@ -4050,6 +4052,7 @@ const REFUSAL_RESPONSE_TEXT: Partial<Record<ConversationNonAdmissionReason, stri
   targetUnavailable: 'Your trusted Machine needs to be online to continue. Bring it online and reopen the session in Happier, then send your message again.',
   messageTooLarge: 'Your message wasn’t delivered, because it’s too long. Please send it in shorter parts.',
   malformedCommand: 'I couldn’t read that command, so nothing happened. Check how it’s written and send it again.',
+  commandNotAuthorized: 'Your answer wasn’t used, because you aren’t one of the people who may decide this request.',
   notAddressed: 'Your message wasn’t delivered, because it doesn’t mention me. Mention me or reply to one of my messages.',
 };
 

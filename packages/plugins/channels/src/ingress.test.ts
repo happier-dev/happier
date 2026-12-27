@@ -5079,6 +5079,7 @@ describe('Conversation provider observation ingress', () => {
   it('refuses an approval command from a principal outside the approval subset', async () => {
     const harness = createIngressHarness();
     setBindingApprovalEnabled(harness.rows, { principalIds: ['telegram:user:99'] });
+    setBindingSenderFeedback(harness.rows, 'eligibleRefusals');
 
     await expect(ingestConversationProviderObservationForInvocation(observation({
       messageRevision: 'approval-subset:1',
@@ -5091,7 +5092,12 @@ describe('Conversation provider observation ingress', () => {
     );
     expect(obligation?.value.payload).toMatchObject({
       disposition: 'rejected',
-      nonAdmission: { reason: 'commandNotAuthorized' },
+      nonAdmission: { reason: 'commandNotAuthorized', senderFeedbackEligible: true },
+    });
+    // They were asked together with the approvers, so they hear that their answer didn't count.
+    expect([...harness.rows.values()].find(row => row.value['record-kind'] === 'outward-delivery')?.value).toMatchObject({
+      payload: { source: { kind: 'controlResponse', controlKind: 'refusal' },
+        content: { text: expect.stringContaining('may decide this request') } },
     });
   });
 
@@ -5306,7 +5312,7 @@ describe('Conversation provider observation ingress', () => {
       payload: {
         source: { kind: 'controlResponse', controlKind: 'userAction' },
         state: 'ready',
-        content: { text: 'That question is no longer pending.' },
+        content: { text: 'Answered the pending question.' },
       },
     });
   });
