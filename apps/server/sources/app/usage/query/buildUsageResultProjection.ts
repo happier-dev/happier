@@ -95,14 +95,13 @@ function coverageDimensions(request: UsageAnalyticsQueryRequest): UsageAnalytics
 }
 
 export function* projectUsageResultDimensions(rows: readonly ScopedUsageContribution[], request: UsageAnalyticsQueryRequest,
-    ranked: ReadonlySet<UsageAnalyticsBreakdownDimension>,
     scope: ReadonlySet<UsageAnalyticsBreakdownDimension>,
     shouldYield?: () => boolean) {
     const coverage = new Set(coverageDimensions(request));
-    const dimensions = [...new Set([...ranked, ...scope, ...coverage])].map(dimension => ({
+    const dimensions = [...new Set([...scope, ...coverage])].map(dimension => ({
         dimension,
         checkCoverage: coverage.has(dimension),
-        keys: ranked.has(dimension) || scope.has(dimension) ? new Set<string>() : undefined,
+        keys: scope.has(dimension) ? new Set<string>() : undefined,
         projectMachines: scope.has(dimension) && dimension === 'project' ? new Map<string, Set<string>>() : undefined,
     }));
     const missing = new Set<UsageAnalyticsBreakdownDimension>();
@@ -132,10 +131,8 @@ export function* projectUsageResultDimensions(rows: readonly ScopedUsageContribu
         if (shouldYield?.()) yield;
     }
 
-    const dimensionCounts = new Map<UsageAnalyticsBreakdownDimension, number>();
     const scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']> = [];
     for (const { dimension, keys, projectMachines } of dimensions) {
-        if (keys) dimensionCounts.set(dimension, keys.size);
         if (scope.has(dimension) && keys) scopeKeys.push({
             dimension, keys: [...keys], ...(projectMachines && {
                 projectMachines: Array.from(projectMachines, ([key, ids]) => ({ key, machineIds: [...ids] })),
@@ -143,7 +140,7 @@ export function* projectUsageResultDimensions(rows: readonly ScopedUsageContribu
         });
         yield;
     }
-    return { dimensionCounts, scopeKeys, missingDimensions: [...coverage].filter(dimension => missing.has(dimension)) };
+    return { scopeKeys, missingDimensions: [...coverage].filter(dimension => missing.has(dimension)) };
 }
 
 function createUsageResultCoverageProjector(facts: UsageResultCoverageFacts, evidence: UsageCoverageEvidence,
@@ -189,7 +186,7 @@ export function* buildUsageResultProjectionSteps(input: UsageResultProjectionInp
     }
     let missingDimensions = input.missingDimensions;
     if (!missingDimensions) {
-        const dimensions = projectUsageResultDimensions(input.contributions, input.request, new Set(), new Set());
+        const dimensions = projectUsageResultDimensions(input.contributions, input.request, new Set());
         let next = dimensions.next();
         while (!next.done) next = dimensions.next();
         missingDimensions = next.value.missingDimensions;

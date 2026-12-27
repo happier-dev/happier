@@ -1,7 +1,7 @@
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { createUsageMoneyAccumulator, usageMoneyFromNumber, type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
 import { PAID_AUTOMATIC_WORK_USAGE_SOURCE } from './usageSourceClassifier';
-import { getUsageAnalyticsRankedDimensions, type UsageAnalyticsPricingPartitions } from '@happier-dev/protocol/usage/usageLeaderProjection';
+import { getUsageAnalyticsRankedDimensions, projectUsageRankCoverage, type UsageAnalyticsPricingPartitions } from '@happier-dev/protocol/usage/usageLeaderProjection';
 import { getUsageAnalyticsQueryRequestKey, hasUsageEngineTimelineDemand, hasUsageTimelineDemand, type UsageAnalyticsBreakdowns, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSeriesBucket, type UsageObservationContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { Tx } from "@/storage/inTx";
 import {
@@ -10,7 +10,6 @@ import {
     groupUsageContributionsByBucket,
     type UsageContributionBucketGroup,
 } from "./query/buildUsagePremiumSections";
-import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCostFacts';
 import { hasCompleteUsageCostEvidence, readUsagePageCostProjectionBasis, repriceUsageAnalyticsCoverage, repriceUsageAnalyticsResponseSteps } from '@happier-dev/protocol/usage/usageCost';
 import { projectUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
 import { resolveCapturedUsageModelPriceCatalog, type CapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
@@ -215,7 +214,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const includeEngineTimeline = hasUsageEngineTimelineDemand(request);
     const needsTimeBuckets = request.includeSeries || request.includeModelTimeline || includeEngineTimeline;
     // Bucket rows once per projection using fixed-width arithmetic where valid;
-    // series, model timeline, engine timeline, and cardinality checks all reuse this partition.
+    // series, model timeline, and engine timeline all reuse this partition.
     const groupedBuckets = needsTimeBuckets
         ? groupUsageContributionsByBucket(totalContributions, request.granularity, request.timeZoneOffsetMinutes)
         : undefined;
@@ -224,52 +223,13 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     })) : undefined;
     const modelTimeline = request.includeModelTimeline ? timelineBuckets : undefined;
     const engineTimeline = includeEngineTimeline ? timelineBuckets : undefined;
-    const timelineCardinalities = new Map<number, { models?: Set<string>; engines?: Set<string> }>();
-    if (hasUsageTimelineDemand(request) && groupedBuckets) {
-        for (const bucket of groupedBuckets) {
-            const models = request.includeModelTimeline ? new Set<string>() : undefined;
-            const engines = includeEngineTimeline ? new Set<string>() : undefined;
-            for (const row of bucket.rows) {
-                models?.add(resolveUsageContributionDimensionKey(row, 'model') ?? 'unknown');
-                engines?.add(resolveUsageContributionDimensionKey(row, 'engine') ?? 'unknown');
-            }
-            timelineCardinalities.set(bucket.bucketStartMs, { models, engines });
-        }
-        yield;
-    }
-    // A timeline can only truncate coverage for a ranking the slice requested.
-    const timelineTruncatedFor = (selected: UsageAnalyticsQueryRequest) => {
-        const engines = hasUsageEngineTimelineDemand(selected);
-        return [...timelineCardinalities.values()].some(counts =>
-            selected.includeModelTimeline && (counts.models?.size ?? 0) > selected.topLimit
-            || engines && (counts.engines?.size ?? 0) > selected.topLimit);
-    };
     const scopeDemand = new Set(publicPopulation ? [] : getUsageAnalyticsScopeKeyDimensions(request));
-    const countedDimensions = new Set([...rankedDimensions, ...scopeDemand]);
-    if (request.includeModelTimeline) countedDimensions.add('model');
-    const { dimensionCounts, scopeKeys, missingDimensions } = yield* inUsageAnalyticsSlices(shouldYield =>
-        projectUsageResultDimensions(totalContributions, request, countedDimensions, scopeDemand, shouldYield));
-    const rankedFor = (selected: UsageAnalyticsQueryRequest,
-        pricedModels: UsageAnalyticsQueryResponse['modelTimeline'] = modelTimeline) => {
-        const dimensions = getUsageAnalyticsRankedDimensions(selected);
-        const ranked = [...dimensions].map((dimension) => {
-            const totalEntries = dimensionCounts.get(dimension)!;
-            const returnedEntries = Math.min(totalEntries, selected.topLimit);
-            return { dimension, totalEntries, returnedEntries, complete: totalEntries === returnedEntries };
-        });
-        if (selected.includeModelTimeline && pricedModels && !dimensions.has('model')) {
-            ranked.push({ dimension: 'model',
-                totalEntries: dimensionCounts.get('model')!,
-                returnedEntries: new Set(pricedModels.flatMap((bucket) => bucket.leaders.slice(0, selected.topLimit).map((leader) => leader.key))).size,
-                complete: [...timelineCardinalities.values()].every((counts) => (counts.models?.size ?? 0) <= selected.topLimit),
-            });
-        }
-        return ranked;
-    };
+    const { scopeKeys, missingDimensions } = yield* inUsageAnalyticsSlices(shouldYield =>
+        projectUsageResultDimensions(totalContributions, request, scopeDemand, shouldYield));
     const { projectCoverage, ...projection } = yield* inUsageAnalyticsSlices(shouldYield => buildUsageResultProjectionSteps({
         contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(evidenceRows, request.dateRange, snapshot.nativeCoverage, request.filters), missingDimensions,
         coverageReasons: totalContributions.flatMap((row) => row.coverageReasons ?? []),
-        timelineTruncated: timelineTruncatedFor(request), request, ranked: rankedFor(request),
+        request,
     }, shouldYield));
     yield;
     const series = request.includeSeries && groupedBuckets
@@ -305,24 +265,20 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     // The delivery owner still consumes admitted row identity for Session/turn
     // membership. These unpriced rows cannot reach a requested detail page.
     const value = grouped ? { ...priced, contributions: raw.contributions } : priced;
-    if (value.coverage && modelTimeline && !rankedDimensions.has('model')) {
-        // The coverage reason is known before pricing; the displayed frontier belongs to pricing.
-        value.coverage.ranked = rankedFor(request, value.modelTimeline);
-    }
     const pricingPartitions = readUsagePageCostProjectionBasis(value)?.partitions;
+    const coverageFor = (selected: UsageAnalyticsQueryRequest, response: UsageAnalyticsQueryResponse) => {
+        const { ranked, truncated } = projectUsageRankCoverage(selected, response, pricingPartitions);
+        const admitted = projectCoverage(selected, ranked, truncated);
+        return repriceUsageAnalyticsCoverage(admitted, admitted, value.costFacts?.some(fact => fact.kind === 'unpriced') ?? false);
+    };
+    value.coverage = coverageFor(request, value);
     // Compact delivery must also release the detail held by the private pricing witness.
     // Summaries and requested detail keep these operands until their consumers finish.
     if (!retainContributions) delete value.contributions;
     return { value, pricingPartitions,
         select(selected: UsageAnalyticsQueryRequest, selectedSnapshot: UsageAnalyticsProjectionContext): UsageAnalyticsQueryResponse {
-        const selectedCoverage = projectCoverage(selected, rankedFor(selected, value.modelTimeline), timelineTruncatedFor(selected));
-        const coverage = repriceUsageAnalyticsCoverage(selectedCoverage, selectedCoverage,
-            value.costFacts?.some(fact => fact.kind === 'unpriced') ?? false);
-        const complete = hasCompleteUsageCostEvidence({ ...value, coverage });
         const hasMessages = selectedSnapshot.messageCountsBySession !== undefined;
-        return { ...value,
-            coverage,
-            costFacts: value.costFacts?.map(fact => ({ ...fact, complete: fact.kind !== 'unpriced' && complete })),
+        const response: UsageAnalyticsQueryResponse = { ...value,
             series: selected.includeSeries ? value.series : undefined,
             breakdowns: selected.breakdowns?.length ? Object.fromEntries(selected.breakdowns.map(dimension => [dimension, value.breakdowns?.[dimension]?.slice(0, selected.topLimit)])) : undefined,
             scopeKeys: selectUsageScopeKeys(value.scopeKeys, getUsageAnalyticsScopeKeyDimensions(selected)),
@@ -335,5 +291,9 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
             engineTimeline: hasUsageEngineTimelineDemand(selected) ? value.engineTimeline?.map(bucket => ({ ...bucket, leaders: bucket.leaders.slice(0, selected.topLimit) })) : undefined,
             messageStats: hasMessages ? value.messageStats : undefined,
         };
+        response.coverage = coverageFor(selected, response);
+        const complete = hasCompleteUsageCostEvidence(response);
+        response.costFacts = value.costFacts?.map(fact => ({ ...fact, complete: fact.kind !== 'unpriced' && complete }));
+        return response;
     } };
 }

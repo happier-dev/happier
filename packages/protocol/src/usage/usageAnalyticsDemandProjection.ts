@@ -2,6 +2,10 @@ import { getUsageAnalyticsQueryRequestKey, readUsageCoverageTotalBound, type Usa
     type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { getUsageAnalyticsScopeKeyDimensions, selectUsageScopeKeys } from './usageFilterOptions.js';
 
+export const usageLeaderDimensions = {
+    agents: 'agent', models: 'model', sessions: 'session', projects: 'project', workspaces: 'workspace', engines: 'engine',
+} as const;
+
 /** Money read in full: the coverage owner says which gaps leave an amount out. */
 export function hasCompleteUsageCostEvidence(value: Pick<UsageAnalyticsQueryResponse, 'coverage'>): boolean {
   return readUsageCoverageTotalBound(value.coverage, 'cost') === 'exact';
@@ -24,7 +28,9 @@ export function repriceUsageAnalyticsCoverage(admitted: UsageAnalyticsQueryRespo
 /** The same requested rankings determine server coverage and retained output selection. */
 export function getUsageAnalyticsRankedDimensions(request: UsageAnalyticsQueryRequest): Set<UsageAnalyticsBreakdownDimension> {
     const dimensions = new Set(request.breakdowns ?? []);
-    if (request.includeLeaders) for (const dimension of ['agent', 'model', 'session', 'project', 'workspace', 'backendMode'] as const) dimensions.add(dimension);
+    if (request.includeLeaders) for (const dimension of Object.values(usageLeaderDimensions)) {
+        if (dimension !== 'engine') dimensions.add(dimension);
+    }
     return dimensions;
 }
 

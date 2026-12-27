@@ -11432,6 +11432,10 @@ contribution through the shared cost owner. Buckets, rankings and Work sum those
 selected amounts in one currency and label mixed kinds; unknown money remains
 unavailable rather than zero. Explicit cost modes do not fall back. Raw reported,
 estimated, invoice and API-price facts remain separate in the facts band.
+Ranking coverage counts eligible groups and compares them with the entries
+returned. A context-only unknown group adds no omitted row. Model timeline
+coverage uses eligible models across the requested buckets and reports
+truncation when a bucket omits an eligible model.
 
 `usage.export` takes a query, JSON/CSV/text format and explicit accounting section
 keys. The single [`usageExport.ts`](../packages/protocol/src/usage/usageExport.ts)

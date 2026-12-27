@@ -70,6 +70,29 @@ function row(id: string, total: number, metadata: CapturedRow['metadata'], optio
 }
 
 describe('captured usage query projection', () => {
+    it('reports omitted eligible models for direct and selected rankings', () => {
+        const request = UsageAnalyticsQueryRequestSchema.parse({ breakdowns: ['model'], includeModelTimeline: true, topLimit: 1 });
+        const wide = { ...request, topLimit: 3 };
+        const context = { ...row('context', 0, null), contextUsedTokens: 50, contextWindowTokens: 100,
+            reportedCostUsd: null, estimatedCostUsd: null, invoiceCostUsd: null };
+        const measured = { ...row('measured', 10, null), modelId: 'measured' };
+        const other = { ...row('other', 5, null), modelId: 'other' };
+        for (const [rows, totalEntries] of [[[measured, context], 1], [[measured, context, other], 2]] as const) {
+            const snapshot: UsageAnalyticsSnapshot = { rows: [...rows], legacyReports: [],
+                priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+            const prepared = prepareUsageAnalyticsProjection(snapshot, wide, bundledUsageModelPriceCatalog,
+                projectUsageAnalyticsPopulation(snapshot, wide));
+            for (const demand of [request, { ...request, breakdowns: [] }]) {
+                for (const value of [projectUsageAnalytics(snapshot, demand), prepared.select(demand, snapshot)]) {
+                    expect(value.modelTimeline?.flatMap(bucket => bucket.leaders.map(entry => entry.key))).toEqual(['measured']);
+                    expect(value.coverage?.ranked).toContainEqual({ dimension: 'model', totalEntries, returnedEntries: 1,
+                        complete: totalEntries === 1 });
+                    expect(value.coverage?.reasons.includes('ranked_truncation')).toBe(totalEntries > 1);
+                }
+            }
+        }
+    });
+
     it('yields within totals and within a series bucket when a row exhausts the serving slice', () => {
         const request = UsageAnalyticsQueryRequestSchema.parse({ includeSeries: true });
         const snapshot: UsageAnalyticsSnapshot = { rows: Array.from({ length: 16 }, (_, index) => row(String(index), 5, null)),

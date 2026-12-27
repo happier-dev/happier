@@ -1,3 +1,4 @@
+import { getUsageAnalyticsRankedDimensions, usageLeaderDimensions } from './usageAnalyticsDemandProjection.js';
 export { getUsageAnalyticsRankedDimensions, projectUsageAnalyticsCoverage, projectUsageAnalyticsResponseDemand } from './usageAnalyticsDemandProjection.js';
 import type { UsageAnalyticsBreakdownDimension, UsageAnalyticsBreakdownEntry, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsTimelineSource, UsageObservationCost, UsagePricingPopulation } from './usageAnalyticsContracts.js';
 import { aggregateUsageContributionCosts, aggregateUsageCostPartitionsSteps, resolveUsageContributionCosts, addUsageMeasuredTokens, resolveUsageMeasuredTokens, compareUsageMeasurementsDescending, createEmptyUsageTokens, withEffectiveUsageCost } from './usageAggregation.js';
@@ -49,9 +50,34 @@ export interface UsageAnalyticsPricingPartitions {
     series: Map<string, UsagePricingPopulation>;
     ranked: Map<UsageLeaderDimension, UsagePricingRank>;
     timelines: Map<string, UsagePricingRank>;
+    modelTimelineTotalEntries?: number;
 }
 export const usageTimelinePartitionKey = (dimension: string, range: UsageTimelineRange) =>
     `${dimension}:${range.bucketStartMs}:${range.bucketEndMs}`;
+
+/** Report the eligibility decided by pricing against the rows actually selected for delivery. */
+export function projectUsageRankCoverage(request: UsageAnalyticsQueryRequest, value: UsageAnalyticsQueryResponse,
+    partitions: UsageAnalyticsPricingPartitions | undefined) {
+    const leaders = value.leaders;
+    const leaderCounts = leaders && new Map<UsageLeaderDimension, number>(Object.entries(usageLeaderDimensions)
+        .map(([key, dimension]) => [dimension, leaders[key as keyof typeof usageLeaderDimensions]?.length ?? 0]));
+    const dimensions = getUsageAnalyticsRankedDimensions(request);
+    const ranked = [...dimensions].map(dimension => {
+        const totalEntries = partitions?.ranked.get(dimension)?.totalEntries ?? 0;
+        const returnedEntries = value.breakdowns?.[dimension]?.length ?? leaderCounts?.get(dimension) ?? 0;
+        return { dimension, totalEntries, returnedEntries, complete: totalEntries === returnedEntries };
+    });
+    const timelineTruncated = (dimension: 'model' | 'engine', buckets: UsageAnalyticsQueryResponse['modelTimeline']) =>
+        buckets?.some(bucket => (partitions?.timelines.get(usageTimelinePartitionKey(dimension, bucket))?.totalEntries ?? 0) > bucket.leaders.length) ?? false;
+    const modelsTruncated = timelineTruncated('model', value.modelTimeline);
+    if (value.modelTimeline && !dimensions.has('model')) {
+        const returnedEntries = new Set(value.modelTimeline.flatMap(bucket => bucket.leaders.map(leader => leader.key))).size;
+        ranked.push({ dimension: 'model', totalEntries: partitions?.modelTimelineTotalEntries ?? 0, returnedEntries, complete: !modelsTruncated });
+    }
+    const enginesTruncated = request.includeLeaders === true
+        && (partitions?.ranked.get('engine')?.totalEntries ?? 0) > (leaders?.engines?.length ?? 0);
+    return { ranked, truncated: modelsTruncated || timelineTruncated('engine', value.engineTimeline) || enginesTruncated };
+}
 
 /** Keep the worst retained entry at the root; only the returned N need sorting. */
 function selectTop<T>(entries: Iterable<T>, limit: number, compare: (left: T, right: T) => number): T[] {
@@ -123,7 +149,7 @@ function* prepareUsageLeaderTokenFrontierSteps<T extends UsageLeaderContribution
     const top = selectTop(groups.values(), topLimit, compare);
     const frontier = top.length ? resolveUsageMeasuredTokens(top[top.length - 1]!.value.tokens).total : undefined;
     // Every frontier tie remains available for later private-price ordering.
-    return { totalEntries: groups.size, candidates: frontier === undefined ? [] : [...groups.values()]
+    return { totalEntries: groups.size, keys: groups.keys(), candidates: frontier === undefined ? [] : [...groups.values()]
         .filter(group => compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(group.value.tokens).total, frontier) <= 0).sort(compare) };
 }
 
@@ -173,9 +199,9 @@ export function buildUsageLeaderList<T extends UsageLeaderContribution>(rows: re
 export function* buildUsageLeaderListSteps<T extends UsageLeaderContribution>(rows: readonly T[], dimension: UsageLeaderDimension, topLimit: number,
     mode: UsageCostMode, labels: ReadonlyMap<string, string | undefined> = new Map(), includeSources = false,
     pricing?: { price: (rows: readonly T[]) => Generator<void, UsagePricedRows, void>; admit: (rank: UsagePricingRank) => void },
-    onPopulation?: (totalEntries: number) => void, shouldYield?: () => boolean): Generator<void, UsageRankedLeader[] | undefined, void> {
-    const { candidates, totalEntries } = yield* prepareUsageLeaderTokenFrontierSteps(rows, dimension, topLimit, labels, pricing !== undefined, shouldYield);
-    onPopulation?.(totalEntries);
+    onPopulation?: (totalEntries: number, keys: Iterable<string>) => void, shouldYield?: () => boolean): Generator<void, UsageRankedLeader[] | undefined, void> {
+    const { candidates, totalEntries, keys } = yield* prepareUsageLeaderTokenFrontierSteps(rows, dimension, topLimit, labels, pricing !== undefined, shouldYield);
+    onPopulation?.(totalEntries, keys);
     const sourceRows = includeSources ? new Map(candidates.map(group => [group.value.key, group.rows])) : undefined;
     if (!candidates.length) {
         pricing?.admit({ totalEntries, candidates: [] });
@@ -327,6 +353,7 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
     Generator<void, Pick<UsageAnalyticsQueryResponse, 'series' | 'breakdowns' | 'leaders' | 'modelTimeline' | 'engineTimeline' | 'coverage'>, void> {
     let incomplete = false;
     const rankedPopulationCounts = new Map<UsageLeaderDimension, number>();
+    const timelineModelKeys = pricing && value.modelTimeline ? new Set<string>() : undefined;
     const rank = function* (rows: readonly (UsageAnalyticsContribution & { eventCount: number })[], dimension: UsageLeaderDimension,
         limit: number, labels: ReadonlyMap<string, string | undefined> = new Map(), includeSources = false, range?: UsageTimelineRange, partition?: Partition) {
         return yield* buildUsageLeaderListSteps(rows, dimension, limit, mode, labels, includeSources, pricing && {
@@ -335,7 +362,12 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
             },
             admit: admitted => { if (range) pricing.partitions.timelines.set(usageTimelinePartitionKey(dimension, range), admitted);
                 else pricing.partitions.ranked.set(dimension, admitted); },
-        }, totalEntries => { if (!range) rankedPopulationCounts.set(dimension, totalEntries); }, shouldYield);
+        }, (totalEntries, keys) => {
+            if (!range) rankedPopulationCounts.set(dimension, totalEntries);
+            else if (dimension === 'model' && timelineModelKeys) {
+                for (const key of keys) timelineModelKeys.add(key);
+            }
+        }, shouldYield);
     };
     const project = function* (entries: UsageLeader[] | undefined, rows: readonly UsageAnalyticsContribution[], dimension: UsageLeaderDimension, includeSources = false, range?: UsageTimelineRange, partition?: Partition) {
         if (!entries) return undefined;
@@ -360,7 +392,7 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
         }
         return answer;
     };
-    const dimensions = { agents: 'agent', models: 'model', sessions: 'session', projects: 'project', workspaces: 'workspace', engines: 'engine' } as const;
+    const dimensions = usageLeaderDimensions;
     // Initial server projection supplies demand rather than throwing away one
     // set of raw-money rankings. Each requested dimension consumes the priced
     // population once, shared when a breakdown and a leader use that dimension.
@@ -466,5 +498,6 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
         reasons: [...new Set([...value.coverage.reasons, 'ranked_truncation' as const])],
         ranked: value.coverage.ranked.map(entry => ({ ...entry, complete: false })),
     } : value.coverage && { ...value.coverage, ranked: ranked ?? value.coverage.ranked };
+    if (pricing && timelineModelKeys) pricing.partitions.modelTimelineTotalEntries = timelineModelKeys.size;
     return { series, breakdowns, leaders, modelTimeline, engineTimeline, coverage };
 }

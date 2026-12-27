@@ -41,14 +41,12 @@ describe("canonical usage result projection", () => {
             },
         });
         expect(tracked).toHaveLength(512);
-        const steps = projectUsageResultDimensions(tracked, query, new Set(query.breakdowns),
-            new Set(['project', 'machine']), () => visits === 128);
+        const steps = projectUsageResultDimensions(tracked, query, new Set(['project', 'machine']), () => visits === 128);
         let result = steps.next();
         expect(result.done).toBe(false);
         expect(visits).toBe(128);
         while (!result.done) result = steps.next();
         expect(result.value.missingDimensions).toEqual(['model', 'project']);
-        expect(Object.fromEntries(result.value.dimensionCounts)).toEqual({ model: 2, project: 2, agent: 1, machine: 2, source: 1 });
         expect(result.value.scopeKeys).toEqual([
             { dimension: 'project', keys: ['unknown', 'project'],
                 projectMachines: [{ key: 'project', machineIds: ['other-machine', 'machine'] }] },
