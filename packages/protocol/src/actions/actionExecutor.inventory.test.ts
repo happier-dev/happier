@@ -849,7 +849,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
         definition: { version: 1, inputs: [{ name: 'period', valueType: 'json', required: true,
           inputType: { hostType: 'usageQuery', field: 'period' } }], defaults: {},
           blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] } }],
-      artifactStore: { list: async () => ({ items: [] }), read: async () => null,
+      artifactStore: { list: async () => { throw new Error('Artifact browsing is unavailable'); }, read: async () => null,
         create: async () => { throw new Error('Discovery cannot write'); },
         update: async () => { throw new Error('Discovery cannot write'); },
         delete: async () => { throw new Error('Discovery cannot write'); } },

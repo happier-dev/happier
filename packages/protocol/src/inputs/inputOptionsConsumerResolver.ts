@@ -74,20 +74,12 @@ export async function resolveInputOptionsConsumerField(params: Readonly<{
       if (failure.success) { refused = failure.data; return null; }
       return WorkflowDefinitionGetResultV1Schema.parse(result);
     },
-    readPluginWorkflows: async () => {
+    readPluginWorkflows: async workflow => {
       if (!deps.workflowAction) return [];
-      const entries = [];
-      let cursor: string | undefined;
-      do {
-        context.signal?.throwIfAborted();
-        const result = await deps.workflowAction({ actionId: 'workflow.definition.list', input: cursor ? { cursor } : {}, context });
-        const failure = ActionExecuteFailureSchema.safeParse(result);
-        if (failure.success) { refused = failure.data; return []; }
-        const page = WorkflowDefinitionListResultV1Schema.parse(result);
-        entries.push(...page.pluginWorkflows ?? []);
-        cursor = page.nextCursor;
-      } while (cursor);
-      return entries;
+      const result = await deps.workflowAction({ actionId: 'workflow.definition.list', input: { workflow }, context });
+      const failure = ActionExecuteFailureSchema.safeParse(result);
+      if (failure.success) { refused = failure.data; return []; }
+      return WorkflowDefinitionListResultV1Schema.parse(result).pluginWorkflows ?? [];
     },
   });
   if (refused) return refused;
