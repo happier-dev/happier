@@ -177,8 +177,12 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
           multiline.bytes = nextBytes;
           multiline.range = joinHolderReplayRanges(multiline.range, range);
           advanceJsonContainerScan(line, multiline);
-          if (multiline.depth === 0 && !multiline.inString && !multiline.unbalanced) {
-            if (tryFlushMultiline(multiline.chunks.join('\n'), multiline.range)) multiline = null;
+          if (multiline.depth <= 0 || multiline.unbalanced) {
+            const { chunks, range: closedRange } = multiline;
+            multiline = null;
+            const candidate = chunks.join('\n');
+            // A closed frame that is not JSON is diagnostic output, as on a single line.
+            if (!tryFlushMultiline(candidate, closedRange)) enqueueLine(candidate, closedRange);
           }
           return;
         }
@@ -202,7 +206,7 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
                 return;
               }
             } catch {
-              // Incomplete or malformed line: fall through to multiline accumulation.
+              // The container scan distinguishes an open frame from a complete diagnostic.
             }
           }
           const nextState: MultilineJsonState = {
@@ -215,8 +219,10 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
             unbalanced: false,
           };
           advanceJsonContainerScan(line, nextState);
-          multiline = nextState;
-          return;
+          if (nextState.depth > 0 && !nextState.unbalanced) {
+            multiline = nextState;
+            return;
+          }
         }
 
         enqueueLine(line, range, undefined, rawLineBytesWithNewline, true);
