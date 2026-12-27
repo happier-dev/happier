@@ -186,7 +186,7 @@ const legacyTestWait = ({ reason }) => reason === 'wait for the next rounds';
 const STACK_TEST = /^apps\/stack\/(?:scripts|tests)\/.*\.test\.mjs$/u;
 const NODE_TEST = /^(?:apps\/stack\/(?:scripts|tests)\/|scripts\/).*\.test\.mjs$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
-const pause = folder => (folder === 'apps/cli' ? 60 : 120) * MINUTE; // between the starts of two readings of a large one
+const pause = folder => (folder === 'apps/cli' ? 0 : 120) * MINUTE; // between the starts of two readings of a large one; most sessions work on the CLI
 const FIRST = ['apps/cli', 'apps/server', 'packages/protocol', 'apps/ui'];
 
 /** The packages whose types can differ after a change, `changed` missing means all. A source file reaches what imports it,

@@ -176,7 +176,7 @@ test('an error that another package\'s check reports is left out, until the own 
   assert.match(render({ types: own }, { restart: 'R' }), /\| packages\/a \| 1 \| 0 \|/u);
 });
 
-test('reads the apps every two hours in turn and before other runs, the others whenever they change', async t => {
+test('reads the App and the Server every two hours in turn and before other runs, the others whenever they change', async t => {
   const { repo, write, commit, start, types, entry } = repository(t);
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a', 'packages/tests']) {
     write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
@@ -194,10 +194,10 @@ test('reads the apps every two hours in turn and before other runs, the others w
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");
   commit('feat: change both', 'ONE');
   const second = await types();
-  assert.deepEqual([second.checked, second.notes], [['packages/a'], {}], 'nor does an app that failed go before others again at once');
+  assert.deepEqual([second.checked, second.notes], [['apps/cli', 'packages/a'], {}], 'the CLI goes on with what landed meanwhile, the App has a pause');
   assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/ui \|.*next reading after/u);
-  for (const folder of ['apps/ui', 'apps/cli']) entry.packages[folder].began -= 61 * 60_000;
-  assert.deepEqual((await types()).checked, ['apps/cli'], 'the CLI is read every hour');
+  entry.packages['apps/ui'].began -= 121 * 60_000;
+  assert.deepEqual((await types()).checked, ['apps/ui']);
 });
 
 test('CLI has a turn independent of Server and App, which still go oldest first', async t => {
