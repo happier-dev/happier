@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { DeploymentReferenceAddressV1, DeploymentReferenceFactV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
+import type { DeploymentReferenceAddressV1, DeploymentReferenceFactV1, DeploymentReferenceRouteV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
 function referenceAddressesByBinding(addresses: readonly DeploymentReferenceAddressV1[]) {
@@ -19,13 +19,17 @@ function referenceAddressesByBinding(addresses: readonly DeploymentReferenceAddr
 export function compareDeploymentReferenceAddressesForHost(
     subjects: readonly DeploymentReferenceAddressV1[],
     observations: readonly DeploymentReferenceAddressV1[],
-): Array<DeploymentReferenceFactV1 & Pick<DeploymentReferenceAddressV1, 'route'>> {
+): Array<DeploymentReferenceFactV1 & { route?: DeploymentReferenceRouteV1 }> {
     const observed = referenceAddressesByBinding(observations);
     return [...referenceAddressesByBinding(subjects)].map(([key, { reference, digest }]) => {
         const current = observed.get(key);
         const status = !digest || !current?.digest ? 'unknown'
             : digest === current.digest ? 'unchanged' : 'redeploy_required';
-        return { name: reference.name, phase: reference.phase, status,
-            ...(reference.route ? { route: reference.route } : {}) };
+        const fact: DeploymentReferenceFactV1 = { name: reference.name, phase: reference.phase, status };
+        if (reference.route?.kind === 'iroh') {
+            const { listenerUrl: _listenerUrl, ...route } = reference.route;
+            return { ...fact, route };
+        }
+        return reference.route ? { ...fact, route: reference.route } : fact;
     });
 }

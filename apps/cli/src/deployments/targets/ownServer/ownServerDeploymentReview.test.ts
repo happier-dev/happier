@@ -182,20 +182,22 @@ describe('own-server deployment review reference changes', () => {
             members: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
             bindings: [], images: receipt.content.images, manifestFingerprint: 'review-fixture', configInputDigests: [],
             physicalProjectName: 'review-fixture', toolVersion: '2.39.4', services: ['app'], profiles: [] });
-        const reference = (name: string, address: string) => ({ machineId: 'builder-c', installationId: 'installation-c', name,
+        const reference = (name: string, address: string, component?: 'port') => ({ machineId: 'builder-c', installationId: 'installation-c', name,
             phase: 'runtime' as const, source: { kind: 'reference' as const, environmentId: 'source-database',
-                export: name, via: 'auto' as const }, address });
+                export: name, via: 'auto' as const, ...(component ? { component } : {}) }, address });
         receipt.content.ownServer = { approvedInputBasis: inputBasis, referenceAddresses: [
-            reference('DATABASE_URL', 'postgres://127.0.0.1:41000'), reference('CACHE_URL', 'redis://100.64.0.7:6379')] };
+            reference('DATABASE_PORT', '41000', 'port'), reference('CACHE_URL', 'redis://100.64.0.7:6379')] };
         const review = projectOwnServerDeploymentReview({ machineId: 'builder-c', environment, inputBasis, servingReceipt: receipt,
             nativeReview: { inspection: 'complete' as const, services: [], risks: [] },
             target: { engine: 'native' as const, requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' as const },
-            referenceAddresses: [{ ...reference('DATABASE_URL', 'postgres://127.0.0.1:41001'),
-                route: { kind: 'iroh', observedPath: 'relay' } }, reference('CACHE_URL', 'redis://100.64.0.8:6379')] });
+            referenceAddresses: [{ ...reference('DATABASE_PORT', '41001', 'port'),
+                route: { kind: 'iroh', observedPath: 'relay', listenerUrl: 'postgres://127.0.0.1:41001' } },
+                reference('CACHE_URL', 'redis://100.64.0.8:6379')] });
         expect(review.referenceChanges).toEqual([
-            { name: 'DATABASE_URL', phase: 'runtime', route: { kind: 'iroh', observedPath: 'relay' } },
+            { name: 'DATABASE_PORT', phase: 'runtime', route: { kind: 'iroh', observedPath: 'relay' } },
             { name: 'CACHE_URL', phase: 'runtime' },
         ]);
+        expect(DeploymentMachineReviewV1Schema.parse(review)).toEqual(review);
     });
 
     it('projects canonical P45 pre-migration backup owner and availability without widening secret access', () => {

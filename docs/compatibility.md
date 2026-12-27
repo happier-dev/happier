@@ -5843,6 +5843,13 @@ across daemon restarts, without a bridge or Iroh self-route to restore. Older
 development gateway addresses require redeployment. Missing export observations carry `service_export_unavailable`
 through the existing deployment exception and Action failure-cause projectors.
 
+The private receipt records an optional listener URL on split Iroh bindings so
+restart recovery can restore the consumer's original address. Whole-URL bindings
+already carry that address. Recovery shares a listener for the same source
+Environment, export, endpoint, and container network. The endpoint is identified
+by its scheme, host, and port. Older split Iroh bindings without a listener URL
+require redeployment. Deploy review continues to expose only route metadata.
+
 This is the unpublished 0.3 direct cut: matching Protocol and daemon readers
 reload together; older strict development readers reject the new route member.
 The scoped-clean 0.2 frontier at `c680de922e4475b7dfbaeedcd63a8af7d985d3c3`

@@ -46,15 +46,20 @@ export async function restorePrivateServiceReferencesForHost(input: Omit<Private
     const unavailable = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'reference_unavailable', error: 'Retained private service reference is unavailable; retry or redeploy' }); };
     try {
         const restored = new Map<string, ActionExecuteFailure | undefined>();
-        const unique: Array<{ key: string; address: DeploymentReferenceAddressV1;
-            route: Extract<NonNullable<DeploymentReferenceAddressV1['route']>, { kind: 'iroh' }> }> = [];
+        const unique: Array<{ key: string; source: PrivateServiceReferenceHostInput['source'];
+            listener: URL | null; networkId?: string }> = [];
         for (const address of addresses) {
             const route = address.route;
             if (route?.kind !== 'iroh') continue;
-            const key = JSON.stringify([address.source, address.address, route.containerNetworkId]);
+            const source = address.source;
+            const listenerUrl = route.listenerUrl ?? (source.component ? undefined : address.address);
+            const listener = listenerUrl === undefined ? null : URL.parse(listenerUrl);
+            const networkId = route.containerNetworkId;
+            const endpoint = listener ? `${listener.protocol}//${listener.host}` : null;
+            const key = JSON.stringify([source.environmentId, source.export, endpoint, networkId]);
             if (restored.has(key)) continue;
             restored.set(key, undefined);
-            unique.push({ key, address, route });
+            unique.push({ key, source, listener, networkId });
         }
         const environments = new Map<string, ReturnType<typeof input.readEnvironment>>();
         const readEnvironment: typeof input.readEnvironment = request => {
@@ -66,17 +71,15 @@ export async function restorePrivateServiceReferencesForHost(input: Omit<Private
         };
         const environment = await readEnvironment({ environmentId: input.environmentId, context: input.context });
         const memo: PrivateServiceReferenceResolutionMemo = { machines: new WeakMap(), remoteServiceRows: new WeakMap() };
-        const settled = await Promise.allSettled(unique.map(async ({ key, address, route }) => {
+        const settled = await Promise.allSettled(unique.map(async ({ key, source, listener, networkId }) => {
             const admission = await resolvePrivateServiceExportAdmissionForHost({ ...input, readEnvironment, environment,
-                source: address.source, retainedRoute: route.kind, actionId: 'machines.services.list', memo });
-            if (admission.kind !== 'iroh' || !input.host.acquireServiceExportForward) return unavailable();
-            const saved = new URL(address.address);
-            const port = Number(saved.port);
-            if (!port || saved.protocol !== `${admission.scheme}:`) return unavailable();
-            const networkId = route.containerNetworkId;
-            const relayHost = networkId ? readPrivateServiceContainerRelayHost({ host: saved.hostname, port }) : null;
+                source, retainedRoute: 'iroh', actionId: 'machines.services.list', memo });
+            if (admission.kind !== 'iroh' || !input.host.acquireServiceExportForward || !listener) return unavailable();
+            const port = Number(listener.port);
+            if (!port || listener.protocol !== `${admission.scheme}:`) return unavailable();
+            const relayHost = networkId ? readPrivateServiceContainerRelayHost({ host: listener.hostname, port }) : null;
             if (networkId && !relayHost) return unavailable();
-            if (!networkId && saved.hostname !== '127.0.0.1') return unavailable();
+            if (!networkId && listener.hostname !== '127.0.0.1') return unavailable();
             const forward = await acquirePrivateServiceReferenceForwardForHost(admission, remote => input.host.acquireServiceExportForward!({ targetMachineId: remote.machineId,
                 serviceExport: remote.serviceExport, context: input.context, signal: input.signal,
                 onFailure(error) {

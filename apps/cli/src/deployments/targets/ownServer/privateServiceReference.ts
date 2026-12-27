@@ -353,9 +353,11 @@ export async function resolvePrivateServiceReferenceMaterialForHost(input: Priva
     const forward = await (input.acquireForward ? input.acquireForward(admission)
         : acquirePrivateServiceReferenceForwardForHost(admission, async () => unavailable())).catch(error => { throw privateServiceForwardAcquisitionError(error); });
     const address = input.materializeForwardAddress ? await input.materializeForwardAddress(forward) : forward;
-    return { value: project(`${admission.scheme}://${isIPv6(address.host) ? `[${address.host}]` : address.host}:${address.port}`),
-        route: { ...(admission.kind === 'local' ? { kind: 'local' as const } : { kind: 'iroh' as const, observedPath: forward.observedPath }),
-            ...('networkId' in address && address.networkId ? { containerNetworkId: address.networkId } : {}) } };
+    const url = `${admission.scheme}://${isIPv6(address.host) ? `[${address.host}]` : address.host}:${address.port}`;
+    const route = admission.kind === 'local' ? { kind: 'local' as const }
+        : { kind: 'iroh' as const, observedPath: forward.observedPath, ...(input.source.component ? { listenerUrl: url } : {}) };
+    return { value: project(url), route: { ...route,
+        ...('networkId' in address && address.networkId ? { containerNetworkId: address.networkId } : {}) } };
 }
 
 /** Local selection borrows the native publication; only remote selections acquire a carrier. */
