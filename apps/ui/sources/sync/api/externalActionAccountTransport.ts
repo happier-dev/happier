@@ -1534,23 +1534,23 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const approvalProfiles = await readWorkflowStartApprovalProfiles(account, replay && !replacement
                         ? replaySource?.approvalProfileIds ?? []
                         : readWorkflowRunApprovalProfileIdsV1({ ...sources, request: startRequest }), params.signal);
-                    const originalChoices = replay?.intent === 'another_round' && !replacement
-                        && reviewDiscussionId && replaySource?.startChoicesReceipt
+                    const originalChoices = replay && !replacement && replaySource?.startChoicesReceipt
                         ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId: replay.runId }, replaySource.startChoicesReceipt)
                         : null;
                     const receivedReview = originalChoices?.find(choice => 'reviewId' in choice);
                     const originalReview = receivedReview?.reviewId === reviewDiscussionId ? receivedReview : undefined;
-                    const selections = !replay || replacement
-                        ? readWorkflowRunLaunchSelectionsV1({ ...sources, request: startRequest }) : [];
+                    const reuseOriginalChoices = replay && !replacement;
+                    const selectedLaunches = reuseOriginalChoices
+                        ? (replay.intent !== 'another_round' || originalReview ? originalChoices ?? [] : []).filter(choice => 'selector' in choice)
+                        : readWorkflowRunLaunchSelectionsV1({ ...sources, request: startRequest }).map(selector => ({ selector, sources: undefined }));
                     const launchChoices: RunStartChoiceV1[] = [];
-                    const selectedLaunches = originalReview
-                        ? (originalChoices ?? []).filter(choice => 'selector' in choice)
-                        : selections.map(selector => ({ selector, sources: undefined }));
                     for (const { selector, sources: expectedSources } of selectedLaunches) {
                         const launch = await prepareForeignRunLaunch(account, selector, params.signal, cache, expectedSources);
                         if (!launch.ok) return launch;
                         launchChoices.push({ selector: launch.selection, sources: launch.sources });
-                        if (launch.launchProfile) launchProfiles.set(launch.launchProfile.id, launch.launchProfile);
+                        if (launch.launchProfile && (!reuseOriginalChoices || originalReview)) {
+                            launchProfiles.set(launch.launchProfile.id, launch.launchProfile);
+                        }
                         if (Object.keys(launch.values).length) startEnvironments.push({ selection: launch.selection, values: launch.values });
                     }
                     // A step starts when this device is no longer there, so its Roles and connected accounts go with the start.
@@ -1588,9 +1588,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const birthSignIns = startContentOmissions
                         ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
                     params.signal?.throwIfAborted();
-                    const startChoicesReceipt = reviewDiscussionId && (!replay || replacement || originalReview)
+                    const reviewChoices = reviewDiscussionId && (!reuseOriginalChoices || originalReview) ? [{ reviewId: reviewDiscussionId }] : [];
+                    const startChoicesReceipt = launchChoices.length || reviewChoices.length
                         ? sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: confirmedRun.data.runId },
-                            [...launchChoices, { reviewId: reviewDiscussionId }], getRandomBytes)
+                            [...launchChoices, ...reviewChoices], getRandomBytes)
                         : undefined;
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey, approvalProfiles,
                         ...(startChoicesReceipt ? { startChoicesReceipt } : {}),

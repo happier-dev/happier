@@ -31,7 +31,7 @@ export async function readForeignRunLaunchProfile(account: LazyActionAccountCont
 }
 
 export async function prepareForeignRunLaunch(account: LazyActionAccountContext,
-    input: Parameters<typeof projectRunStartEnvironmentSelectorV1>[0], signal?: AbortSignal,
+    input: Parameters<typeof projectRunStartEnvironmentSelectorV1>[0] | RunStartChoiceV1['selector'], signal?: AbortSignal,
     cache?: Map<string, ReturnType<typeof readForeignRunLaunchProfile>>, expectedSources?: RunStartChoiceV1['sources'],
     renewal?: {
         readSecretRevisions: () => Promise<ReadonlyMap<string, number> | null>;
@@ -69,6 +69,8 @@ export async function prepareForeignRunLaunch(account: LazyActionAccountContext,
         return null;
     }));
     if (!prepared.ok) return prepared;
-    return { ok: true as const, selection: projectRunStartEnvironmentSelectorV1(input), values: prepared.environment,
+    // Receipt selectors already contain the names the destination matches.
+    const selection = 'environmentVariableNames' in input ? input : projectRunStartEnvironmentSelectorV1(input);
+    return { ok: true as const, selection, values: prepared.environment,
         sources: prepared.sources, launchProfile: profile?.launchProfile, version: resolved?.version ?? null, secretVersions };
 }

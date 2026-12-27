@@ -2545,8 +2545,9 @@ describe('captured Account Action response decoding', () => {
         'predecessor Account with a background step', 'background step with requester content', 'encrypted replay', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay',
         'replay away from the computer that ran it', 'signed plain', 'other installation key',
         'Workflow with a chosen Preset', 'Workflow with a typed secret Preset', 'Workflow with an own saved secret Preset',
-        'Workflow with an own saved secret only', 'Workflow with a deleted secret Preset',
-        'Workflow with a borrowed secret Preset', 'Review child with a chosen Preset', 'Workflow with a forbidden Preset',
+        'Workflow with an own saved secret only', 'Run again with an own saved secret Preset', 'Workflow with a deleted secret Preset',
+        'Workflow with a borrowed secret Preset', 'Review child with a chosen Preset',
+        'Review round with an authored environment and Preset', 'Workflow with a forbidden Preset',
         'Review child offered a different record'] as const)(
         'gives an encrypted Workflow on another person’s Machine the keys for its start (%s)', async variant => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
@@ -2642,12 +2643,15 @@ describe('captured Account Action response decoding', () => {
         const standalone = variant === 'Workflow with an own saved secret only';
         const deleted = variant === 'Workflow with a deleted secret Preset';
         const borrowed = variant === 'Workflow with a borrowed secret Preset';
-        const reviewWithReceipt = variant === 'Review child with a chosen Preset';
-        const usesSaved = standalone || deleted || borrowed || reviewWithReceipt || variant === 'Workflow with an own saved secret Preset';
+        const reviewRoundWithEnvironment = variant === 'Review round with an authored environment and Preset';
+        const reviewWithReceipt = variant === 'Review child with a chosen Preset' || reviewRoundWithEnvironment;
+        const replaysPreset = variant === 'Run again with an own saved secret Preset';
+        const environmentVariables = replaysPreset || reviewRoundWithEnvironment ? { REGION: 'eu-west' } : undefined;
+        const usesSaved = replaysPreset || standalone || deleted || borrowed || reviewWithReceipt || variant === 'Workflow with an own saved secret Preset';
         const savedRef = formatSharedSavedSecretRefV1('preset-launch-secret');
         const savedValue = 'fixture-saved-start-token';
         const reviewId = 'guest-review-discussion';
-        const reviewChild = variant.startsWith('Review child');
+        const reviewChild = variant.startsWith('Review child') || reviewRoundWithEnvironment;
         const reviewDataKey = new Uint8Array(32).fill(76);
         const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const reviewDataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
@@ -2688,13 +2692,14 @@ describe('captured Account Action response decoding', () => {
                 transferControl: { status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...sealing,
                     record: { v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [] } }) },
             } });
-            if (!replay) authored = reviewChild
+            if (!replay) authored = reviewChild && !reviewRoundWithEnvironment
                 ? buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review it.',
                     reviewers: [{ kind: 'agent', choice: { kind: 'preset', presetId, presetName: 'Guest reviewer' },
                         placement: { executionTarget: { serverId: root.serverIdentityId, machineId }, directory: { kind: 'path', path: '/repo' } } }],
                 }), { reviewId, roundOrdinal: 1 })
                 : { definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'guest-work',
-                    document: { text: 'Go' }, execution: { profileId: presetId } }] } };
+                    document: { text: 'Go' }, execution: { profileId: presetId,
+                        ...(environmentVariables ? { conversation: { kind: 'fresh' }, environmentVariables } : {}) } }] } };
         }
         if (standalone) authored = { definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'guest-work',
             document: { text: 'Go' }, execution: { agentTarget: { kind: 'agent', identity: chosenAgent },
@@ -3021,6 +3026,43 @@ describe('captured Account Action response decoding', () => {
             if (standalone) {
                 expect(birth.launchProfiles).toBeUndefined();
                 expect(environments?.[0]?.selection.secretReferenceOverlay?.bindings.START_TOKEN).toEqual({ ref: savedRef, revision: 2 });
+                const { parseWorkflowDocumentYamlIngressV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+                const { openRetainedArmedWorkflowV1, sealKeptWorkflowStartV1 } =
+                    await import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1');
+                const { selectRunStartEnvironmentV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+                const { prepareKeptWorkflowPresets } = await import('@/sync/ops/actions/prepareKeptWorkflowPresets');
+                const { settingsParse } = await import('@/sync/domains/settings/settings');
+                const imported = await parseWorkflowDocumentYamlIngressV1(JSON.stringify({
+                    kind: 'happier.workflow', version: 1, definition: authored.definition,
+                }));
+                if (!imported.ok) throw new Error('The authored Workflow could not be imported');
+                const definition = { inlineDefinition: imported.document.definition, executionTarget: { kind: 'session' as const },
+                    workspace: { directory: '/repo' } };
+                const workflowCopy = { children: {} };
+                const { startEnvironments, launchProfiles } = await prepareKeptWorkflowPresets(captured, { definition, workflowCopy }, false);
+                const holder = { homeId: root.serverIdentityId, accountId: captured.accountId, machineId, installationId,
+                    automationId: 'saved-schedule', triggerId: 'schedule' };
+                const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials);
+                const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+                const { verified: recipient } = await makeSignedAccountResourceRecipient({
+                    homeId: root.serverIdentityId, accountId: captured.accountId, recoverySecret: secret });
+                const sealedStart = await sealKeptWorkflowStartV1({
+                    start: { automationId: holder.automationId, triggerId: holder.triggerId, templateVersion: 1,
+                        content: definition, workflowCopy, launchProfiles,
+                        signIns: { accounts: [], defaultsByAgentTargetKey: {}, startEnvironments } },
+                    contentRoot: deriveAccountContentRootV2(secret), settings: settingsParse({}),
+                    computer: { ...holder, installationXWingPublicKey: installationRecipientAnswerFixture(installation, installationId).installationXWingPublicKey },
+                    runKeyCensus: { ownerAccountId: captured.accountId, ownerAccountCurrentness: { mode: 'e2ee', version: 1,
+                        contentKeyFingerprint: currentness.contentKeyFingerprint },
+                        ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient.publicKey), bindingFingerprint: recipient.bindingFingerprint } },
+                    armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', randomBytes: getRandomBytes,
+                });
+                const kept = await openRetainedArmedWorkflowV1({ sealedStart, holder, installationXWingSeed: recipientXWingSeed });
+                const selector = { secretReferenceOverlay: { v: 1 as const, bindings: { START_TOKEN: { ref: savedRef, revision: 2 } } } };
+                expect(selectRunStartEnvironmentV1(kept?.signIns?.startEnvironments, selector)?.values.START_TOKEN === savedValue).toBe(true);
+                expect(await openRetainedArmedWorkflowV1({ sealedStart, holder: { ...holder, installationId: 'other-installation' },
+                    installationXWingSeed: recipientXWingSeed })).toBeNull();
+                expect(sealedStart.includes(savedValue)).toBe(false);
                 return;
             }
             expect(birth).toMatchObject(reviewChild ? { reviewKey: { discussionId: reviewId,
@@ -3038,7 +3080,8 @@ describe('captured Account Action response decoding', () => {
                 if (plaintext === null) throw new Error('Review start choices were unreadable');
                 expect(JSON.parse(plaintext)).toEqual(expect.arrayContaining([{ reviewId }]));
                 expect(openRunStartChoicesReceiptV1(contentRoot, receiptScope, receipt)).toEqual(expect.arrayContaining([
-                    expect.objectContaining({ selector: { profileId: presetId } }),
+                    expect.objectContaining({ selector: { profileId: presetId,
+                        ...(reviewRoundWithEnvironment ? { environmentVariableNames: ['REGION'] } : {}) } }),
                     expect.objectContaining({ reviewId }),
                 ]));
                 expect(openRunStartChoicesReceiptV1(contentRoot, { ...receiptScope, accountId: custodian.accountId }, receipt)).toBeNull();
@@ -3068,11 +3111,11 @@ describe('captured Account Action response decoding', () => {
             expect(selectWorkflowStepSignInGrantsV1(birth.signIns, ownCodex.selection)).toMatchObject({
                 ok: true, selected: [{ credential: { service: ownCodex.service, accountId: 'own-account' } }],
             });
-            if (reviewWithReceipt) {
+            if (reviewWithReceipt || replaysPreset) {
                 const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
                 const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } =
                     await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
-                if (!accepted.ok || !('origin' in accepted.snapshot) || !birth.startChoicesReceipt) throw new Error('Review start was not accepted');
+                if (!accepted.ok || !('origin' in accepted.snapshot) || !birth.startChoicesReceipt) throw new Error('Accepted Workflow start is missing its start choices receipt');
                 const runId = input.runId;
                 const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials);
                 const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
@@ -3090,12 +3133,14 @@ describe('captured Account Action response decoding', () => {
                 } });
                 savedSecretVersion = { value: 'fixture-rotated-token', revision: 3 };
                 const nextRunId = 'ada793c2-d4ee-4ee9-8938-d4619c526ee0';
-                await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root,
-                    input: { runId: nextRunId, source: { kind: 'inline', definition: { blocks: ['replay'] },
-                        replay: { runId, intent: 'another_round' } } },
-                    authority: 'present_user', reviewDiscussionId: reviewId, workflowRequesterDisclosure: requesterDisclosure,
+                const runAgain = (nextId: string) => executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root,
+                    input: { runId: nextId, source: { kind: 'inline', definition: { blocks: ['replay'] },
+                        replay: { runId, ...(reviewWithReceipt ? { intent: 'another_round' } : {}) } } },
+                    authority: 'present_user', workflowRequesterDisclosure: requesterDisclosure,
+                    ...(reviewWithReceipt ? { reviewDiscussionId: reviewId } : {}),
                     machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
                 });
+                await runAgain(nextRunId);
                 expect(received).toHaveBeenCalledTimes(2);
                 const nextBirth = openExternalActionRequesterAccountContextV1({ ...address,
                     authorization: received.mock.calls[1]![0] })?.workflowRunBirth;
@@ -3104,7 +3149,26 @@ describe('captured Account Action response decoding', () => {
                     sealedContent: nextEnvironment, scope: { ...scope, runId: nextRunId }, recipientXWingSeed,
                 }) : undefined;
                 expect(nextEnvironments?.length).toBe(1);
-                expect(nextEnvironments?.[0]?.values.START_TOKEN === savedSecretVersion.value).toBe(true);
+                const { selectRunStartEnvironmentV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+                const step = accepted.snapshot.materializedLeaves.find(leaf => leaf.kind === 'step');
+                const stepLaunch = step?.participant?.kind === 'model' ? step.participant.launch : step?.selection;
+                expect(stepLaunch).toMatchObject({ profileId: presetId, ...(environmentVariables ? { environmentVariables } : {}) });
+                if (!stepLaunch) throw new Error('Expected the accepted step launch');
+                expect(selectRunStartEnvironmentV1(environments ?? undefined, stepLaunch)?.values.START_TOKEN === savedValue).toBe(true);
+                expect(selectRunStartEnvironmentV1(nextEnvironments ?? undefined, stepLaunch)?.values.START_TOKEN === savedSecretVersion.value).toBe(true);
+                if (typeof nextEnvironment !== 'string') throw new Error('Expected sealed start values');
+                expect(await openWorkflowStartEnvironmentsV1({ sealedContent: nextEnvironment, scope, recipientXWingSeed })).toBeNull();
+                expect(await openWorkflowStartEnvironmentsV1({ sealedContent: nextEnvironment,
+                    scope: { ...scope, runId: nextRunId, installationId: 'other-installation' }, recipientXWingSeed })).toBeNull();
+                expect(JSON.stringify(received.mock.calls[1]).includes(savedSecretVersion.value)).toBe(false);
+                if (replaysPreset) {
+                    homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { status: 403, body: { error: 'forbidden' } });
+                    await expect(runAgain('5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c12')).resolves.toMatchObject({
+                        ok: false, errorCode: 'profile_launch_unavailable', effectAttempted: false,
+                        details: { profileId: presetId, reason: 'forbidden' },
+                    });
+                    expect(received).toHaveBeenCalledTimes(2);
+                }
             }
             return;
         }
