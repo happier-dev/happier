@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { SimulatorPreviewActionV1 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
@@ -58,6 +61,35 @@ const tapAction = (overrides: Partial<Extract<Control, { kind: 'tap' }>> = {}): 
 );
 
 describe('Android simulator input dispatch', () => {
+    // A stand-in executable, started by the real process runner, writes down each start.
+    it.skipIf(process.platform === 'win32')('starts adb twice for a tap: the current screen size, then the tap', async () => {
+        const { dispatchAndroidSimulatorInput } = await import('./input');
+        const directory = await mkdtemp(join(tmpdir(), 'happier-adb-'));
+        const adb = join(directory, 'adb');
+        const starts = join(directory, 'starts');
+        try {
+            await writeFile(adb, `#!/bin/sh\necho "$*" >> '${starts}'\ncase "$*" in *'wm size') echo 'Physical size: 1080x1920';; esac\n`);
+            await chmod(adb, 0o755);
+            vi.stubEnv('HAPPIER_ANDROID_ADB_PATH', adb);
+
+            await expect(dispatchAndroidSimulatorInput({ event: tapAction() })).resolves.toMatchObject({ status: 'accepted' });
+
+            expect((await readFile(starts, 'utf8')).trim().split('\n')).toEqual([
+                '-s emulator-5554 shell wm size',
+                '-s emulator-5554 shell input tap 540 480',
+            ]);
+
+            // Without the probe, a broken adb still answers with its own failure.
+            await writeFile(adb, '#!/bin/sh\nexit 1\n');
+            await expect(dispatchAndroidSimulatorInput({ event: tapAction() })).resolves.toMatchObject({
+                status: 'unavailable', reasonCode: 'android_simulator_display_size_unavailable',
+            });
+        } finally {
+            vi.unstubAllEnvs();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('queries display size and sends tap controls as adb argv', async () => {
         const { dispatchAndroidSimulatorInput } = await import('./input');
         const runAdb = vi.fn<AndroidToolRunner>(async ({ args }) => {
