@@ -103,6 +103,24 @@ describe('activeServerSwitch device scope', () => {
         expect(appliedServerId()).toBe(tabId);
     });
 
+    it('makes a Home with its own stable identity the device default from a tab that uses another Home', async () => {
+        requireOrigin();
+        const tabId = await homes.addHome({ name: 'Tab', serverUrl: 'https://focus-tab.test', accountId: 'tab-account', active: false });
+        const targetId = await homes.addHome({
+            name: 'Target', serverUrl: 'https://focus-target.test', serverIdentityId: 'srv_target_home',
+            accountId: 'target-account', active: false,
+        });
+        expect(targetId).not.toBe('srv_target_home');
+        const { selectClientHome } = await import('./activeServerSwitch');
+        await expect(selectClientHome({ serverId: tabId, scope: 'tab' })).resolves.toBe('switched');
+
+        await expect(selectClientHome({ serverId: targetId, scope: 'device' })).resolves.toBe('switched');
+
+        expect(profiles.getDeviceDefaultServerId()).toBe(targetId);
+        expect(profiles.getTabActiveServerId()).toBeNull();
+        expect(appliedServerId()).toBe('srv_target_home');
+    });
+
     it('re-adopts a known Home without moving focus, then opens it without changing the saved groups', async () => {
         const originId = requireOrigin();
         const adoptedId = await homes.addHome({

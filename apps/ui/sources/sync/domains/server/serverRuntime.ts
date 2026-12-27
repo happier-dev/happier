@@ -1,5 +1,6 @@
 import {
     activateServerProfileIfSelectionImplicit as activateIfImplicitFromProfiles,
+    areServerProfileIdentifiersEquivalent,
     clearTabActiveServerId,
     getDeviceDefaultServerId,
     getTabActiveServerId,
@@ -51,7 +52,7 @@ export async function setActiveServer(params: Readonly<{ serverId: string; scope
     const scope = params.scope ?? 'device';
     const serverId = String(params.serverId ?? '').trim();
     await setActiveServerId(serverId, { scope });
-    if (scope === 'device' && getTabActiveServerId() && getDeviceDefaultServerId() === serverId) {
+    if (scope === 'device' && getTabActiveServerId() && areServerProfileIdentifiersEquivalent(getDeviceDefaultServerId(), serverId)) {
         clearTabActiveServerId();
     }
 }
