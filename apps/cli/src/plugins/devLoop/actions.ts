@@ -29,7 +29,7 @@ import { configuration } from '@/configuration';
 import { readPluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import type { createMarketplaceIndexService } from '@/plugins/store/marketplace/service';
-import { resolveArchiveExpectedIntegrity } from '@/plugins/distribution/archive/integrity';
+import { resolveArchiveInstallSource } from '@/plugins/distribution/archive/integrity';
 import type { PluginChangeRequest } from '@/plugins/daemon/changeContract';
 import { projectPluginInstallSummary } from '@/plugins/daemon/installationReview';
 import { projectPluginInstallAdditions } from '@/plugins/daemon/updateReviewPolicy';
@@ -615,8 +615,8 @@ export async function executePluginDevLoopAction(
       const request: PluginChangeRequest = sourceKind === 'npm'
         ? { kind: 'installNpm', packageName: locator,
           ...(readString(input, 'selector') ? { selector: readString(input, 'selector') } : {}) }
-        : { kind: 'installArchive', locator,
-          expectedIntegrity: await resolveArchiveExpectedIntegrity({ locator, explicitIntegrity: readString(input, 'integrity') || null }) };
+        : { kind: 'installArchive',
+          ...await resolveArchiveInstallSource({ locator, explicitIntegrity: readString(input, 'integrity') || null }) };
       if (readBoolean(input, 'dryRun')) return { ok: true, kind: 'plugins_install', dryRun: true, request };
       const change = await (services.requestUserPluginChange ?? requestUserPluginChange)({
         request,
