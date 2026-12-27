@@ -145,7 +145,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         ...(observed.details === undefined ? {} : { details: observed.details }),
         ...('failureCause' in observed && observed.failureCause ? { failureCause: observed.failureCause } : {}) };
       const output = SessionToolsCallOutputV1Schema.parse(observed.result);
-      return output.ok ? output : { ok: false, errorCode: output.errorCode, error: output.errorCode,
+      return output.ok ? output : { ok: false, errorCode: output.errorCode, error: output.signInMessage ?? output.errorCode,
         ...(output.refusalCause ? { failureCause: output.refusalCause } : {}) };
     } catch (error) {
       signal.throwIfAborted();
@@ -388,7 +388,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         : {
             ok: false,
             errorCode: parsed.data.errorCode,
-            error: parsed.data.errorCode,
+            error: parsed.data.signInMessage ?? parsed.data.errorCode,
             ...(parsed.data.refusalCause ? { failureCause: parsed.data.refusalCause } : {}),
           };
     },

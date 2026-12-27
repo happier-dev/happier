@@ -560,7 +560,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             </McpAlwaysAllowSettledLineReporter.Provider>
             {normalizedToolName === 'Script' && props.sessionId ? (
                 <ScriptChildPrompt sessionId={props.sessionId} serverId={props.serverId} metadata={props.metadata}
-                    sidechainId={toolForRendering.id} approval={scriptChildApproval} showPermission={showPermissionPromptsInTranscript}
+                    sidechainId={toolForRendering.id} approval={scriptChildApproval}
+                    composerPointer={showPermissionPromptsInTranscript ? undefined : 'timeline'}
                     canApprovePermissions={interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null}
                     disabledReason={interaction.permissionDisabledReason} />
             ) : null}

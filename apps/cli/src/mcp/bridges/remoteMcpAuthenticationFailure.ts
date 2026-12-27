@@ -14,14 +14,17 @@ export function isRemoteMcpRequestAuthFailure(error: unknown): error is Error & 
     && 'status' in error && error.status === getConnectedAccountRequestAuthErrorHttpStatusV1(parsed.data);
 }
 
-// Private bridge → native MCP client initialize failure. Carries no remote content.
+// Private MCP bridge failure. Carries no remote content.
+const remoteMcpSignInCodes = z.enum(['mcp_sign_in_required', 'request_auth_not_active']);
 export const RemoteMcpAuthenticationFailureSchema = z.strictObject({
   t: z.literal('happier-mcp-remote-authentication-required-v1'),
-  code: z.literal('mcp_sign_in_required'),
+  code: remoteMcpSignInCodes,
 });
 export class RemoteMcpAuthenticationRequiredError extends Error {
-  readonly data = RemoteMcpAuthenticationFailureSchema.parse({
-    t: 'happier-mcp-remote-authentication-required-v1', code: 'mcp_sign_in_required',
-  });
-  constructor() { super('mcp_sign_in_required'); }
+  readonly data: z.infer<typeof RemoteMcpAuthenticationFailureSchema>;
+
+  constructor(code: z.infer<typeof remoteMcpSignInCodes> = 'mcp_sign_in_required') {
+    super(code);
+    this.data = { t: 'happier-mcp-remote-authentication-required-v1', code };
+  }
 }

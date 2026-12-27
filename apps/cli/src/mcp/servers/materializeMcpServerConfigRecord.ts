@@ -398,7 +398,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     }
 
     if (server.transport === 'stdio') {
-      if (isOnDemandHostOnly && !strictMode) {
+      if (isOnDemandHostOnly && !strictMode && !localAgentLaunchMaterials) {
         if (!server.stdio) {
           return {
             serverName,

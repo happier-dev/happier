@@ -167,7 +167,7 @@ A Run that cannot ask for an answer declines the call.
 
 Read/write/destructive annotations help describe tools and inform defaults; they are claims from the server, not an independent safety audit. A tool the server doesn't mark as read-only counts as one that may write.
 
-The detail names Agents where **Tool settings don't apply to &lt;Agent&gt;**. Happier uses an Agent's native controls or its validated live approval path; there is no permission proxy for unsupported Agents. When Off hides a tool from the Agent at launch, turning it back on requires the later launch stated by the page. A blocked-at-call tool can remain visible while its calls are refused.
+The detail names Agents where **Tool settings don't apply to &lt;Agent&gt;**. Happier uses an Agent's native controls or its validated live approval path; there is no permission proxy for unsupported Agents. When a running Session can read its Account's MCP settings directly, changing an On demand tool from **Off** to **Allow** applies on its next search, describe or call. If the daemon prepared the Session's tool inventory, restart the Session to refresh that inventory. Tools delivered to an Agent at launch follow that Agent's launch rules. A blocked-at-call tool can remain visible while its calls are refused.
 
 **Always allow** on an eligible tool approval writes this same tool setting. A failed save does not mean a persistent policy was installed. Built-in Happier tools keep their separate Actions policy.
 

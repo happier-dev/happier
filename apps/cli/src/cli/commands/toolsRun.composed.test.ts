@@ -1,3 +1,4 @@
+import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -75,6 +76,65 @@ describe('tools run', () => {
       await rm(fileRoot, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('stops a dependent step when the Action returns a pending approval', async () => {
+    const exitCode = process.exitCode;
+    const output = captureStdoutJsonOutput();
+    const execute = vi.fn(async () => ({
+      ok: true as const,
+      result: { kind: 'approval_request_created', artifactId: 'pending-approval', actionId: 'machines.list' },
+    }));
+    try {
+      await runToolsScript({ argv: ['--code', 'await happier.machines.list({}); return happier.session.archive({});'],
+        connect: async () => ({ execute, close: () => undefined }),
+      });
+      expect(output.json()).toMatchObject({
+        ok: false,
+        error: { code: 'approval_required', message: expect.stringMatching(/still awaiting approval and may run later/) },
+        calls: [{ tool: 'machines.list', ok: false, errorCode: 'approval_required' }],
+      });
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      process.exitCode = exitCode;
+      output.restore();
+    }
+  });
+
+  it('projects each failed call from the script receipt while returning an MCP error payload to the script', async () => {
+    const exitCode = process.exitCode;
+    const output = captureStdoutJsonOutput();
+    const first = { phase: 'dispatch', errorClass: 'Error', errorCode: 'permission_denied', httpStatus: 403 } as const;
+    const second = { phase: 'session.launch', errorClass: 'Error', errorCode: 'permission_denied', httpStatus: null } as const;
+    const code = [
+      'const answer = await mcp.records.reply({});',
+      'if (!answer.isError || answer.content[0].text !== "No matching record") throw new Error("Missing MCP answer");',
+      'try { await happier.session.title.set({}); } catch {}',
+      'return happier.session.archive({});',
+    ].join('\n');
+    try {
+      await runToolsScript({ argv: ['--code', code], connect: async () => ({
+        close: () => undefined,
+        execute: async (_operation, input) => input.source === 'records'
+          ? { ok: true, result: { isError: true, content: [{ type: 'text', text: 'No matching record' }] } }
+          : { ok: false, errorCode: 'permission_denied', error: 'Request denied',
+              failureCause: input.tool === 'session.title.set' ? first : second },
+      }) });
+      const receipt = output.json();
+      expect(receipt).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
+      const tool = normalizeToolCallForRendering({ id: 'shell', name: 'Bash', description: null, state: 'error',
+        input: { command: buildHappierToolsShellBridgeCommand(['run', '--code', code]) },
+        result: { stdout: JSON.stringify(receipt) }, createdAt: 0, startedAt: 0, completedAt: 1 });
+      expect(tool.name).toBe('Script');
+      expect(tool.result).toMatchObject({ calls: [
+        { tool: 'reply', status: 'error' },
+        { tool: 'session.title.set', status: 'error', refusalCause: first },
+        { tool: 'session.archive', status: 'error', refusalCause: second },
+      ] });
+    } finally {
+      process.exitCode = exitCode;
+      output.restore();
+    }
+  });
 
   it('refuses a Windows Agent bridge before opening Account credentials and cannot become a trusted shell call', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;

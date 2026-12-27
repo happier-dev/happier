@@ -146,7 +146,7 @@ it('keeps the joined Project in capability approval context and refuses conflict
   expect(hook.getCurrent().detail.context).toBeUndefined();
 });
 
-it('keeps the MCP baseline for a running Session when the Home only knows the configured loading mode', async () => {
+it('omits unknown running On-demand cost and previews zero for a draft', async () => {
   const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
   const features = createRootLayoutFeaturesResponse({ features: { sessions: { codeMode: { enabled: true } } } });
   homes.answer(serverId, '/v1/features', { body: features });
@@ -161,14 +161,17 @@ it('keeps the MCP baseline for a running Session when the Home only knows the co
     toolsSnapshot: { checkedAt: 1, machineId: 'machine', tools: [{ name: 'search', tokens: 1400 }] },
   }] });
   applyMcpServerCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog, authority: 'active', diagnostics: [] }, true);
-  const hook = await renderHook(() => useSessionCapabilitiesDetail(serverId, true, () => {},
-    { sessionId, metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex' } },
-    { view: null, selection: {}, state: 'ready', readOnly: false }, 'MacBook'));
+  const hook = await renderHook(({ draft }: { draft: boolean }) => useSessionCapabilitiesDetail(serverId, true, () => {},
+    draft ? { draft: { machineId: 'machine', directory: '/repo', agentId: 'codex', projectKey: null } }
+      : { sessionId, metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex' } },
+    { view: null, selection: {}, state: 'ready', readOnly: false }, 'MacBook'), { initialProps: { draft: false } });
   try {
     const cost = () => hook.getCurrent().detail.cost?.('mcp_server', 'linear');
     await vi.waitFor(() => expect(cost()?.toolCount).toBe(1));
-    expect(cost()?.tokensPerTurn).toBe(1400);
+    expect(cost()?.tokensPerTurn).toBeUndefined();
     expect(cost()?.onDemand).toBeUndefined();
+    await hook.rerender({ draft: true });
+    expect(cost()).toMatchObject({ toolCount: 1, tokensPerTurn: 0, onDemand: true });
   } finally { await hook.unmount(); }
 });
 

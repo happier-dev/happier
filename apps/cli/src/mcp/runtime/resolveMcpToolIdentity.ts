@@ -47,7 +47,7 @@ export function isOwnMcpToolCall(input: Readonly<{ accountId: string | null | un
     actionRequestAttributionV1: turn?.actionRequestAttributionV1 });
 }
 
-function readCatalogApprovalSettings(snapshot: McpServerCatalogSnapshotV1 | null, bound: McpServerIdentity) {
+export function readCatalogApprovalSettings(snapshot: McpServerCatalogSnapshotV1 | null, bound: McpServerIdentity) {
   if (snapshot?.status !== 'ready' || snapshot.authority !== 'active') return null;
   const server = snapshot.catalog.servers.find(server => server.id === bound.serverId);
   if (!server && !bound.plugin) return null;

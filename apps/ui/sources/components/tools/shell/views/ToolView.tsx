@@ -592,7 +592,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             })}
             {normalizedToolName === 'Script' && sessionId ? (
                 <ScriptChildPrompt sessionId={sessionId} serverId={props.serverId} metadata={props.metadata}
-                    sidechainId={toolForRendering.id} approval={scriptChildApproval} showPermission={showPermissionPromptsInTranscript}
+                    sidechainId={toolForRendering.id} approval={scriptChildApproval}
+                    composerPointer={showPermissionPromptsInTranscript ? undefined : 'card'}
                     canApprovePermissions={viewerCanAnswer} disabledReason={interaction.permissionDisabledReason} />
             ) : null}
             {matchingApprovalRequests.map((request) => request.approval.status === 'open' && !showPermissionPromptsInTranscript ? (

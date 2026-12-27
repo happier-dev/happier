@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readPublishedMachineRow, readPublishedMachineRowWithLegacyOwnerProof } from '@/api/machine/readPublishedMachineRow';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -56,6 +57,7 @@ export async function readHostAccountExecutionIdentity(input: Readonly<{
   exactSession?: Readonly<{ sessionId: string; serverId: string; happyHomeDir: string;
     admittedOwnerRead?: AdmittedSessionOwnerRead }>;
   isCurrent(): boolean | Promise<boolean>;
+  captureAutomationGrant?: (grant: ApiTokenGrantV1) => void;
   signal?: AbortSignal;
 }>): Promise<HostRequesterExecutionIdentity> {
   const unavailable = (): HostRequesterExecutionIdentity => ({ kind: 'unknown', reason: 'requester_authority_unavailable' });
@@ -74,7 +76,11 @@ export async function readHostAccountExecutionIdentity(input: Readonly<{
       // custody owner do not load the SDK client stack (and its Undici transport).
       const { connect } = await import('@happier-dev/sdk');
       const client = connect({ endpoint: input.serverHttpBaseUrl!, token: credentials.token });
-      try { return (await client.apiTokens.self({ signal: input.signal })).accountId; }
+      try {
+        const principal = await client.apiTokens.self({ signal: input.signal });
+        input.captureAutomationGrant?.(principal.grant);
+        return principal.accountId;
+      }
       finally { await client.close(); }
     })() : readAccountIdFromToken(credentials.token);
     if (!accountId || !await input.isCurrent()) return unavailable();

@@ -20,7 +20,7 @@ import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/cus
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SESSION_MCP_ADMITTED_TURN_META_KEY, SESSION_MCP_APPROVAL_SETTINGS_META_KEY, supportsSessionMcpLocalTransport } from './sessionMcpLocalContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { isOwnMcpToolCall, McpToolApprovalSettingsSchema } from './resolveMcpToolIdentity';
+import { isOwnMcpToolCall, McpToolApprovalSettingsSchema, readCatalogApprovalSettings } from './resolveMcpToolIdentity';
 import { createMcpPermissionChoices } from './mcpPermissionChoices';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, McpAppResourceReadInputV1Schema, McpAppToolCallInputV1Schema } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
@@ -1091,6 +1091,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
       config, selectedMaterials, signal,
     }) } : {}),
   });
+  const readCurrentToolCatalog = () => (operationContext ? operationContext.readSnapshot() : accountSnapshot)?.mcpServerCatalog ?? null;
   const customBridge = createSessionMcpCustomToolsBridge({
     pool,
     readServers: () => customServers,
@@ -1129,7 +1130,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
             readContext: () => ({
             mcpServerIdentities: customIdentities,
             ...(admittedApprovalSettings ? { admittedApprovalSettings } : {}),
-            catalog: (operationContext ? operationContext.readSnapshot() : accountSnapshot)?.mcpServerCatalog ?? null,
+            catalog: readCurrentToolCatalog(),
           }) },
         });
       if (decision.decision === 'denied' || decision.decision === 'abort') {
@@ -1172,7 +1173,11 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
       const selected = resolvedSelection?.selectedServersByName[source];
       const id = selected?.serverId ?? source;
       const settings = mcpSettings?.pluginServers?.[id] ?? selected?.config;
-      customServers.set(source, { id, source, connection, settings });
+      customServers.set(source, { id, source, connection, get settings() {
+        const identity = customIdentities[source];
+        const current = operationContext && identity && readCatalogApprovalSettings(readCurrentToolCatalog(), identity);
+        return current ? { ...settings, tools: current.policy } : settings;
+      } });
     }
   };
   const resolvedExtras = resolvedMcpServers ? Object.fromEntries(Object.entries(resolvedMcpServers)
@@ -1318,8 +1323,8 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
       if (identity) customServers.set(source, { id: identity.serverId, source, connection: renew
         ? { kind: 'lazy', resolve: async () => ({ kind: 'stdio', config: await readConfig(source), renew: (ended, signal) => renew(source, ended, signal) }) }
         : { kind: 'stdio', config },
-        ...(known?.tools.length ? { settings: { toolsSnapshot: {
-          tools: known.tools.filter(tool => isExposedCustomMcpTool(known.policy, tool.name)) } } } : {}) });
+        settings: { title: identity.serverTitle, ...(known?.tools.length ? { toolsSnapshot: {
+          tools: known.tools.filter(tool => isExposedCustomMcpTool(known.policy, tool.name)) } } : {}) } });
     }
     updateCodeMode();
     try {

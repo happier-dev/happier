@@ -154,6 +154,12 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
       const query = getFlagValue(args, '--query') ?? (args[1] && !args[1].startsWith('-') ? args[1] : null);
       const input = operation === 'search' ? (query ? { query } : {})
         : { source: requireFlagValue(args, '--source'), tool: requireFlagValue(args, '--tool') };
+      if (operation === 'search' && args.includes('--limit')) {
+        const { SessionToolsSearchInputV1Schema } = await import('@happier-dev/protocol/actions/specs/sessionTools');
+        const result = SessionToolsSearchInputV1Schema.safeParse({ ...input, limit: Number(requireFlagValue(args, '--limit')) });
+        if (!result.success) throw new Error('Invalid --limit. Enter a positive integer.');
+        Object.assign(input, result.data);
+      }
       const activeSignal = signal ?? new AbortController().signal;
       const result = await (async () => {
         if (useSessionMcp || (surface === 'agent' && hasSessionMcpContext())) {

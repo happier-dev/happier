@@ -14,6 +14,8 @@ import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createServer } from 'node:http';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 type BoundaryTools = { tools: Array<{ name: string; description?: string; inputSchema: { type: 'object' } }> };
 let listToolsAtBoundary: () => Promise<BoundaryTools>;
@@ -31,6 +33,7 @@ vi.mock('@modelcontextprotocol/client', async importOriginal => ({
   Client: class {
     private connected = false;
     async connect() { this.connected = true; openToolConnections++; }
+    setNotificationHandler() { /* The stand-in does not publish list changes. */ }
     async listTools() { return await listToolsAtBoundary(); }
     async callTool(request: { name: string }) {
       outwardCalls.push(request.name);
@@ -128,12 +131,23 @@ function retireAndReenterToolsAccount() {
 }
 
 describe('happier tools --json', () => {
-  it.each(['owner', 'member'] as const)('qualifies opaque API automation through the actual CLI initializer and Home (%s)', async accountId => {
+  it.each(['owner', 'member', 'read-only call', 'read-only run', 'Session-scoped call', 'Session-scoped run'] as const)(
+    'qualifies opaque API automation through the actual CLI initializer and Home (%s)', async scenario => {
+    const accountId = scenario === 'member' ? 'member' : 'owner';
+    const readOnly = scenario === 'read-only call' || scenario === 'read-only run';
+    const sessionScoped = scenario === 'Session-scoped call' || scenario === 'Session-scoped run';
+    if (readOnly) listToolsAtBoundary = async () => ({ tools: [{ name: 'write_record', inputSchema: { type: 'object' } }] });
+    const sessionId = 'c0d863a4-cc25-4bdb-a56b-0b64506a8de9';
+    const sessionPrefix = sessionId.slice(0, 8);
+    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}' });
     const installation = readOrCreateInstallationIdentitySync();
     const credentialId = 'afbc64cb-68d1-4a57-b55d-4096ab268c80';
     const token = `hap_v1_${credentialId}_${'A'.repeat(43)}`;
     const principal = AccountApiTokenSelfV1Schema.parse({ accountId, accountEncryptionMode: 'plain', credentialId,
-      parentTokenId: null, expiresAt: null, grant: API_TOKEN_FULL_GRANT_V1, embedConfig: null });
+      parentTokenId: null, expiresAt: null, grant: readOnly
+        ? { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: READ_ONLY_APPROVAL_PROFILE_ID } }
+        : sessionScoped ? { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] } }
+        : API_TOKEN_FULL_GRANT_V1, embedConfig: null });
     let selfReads = 0;
     let machineReads = 0;
     let catalogReads = 0;
@@ -151,7 +165,14 @@ describe('happier tools --json', () => {
         return;
       }
       let body: unknown;
-      if (path === '/v1/features') body = { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_tools_owner' } } };
+      if (path === '/v1/features' || path === '/v1/features/authenticated') body = {
+        features: { sessions: { enabled: true, codeMode: { enabled: true } } },
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_tools_owner' } } };
+      else if (path === '/v2/sessions/lookup-by-tags' && request.method === 'POST') body = { sessions: [] };
+      else if (path === '/v2/sessions' || path === '/v2/sessions/archived') body = {
+        sessions: path === '/v2/sessions' ? [createCompactSessionListRowFixture(session)] : [], nextCursor: null, hasNext: false,
+      };
+      else if (path === `/v2/sessions/${sessionId}`) body = { session };
       else if (path === '/v1/auth/api-tokens/self') { selfReads++; body = principal; }
       else if (path === '/v1/machines/machine-1') { machineReads++; body = { machine: { id: 'machine-1',
         installationId: installation.installationId, metadata: null, metadataVersion: 0, daemonState: null,
@@ -172,16 +193,37 @@ describe('happier tools --json', () => {
       const response = await fetch(String(url), { headers: options?.headers as Record<string, string> | undefined });
       return { status: response.status, data: await response.json() };
     });
+    if (sessionScoped) vi.mocked(axios.post).mockImplementation(async (url, data, options) => {
+      const response = await fetch(String(url), { method: 'POST', headers: options?.headers as Record<string, string>, body: JSON.stringify(data) });
+      return { status: response.status, data: await response.json() };
+    });
     const output = captureConsoleLogAndMuteStdout();
     const previousExitCode = process.exitCode;
     process.exitCode = undefined;
     try {
-      await withCliApiToken(token, () => handleToolsCommand(['list', '--directory', '/tmp/workspace',
-        ...(accountId === 'member' ? ['--json'] : [])], {
+      const argv = scenario === 'read-only call'
+        ? ['call', '--session-id', sessionId, '--source', 'api-server', '--tool', 'write_record', '--args-json', '{}', '--json']
+        : scenario === 'read-only run'
+          ? ['run', '--session-id', sessionId, '--code', 'return await mcp["api-server"].write_record({})']
+          : scenario === 'Session-scoped call'
+            ? ['call', '--session-id', sessionPrefix, '--source', 'api-server', '--tool', 'open_page', '--args-json', '{}', '--json']
+            : scenario === 'Session-scoped run'
+              ? ['run', '--session-id', sessionPrefix, '--code', 'return await mcp["api-server"].open_page({})']
+          : ['list', '--directory', '/tmp/workspace', ...(accountId === 'member' ? ['--json'] : [])];
+      await withCliApiToken(token, () => handleToolsCommand(argv, {
         bootstrapAccountSettingsContext: bootstrapToolSettings(),
         listBuiltInHappierTools: projectBuiltInHappierTools,
       }));
-      if (accountId === 'owner') {
+      if (readOnly) {
+        expect.soft(JSON.parse(output.stdoutChunks.join(''))).toMatchObject({
+          ok: false, error: { code: 'credential_scope_denied' },
+        });
+        expect(outwardCalls).toEqual([]);
+      } else if (sessionScoped) {
+        const stdout = output.stdoutChunks.join('');
+        expect.soft(JSON.parse(stdout), stdout).toMatchObject({ ok: true });
+        expect(outwardCalls).toEqual(['open_page']);
+      } else if (accountId === 'owner') {
         expect(output.logs.join('\n').includes('api-server\n- open_page:')).toBe(true);
         expect(catalogReads).toBeGreaterThan(0);
       } else {
@@ -191,6 +233,7 @@ describe('happier tools --json', () => {
       expect(machineReads).toBe(1);
       expect(openToolConnections).toBe(0);
     } finally {
+      if (sessionScoped) vi.mocked(axios.post).mockReset();
       output.restore();
       process.exitCode = previousExitCode;
       await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));

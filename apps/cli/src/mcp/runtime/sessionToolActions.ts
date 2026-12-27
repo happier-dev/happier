@@ -20,6 +20,7 @@ export async function projectSessionMcpToolCallResult(invoke: () => ReturnType<S
   const outcome = await invoke();
   if (outcome.ok) return { ok: true as const, result: outcome.result ?? null };
   return { ok: false as const, errorCode: outcome.errorCode,
+    ...(outcome.signInMessage ? { signInMessage: outcome.signInMessage } : {}),
     ...('failureCause' in outcome && outcome.failureCause ? { refusalCause: outcome.failureCause } : {}),
   };
 }

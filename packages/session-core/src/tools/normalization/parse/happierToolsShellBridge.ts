@@ -3,6 +3,7 @@ import {
     parseHappierToolsRunCommand,
     type HappierToolsShellBridgeCommand,
 } from '@happier-dev/protocol/tools/happierToolsShellBridge';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { ScriptToolInputV2, ScriptToolResultV2 } from '@happier-dev/protocol/tools/v2';
 
@@ -27,12 +28,12 @@ function projectScriptRunnerReceipt(output: unknown): Pick<ScriptToolResultV2, '
     for (const value of receipt.calls) {
         const call = asRecord(value);
         if (!call || typeof call.operation !== 'string') continue;
+        const cause = call.ok === false ? ActionFailureCauseV1Schema.safeParse(call.failureCause) : null;
         calls.push({
             tool: typeof call.tool === 'string' ? call.tool : call.operation,
             ...(typeof call.source === 'string' ? { source: call.source } : {}),
             status: call.ok === true ? 'completed' : call.ok === false ? 'error' : 'running',
-            ...(call.ok === false && call.errorCode === failure?.code && failure?.failureCause !== undefined
-                ? { refusalCause: failure.failureCause } : {}),
+            ...(cause?.success ? { refusalCause: cause.data } : {}),
         });
     }
     return {

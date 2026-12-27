@@ -57,7 +57,9 @@ import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalPro
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
-import { isApiTokenGrantActionAllowedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { evaluateApiTokenGrantV1, isApiTokenGrantActionAllowedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { readApiTokenGrantDenialMessageV1 } from '@happier-dev/protocol/auth/apiTokenGrantDenialReasonV1';
+import { readWorkflowTokenApprovalSurface } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createWorkflowRequesterCustody } from './requesterCustody';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
 import { createCredentialedWorkflowMaterializationHostV1, createRunMachineCheck, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
@@ -91,7 +93,7 @@ import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { observeForRunStart } from './missingAgentInstall';
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { WorkflowSessionCompositionError } from './sessionStepExecutor';
-import { ActionIdSchema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveTokenStartContext } from '@/session/actions/tokenStartContext';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -1199,6 +1201,24 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
         });
         if (!current) {
           return { ok: false, errorCode: 'requester_authority_unavailable', error: 'Workflow authorization is no longer current.' };
+        }
+      }
+      const grant = params.context.externalActionCredential?.grant;
+      if (grant) {
+        const { externalActionTarget, defaultSessionId, defaultSessionMachineId } = params.context;
+        const actionId = SESSION_TOOLS_CALL_ACTION_ID_V1;
+        const admission = evaluateApiTokenGrantV1({
+          grant,
+          actionId,
+          surface: readWorkflowTokenApprovalSurface(params.context) ?? params.context.surface ?? undefined,
+          target: externalActionTarget ?? (defaultSessionId ? { kind: 'session', sessionId: defaultSessionId } : null),
+          targetMachineId: defaultSessionMachineId
+            ?? (externalActionTarget?.kind === 'machine' ? externalActionTarget.machineId : undefined),
+        });
+        if (!admission.ok) {
+          return { ok: false, errorCode: 'credential_scope_denied',
+            error: readApiTokenGrantDenialMessageV1(admission.reason, actionId) ?? 'credential_scope_denied',
+            details: { reason: admission.reason, actionId } };
         }
       }
       const currentSettings = await readLiveSettings(callSignal);

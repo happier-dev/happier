@@ -357,7 +357,8 @@ export function useSessionCapabilitiesDetail(
   startSignIn.current = signIn.start;
   React.useEffect(() => { if (signInRequest) void startSignIn.current({ stepUp: signInRequest.stepUp }); }, [signInRequest]);
   // A draft previews configured delivery. An existing Session has no observed delivery reading here.
-  const previewConfiguredLoading = useFeatureEnabled('sessions.codeMode') && target.draft !== undefined;
+  const codeModeEnabled = useFeatureEnabled('sessions.codeMode');
+  const isDraft = target.draft !== undefined;
   const freshCost = React.useCallback((kind: 'skill' | 'mcp_server', id: string): CapabilityCost | null => {
     if (kind === 'skill') {
       const cost = skills.get(id)?.cost;
@@ -377,10 +378,11 @@ export function useSessionCapabilitiesDetail(
       toolCount += 1;
       baselineTokens += tool.tokens;
     }
-    if (!previewConfiguredLoading) return { toolCount, tokensPerTurn: baselineTokens };
-    const delivery = projectMcpToolPromptDeliveryV1(resolveMcpToolLoadingV1(entry.tools), baselineTokens);
+    const loading = codeModeEnabled ? resolveMcpToolLoadingV1(entry.tools) : 'every_turn';
+    if (!isDraft || !codeModeEnabled) return loading === 'on_demand' ? { toolCount } : { toolCount, tokensPerTurn: baselineTokens };
+    const delivery = projectMcpToolPromptDeliveryV1(loading, baselineTokens);
     return { onDemand: delivery.loading === 'on_demand', toolCount, tokensPerTurn: delivery.effectivePromptTokens ?? undefined };
-  }, [skills, servers, mcpCatalog?.pluginServers, agentId, machine?.agentDeclarationsById, previewConfiguredLoading]);
+  }, [skills, servers, mcpCatalog?.pluginServers, agentId, machine?.agentDeclarationsById, codeModeEnabled, isDraft]);
   const detail = React.useMemo<Detail>(
     () => ({
       rules,
