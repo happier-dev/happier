@@ -798,7 +798,9 @@ describe('authored Environment creation through protected preparation and the ex
         expect(prepared).not.toHaveProperty('telemetry');
         expect(opened.content.ownServer).toEqual({ rollout: 'recreate', autoRestorePreviousRelease: true,
             backupBeforeMigration: true, migrationFailurePolicy: 'ask', serviceExports: [] });
-        expect(JSON.parse(definition.document)).toEqual({ services: { app: { image: 'example/app:1', expose: ['8080'] } } });
+        // The file Happier writes for an image comes back after a restart, like the one it writes for built code. A person's own file stays as written.
+        expect(JSON.parse(definition.document)).toEqual({ services: { app: { image: 'example/app:1', expose: ['8080'],
+            ...(adopted ? {} : { restart: 'unless-stopped' }) } } });
         expect(definition).toMatchObject({ contentRevision: 1, profiles: [], services: ['app'], primaryService: 'app',
             composeDigest: `sha256:${createHash('sha256').update(definition.document).digest('hex')}` });
         expect(prepared).toMatchObject({ deployerPrincipals: input.deployerPrincipals, controllerMachineId: 'controller', buildMachineId: 'builder',
