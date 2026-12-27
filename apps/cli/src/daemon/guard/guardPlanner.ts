@@ -206,6 +206,13 @@ export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineG
 export function guardTargetRef(target: Readonly<{ root: Pick<HappierProcessRoot, 'pid' | 'start'> }>): string {
   return processRef(target.root.pid, target.root.start);
 }
+
+/** An episode attempts each Session independently, including Sessions on one host. */
+export function guardEpisodeTargetKey(target: GuardTarget): string {
+  return target.kind === 'session' && target.root.owner.kind === 'session'
+    ? processOwnerKey(target.root.owner) : guardTargetRef(target);
+}
+
 export function projectGuardLadderV1(ladder: GuardLadderPreview): MachineGuardLadderV1 {
   return { steps: ladder.steps.map(step => ({ ...step, candidates: step.candidates.map(candidate => ({
     ref: guardTargetRef(candidate), processRef: processRef(candidate.root.pid, candidate.root.start),
@@ -236,7 +243,7 @@ export function planGuard(input: GuardFacts & Readonly<{ policy: MachineGuardPol
     const footprintBytes = owned.footprintBytes;
     let reason: GuardExclusionReason | undefined = target.kind === 'session' && input.episodeEntries?.some(entry =>
       entry.kind === 'kept_running' && entry.subject?.kind === 'session' && entry.subject.sessionId === target.tracked.happySessionId)
-      ? 'kept_running' : input.failedTargets?.has(guardTargetRef(target)) ? 'stop_failed' : owned.reason;
+      ? 'kept_running' : input.failedTargets?.has(guardEpisodeTargetKey(target)) ? 'stop_failed' : owned.reason;
     if (!reason && footprintBytes === null) reason = 'footprint_unknown';
     if (!reason && target.kind !== 'session' && (!root.stop || !target.wayBack?.some(action =>
       action.label === (target.kind === 'browser' ? 'reopen' : 'start_again')))) reason = 'unsupported_target';

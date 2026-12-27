@@ -36,7 +36,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createSessionMemoryCeiling } from '../platform/linux/sessionMemoryCeiling';
 import { createHappierLinuxScopeName } from '../platform/linux/systemdUserResourceGovernor';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => { runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -76,9 +76,11 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       } } });
     const summary = createMachineResourceSummary({ sampler, nowMs: Date.now, readNearlyFull: () => null, onError: error => { throw error; } });
     const activity = await createActivityLog({ activeServerDir: directory, nowMs: Date.now, resourceSummary: summary });
-    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(10), pid: 10, happySessionId: 's', startedBy: 'daemon' };
+    const tracked: TrackedSession = { trackingKey: sharedSessionHost ? mintSessionTrackingKey() : legacyPidSessionTrackingKey(10),
+      pid: 10, happySessionId: 's', startedBy: 'daemon' };
     const sessions: TrackedSession[] = [tracked, ...Array.from({ length: sessionCount - 1 }, (_, index) => ({
-      trackingKey: legacyPidSessionTrackingKey(11 + index), pid: 11 + index, happySessionId: `s${index + 2}`, startedBy: 'daemon' }))];
+      trackingKey: sharedSessionHost ? mintSessionTrackingKey() : legacyPidSessionTrackingKey(11 + index),
+      pid: sharedSessionHost ? tracked.pid : 11 + index, happySessionId: `s${index + 2}`, startedBy: 'daemon' }))];
     let working = false;
     let otherSessionWorking = false;
     let settledAt = 0;
@@ -140,9 +142,9 @@ describe('memory guard episode on the incumbent minute sampler', () => {
         const rows: Extract<ProcessCensusSnapshot, { status: 'ok' }>['rows'] = [
           ...nativeRoots.map(root => ({ pid: root.pid, ppid: null, start: root.start, principal: { kind: 'uid' as const, value: '1' }, name: 'host',
             memory: footprint === undefined ? null : { bytes: footprint, kind: 'rss' as const }, cpuTimeUs: 0 })),
-          ...(sharedSessionHost && present ? [{ pid: 40, ppid: 10, start: { startTimeMs: 2 },
-            ownerTag: `v1.${scope}.session.s`, principal: { kind: 'uid' as const, value: '1' }, name: 'provider',
-            memory: { bytes: 80, kind: 'rss' as const }, cpuTimeUs: 0 }] : []),
+          ...(sharedSessionHost && present ? sessions.map((session, index) => ({ pid: 40 + index, ppid: session.pid, start: { startTimeMs: 2 },
+            ownerTag: `v1.${scope}.session.${session.happySessionId}`, principal: { kind: 'uid' as const, value: '1' }, name: 'provider',
+            memory: { bytes: index === 0 ? 80 : 40, kind: 'rss' as const }, cpuTimeUs: 0 })) : []),
         ];
         const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 1, rows };
         const facts = await inventory.read();
@@ -543,6 +545,27 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect((await fixture.activity.list({ range: 'today' })).entries).toMatchObject([
         { kind: 'stopped_session', subject: { sessionId: 's' }, outcome: 'done', freedBytes: 80 },
       ]);
+    } finally { await fixture.close(); }
+  });
+
+  it('continues with the smaller Session when the larger Session cannot be warned on their shared host', async () => {
+    const fixture = await setup('session', true, undefined, 2, undefined, 60_000, true);
+    try {
+      const warned: Array<string | undefined> = [];
+      fixture.onNotice(async (state, sessionId) => {
+        if (state.kind === 'stopping') warned.push(sessionId);
+        fixture.setNoticeAvailable(state.kind !== 'stopping' || sessionId !== 's');
+      });
+      for (let minute = 0; minute < 6; minute++) {
+        await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      }
+      expect((await fixture.activity.list({ range: 'today' })).entries).toContainEqual(expect.objectContaining({
+        kind: 'stop_failed', note: 'warning_unavailable', subject: expect.objectContaining({ sessionId: 's' }),
+      }));
+      expect(warned).toEqual(['s', 's2']);
+      expect(fixture.stoppedIds).toEqual(['s2']);
+      expect(fixture.runtime.readPreview()?.excluded.filter(row => row.reason === 'stop_failed'))
+        .toEqual([expect.objectContaining({ footprintBytes: 80 })]);
     } finally { await fixture.close(); }
   });
 

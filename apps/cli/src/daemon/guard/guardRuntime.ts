@@ -11,7 +11,7 @@ import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import type { LiveWorkReadScopeV1 } from '../lifecycle/managedActivity';
 import { equalProcessStart } from '../processes/ownership/types';
 import type { ActivityLog } from './activityLog';
-import { guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, projectGuardLadderV1, type GuardCandidate, type GuardConnectionMinute, type GuardFacts, type GuardLadderPreview, type GuardSessionHostCandidate, type IdleSessionCandidate, type IdlePlanningDemand } from './guardPlanner';
+import { guardEpisodeTargetKey, guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, projectGuardLadderV1, type GuardCandidate, type GuardConnectionMinute, type GuardFacts, type GuardLadderPreview, type GuardSessionHostCandidate, type IdleSessionCandidate, type IdlePlanningDemand } from './guardPlanner';
 
 /**
  * The memory rule acts only under real memory scarcity (owner ruling 2026-11-12, "only under memory pressure";
@@ -242,7 +242,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
     episode.notified = true;
   };
   const fail = async (candidate: GuardCandidate, reason: string) => {
-    episode?.failed.add(guardTargetRef(candidate));
+    episode?.failed.add(guardEpisodeTargetKey(candidate.target));
     await record({ ...entryFor(candidate, 'stop_failed', 'failed'), note: reason });
   };
   const waitForChange = (observed: number, signal: AbortSignal) => new Promise<void>(resolve => {
