@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountMutationContext,
     ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
@@ -71,6 +71,26 @@ describe('BYO Connected Account OAuth', () => {
         await expect(mode.complete(complete, context)).resolves.toMatchObject({ status: 'connected', providerIdentity: { accountId: 'person' } });
         await expect(runtime.refresh(context)).resolves.toMatchObject({ status: 'reconnectRequired' });
         expect(calls).toHaveLength(2);
+    });
+
+    it('keeps a Facebook Page usable after the sign-in that connected it has run out', async () => {
+        const { context, retained } = setup([
+            { access_token: 'short-user' },
+            { access_token: 'long-user', expires_in: 1 },
+            { data: [{ id: 'page', name: 'Our Page', access_token: 'page-token', tasks: ['CREATE_CONTENT'] }] },
+        ]);
+        Object.assign(context.configuration.values, { pageId: 'page' });
+        const runtime = social.connectedAccounts['facebook-pages'].runtime;
+        const mode = runtime.authentication.modes.oauth;
+        if (mode.kind !== 'oauthAuthorizationCode') throw new Error('Missing Facebook OAuth mode');
+        await mode.begin(begin, context);
+        await expect(mode.complete(complete, context)).resolves.toMatchObject({ status: 'connected', providerIdentity: { accountId: 'page' } });
+        expect(retained.get('token')).toBe('page-token');
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+        try {
+            await expect(runtime.status(context)).resolves.toMatchObject({ status: 'connected' });
+            await expect(runtime.materialize({ kind: 'environment', keys: [social.SOCIAL_GRANT_KEY] }, context)).resolves.toBeDefined();
+        } finally { clock.mockRestore(); }
     });
 });
 

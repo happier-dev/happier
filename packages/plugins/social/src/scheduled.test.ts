@@ -449,6 +449,16 @@ it.each(['surviving target', 'last target'] as const)('cancels the selected dest
 });
 
 
+it('refuses to cancel a single Machine post after its occurrence was admitted', async () => {
+    const fixture = harness();
+    const { scheduledPostId, automationId } = await schedulePost(fixture);
+    fixture.markMachineRunAdmitted({ automationId, state: 'queued' });
+    await expect(social.actions['scheduled-cancel'].run({ scheduledPostId }, fixture.context(1999)))
+        .rejects.toMatchObject({ code: 'scheduled_post_active', message: 'Sending has already started. This post can’t be cancelled.' });
+    expect((await fixture.store.get(scheduledPostId))?.value.outcome).toBeNull();
+    expect(fixture.automations.get(automationId)?.enabled).toBe(true);
+});
+
 it.each(['queued', 'claimed', 'running'] as const)(
     'refuses a grouped Machine withdrawal after its occurrence was admitted (%s)', async state => {
         const fixture = harness();

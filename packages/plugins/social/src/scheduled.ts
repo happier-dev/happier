@@ -984,7 +984,7 @@ export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: st
     const schedule = row.automationId === null ? undefined : await readSchedule(row.automationId, context);
     if (isPluginActionApprovalRequestCreated(schedule)) throw refusal('approval_required');
     const rows = await scheduleRows(schedule?.context?.inputs?.targets, saved, context);
-    if (row.automationId !== null && row.siteId === undefined && rows.length > 1 && outcome.status !== 'cancelled') {
+    if (row.automationId !== null && row.siteId === undefined && outcome.status !== 'cancelled') {
         const active = await context.services.actions.execute('workflow.run.list', {
             automationId: row.automationId, origin: 'automation', states: ['queued', 'claimed', 'running'],
             projection: 'membership', limit: 1,

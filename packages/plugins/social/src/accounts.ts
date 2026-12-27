@@ -278,7 +278,8 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                         : selected?.identity ?? ('identify' in config ? await config.identify(io, grant.token) : undefined);
                     if (!identity) throw refusal('reconnect_required');
                     const scopes = grant.scopes ?? [...config.scopes];
-                    const expiry = long ? long.expiresAtMs : grant.expiresAtMs;
+                    // A Page token has no end date; only the person's own sign-in does.
+                    const expiry = meta === 'facebook-pages' ? undefined : long ? long.expiresAtMs : grant.expiresAtMs;
                     await Promise.all([
                         store.set('token', selected?.token ?? grant.token, { signal }),
                         ...(long ? [store.set('metaUserToken', long.token, { signal })] : []),
