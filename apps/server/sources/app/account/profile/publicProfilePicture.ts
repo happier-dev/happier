@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { ATMOSPHERE_PICTURE_MAX_EDGE } from '@happier-dev/brand/atmosphere';
-import { PublicProfilePreparedAtmosphereV1Schema, type PublicProfileAtmosphereV1,
+import { type PublicProfileAtmosphereV1,
     type PublicProfilePreparedAtmosphereV1 } from '@happier-dev/protocol/account/publicProfileAtmosphere';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -25,9 +25,7 @@ export interface PreparedPublicProfilePicture {
 export async function preparePublicProfilePicture(input: Readonly<{ accountId: string; atmosphere: PublicProfilePreparedAtmosphereV1 }>): Promise<
     { ok: true; prepared: PreparedPublicProfilePicture } | { ok: false; reason: 'invalid_picture' | 'account_unavailable' | 'storage_unavailable' }
 > {
-    const parsed = PublicProfilePreparedAtmosphereV1Schema.safeParse(input.atmosphere);
-    if (!parsed.success) return { ok: false, reason: 'invalid_picture' };
-    const atmosphere = parsed.data;
+    const { atmosphere } = input;
     if (atmosphere.source !== 'picture') {
         return { ok: true, prepared: { accountId: input.accountId, atmosphere, uploadId: null, uploadPath: null } };
     }

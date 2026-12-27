@@ -14,12 +14,6 @@ const fsHooks = vi.hoisted(() => ({
     existsSyncCalls: [] as string[],
 }));
 
-const sharpHooks = vi.hoisted(() => ({
-    activeBlurOrResize: 0,
-    peakConcurrentBlurOrResize: 0,
-    blurResizeDelayMs: 0,
-}));
-
 const eligibilityHooks = vi.hoisted(() => ({
     activeCalls: 0,
     peakConcurrentCalls: 0,
@@ -70,44 +64,6 @@ vi.mock('node:fs/promises', async (importOriginal) => {
                 }
             }
             return actual.readFile(...args);
-        }),
-    };
-});
-
-vi.mock('@/storage/blob/sharpRuntime', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/storage/blob/sharpRuntime')>();
-    return {
-        ...actual,
-        loadSharp: vi.fn(async () => {
-            const realSharp = await actual.loadSharp();
-            const wrapped = ((...args: Parameters<typeof realSharp>) => {
-                const instance = realSharp(...args);
-                if (sharpHooks.blurResizeDelayMs > 0) {
-                    const origBlur = instance.blur.bind(instance);
-                    let tracked = false;
-                    instance.blur = ((...blurArgs: Parameters<typeof origBlur>) => {
-                        tracked = true;
-                        return origBlur(...blurArgs);
-                    }) as typeof instance.blur;
-                    const origToBuffer = instance.toBuffer.bind(instance);
-                    instance.toBuffer = (async (...bufArgs: Parameters<typeof origToBuffer>) => {
-                        if (!tracked) return origToBuffer(...bufArgs);
-                        sharpHooks.activeBlurOrResize += 1;
-                        sharpHooks.peakConcurrentBlurOrResize = Math.max(
-                            sharpHooks.peakConcurrentBlurOrResize,
-                            sharpHooks.activeBlurOrResize,
-                        );
-                        try {
-                            await new Promise((resolve) => setTimeout(resolve, sharpHooks.blurResizeDelayMs));
-                            return await origToBuffer(...bufArgs);
-                        } finally {
-                            sharpHooks.activeBlurOrResize -= 1;
-                        }
-                    }) as typeof instance.toBuffer;
-                }
-                return instance;
-            }) as typeof realSharp;
-            return wrapped;
         }),
     };
 });
@@ -165,12 +121,7 @@ vi.mock('@/storage/prisma', async (importOriginal) => {
 
 import { enableServeUi } from './enableServeUi';
 import { bugReportDiagnosticsRoutes } from '../routes/diagnostics/bugReportDiagnosticsRoutes';
-import { renderPublicProfileBackdrop } from '@/app/account/profile/render/publicProfileBackdrop';
 import { evictSignInIneligibleSockets } from '@/app/auth/signInPolicyEviction';
-import { loadSharp } from '@/storage/blob/sharpRuntime';
-import { resolveWallpaperHaze, wallpaperHazeLayers } from '@happier-dev/brand/atmosphere-haze';
-import { GLASS_BLUR_RADIUS_PX } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
-import type { PublicProfilePictureDescriptorV1 } from '@happier-dev/protocol/account/publicProfileAtmosphere';
 
 const restoreEnv = createEnvReset();
 
@@ -183,9 +134,6 @@ describe('W79 Server serial-to-parallel & async I/O contracts', () => {
         fsHooks.activeStats = 0;
         fsHooks.peakConcurrentStats = 0;
         fsHooks.existsSyncCalls.length = 0;
-        sharpHooks.activeBlurOrResize = 0;
-        sharpHooks.peakConcurrentBlurOrResize = 0;
-        sharpHooks.blurResizeDelayMs = 0;
         eligibilityHooks.activeCalls = 0;
         eligibilityHooks.peakConcurrentCalls = 0;
         eligibilityHooks.delayMs = 0;
@@ -281,58 +229,6 @@ describe('W79 Server serial-to-parallel & async I/O contracts', () => {
         } finally {
             await rm(dir, { recursive: true, force: true });
         }
-    });
-
-    it('T3 publicProfileBackdrop: blurs wallpaper haze layers in parallel while preserving exact output', async () => {
-        const sharp = await loadSharp();
-        const width = 32;
-        const height = 24;
-        const rgba = Buffer.alloc(width * height * 4);
-        for (let y = 0; y < height; y++) {
-            for (let x = 0; x < width; x++) {
-                const i = (y * width + x) * 4;
-                rgba[i] = Math.round((x * 255) / (width - 1));
-                rgba[i + 1] = Math.round((y * 255) / (height - 1));
-                rgba[i + 2] = 90;
-                rgba[i + 3] = 255;
-            }
-        }
-        const bytes = await sharp(rgba, { raw: { width, height, channels: 4 } }).png().toBuffer();
-        const picture: PublicProfilePictureDescriptorV1 = {
-            kind: 'photo', title: 'Test', credit: null, adaptiveHaze: false,
-            focus: { x: 0.5, y: 0.5 }, horizon: {}, hour: 0.42,
-            grades: { light: 0.42, dusk: 0.65, night: 0.81 }, dark: 'night',
-            look: { effect: 'original', params: {}, strength: 1, dissolve: { style: 'gradient', from: 0.58, to: 1 } },
-        };
-        const at = { x: 0.5, y: 0.5 };
-        const composition = resolveWallpaperHaze({
-            heads: { dark: 0.9, light: 1, focus: 0.95 },
-            page: 'rgb(20, 24, 30)',
-            primary: 'rgb(255, 255, 255)',
-            column: { x: 0.05, y: 0.05 },
-            at,
-            adaptive: true,
-            layers: wallpaperHazeLayers(GLASS_BLUR_RADIUS_PX),
-        });
-        expect(composition.layers.length).toBeGreaterThanOrEqual(2);
-
-        sharpHooks.blurResizeDelayMs = 25;
-        const result = await renderPublicProfileBackdrop({
-            bytes,
-            picture,
-            layout: 'wallpaper',
-            width,
-            height,
-            dpr: 1,
-            theme: 'light',
-            page: [255, 255, 255],
-            horizonAt: 0.6,
-            wallpaperHaze: { composition, at: { x: 0.5, y: 0.5 } },
-        });
-        expect(result.width).toBe(width);
-        expect(result.height).toBe(height);
-        expect(result.bytes.byteLength).toBeGreaterThan(0);
-        expect(sharpHooks.peakConcurrentBlurOrResize).toBe(composition.layers.length);
     });
 
     it('T4 signInPolicyEviction: evaluates per-account login eligibility in parallel across connected sockets', async () => {

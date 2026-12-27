@@ -1,6 +1,6 @@
 import { PublicProfileAppearanceV1Schema,
     type PublicProfileMutationResultV1, type PublicProfilePublishBodyV1, type PublicProfileRefreshBodyV1 } from '@happier-dev/protocol/account/publicProfilePublication';
-import { projectPublicProfileSnapshot, projectPublicProfileMetadata, validatePublicProfileLayout } from '@happier-dev/protocol/account/projectPublicProfile';
+import { projectPublicProfileSnapshot, projectPublicProfileMetadata } from '@happier-dev/protocol/account/projectPublicProfile';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { inTx } from '@/storage/inTx';
 import { publicProfileUnavailable, publicProfileUpdated, readStoredPublicProfileAppearance, readPublicProfileForMutationInTx, updatePublicProfileInTx, createPublicProfileInTx, type PublicProfileServerDependencies } from './publicProfileStorage';
@@ -12,7 +12,6 @@ import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAcco
 
 /** Stores only the exact reviewed public disclosure, without changing Account mode or keys. */
 export async function publishPublicProfile(accountId: string, body: PublicProfilePublishBodyV1, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileMutationResultV1> {
-    const layout = validatePublicProfileLayout(body.layout);
     const candidate = await preparePublicProfilePicture({ accountId, atmosphere: body.appearance.atmosphere });
     if (!candidate.ok) return publicProfileUnavailable('asset_unavailable');
     const prepared = candidate.prepared;
@@ -37,7 +36,7 @@ export async function publishPublicProfile(accountId: string, body: PublicProfil
             const metadata = projectPublicProfileMetadata(body.metadata, body.policy);
             const data = { state: 'published', policyJson: JSON.stringify(body.policy), metadataJson: JSON.stringify({ disclosure: metadata,
                 projectSelections: body.policy.fields.projects ? body.projectSelections : [] }), queryJson: JSON.stringify(normalizeUsageQuery(body.query)),
-                snapshotJson: JSON.stringify(projectPublicProfileSnapshot(body.snapshot, body.policy)), layoutJson: JSON.stringify(layout),
+                snapshotJson: JSON.stringify(projectPublicProfileSnapshot(body.snapshot, body.policy)), layoutJson: JSON.stringify(body.layout),
                 appearanceJson: JSON.stringify(appearance), publishedAt: row?.publishedAt ?? new Date() };
             return publicProfileUpdated(row ? await updatePublicProfileInTx(tx, row, data)
                 : await createPublicProfileInTx(tx, { accountId, ...data }));

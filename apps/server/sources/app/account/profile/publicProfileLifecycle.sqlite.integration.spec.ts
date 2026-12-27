@@ -98,6 +98,27 @@ describe('Account public profile durable lifecycle', () => {
         } finally { eventRouter.clearIo(); }
     });
 
+    it('returns the withdrawn profile without a second caller read', async () => {
+        const account = await db.account.create({ data: { publicKey: 'profile-withdraw-owner', username: 'withdraw_owner' } });
+        const operator = await db.account.create({ data: { publicKey: 'profile-withdraw-operator', homeRole: 'owner' } });
+        const withdraw = async () => {
+            const reads: string[] = [];
+            const stop = observeSqliteRequests({ before(request) {
+                if (request.model === 'AccountPublicProfile' && request.action.startsWith('find')) reads.push(request.action);
+            } });
+            try { return { result: await unpublishPublicProfile(account.id), reads }; } finally { stop(); }
+        };
+        expect(await withdraw()).toEqual({ result: { kind: 'updated', record: null }, reads: ['findUnique'] });
+        await publishPublicProfile(account.id, body(), publicationEnv, deps);
+        expect(await withdraw()).toEqual({ result: { kind: 'updated', record: null }, reads: ['findUnique'] });
+        await publishPublicProfile(account.id, body(), publicationEnv, deps);
+        await moderatePublicProfile(operator.id, account.id, 'restrict', 'operator restriction');
+        expect(await withdraw()).toMatchObject({
+            result: { kind: 'updated', record: { state: 'draft', restriction: { reason: 'operator restriction' } } },
+            reads: ['findUnique', 'findUniqueOrThrow'],
+        });
+    });
+
     it('serves an embed from one publication snapshot and admits each mutation body once', async () => {
         const account = await db.account.create({ data: { publicKey: 'profile-embed-cost', username: 'profile_cost' } });
         const candidate = body();

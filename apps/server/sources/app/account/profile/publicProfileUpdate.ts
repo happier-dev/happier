@@ -1,5 +1,5 @@
-import { PublicProfileUpdateBodyV1Schema, PublicProfileAppearanceV1Schema, type PublicProfileMutationResultV1, type PublicProfileUpdateBodyV1 } from '@happier-dev/protocol/account/publicProfilePublication';
-import { projectPublicProfileSnapshot, projectPublicProfileMetadata, validatePublicProfileLayout } from '@happier-dev/protocol/account/projectPublicProfile';
+import { PublicProfileAppearanceV1Schema, type PublicProfileMutationResultV1, type PublicProfileUpdateBodyV1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import { projectPublicProfileSnapshot, projectPublicProfileMetadata } from '@happier-dev/protocol/account/projectPublicProfile';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { inTx } from '@/storage/inTx';
 import { parsePublicProfileRecord, publicProfileUnavailable, publicProfileUpdated, readPublicProfileForMutationInTx, updatePublicProfileInTx } from './publicProfileStorage';
@@ -8,9 +8,7 @@ import { preparePublicProfilePicture, completePublicProfilePictureInTx, retirePu
 import { log } from '@/utils/logging/log';
 
 /** Commits disclosure edits and any freshly prepared facts together, preserving omitted consent. */
-export async function updatePublicProfile(accountId: string, input: PublicProfileUpdateBodyV1): Promise<PublicProfileMutationResultV1> {
-    const body = PublicProfileUpdateBodyV1Schema.parse(input);
-    const layout = body.layout && validatePublicProfileLayout(body.layout);
+export async function updatePublicProfile(accountId: string, body: PublicProfileUpdateBodyV1): Promise<PublicProfileMutationResultV1> {
     const candidate = body.appearance && await preparePublicProfilePicture({ accountId, atmosphere: body.appearance.atmosphere });
     if (candidate && !candidate.ok) return publicProfileUnavailable('asset_unavailable');
     const prepared = candidate?.ok ? candidate.prepared : undefined;
@@ -38,7 +36,7 @@ export async function updatePublicProfile(accountId: string, input: PublicProfil
                     projectSelections: policy.fields.projects ? body.projectSelections ?? current.projectSelections : [] }),
                 queryJson: JSON.stringify(query), snapshotJson: body.snapshot ? JSON.stringify(projectPublicProfileSnapshot(body.snapshot, policy))
                     : queryChanged || !current.snapshot ? null : JSON.stringify(projectPublicProfileSnapshot(current.snapshot, policy)),
-                ...(layout ? { layoutJson: JSON.stringify(layout) } : {}), ...(appearance ? { appearanceJson: JSON.stringify(appearance) } : {}),
+                ...(body.layout ? { layoutJson: JSON.stringify(body.layout) } : {}), ...(appearance ? { appearanceJson: JSON.stringify(appearance) } : {}),
             }));
         }, { isolationLevel: 'ReadCommitted' });
     } finally {

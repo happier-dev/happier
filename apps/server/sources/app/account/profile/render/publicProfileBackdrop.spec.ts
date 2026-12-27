@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ATMOSPHERE_DISSOLVES, ATMOSPHERE_LOOKS, backdropBandGrade, cropOf, pictureBackdropProps, renderBackdrop } from '@happier-dev/brand/atmosphere';
-import { resolveWallpaperHaze, wallpaperHazeLayers } from '@happier-dev/brand/atmosphere-haze';
 import type { PublicProfilePictureDescriptorV1 } from '@happier-dev/protocol/account/publicProfileAtmosphere';
-import { GLASS_BLUR_RADIUS_PX } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
 import { loadSharp } from '@/storage/blob/sharpRuntime';
 import { renderPublicProfileBackdrop } from './publicProfileBackdrop';
 
@@ -123,26 +121,6 @@ describe('renderPublicProfileBackdrop', () => {
         expect(outputs.size).toBeGreaterThan(8);
     });
 
-    it('composites the shared wallpaper layers and resolved veil at the actual target geometry', async () => {
-        const sharp = await loadSharp();
-        const source = await fixture(100, 80);
-        const input = { bytes: source.bytes, picture, layout: 'wallpaper' as const, width: 65, height: 41,
-            theme: 'dark' as const, page: [20, 24, 30] as const, horizonAt: 0.5 };
-        const at = { x: 0.5, y: 0.5 };
-        const composition = resolveWallpaperHaze({ heads: { dark: 0.9, light: 1, focus: 0.95 }, page: 'rgb(20, 24, 30)',
-            primary: 'rgb(255, 255, 255)', column: { x: 0.05, y: 0.05 }, at, adaptive: true,
-            layers: wallpaperHazeLayers(GLASS_BLUR_RADIUS_PX) });
-        expect(composition.veil?.alpha).toBeGreaterThan(0);
-        const [base, hazed] = await Promise.all([renderPublicProfileBackdrop(input),
-            renderPublicProfileBackdrop({ ...input, wallpaperHaze: { composition, at } })]);
-        const [a, b] = await Promise.all([sharp(base.bytes).raw().toBuffer(), sharp(hazed.bytes).raw().toBuffer()]);
-        expect(a.length).toBe(65 * 41 * 4);
-        expect(b.length).toBe(a.length);
-        expect(b.subarray(0, 4)).toEqual(a.subarray(0, 4));
-        const middle = (20 * 65 + 32) * 4;
-        expect(b.subarray(middle, middle + 3)).not.toEqual(a.subarray(middle, middle + 3));
-    });
-
     it('measures real full-size OG and desktop output work', async () => {
         const sharp = await loadSharp();
         const source = await fixture(2560, 1440);
@@ -152,13 +130,8 @@ describe('renderPublicProfileBackdrop', () => {
         ] as const) {
             const start = performance.now();
             const memory = process.memoryUsage().rss;
-            const at = { x: 0.5, y: 0.5 };
-            const composition = resolveWallpaperHaze({ heads: { dark: 0.9, light: 1, focus: 0.95 }, page: 'rgb(20, 24, 30)',
-                primary: 'rgb(255, 255, 255)', column: { x: 0.25, y: 0.18 }, at, adaptive: true,
-                layers: wallpaperHazeLayers(GLASS_BLUR_RADIUS_PX) });
             const result = await renderPublicProfileBackdrop({ bytes: source.bytes, picture: { ...picture, look: { ...picture.look, effect: 'painted-fine' } },
-                layout, width, height, theme: 'dark', page: [20, 24, 30], horizonAt: 0.57,
-                ...(layout === 'wallpaper' ? { wallpaperHaze: { composition, at } } : {}) });
+                layout, width, height, theme: 'dark', page: [20, 24, 30], horizonAt: 0.57 });
             const metadata = await sharp(result.bytes).metadata();
             expect(metadata).toMatchObject({ width, height, format: 'png' });
             console.info('public-profile-backdrop-cost', { width, height, layout, elapsedMs: Math.round(performance.now() - start),
