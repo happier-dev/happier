@@ -269,7 +269,7 @@ describe('managed SVC09 Windows job custody', () => {
         censusAvailable = false;
         await expect(handle.dispose()).rejects.toMatchObject({ code: 'plugin_managed_server_termination_incomplete' });
         expect(await queryProcessCustodyJob({ executablePath: helperPath, jobName: custodyWitness.job })).toBe('live');
-        expect(readManagedServiceEndpointProjectionCandidates(join(root, 'durability'))).toHaveLength(1);
+        expect(await readManagedServiceEndpointProjectionCandidates(join(root, 'durability'))).toHaveLength(1);
         censusAvailable = true;
         await handle.dispose().catch(cause => {
             throw new Error(`Restored native custody observations: ${JSON.stringify(nativeObservations)}`, { cause });
@@ -278,7 +278,7 @@ describe('managed SVC09 Windows job custody', () => {
         await expect(queryProcessCustodyJob({
             executablePath: helperPath, jobName: projectedRecord.process.startIdentity.slice('winjob:'.length),
         })).resolves.toBe('absent');
-        expect(readManagedServiceEndpointProjectionCandidates(join(root, 'durability'))).toEqual([]);
+        expect(await readManagedServiceEndpointProjectionCandidates(join(root, 'durability'))).toEqual([]);
         expect(handle.snapshot().state).toBe('stopped');
         const stopped = await readProcessCensus({ freshness: 'fresh', scope: 'all', fields: [] });
         expect(stopped.status).toBe('ok');
@@ -329,6 +329,6 @@ describe('managed SVC09 Windows job custody', () => {
         });
         // Cleanup still enforces containment on the occurrenceId-unique job name
         // (a no-op when the job never existed), but no custody was published.
-        expect(readManagedServiceEndpointProjectionCandidates(join(root, 'durability'))).toEqual([]);
+        expect(await readManagedServiceEndpointProjectionCandidates(join(root, 'durability'))).toEqual([]);
     });
 });

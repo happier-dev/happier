@@ -1,15 +1,12 @@
 import { createHash } from 'node:crypto';
-import {
-    lstatSync,
-    readdirSync,
-} from 'node:fs';
+import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { managedServiceEndpointHostPolicyForMode, readManagedServiceEndpointUrl } from '@happier-dev/protocol/plugins/managedServiceEndpointUrl';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 
-import { readPrivateOwnerFileSync } from '@/daemon/privateBearerFile';
+import { readPrivateOwnerFile } from '@/daemon/privateBearerFile';
 
 type ManagedServiceEndpointProjectionBaseV1 = Readonly<{
     v: 1;
@@ -283,30 +280,28 @@ export function parseManagedServiceEndpointProjectionV1(
     });
 }
 
-function readPrivateJsonFile(path: string): unknown {
+async function readPrivateJsonFile(path: string): Promise<unknown> {
     try {
-        const facts = lstatSync(path);
-        if (!facts.isFile() || facts.isSymbolicLink()) return null;
-        return JSON.parse(readPrivateOwnerFileSync(path)) as unknown;
+        return JSON.parse(await readPrivateOwnerFile(path)) as unknown;
     } catch {
         return null;
     }
 }
 
-export function readManagedServiceEndpointProjectionCandidates(
+export async function readManagedServiceEndpointProjectionCandidates(
     rootDir: string,
-): readonly ManagedServiceEndpointProjectionV1[] {
+): Promise<readonly ManagedServiceEndpointProjectionV1[]> {
     try {
         const projectionDir = join(rootDir, 'endpoint-projections');
-        const directoryFacts = lstatSync(projectionDir);
+        const directoryFacts = await lstat(projectionDir);
         if (!directoryFacts.isDirectory() || directoryFacts.isSymbolicLink()) return Object.freeze([]);
-        const entries = readdirSync(projectionDir)
+        const entries = (await readdir(projectionDir))
             .filter((entry) => /^[a-f0-9]{64}\.json$/u.test(entry))
             .sort();
         const projections: ManagedServiceEndpointProjectionV1[] = [];
         for (const entry of entries) {
             const projection = parseManagedServiceEndpointProjectionV1(
-                readPrivateJsonFile(join(projectionDir, entry)),
+                await readPrivateJsonFile(join(projectionDir, entry)),
             );
             if (
                 !projection

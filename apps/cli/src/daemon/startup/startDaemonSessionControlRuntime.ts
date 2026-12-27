@@ -3538,7 +3538,7 @@ export async function startDaemonSessionControlRuntime(
         }, sessionId);
       }));
       const roots = listHappierProcessRoots({ snapshot, bootTimeMs,
-        sessionServices: readManagedServiceEndpointProjectionCandidates(
+        sessionServices: await readManagedServiceEndpointProjectionCandidates(
           join(resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }).stateDir, 'managed-servers')),
         nativeContainers: pluginRuntimeController.getState().activeRegistry?.projectManagedServices.readNativeContainerSources() ?? [],
         trackedSessions: [...params.trackedSessionsByKey.values()].map(session => ({ ...session,
