@@ -238,7 +238,7 @@ const team = CATALOG.team;
 const teamLimits = CATALOG.teamLimits;
 
 /** Voice is offered only while the production Home runs it. */
-const includesVoice = (minutes: number | null) => CATALOG.hostedVoiceAvailable && (minutes ?? 0) > 0;
+const includesVoice = (minutes: number | null | undefined) => CATALOG.hostedVoiceAvailable && (minutes ?? 0) > 0;
 
 /** Free, the catalog's paid plans in order, then Team: the app's plan ladder. */
 export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
