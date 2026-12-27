@@ -606,16 +606,20 @@ describe('Account review Actions', () => {
     expect(h.rows.get(heldId)!.index.contentRevision).toBe('4');
   });
 
-  it('continues a fieldless Wait with no result, and refuses generation without a conversation', async () => {
+  it.each([
+    { name: 'the person', context: actor, source: { kind: 'human', accountId: 'editor' } },
+    { name: 'an Agent', context: { ...actor, authority: 'account_automation', surface: 'agent' }, source: { kind: 'published', by: 'agent' } },
+  ] as const)('records Continue by $name on a fieldless Wait without an answer value', async ({ context, source }) => {
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [
       { kind: 'wait', id: 'wait', document: { text: 'Continue?', references: [], attachments: [] } },
     ] });
-    const h = harness({ definition });
+    const h = harness({ definition, callerAccountId: 'editor' });
     await expect(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'generate' }, context: actor }))
       .rejects.toMatchObject({ code: 'continuation_unavailable' });
-    await expect(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'use_result' }, context: actor }))
-      .resolves.toMatchObject({ disposition: 'completed' });
+    await expect(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'use_result' }, context }))
+      .resolves.toMatchObject({ disposition: 'completed', invocation: { lifecycle: 'completed' } });
     expect(h.progress().result).toBeUndefined();
+    expect(h.progress().review).toEqual({ resultSource: source, decision: { kind: 'use_result', requestedFromContentRevision: '4' } });
   });
 
   it('routes both review operations through the Account Action ingress', async () => {

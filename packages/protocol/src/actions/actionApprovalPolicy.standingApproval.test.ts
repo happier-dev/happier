@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { prepareCanvasDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import { getActionSpec } from './actionSpecs.js';
+import { SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 } from './actionIds.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { MachineSetupApplyInputV1Schema } from '../machines/managed/actionsV1.js';
@@ -146,6 +147,27 @@ describe('Workflow steps under the default question', () => {
       expect(asks(actionId, caller, ask)).toBe(true);
       expect(asks(actionId, caller, none, { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })).toBe(true);
     }
+  });
+
+  describe('opening a pull request', () => {
+    const actionId = SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1;
+    const asksToOpen = (actionCaller: typeof run, settings: Parameters<typeof normalizeActionsSettingsV1>[0] = none) =>
+      resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input: { cwd: '/repo', base: 'main', head: 'feature', title: 'Review update' },
+        settings: normalizeActionsSettingsV1(settings), context: { surface: 'agent', authority: 'account_automation', actionCaller } }).required;
+
+    it('does not ask by default when the person started or approved the Run', () => {
+      expect(asksToOpen(started)).toBe(false);
+      expect(asksToOpen(approved)).toBe(false);
+    });
+
+    it('keeps an explicit Ask even when the person started the Run', () => {
+      const ask = { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } } as const;
+      expect(asksToOpen(started, ask)).toBe(true);
+    });
+
+    it('asks before the PR effect on an Agent-started Run without a separate PR approval', () => {
+      expect(asksToOpen(run)).toBe(true);
+    });
   });
 
   it('deploys without a question in a Run a person started or approved, and leaves it to the choice on the trigger otherwise', () => {
