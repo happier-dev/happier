@@ -1,3 +1,4 @@
+import type { MachineSetupObservationV1 } from '@happier-dev/protocol/machines/setup/machineSetupObservationV1';
 import type { MachineSetupObservationReasonV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupObservationReasonV1';
 import type { z } from 'zod/mini';
 import type { FiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -19,6 +20,15 @@ const REASON_KEYS = {
   native_effect_failed: 'machineDetailPage.security.reasons.checkFailed',
   admin_access_unavailable: 'machineDetailPage.security.reasons.adminAccessUnavailable',
 } as const satisfies Record<MachineSetupObservationReason, string>;
+
+export function machineSetupRecipeStatusWord(status: MachineSetupObservationV1['recipes'][number]['status'] | null): string {
+    switch (status) {
+        case 'satisfied': return t('deps.ui.installed');
+        case 'drifted': return t('machinePresets.setup.tab.recipeDrifted');
+        case 'unsupported': return t('machinePresets.setup.tab.recipeUnsupported');
+        default: return t('machinePresets.setup.tab.recipeUnchecked');
+    }
+}
 
 /** The setup owner's typed reason, in words: one sentence for Security's updates rows and Setup's recipe rows. */
 export function describeMachineSetupReason(reason: MachineSetupObservationReason | null | undefined): string {

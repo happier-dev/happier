@@ -47,7 +47,7 @@ export type ManagedInventoryRowPresentation = Readonly<{
     row: InstalledRow;
     facts: SettingsCollectionRowFacts<ManagedInventoryField>;
     /** A route is display/navigation context, never an execution target or an admission grant. */
-    home: Readonly<{ href: string | ReturnType<typeof buildPluginDetailRoute> | ReturnType<typeof buildStoreListingRoute> | null; scope: ServerAccountScope }>;
+    home: Readonly<{ href: string | ReturnType<typeof buildPluginDetailRoute> | ReturnType<typeof buildStoreListingRoute> | null; scope: ServerAccountScope; onMachine?: (machine: MachineAdministrationTargetV1) => string }>;
     machines: readonly MachineAdministrationTargetV1[] | null;
     projects: readonly string[] | null;
     /**
@@ -66,14 +66,25 @@ function inventoryPluginHomeHref(pluginId: string, machine: MachineAdministratio
         machine && { serverId: machine.serverIdentityId, machineId: machine.machineId });
 }
 
-/** A row in a Machine group opens its plugin on that group's Machine. */
+export function inventoryRowGroupMachine(presentation: ManagedInventoryRowPresentation, machineGroupKey?: string) {
+    return machineGroupKey ? presentation.machines?.find(candidate =>
+        inventoryMachineKey(presentation.row.scope, candidate) === machineGroupKey) : undefined;
+}
+
+/** Machine-specific destinations follow the row's group. */
 export function inventoryRowHomeHref(presentation: ManagedInventoryRowPresentation, machineGroupKey?: string) {
+    const machine = inventoryRowGroupMachine(presentation, machineGroupKey);
     const { row } = presentation;
-    if (row.kind === 'plugin' && machineGroupKey) {
-        const machine = presentation.machines?.find(candidate => inventoryMachineKey(row.scope, candidate) === machineGroupKey);
-        if (machine) return inventoryPluginHomeHref(row.native.pluginId, machine);
+    if (machine) {
+        if (row.kind === 'plugin') return inventoryPluginHomeHref(row.native.pluginId, machine);
+        if (row.kind === 'software') return inventorySoftwareHomeHref(row.scope, machine.machineId);
+        if (presentation.home.onMachine) return presentation.home.onMachine(machine);
     }
     return presentation.home.href;
+}
+
+function inventorySoftwareHomeHref(scope: ServerAccountScope, machineId: string) {
+    return machinePageHref({ door: 'rail', target: { serverId: scope.serverId, machineId }, tab: { id: 'setup' } });
 }
 
 /** The Account's Machine display names, by membership key and by id (the Reach presentation owner's). */
@@ -200,6 +211,7 @@ function presentInventoryRowInternal(
     let title: string;
     let context: string | null = null;
     let href: ManagedInventoryRowPresentation['home']['href'];
+    let onMachine: ManagedInventoryRowPresentation['home']['onMachine'];
     let statuses: readonly string[] | null = null;
     let included = false;
     let machines: readonly MachineAdministrationTargetV1[] | null = input.machine ? [input.machine] : null;
@@ -273,8 +285,7 @@ function presentInventoryRowInternal(
         }
         case 'software':
             title = row.presentation.title; context = row.presentation.description ?? null;
-            href = machinePageHref({ door: 'rail', target: { serverId: row.scope.serverId,
-                machineId: input.machine?.machineId ?? row.installations[0]!.machineId } });
+            href = inventorySoftwareHomeHref(row.scope, input.machine?.machineId ?? row.installations[0]!.machineId);
             machines = serverIdentityId ? row.installations.flatMap(installation => portable(installation.machineId) ?? []) : null;
             break;
         case 'mcpServer':
@@ -319,13 +330,16 @@ function presentInventoryRowInternal(
                 const entry = batchContext?.agentEntriesById
                     ? batchContext.agentEntriesById.get(row.native)
                     : getResolvedAgentCatalogEntries({ enabledAgentIds: [] }).find(candidate => candidate.agentId === row.native);
-                href = createAgentSettingsRoute({ agentId: row.native, identity: entry?.identity ?? null,
-                    ...(input.machine ? { machine: input.machine } : {}) });
+                const agentId = row.native;
+                const route = (machine?: MachineAdministrationTargetV1) =>
+                    createAgentSettingsRoute({ agentId, identity: entry?.identity ?? null, machine });
+                onMachine = route;
+                href = route(input.machine ?? undefined);
                 machines = serverIdentityId ? row.machineIds.flatMap(id => portable(id) ?? []) : null;
             }
             break;
     }
-    return { row, home: { href, scope: row.scope }, machines, projects, included,
+    return { row, home: { href, scope: row.scope, onMachine }, machines, projects, included,
         facts: { key: row.key, title, context, status: statuses?.[0] ?? null, fields: {
             kind: [row.kind], status: statuses, machine: machines?.map(machine => inventoryMachineKey(row.scope, machine)) ?? null,
             project: projects,

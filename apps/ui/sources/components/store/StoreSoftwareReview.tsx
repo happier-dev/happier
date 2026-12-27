@@ -53,6 +53,7 @@ type RemoveReviewProps = Readonly<{
   intent: 'remove';
   name: string;
   row: Extract<InstalledSoftwareRow, { subject: 'recipe' }>;
+  machineId?: string;
   scope: ServerAccountScope;
 }>;
 type PresetReviewProps = Readonly<{
@@ -113,8 +114,9 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   const pickingSetupMachine = preset !== null || recipe !== null;
   const installedMachines = React.useMemo(() => ({ targets: machines.targets.filter(entry =>
     row?.installations.some(installation => installation.machineId === entry.machine.machineId)) }), [machines.targets, row]);
+  const removalMachineId = props.intent === 'remove' ? props.machineId : undefined;
   const [selectedId, setSelectedId] = React.useState<string | null>(
-    recipeMachineId ?? (row?.installations.length === 1 ? row.installations[0]!.machineId : null),
+    recipeMachineId ?? removalMachineId ?? (row?.installations.length === 1 ? row.installations[0]!.machineId : null),
   );
   const { binding } = useServerCredentialAccountScopeBinding(props.scope.serverId);
   const preparation = React.useRef<AbortController | null>(null);
@@ -336,7 +338,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
           }}
         />
       ) : null}
-      {!prepared && ((pickingSetupMachine && !recipeMachineId) || (row && row.installations.length > 1)) ? (
+      {!prepared && ((pickingSetupMachine && !recipeMachineId) || (row && !removalMachineId && row.installations.length > 1)) ? (
         <SectionContentRow>
           <SoftwareMachineSelect testID="store.software.review.machine" machines={pickingSetupMachine ? machines : installedMachines} selectedId={selectedId}
             placeholder={t('capabilities.store.softwarePage.chooseMachine')}

@@ -43,6 +43,7 @@ import { groupManagedInventoryAttention, type ManagedInventoryAttention, type Ma
 import {
   inventoryMachineKey,
   inventoryKindTitle,
+  inventoryRowGroupMachine,
   inventoryRowHomeHref,
   inventoryWhereWords,
   type InventoryMachineNames,
@@ -56,6 +57,7 @@ import type {
 } from './ManagedInventorySections';
 import { ManagedInventoryCoverage } from './ManagedInventoryCoverage';
 import { inventoryFamilyPageContinuation } from './inventoryCoverage';
+import { machineSetupRecipeStatusWord } from '@/components/machines/setup/machineSetupReasonText';
 import { showStoreSoftwareRemovalReview } from '../StoreSoftwareReview';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -443,14 +445,16 @@ function SoftwareRecipeRemovalAction(props: Readonly<{
   row: Extract<InstalledRow, { kind: 'software'; subject: 'recipe' }>;
   name: string;
   testID: string;
+  machineId?: string;
 }>) {
   const machineIds = React.useMemo(() => new Set(props.row.installations.map(installation => installation.machineId)), [props.row.installations]);
   const selectCanRemove = React.useCallback((machines: readonly Machine[]) =>
-    machines.some(machine => machineIds.has(machine.id) && canManageMachine(machine)), [machineIds]);
+    machines.some(machine => (props.machineId ? machine.id === props.machineId : machineIds.has(machine.id))
+      && canManageMachine(machine)), [machineIds, props.machineId]);
   const canRemove = useMachineListForServerSelection(props.row.scope.serverId, selectCanRemove);
   return canRemove ? <ItemRowActions title={props.name} overflowOnly overflowTriggerTestID={`${props.testID}.more`}
     actions={[{ id: `${props.testID}.remove`, title: t('common.remove'), icon: 'trash', destructive: true,
-      onPress: () => showStoreSoftwareRemovalReview({ name: props.name, row: props.row }) }]} /> : null;
+      onPress: () => showStoreSoftwareRemovalReview({ name: props.name, row: props.row, machineId: props.machineId }) }]} /> : null;
 }
 
 function InventorySection(
@@ -516,6 +520,12 @@ function InventorySection(
   const renderRow = (row: InstalledRow) => {
     const presentation = state.presentations.get(row.key);
     const title = presentation?.facts.title ?? row.key;
+    const machineId = (presentation && inventoryRowGroupMachine(presentation, section.machineGroupKey)?.machineId)
+      ?? props.input.machine?.machineId;
+    const recipeInstallation = row.kind === 'software' && row.subject === 'recipe'
+      ? machineId ? row.installations.find(installation => installation.machineId === machineId)
+        : row.installations.length === 1 ? row.installations[0] : undefined
+      : undefined;
     return (
       <CapabilityRow
         key={row.key}
@@ -523,12 +533,13 @@ function InventorySection(
         title={title}
         qualifier={props.mixed ? inventoryKindWord(row.kind) : undefined}
         description={presentation?.facts.context ?? null}
+        lead={recipeInstallation ? machineSetupRecipeStatusWord(recipeInstallation.observation?.status ?? null) : undefined}
         whereSummary={inventoryWhereWords(presentation, props.input, props.names)}
         mark={<RowMark row={row} title={title} input={props.input} />}
         rowRole={titleOnly ? 'item' : undefined}
         divider={false}
         action={row.kind === 'software' && row.subject === 'recipe' ? (
-          <SoftwareRecipeRemovalAction row={row} name={title} testID={`${props.testID}.row.${row.key}`} />
+          <SoftwareRecipeRemovalAction row={row} name={title} machineId={machineId} testID={`${props.testID}.row.${row.key}`} />
         ) : undefined}
         onPress={presentation?.home.href ? () => props.go(inventoryRowHomeHref(presentation, section.machineGroupKey)) : undefined}
       />

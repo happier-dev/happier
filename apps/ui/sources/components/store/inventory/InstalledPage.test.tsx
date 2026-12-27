@@ -118,6 +118,15 @@ it('summarizes all-Machine membership once and keeps a subset explicit in the ac
     await vi.waitFor(() => expect(row('codex')).toBeDefined());
     expect(row('codex')!.props.whereSummary).toBe(t('storeInstalled.everyMachine'));
     expect(row('claude')!.props.whereSummary).toBe('Machine a');
+    const { router } = await import('expo-router');
+    const { inventoryMachineKey } = await import('./inventoryRows');
+    const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const serverIdentityId = getServerProfileById(home.scope.serverId)!.serverIdentityId!;
+    const target = { serverIdentityId, machineId: 'b' };
+    await act(async () => { router.setParams({ group: 'machine' }); });
+    const id = `store.installed.section.${inventoryMachineKey(home.scope, target)}.row.${serverAccountScopedResourceKey(home.scope, 'agent', 'machineAgent', 'codex')}`;
+    await screen.pressByTestIdAsync(id);
+    expect(routeMock.push.mock.calls.at(-1)?.[0]).toContain(`machineId=b&serverIdentityId=${encodeURIComponent(serverIdentityId)}`);
     expect(rpc.state.requests).toHaveLength(0);
 });
 
@@ -146,6 +155,42 @@ it('renders recorded Software and watches in Installed and shares the Software p
     </PluginSurfaceFocusEligibilityProvider>);
     await vi.waitFor(() => expect(embed.findByTestId(`machine.inventory.section.installed.row.${row.key}`)).not.toBeNull());
     expect(rpc.state.requests.filter(request => request.method !== 'capabilities.detect')).toHaveLength(0);
+});
+
+it('shows each grouped recipe’s recorded presence, including a computer that has never reported it', async () => {
+    const serverIdentityId = 'srv_installed_presence';
+    const ref = { pluginId: 'example.software', recipeId: 'owned', revision: '1' };
+    const machines = (['satisfied', 'drifted', null] as const).map((status, index) => createMachineFixture({
+        id: `software-${index}`, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!,
+            agentInventory: { checkedAt: 1, installedAgentIds: [] },
+            setup: { version: 1, revision: 1, exclusions: [], sources: [{ kind: 'direct', setup: {
+                items: [{ kind: 'softwareRecipe', selection: { ref, inputs: {} } }],
+            } }] },
+        }, daemonState: status ? { status: 'running', setup: { version: 1, desiredRevision: 1, status, recipes: [{ ref, status, steps: [] }] } } : null,
+    }));
+    await account.restore({ serverIdentityId, machines });
+    const scope = storage.getState().settingsScope!;
+    const { router } = await import('expo-router');
+    const { inventoryMachineKey } = await import('./inventoryRows');
+    const { CapabilityRow } = await import('@/components/capabilities/row/CapabilityRow');
+    const inventory = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true }), { wrapper: Boundary });
+    await waitForHomeGovernance(() => {
+        expect(inventory.getCurrent().families.software.rows[0]?.installations.map(installation =>
+            'observation' in installation ? installation.observation?.status : undefined)).toEqual(['satisfied', 'drifted', undefined]);
+    });
+    const rowKey = inventory.getCurrent().families.software.rows[0]!.key;
+    router.setParams({ group: 'machine' });
+    const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    const label = (machineId: string) => {
+        const group = inventoryMachineKey(scope, { serverIdentityId, machineId });
+        return screen.findAllByType(CapabilityRow).find(node => node.props.testID === `store.installed.section.${group}.row.${rowKey}`)?.props.lead;
+    };
+    await waitForHomeGovernance(() => {
+        expect(label('software-0'), screen.getTextContent()).toBe(t('deps.ui.installed'));
+        expect(label('software-1')).toBe(t('machinePresets.setup.tab.recipeDrifted'));
+        expect(label('software-2')).toBe(t('machinePresets.setup.tab.recipeUnchecked'));
+    });
+    expect(screen.findByTestId('store.installed.needs')).toBeNull();
 });
 
 it('names installed Software by its declared recipe and toolchain titles, never their ids', async () => {
@@ -179,10 +224,11 @@ it('names installed Software by its declared recipe and toolchain titles, never 
 });
 
 it.each([
-    { count: 2, outcome: 'approval' },
-    { count: 1, outcome: 'cancel' },
-    { count: 1, outcome: 'password before the receipt' },
-])('reviews removal of one explicit installed Software Machine ($count installations, $outcome)', async ({ count, outcome }) => {
+    { count: 2, outcome: 'approval', grouped: false },
+    { count: 2, outcome: 'approval', grouped: true },
+    { count: 1, outcome: 'cancel', grouped: false },
+    { count: 1, outcome: 'password before the receipt', grouped: false },
+])('reviews removal of one explicit installed Software Machine ($count installations, $outcome, grouped=$grouped)', async ({ count, outcome, grouped }) => {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
     const { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
         ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
@@ -283,11 +329,21 @@ it.each([
     const row = inventory.getCurrent().families.software.rows[0]!;
     expect(row.installations.map(installation => installation.machineId)).toEqual(machines.map(machine => machine.id));
     const prefix = count === 1 ? 'machine.inventory' : 'store.installed';
+    const { router } = await import('expo-router');
+    const { inventoryMachineKey } = await import('./inventoryRows');
+    const machineGroup = inventoryMachineKey(scope, { serverIdentityId: `srv_installed_software_remove_${count}`, machineId: 'software-b' });
+    if (grouped) router.setParams({ group: 'machine' });
     const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active>{count === 1
         ? <MachineInventoryBlock serverId={scope.serverId} machineId="software-a" scope={scope} /> : <InstalledPage />}</PluginSurfaceFocusEligibilityProvider>);
     // The Machine door groups Software under its Installed section (Agents & tools, lab b4).
-    const id = `${prefix}.section.${count === 1 ? 'installed' : 'software'}.row.${row.key}`;
+    const id = `${prefix}.section.${count === 1 ? 'installed' : grouped ? machineGroup : 'software'}.row.${row.key}`;
     await vi.waitFor(() => expect(page.findByTestId(id)).not.toBeNull());
+    if (grouped) {
+        const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+        await page.pressByTestIdAsync(id);
+        expect(routeMock.push).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail',
+            target: { serverId: scope.serverId, machineId: 'software-b' }, tab: { id: 'setup' } }));
+    }
     // Removal sits behind the row's "…" menu (J50), not inline on the row.
     expect(page.findAllHostsByTestId(`${id}.remove`)).toHaveLength(0);
     expect(page.findAllHostsByTestId(`${id}.more`)).toHaveLength(1);
@@ -303,7 +359,8 @@ it.each([
         return <>{content}{chrome?.kind === 'card' ? chrome.footer : null}</>;
     }
     const modal = await renderScreen(<PresentedModal />);
-    if (count > 1) {
+    if (grouped) expect(modal.findByTestId('store.software.review.machine')).toBeNull();
+    if (count > 1 && !grouped) {
         const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
         const { filter: picker } = modal.findByType(SelectionListFilterChip).props;
         expect(picker.options.map((entry: { id: string }) => entry.id).sort()).toEqual(['software-a', 'software-b']);

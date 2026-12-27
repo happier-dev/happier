@@ -55,7 +55,7 @@ import {
   type MachineSetupState,
 } from './useMachineSetup';
 import type { MachineSetupPresetUpdateV1 } from './useMachinePresetUpdates';
-import { describeMachineSetupReason } from './machineSetupReasonText';
+import { describeMachineSetupReason, machineSetupRecipeStatusWord } from './machineSetupReasonText';
 import { MachineSetupReviewInPlace } from './MachineSetupReviewInPlace';
 import { MachineSetupRunProgress } from './MachineSetupRunRegion';
 import { readMachineSetupRunRecovery } from './machineSetupRunRecovery';
@@ -723,14 +723,7 @@ function RecipeRow(
       ? t('machinePresets.setup.tab.fromPreset', { preset: props.presetName })
       : t('machinePresets.setup.tab.fromAPreset')
     : t('machinePresets.setup.tab.addedHere');
-  const state =
-    recipe.status === 'drifted'
-      ? t('machinePresets.setup.tab.recipeDrifted')
-      : recipe.status === 'unsupported'
-        ? t('machinePresets.setup.tab.recipeUnsupported')
-        : recipe.status === 'unavailable' || recipe.status === 'unverifiable'
-          ? t('machinePresets.setup.tab.recipeUnchecked')
-          : null;
+  const state = recipe.status && recipe.status !== 'satisfied' ? machineSetupRecipeStatusWord(recipe.status) : null;
   const unchecked = recipe.status === 'unavailable' || recipe.status === 'unverifiable';
   const blocked = recipe.status === 'unsupported' || unchecked;
   const reason = blocked ? describeMachineSetupReason(recipe.reason) : null;
