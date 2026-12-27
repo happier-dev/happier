@@ -13,6 +13,7 @@ import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { createOutputBuilder, definitionList, errorFrame, ok, warn } from '@happier-dev/cli-common/output';
 import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
 
+import { confirmSignInRemoval } from './confirmSignInRemoval';
 import { showAuthHelp } from './help';
 import { resolveAuthMethodFlag } from './methodFlag';
 import { AUTHENTICATION_DECLINED_EXIT_CODE } from './exitCodes';
@@ -90,6 +91,13 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     await clearDeliberateHomeSignOut(selectedHomeProfileId);
   }
 
+  const confirmReplacingSignIn = () => confirmSignInRemoval({
+    serverIds: [configuration.activeServerId],
+    yes: options.includes('--yes'),
+    question: 'Sign in again and delete the recovery key from this computer?',
+    signal,
+  });
+
   if (forceAuth) {
     const out = createOutputBuilder();
     out.line(warn('Force authentication requested.'));
@@ -103,6 +111,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
       ]);
     });
     console.log(out.render());
+    if (!await confirmReplacingSignIn()) return;
 
     try {
       logger.debug('Stopping daemon for force auth...');
@@ -133,6 +142,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
         out.line('  Repairing local authentication state before logging in again...');
         out.blank();
         console.log(out.render());
+        if (!await confirmReplacingSignIn()) return;
 
         try {
           logger.debug('Stopping daemon before auth repair...');

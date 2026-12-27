@@ -36,7 +36,7 @@ export function showAuthHelp(): void {
 ${chalk.bold('happier auth')} - Authentication management
 
 ${chalk.bold('Usage:')}
-  happier auth login [--no-open] [--force [--keep-machine-id]] [--method web|mobile] [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]    Authenticate with Happier
+  happier auth login [--no-open] [--force [--keep-machine-id]] [--yes] [--method web|mobile] [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]    Authenticate with Happier. Asks first when it would delete what may be the only copy of your recovery key
   happier auth login --email <email> --password <password> [--invitation-token <token>] [--json]   Use native email/password on the selected Home
   happier auth login --key <recovery-key> [--json]   Sign in with a recovery key on the selected Home
   happier auth request --json [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]                                    Create a claim-gated auth request (headless-friendly)

@@ -13,6 +13,9 @@ const validateStoredAuthTokenAgainstActiveServerMock = vi.hoisted(() =>
   vi.fn<(token: string) => Promise<ActiveServerStoredTokenValidationResult>>(async () => ({ state: 'valid', httpStatus: 200, accountId: 'account-1' })),
 );
 const readStoredCredentialsMock = vi.hoisted(() => vi.fn<() => Promise<StoredCredentials | null>>(async () => null));
+const readCustodyMock = vi.hoisted(() => vi.fn<() => Promise<StoredCredentials | null>>(async () => null));
+const isInteractiveTerminalMock = vi.hoisted(() => vi.fn(() => false));
+const promptConfirmYesNoMock = vi.hoisted(() => vi.fn(async () => false));
 const readMachineRegistrationMock = vi.hoisted(() => vi.fn<() => Promise<MachineRegistration>>(async () => ({})));
 const clearCredentialsMock = vi.hoisted(() => vi.fn(async () => {}));
 const stopDaemonMock = vi.hoisted(() => vi.fn(async () => ({ status: 'not_running' as const })));
@@ -24,7 +27,14 @@ const isDaemonStopIncompleteErrorMock = vi.hoisted(() => vi.fn((error: unknown) 
 
 vi.mock('@/ui/auth', () => ({
   authAndSetupMachineIfNeeded: (opts?: unknown) => authAndSetupMachineIfNeededMock(opts),
+  resolveMachineSignInRePairTarget: async () => ({ machineId: 'machine-1' }),
 }));
+
+vi.mock('@/terminal/prompts/promptInput', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
+  isInteractiveTerminal: () => isInteractiveTerminalMock(),
+}));
+vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({ promptConfirmYesNo: () => promptConfirmYesNoMock() }));
 
 vi.mock('@/auth/validateStoredAuthTokenAgainstActiveServer', () => ({
   validateStoredAuthTokenAgainstActiveServer: (token: string) => validateStoredAuthTokenAgainstActiveServerMock(token),
@@ -37,6 +47,7 @@ vi.mock('@/server/serverSelection', () => ({
 vi.mock('@/persistence', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/persistence')>(),
   readStoredCredentials: () => readStoredCredentialsMock(),
+  readStoredCredentialCustodyForServerId: () => readCustodyMock(),
   clearCredentials: () => clearCredentialsMock(),
 }));
 vi.mock('@/daemon/machineIdentity/machineRegistrationStore', async (importOriginal) => ({
@@ -87,6 +98,12 @@ describe('happier auth login', () => {
     validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue({ state: 'valid', httpStatus: 200, accountId: 'account-1' });
     readStoredCredentialsMock.mockReset();
     readStoredCredentialsMock.mockResolvedValue(null);
+    readCustodyMock.mockReset();
+    readCustodyMock.mockResolvedValue(null);
+    isInteractiveTerminalMock.mockReset();
+    isInteractiveTerminalMock.mockReturnValue(false);
+    promptConfirmYesNoMock.mockReset();
+    promptConfirmYesNoMock.mockResolvedValue(false);
     readMachineRegistrationMock.mockReset();
     readMachineRegistrationMock.mockResolvedValue({});
     clearCredentialsMock.mockReset();
@@ -422,5 +439,65 @@ describe('happier auth login', () => {
     } finally {
       consoleSpy.mockRestore();
     }
+  });
+
+  describe('when the recovery key saved here may be the only copy', () => {
+    const recoveryKey = { type: 'legacy' as const, secret: new Uint8Array(32) };
+    const rejected = { state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' } as const;
+
+    it.each([
+      ['--force', ['--force'], null],
+      ['--force --keep-machine-id', ['--force', '--keep-machine-id'], null],
+      ['a sign-in the Home rejects', [], rejected],
+    ])('asks before %s removes it and leaves everything alone when declined', async (_name, args, validation) => {
+      readCustodyMock.mockResolvedValue({ token: 'stale-token', encryption: recoveryKey });
+      readStoredCredentialsMock.mockResolvedValue({ token: 'stale-token', encryption: recoveryKey });
+      if (validation) validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue(validation);
+      isInteractiveTerminalMock.mockReturnValue(true);
+      promptConfirmYesNoMock.mockResolvedValue(false);
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const { handleAuthLogin } = await import('./login');
+        await handleAuthLogin(args);
+
+        expect(promptConfirmYesNoMock).toHaveBeenCalledOnce();
+        expect(stopDaemonMock).not.toHaveBeenCalled();
+        expect(clearCredentialsMock).not.toHaveBeenCalled();
+        expect(authAndSetupMachineIfNeededMock).not.toHaveBeenCalled();
+
+        promptConfirmYesNoMock.mockClear();
+        await handleAuthLogin([...args, '--yes']);
+        expect(promptConfirmYesNoMock).not.toHaveBeenCalled();
+        expect(stopDaemonMock).toHaveBeenCalledOnce();
+        expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledOnce();
+      } finally {
+        consoleSpy.mockRestore();
+      }
+    });
+
+    it('refuses without a terminal and removes nothing', async () => {
+      readCustodyMock.mockResolvedValue({ token: 'stale-token', encryption: recoveryKey });
+      const { handleAuthLogin } = await import('./login');
+      await expect(handleAuthLogin(['--force'])).rejects.toMatchObject({ code: 'invalid_arguments' });
+      expect(stopDaemonMock).not.toHaveBeenCalled();
+      expect(clearCredentialsMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['paired', { type: 'dataKey' as const, publicKey: new Uint8Array(32), machineKey: new Uint8Array(32) }],
+      ['token-only', null],
+    ])('does not ask for a %s sign-in', async (_name, encryption) => {
+      readCustodyMock.mockResolvedValue({ token: 'stale-token', encryption });
+      isInteractiveTerminalMock.mockReturnValue(true);
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const { handleAuthLogin } = await import('./login');
+        await handleAuthLogin(['--force']);
+        expect(promptConfirmYesNoMock).not.toHaveBeenCalled();
+        expect(clearCredentialsMock).toHaveBeenCalledOnce();
+      } finally {
+        consoleSpy.mockRestore();
+      }
+    });
   });
 });
