@@ -3,7 +3,7 @@ import { deriveArtifactStoredKindV1, PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happie
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import * as changePlanner from './changesPlanner';
 import { log } from '@/log';
-import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1, buildAutomationRunSummaryChangeEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { buildSessionDraftAccountChangeEntityIdV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -337,7 +337,37 @@ it.each(['socket', 'catch-up-pending'] as const)('keeps compact record accountin
         entityIds: [...wake.entityIds, 'session-one'] }, source).usageAccountingAffects).not.toBe(false);
 });
 
-it('preserves changeKinds and entityIds only on bounded mixed artifact+account deployment receipt wakes without coarsening', () => {
+describe('managed-machine Run settlement wake', () => {
+    const changeKinds = ['account', 'automation'];
+    const entityIds = ['workflow-run:run-1', buildAutomationRunSummaryChangeEntityIdV1('automation-1', 'run-1')];
+
+    it('updates both Run projections without waking Settings or Profile', () => {
+        const wake = { t: 'account-change' as const, changeKinds, entityIds };
+        const update = UpdateContainerSchema.parse({ id: 'settled-run', seq: 1, createdAt: 1, body: wake });
+        const event = publishHomeAccountChangeWake('run-home', wake, 'socket', undefined, update);
+
+        expect(event).toMatchObject({ changeKinds, entityIds, automationRunsAffect: true,
+            accountSettingsAffects: false, publicProfileAffects: false, connectedAccountProfileAffects: false,
+            profileCatalogAffects: false });
+    });
+
+    it.each([
+        { changeKinds: [...changeKinds, 'future-kind'], entityIds },
+        { changeKinds, entityIds: [...entityIds, 'future-row'] },
+        { changeKinds, entityIds: [...entityIds, 'self'] },
+        { changeKinds, entityIds: [...entityIds, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1] },
+        { changeKinds, entityIds: entityIds.slice(1) },
+    ])('keeps coarse recovery when a change is unaddressed', wake => {
+        const event = publishHomeAccountChangeWake('run-home', { t: 'account-change', ...wake }, 'socket');
+
+        expect(event.entityIds).toBeUndefined();
+        expect(event.changeKinds).toBeUndefined();
+        expect(event.accountSettingsAffects).toBe(true);
+        expect(event.publicProfileAffects).toBe(true);
+    });
+});
+
+it('preserves changeKinds and entityIds on bounded mixed artifact+account deployment receipt wakes without coarsening', () => {
     const receiptEntityId = 'deployment-receipt:env-1:dep-1';
     const event = publishHomeAccountChangeWake('deploy-home', {
         t: 'account-change',

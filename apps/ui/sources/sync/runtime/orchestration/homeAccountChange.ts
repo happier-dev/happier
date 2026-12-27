@@ -1,7 +1,7 @@
 import { isProjectSourceAccountChangeEntityIdV1, isProjectSourceRowOnlyWakeV1, type ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readSessionDraftAccountChangeEntityIdV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, projectPushedChangesPageAt, readPushedAccountChangesPageV1, type PushedAccountChangesPageV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, projectPushedChangesPageAt, readAutomationRunSummaryAutomationIdV1, readPushedAccountChangesPageV1, type PushedAccountChangesPageV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
@@ -53,6 +53,7 @@ import {
     plannedSessionFollowSourceIds,
     plannedReviewCommentChanges,
     planSessionReadinessWake,
+    readWorkflowRunAccountChangeRunId,
     type SessionReadinessChanges,
     type ReviewCommentChange,
 } from './changesPlanner';
@@ -870,6 +871,20 @@ function readSecondarySourceWakePlan(wake: HomeAccountChangeWake, cursor: number
     if (plan.projectSourceChanges && !plan.projectSourceChanges.needsRefresh) return plan;
 }
 
+function planMixedRunWake(changeKinds: readonly string[] | undefined, entityIds: readonly string[] | undefined): PlannedChangeActions | undefined {
+    if (changeKinds?.length !== 2 || !changeKinds.includes('account') || !changeKinds.includes('automation') || !entityIds?.length) return;
+    const rows: ChangeEntry[] = [];
+    for (const entityId of entityIds) {
+        const kind = readWorkflowRunAccountChangeRunId(entityId) ? 'account'
+            : readAutomationRunSummaryAutomationIdV1(entityId) ? 'automation' : undefined;
+        if (!kind) return;
+        rows.push({ kind, entityId, cursor: 0, changedAt: 0 });
+    }
+    if (rows.some(row => row.kind === 'account') && rows.some(row => row.kind === 'automation')) {
+        return planSyncActionsFromChanges(rows);
+    }
+}
+
 /** Both Home ingress paths retain producer facts without claiming feed materialization. */
 export function publishHomeAccountChangeWake(
     serverId: string,
@@ -959,10 +974,12 @@ export function publishHomeAccountChangeForRouting(
     const projectAccountRowsOnly = otherAccountEntityIds?.length === 0 && !details?.settingsDocumentChange
         && details?.source !== 'connected' && details?.source !== 'snapshot';
     const accountWakePlan = admittedAccountWakePlan ?? (
-        (details?.source === 'catch-up-pending' || details?.source === 'socket') && otherAccountEntityIds
-            ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })),
-                details.source === 'socket' && details.managedMachineInventoryAffect === undefined && details.managedMachineChangedIds === undefined
-                    ? { legacyAccountWake: true } : undefined)
+        details?.source === 'catch-up-pending' || details?.source === 'socket'
+            ? otherAccountEntityIds
+                ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })),
+                    details.source === 'socket' && details.managedMachineInventoryAffect === undefined && details.managedMachineChangedIds === undefined
+                        ? { legacyAccountWake: true } : undefined)
+                : planMixedRunWake(rawKinds, entityIds) ?? null
             : null);
     // An addressed Account row uses the planner's recovery for the projections
     // it can affect. Session and Account access changes keep the broad wake.
