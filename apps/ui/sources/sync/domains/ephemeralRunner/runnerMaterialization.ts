@@ -1,5 +1,5 @@
 import { createStoredReadSchema} from '@happier-dev/protocol/json/storedReadSchema';
-import { projectSessionDisplayV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
+import { addSessionInitialAccessShareStatement, projectSessionDisplayV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import {
     RunnerActivationBindingV1Schema,
     type RunnerActivationBindingV1,
@@ -50,10 +50,7 @@ import { parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
-import { UserRecipientEnvelopeResponseSchema } from '@happier-dev/protocol/social/friends';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { decryptBox } from '@/encryption/libsodium';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -76,7 +73,7 @@ import type { MachineMetadata } from '@/sync/domains/state/storageTypes';
 import { MetadataSchema, type Metadata, type AgentState } from '@happier-dev/session-core/state';
 import type { RunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { verifyRecipientContentPublicKeyBinding } from '@/sync/encryption/directShareEncryption';
+import { prepareSessionInitialAccess } from '@/sync/domains/session/prepareSessionInitialAccess';
 
 export class RunnerMaterializationPreparationError extends Error {
     constructor(readonly code:
@@ -87,10 +84,7 @@ export class RunnerMaterializationPreparationError extends Error {
         | 'runner_activation_signing_custody_unavailable'
         | 'runner_review_mismatch'
         | 'runner_session_metadata_unsupported'
-        | 'session_access_request_failed'
-        | 'session_access_subject_not_found'
-        | 'recipient_key_unavailable'
-        | 'session_access_invalid_recipient_envelope') {
+        | 'recipient_key_unavailable') {
         super(code);
         this.name = 'RunnerMaterializationPreparationError';
     }
@@ -415,7 +409,8 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
     tag: string;
     agentState: AgentState | null;
     initialAccess?: RunnerMaterializationRequestV1['session']['initialAccess'];
-    requestRecipientEnvelopeProjection?: (accountId: string) => Promise<Response>;
+    request: Parameters<typeof prepareSessionInitialAccess>[0]['request'];
+    assertCurrent(): void;
     teamCredentialBindings?: RunnerMaterializationRequestV1['session']['teamCredentialBindings'];
 }>): Promise<RunnerMaterializationRequestV1> {
     const projection = assertRunnerMaterializationCurrentnessV1({ projection: input.projection, custody: input.custody });
@@ -425,9 +420,20 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         binding,
         endpointFacts: launchManifest.endpointFacts,
     });
-    const owner = createSessionOwnerMetadataV1({ metadata: reviewedMetadata.metadata });
+    const accessFields = {
+        ...(input.initialAccess === undefined ? {} : { initialAccess: {
+            grants: input.initialAccess.grants.map((grant) => {
+                if (!('accountEnvelopeInput' in grant)) return grant;
+                const { accountEnvelopeInput: _envelope, ...draft } = grant;
+                return draft;
+            }),
+        } }),
+        ...(preparedAuthoring.authoring.primaryTeamId === undefined ? {} : { primaryTeamId: preparedAuthoring.authoring.primaryTeamId }),
+    };
+    const sessionMetadata = addSessionInitialAccessShareStatement(reviewedMetadata.metadata, accessFields, mode);
+    const owner = createSessionOwnerMetadataV1({ metadata: sessionMetadata });
     if (!owner.ok) throw new RunnerMaterializationPreparationError('runner_session_metadata_unsupported');
-    const shared = projectSessionSharedMetadataV1({ metadata: reviewedMetadata.metadata, agentState: input.agentState });
+    const shared = projectSessionSharedMetadataV1({ metadata: sessionMetadata, agentState: input.agentState });
     let sessionKey: Uint8Array | null = null;
     let sessionDataEncryptionKey: string | null = null;
     let metadata: string;
@@ -436,17 +442,6 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
     let machineMetadata: string;
     let machineDataEncryptionKey = MACHINE_PLAIN_DATA_KEY_MARKER;
     let accountRecipientAdmission: RunnerMaterializationRequestV1['accountRecipientAdmission'];
-    // Reviewed authoring is always logical and key-free. Even if an internal
-    // caller presents the private materialized shape, this physical creator
-    // discards that material and derives any current recipient envelopes from
-    // the fresh Session key and current Home projection below.
-    let initialAccess = input.initialAccess === undefined ? undefined : {
-        grants: input.initialAccess.grants.map((grant) => ({
-            subject: grant.subject,
-            accessLevel: grant.accessLevel,
-            canApprovePermissions: grant.canApprovePermissions,
-        })),
-    };
     if (mode === 'plain') {
         metadata = JSON.stringify(shared);
         agentState = input.agentState === null ? null : JSON.stringify(input.agentState);
@@ -460,94 +455,33 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
             throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         }
         sessionKey = getRandomBytes(32);
-        {
-            if (hasSessionInitialAccessAudienceV1({ initialAccess: input.initialAccess, primaryTeamId: preparedAuthoring.authoring.primaryTeamId })) {
-                throw new RunnerMaterializationPreparationError('recipient_key_unavailable');
-            }
-            const recipient = await withRunnerCurrentAccountRecipient({
-                envelopeRecipient: binding.endpointFactsRecipient, accountRecipient: projection.accountRecipient,
-                accountId: binding.creatorAccountId, homeId: binding.homeServerIdentityId,
-                credentials: input.credentials, encryption: input.encryption,
-            }, ({ admitted }) => admitted).catch(() => null);
-            if (!recipient) throw new RunnerMaterializationPreparationError('recipient_key_unavailable');
-            const [session, machine] = await Promise.all([
-                sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'session',
-                    dataKey: sessionKey, randomBytes: getRandomBytes }),
-                sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'machine',
-                    dataKey: input.custody.machineContentKey, randomBytes: getRandomBytes }),
-            ]);
-            sessionDataEncryptionKey = session.encryptedDataKey;
-            machineDataEncryptionKey = machine.encryptedDataKey;
-            const activationKey = await openRunnerActivationSigningSecretKeyV1(binding);
-            try {
-                accountRecipientAdmission = {
-                    bindingFingerprint: recipient.bindingFingerprint,
-                    activationSignature: encodeBase64(signEd25519Message(createRunnerAccountRecipientBirthSigningInputV1({
-                        activationId: binding.activationId, homeId: binding.homeServerIdentityId,
-                        accountId: binding.creatorAccountId, sessionId: binding.sessionId, machineId: binding.machineId,
-                        bindingFingerprint: recipient.bindingFingerprint, sessionDataKey: sessionDataEncryptionKey,
-                        machineDataKey: machineDataEncryptionKey,
-                    }), activationKey), 'base64url'),
-                };
-            } finally {
-                activationKey.fill(0);
-            }
-        }
-        if (!accountRecipientAdmission && initialAccess) {
-            const grants = await Promise.all(initialAccess.grants.map(async (grant) => {
-                const keyFreeGrant = {
-                    subject: grant.subject,
-                    accessLevel: grant.accessLevel,
-                    canApprovePermissions: grant.canApprovePermissions,
-                };
-                if (grant.subject.kind !== 'account') return keyFreeGrant;
-                if (!input.requestRecipientEnvelopeProjection) {
-                    throw new RunnerMaterializationPreparationError('session_access_request_failed');
-                }
-                const response = await input.requestRecipientEnvelopeProjection(grant.subject.accountId);
-                if (response.status === 404) {
-                    throw new RunnerMaterializationPreparationError('session_access_subject_not_found');
-                }
-                if (!response.ok) {
-                    throw new RunnerMaterializationPreparationError('session_access_request_failed');
-                }
-                let payload: unknown;
-                try {
-                    payload = await response.json();
-                } catch {
-                    throw new RunnerMaterializationPreparationError('session_access_invalid_recipient_envelope');
-                }
-                const parsed = UserRecipientEnvelopeResponseSchema.safeParse(payload);
-                if (!parsed.success) {
-                    throw new RunnerMaterializationPreparationError('session_access_invalid_recipient_envelope');
-                }
-                const recipient = parsed.data.user;
-                if (recipient.recipientEnvelopeReadiness.status === 'unavailable') return keyFreeGrant;
-                if (!recipient.publicKey || !recipient.contentPublicKey || !recipient.contentPublicKeySig) {
-                    throw new RunnerMaterializationPreparationError('recipient_key_unavailable');
-                }
-                if (!verifyRecipientContentPublicKeyBinding({
-                    signingPublicKeyHex: recipient.publicKey,
-                    contentPublicKeyB64: recipient.contentPublicKey,
-                    contentPublicKeySigB64: recipient.contentPublicKeySig,
-                })) {
-                    throw new RunnerMaterializationPreparationError('session_access_invalid_recipient_envelope');
-                }
-                return {
-                    ...keyFreeGrant,
-                    accountEnvelopeInput: {
-                        v: 1 as const,
-                        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                            purpose: 'session',
-                            suite: 'legacy',
-                            dataKey: sessionKey!,
-                            recipientPublicKey: decodeBase64(recipient.contentPublicKey, 'base64'),
-                            randomBytes: getRandomBytes,
-                        }), 'base64'),
-                    },
-                };
-            }));
-            initialAccess = { grants };
+        const recipient = await withRunnerCurrentAccountRecipient({
+            envelopeRecipient: binding.endpointFactsRecipient, accountRecipient: projection.accountRecipient,
+            accountId: binding.creatorAccountId, homeId: binding.homeServerIdentityId,
+            credentials: input.credentials, encryption: input.encryption,
+        }, ({ admitted }) => admitted).catch(() => null);
+        if (!recipient) throw new RunnerMaterializationPreparationError('recipient_key_unavailable');
+        const [session, machine] = await Promise.all([
+            sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'session',
+                dataKey: sessionKey, randomBytes: getRandomBytes }),
+            sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'machine',
+                dataKey: input.custody.machineContentKey, randomBytes: getRandomBytes }),
+        ]);
+        sessionDataEncryptionKey = session.encryptedDataKey;
+        machineDataEncryptionKey = machine.encryptedDataKey;
+        const activationKey = await openRunnerActivationSigningSecretKeyV1(binding);
+        try {
+            accountRecipientAdmission = {
+                bindingFingerprint: recipient.bindingFingerprint,
+                activationSignature: encodeBase64(signEd25519Message(createRunnerAccountRecipientBirthSigningInputV1({
+                    activationId: binding.activationId, homeId: binding.homeServerIdentityId,
+                    accountId: binding.creatorAccountId, sessionId: binding.sessionId, machineId: binding.machineId,
+                    bindingFingerprint: recipient.bindingFingerprint, sessionDataKey: sessionDataEncryptionKey,
+                    machineDataKey: machineDataEncryptionKey,
+                }), activationKey), 'base64url'),
+            };
+        } finally {
+            activationKey.fill(0);
         }
         await input.encryption.initializeSessions(new Map([[binding.sessionId, sessionKey]]));
         const sessionEncryption = input.encryption.getSessionEncryption(binding.sessionId);
@@ -565,16 +499,12 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         const machineEncryption = input.encryption.getMachineEncryption(binding.machineId);
         if (!machineEncryption) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         machineMetadata = await machineEncryption.encryptMetadata(reviewedMetadata.machineMetadata);
-        if (!accountRecipientAdmission) {
-            machineDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                purpose: 'machine',
-                suite: 'legacy',
-                dataKey: input.custody.machineContentKey,
-                recipientPublicKey: decodeBase64(binding.endpointFactsRecipient.contentPublicKey, 'base64url'),
-                randomBytes: getRandomBytes,
-            }), 'base64');
-        }
     }
+    const access = await prepareSessionInitialAccess({
+        fields: accessFields, sessionEncryptionMode: mode, sessionDataKey: sessionKey,
+        randomBytes: getRandomBytes, homeId: binding.homeServerIdentityId,
+        credentials: input.credentials, request: input.request, assertCurrent: input.assertCurrent,
+    });
     const semanticDisplay = projectSessionDisplayV1({
         sharedMetadata: shared,
         ownerMetadata: owner.ownerMetadata,
@@ -624,8 +554,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
             dataEncryptionKey: sessionDataEncryptionKey, requestedEncryptionMode: mode,
             requestedStorageState: 'machine_only',
             ...(preparedAuthoring.authoring.organizationPlacement ? { organizationPlacement: preparedAuthoring.authoring.organizationPlacement } : {}),
-            ...(initialAccess ? { initialAccess } : {}),
-            primaryTeamId: preparedAuthoring.authoring.primaryTeamId,
+            ...access,
             ...(input.teamCredentialBindings !== undefined ? { teamCredentialBindings: input.teamCredentialBindings } : {}),
         },
         machine: { metadata: machineMetadata, dataEncryptionKey: machineDataEncryptionKey, runnerContentKeyBinding: launchManifest.machineContentKeyBinding },

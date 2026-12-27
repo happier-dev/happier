@@ -4,7 +4,7 @@ export { SessionInitialAccessEnvelopeHostError, addSessionInitialAccessShareStat
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelopesV1Schema, SessionDataKeyEnvelopePageV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
-import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { hasCollectiveSessionInitialAccessV1, SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { shareStatementAdmitsAudienceAccountV1 } from '@happier-dev/protocol/teams/shareStatementV1';
@@ -44,9 +44,7 @@ export async function prepareSessionInitialAccessDataKeyEnvelopes(params: Readon
   signal?: AbortSignal;
   isScopeCurrent?: () => boolean;
 }>): Promise<SessionDataKeyPreparationPassResult | undefined> {
-  const collective = params.fields.initialAccess?.grants.some(grant => grant.subject.kind !== 'account')
-    || Boolean(params.fields.primaryTeamId);
-  if (!collective || params.sessionEncryptionMode === 'plain') return;
+  if (params.sessionEncryptionMode === 'plain' || !hasCollectiveSessionInitialAccessV1(params.fields)) return;
   params.signal?.throwIfAborted();
   const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: params.session });
   if (opened?.dataKey.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {

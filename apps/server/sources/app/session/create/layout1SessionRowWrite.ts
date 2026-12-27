@@ -13,7 +13,6 @@ import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/a
 import type { RunnerBirthRecipientAdmission } from '@/app/ephemeralRunner/materializeEphemeralRunner';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 
 import { applySessionCreationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { writeSessionDataKeyEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
@@ -309,8 +308,7 @@ export async function insertLayout1SessionRowInTx(
     const runnerBirth = params.runnerBirthAdmission;
     if (runnerBirth && (effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
         || runnerBirth.tx !== tx || runnerBirth.sessionId !== params.sessionId || runnerBirth.accountId !== prepared.accountId
-        || !prepared.dataEncryptionKey || Buffer.from(prepared.dataEncryptionKey).toString('base64') !== runnerBirth.sessionDataKey
-        || hasSessionInitialAccessAudienceV1(prepared))) throw new SessionOwnerEnvelopeError();
+        || !prepared.dataEncryptionKey || Buffer.from(prepared.dataEncryptionKey).toString('base64') !== runnerBirth.sessionDataKey)) throw new SessionOwnerEnvelopeError();
     if (ownerRecipientFingerprint !== undefined) {
         if ((!managedBirth && !scopedStepBirth) || runnerBirth || effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
             || !prepared.dataEncryptionKey) throw new SessionOwnerEnvelopeError();

@@ -3,11 +3,10 @@ import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '@happie
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionDisplayV1, addSessionInitialAccessShareStatement,
-    materializeSessionInitialAccessCreateFields,
-    SessionInitialAccessEnvelopeHostError, type SessionDisplayProjectionV1,
+    type SessionDisplayProjectionV1,
     type SessionInitialAccessMaterializedV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions';
-import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { AccountRecipientKeyUnavailableError, readResourceBirthRecipientStateV1, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { projectUsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageTimingV1';
@@ -26,6 +25,8 @@ import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type {
     ServerAccountRequestAuthority,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+
+import { prepareSessionInitialAccess } from './prepareSessionInitialAccess';
 
 type HostedSystemSessionEncryption = Readonly<{
     openEncryption(dataEncryptionKey: Uint8Array | null): Promise<Encryptor>;
@@ -143,30 +144,14 @@ async function buildCreateBody(
     const metadata = addSessionInitialAccessShareStatement(input.metadata, accessFields, input.accountMode);
     // Birth authors no AgentState; null on the storage wire is known empty here.
     const usageTimingV1 = projectUsageSessionTimingV1({ metadata, agentState: {} });
-    const readRecipient = async (accountId: string): Promise<unknown> => {
-        input.assertCurrent();
-        const response = await input.request(PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, {
-            method: 'POST', headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ recipientAccountId: accountId, primaryTeamId: input.primaryTeamId }),
-        });
-        const body: unknown = await response.json();
-        input.assertCurrent();
-        if (response.ok) return body;
-        const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, body);
-        if (scopeDenial) throw new SessionInitialAccessEnvelopeHostError(scopeDenial.errorCode, response.status);
-        const rejection = SessionAccessErrorCodeV1Schema.safeParse(body && typeof body === 'object' && 'error' in body ? body.error : undefined);
-        if (rejection.success) throw Object.assign(new Error(rejection.data), { code: rejection.data, status: response.status });
-        if (response.status === 401 || response.status === 403) throw new SessionInitialAccessEnvelopeHostError('not_authenticated', response.status);
-        if (response.status === 404) throw new SessionInitialAccessEnvelopeHostError('unsupported_action', 404);
-        throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed', response.status);
-    };
     const buildAccess = async (sessionDataKey: Uint8Array | null) => ({
         ...(input.recordAssociationKey === undefined ? {} : { recordAssociationKey: input.recordAssociationKey }),
         ...(input.organizationPlacement === undefined ? {} : { organizationPlacement: input.organizationPlacement }),
         ...(input.teamCredentialBindings === undefined ? {} : { teamCredentialBindings: input.teamCredentialBindings }),
         ...(input.manager === undefined ? {} : { manager: input.manager }),
-        ...await materializeSessionInitialAccessCreateFields({ fields: accessFields, sessionEncryptionMode: input.accountMode,
-            sessionDataKey, randomBytes: input.randomBytes, homeId: input.recipientHomeId, readRecipient,
+        ...await prepareSessionInitialAccess({ fields: accessFields, sessionEncryptionMode: input.accountMode,
+            sessionDataKey, randomBytes: input.randomBytes, homeId: input.recipientHomeId,
+            credentials: input.credentials, request: input.request, assertCurrent: input.assertCurrent,
         }),
     });
     const sharedMetadata = projectSessionSharedMetadataV1({

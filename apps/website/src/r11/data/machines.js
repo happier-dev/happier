@@ -634,7 +634,7 @@ const shareHTML = () => `<div class="ms-sh">
    from ../shared/happierRunner.js, the same one Computer use shows). Steps follow the docs: prepare in New Session, they
    run Happier Runner, review the exact request, Allow, the session appears; Stop Session ends it and revokes access. ── */
 const TC_STEPS = [
-  ['Prepare a package in New Session', 'Choose Temporary computer as the destination, then its platform (Windows, macOS or Linux), the starting folder and when the package expires.'],
+  ['Prepare a package in New Session', 'Choose Temporary computer as the destination, then its platform (Windows, macOS or Linux), the starting folder and when the package expires. Choose a Team or individual readers if you want to share the session.'],
   ['They run Happier Runner', 'One verified file. Nothing to install on their computer and nobody signs in.'],
   ['They review the exact request', 'Agent, model, prompt, files and permissions in plain words. Secret values stay sealed.'],
   ['They press Allow, and the session is yours', 'It appears in your Happier with the same transcript, steering and approvals as any other session.'],

@@ -8,6 +8,16 @@ import { openXWingBoxV1WithPortableKem, sealXWingBoxV1 } from '@happier-dev/prot
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { addSessionInitialAccessShareStatement, materializeSessionInitialAccessCreateFields } from '@happier-dev/protocol/sessions/access/sessionInitialAccessCreateV1';
+import { sealSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
+import { SessionDataKeyEnvelopePageV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { registerSessionAccessGrantRoutes } from '@/app/api/routes/session/registerSessionAccessGrantRoutes';
+import { registerSessionDataKeyEnvelopeRoutes } from '@/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes';
+import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAccountPqEnrollmentInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import tweetnacl from 'tweetnacl';
@@ -1571,12 +1581,90 @@ describe('Runner activation and draft lifecycle', () => {
             await verifyUncommitted();
         });
 
-        it('refuses to add a Team to the protected owner-only birth', async () => {
+        it('materializes a protected encrypted Runner Session in its Team and lets its intended readers reopen it', async () => {
             const fixture = await materializationFixture('e2ee');
-            const { request, submit, verifyUncommitted } = await protectedBirth(fixture);
-            await expect(submit({ ...request, session: { ...request.session, primaryTeamId: fixture.team.id } }))
-                .resolves.toEqual({ status: 'conflict', reason: 'session_create_rejected' });
-            await verifyUncommitted();
+            const { accountId, activation, request, submit, sessionKey } = await protectedBirth(fixture);
+            const { sessionId, homeServerIdentityId: homeId } = activation;
+            const direct = await createRotatedE2eeAccount();
+            const teammate = await createRotatedE2eeAccount();
+            const outsider = await db.account.create({ data: {
+                encryptionMode: 'e2ee', ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey),
+            } });
+            await db.userRelationship.create({ data: { fromUserId: accountId, toUserId: direct.accountId, status: 'friend' } });
+            await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: teammate.accountId, role: 'member' } });
+
+            const fields = {
+                primaryTeamId: fixture.team.id,
+                initialAccess: { grants: [
+                    { subject: { kind: 'account', accountId: direct.accountId }, accessLevel: 'view', canApprovePermissions: false },
+                    { subject: { kind: 'team', teamId: fixture.team.id }, accessLevel: 'view', canApprovePermissions: false },
+                ] },
+            } satisfies Parameters<typeof materializeSessionInitialAccessCreateFields>[0]['fields'];
+            const metadata = addSessionInitialAccessShareStatement({ v: 1 }, fields, 'e2ee');
+            const storedMetadata = encodeBase64(await sealSessionDataKeyBundleV0(metadata, sessionKey), 'base64');
+            const headers = (id: string) => ({ ...currentAccountStoredContentCompatibilityHeaders, 'x-test-user-id': id });
+            const envelopeUrl = `/v2/sessions/${sessionId}/data-key/envelopes`;
+
+            await withAuthenticatedTestApp(app => {
+                registerSessionAccessGrantRoutes(app);
+                registerSessionDataKeyEnvelopeRoutes(app);
+            }, async app => {
+                const access = await materializeSessionInitialAccessCreateFields({
+                    fields, sessionEncryptionMode: 'e2ee', sessionDataKey: sessionKey, homeId, randomBytes: tweetnacl.randomBytes,
+                    readRecipient: async recipientAccountId => {
+                        const prepared = await app.inject({
+                            method: 'POST', url: '/v2/sessions/access-grants/prepare-initial-recipient', headers: headers(accountId),
+                            payload: { recipientAccountId, primaryTeamId: fields.primaryTeamId },
+                        });
+                        expect(prepared.statusCode, prepared.body).toBe(200);
+                        return prepared.json();
+                    },
+                });
+                await expect(submit({ ...request, session: { ...request.session, ...access, metadata: storedMetadata } }))
+                    .resolves.toMatchObject({ status: 'materialized' });
+
+                const response = await app.inject({ method: 'GET', url: envelopeUrl, headers: headers(accountId) });
+                expect(response.statusCode, response.body).toBe(200);
+                const page = SessionDataKeyEnvelopePageV1Schema.parse(response.json());
+                const item = page.status === 'required' && page.items.find(row => row.recipientAccountId === teammate.accountId);
+                if (!item) throw new Error('Missing Team recipient preparation');
+                const sealed = await sealSessionDataKeyEnvelopeItemV1({
+                    item, actor: null, homeId, sessionDataKey: sessionKey, randomBytes: tweetnacl.randomBytes,
+                });
+                if (sealed.kind !== 'prepared') throw new Error(`Team reader key preparation returned ${sealed.kind}`);
+                const patched = await app.inject({ method: 'PATCH', url: envelopeUrl, headers: headers(accountId),
+                    payload: { entries: [sealed.entry] } });
+                expect(patched.statusCode, patched.body).toBe(200);
+                expect(patched.json()).toEqual({ appliedCount: 1 });
+            });
+
+            // Reopen from the stored Session through the normal read route in a fresh app.
+            await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+                const read = async (id: string) => {
+                    const response = await app.inject({
+                        method: 'POST', url: '/v2/sessions/read-batch', headers: headers(id),
+                        payload: { sessionIds: [sessionId], accessProjectionVersion: 1,
+                            includeSnapshot: true, includeMessages: false, includeTurns: false },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return SessionReadBatchResponseV1Schema.parse(response.json()).results[0]?.detail;
+                };
+                const kem = await loadXWingDraft11();
+                for (const reader of [direct, teammate]) {
+                    const detail = await read(reader.accountId);
+                    if (detail?.status !== 200 || !detail.body.session.dataEncryptionKey || !detail.body.session.metadata) {
+                        throw new Error('Missing reader Session content');
+                    }
+                    const key = openEncryptedDataKeyEnvelopeV1({
+                        envelope: decodeBase64(detail.body.session.dataEncryptionKey, 'base64'),
+                        purpose: 'session', recipient: reader.currentRecipient, kem,
+                    });
+                    if (!key) throw new Error('Could not open Session key with reader credentials');
+                    expect(await openSessionDataKeyBundleV0(decodeBase64(detail.body.session.metadata, 'base64'), key))
+                        .toEqual({ status: 'authenticated', value: metadata });
+                }
+                expect(await read(outsider.id)).toMatchObject({ status: 404 });
+            });
         });
 
         it('rolls back the admitted recipient and paired resources if the materialization fence loses', async () => {

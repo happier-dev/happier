@@ -41,6 +41,13 @@ export function hasSessionInitialAccessAudienceV1(input: Readonly<{
   return input.primaryTeamId != null || (input.initialAccess?.grants.length ?? 0) > 0;
 }
 
+export function hasCollectiveSessionInitialAccessV1(input: Readonly<{
+  initialAccess?: SessionInitialAccessDraftV1;
+  primaryTeamId?: string | null;
+}>): boolean {
+  return Boolean(input.primaryTeamId) || (input.initialAccess?.grants.some(grant => grant.subject.kind !== 'account') ?? false);
+}
+
 /** Only direct Account grants carry recipient key envelopes in the birth request. */
 export function hasDirectAccountSessionInitialAccessV1(input: Readonly<{
   initialAccess?: SessionInitialAccessDraftV1;

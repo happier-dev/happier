@@ -1447,7 +1447,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Prepare one package for their computer',
-                detail: 'In New Session, choose Temporary computer. Review the agent, model, prompt, and permissions, then pick their platform and whether they choose the starting folder when the package connects. Opening a prompt link also lets you review it alongside an existing draft before sending.',
+                detail: 'In New Session, choose Temporary computer. Review the agent, model, prompt, and permissions, then pick their platform and whether they choose the starting folder when the package connects. Choose a Team or individual readers if you want to share the session. Opening a prompt link also lets you review it alongside an existing draft before sending.',
                 featureSlug: '/features/machines',
                 featureLabel: 'Machines',
                 shot: {

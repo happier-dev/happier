@@ -2,7 +2,6 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
-import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -344,9 +343,6 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 const admission = request.accountRecipientAdmission;
                 const sessionDataKey = request.session.dataEncryptionKey;
                 const machineDataKey = request.machine.dataEncryptionKey;
-                if (hasSessionInitialAccessAudienceV1(request.session)) {
-                    return { status: 'conflict', reason: 'session_create_rejected' };
-                }
                 if (!admission || !sessionDataKey
                     || readEncryptedDataKeyEnvelopeV1Base64Tag(sessionDataKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG
                     || readEncryptedDataKeyEnvelopeV1Base64Tag(machineDataKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
