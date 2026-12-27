@@ -1177,6 +1177,13 @@ export const en = {
         refusedHasMachines: 'This provider still has computers.',
         refusedGone: 'This provider is no longer connected.',
         refusedMachineChanged: 'This computer changed in the meantime.',
+        changedMeanwhile: ({ value }: { value: string }) => `Changed to ${value} in the meantime. Save yours again to replace it.`,
+        hoursInvalid: 'Enter hours, 0 or more.',
+        stopped: 'Stopped',
+        inMonth: 'this month',
+        estimated: 'estimated',
+        deleteTitle: ({ name }: { name: string }) => `Delete ${name}’s computer?`,
+        deleteBody: 'The files on it are deleted too, and nobody can get them back.',
     },
     plansEditor: {
         title: 'Plans',

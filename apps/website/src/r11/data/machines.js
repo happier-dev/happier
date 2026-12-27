@@ -1207,6 +1207,10 @@ export default {
           `Yes. The Home’s owners connect ${listNames(providerNames((p) => p.home))} once and set the order. A new computer starts on the first provider that is active, within its limits and has the size; if that start fails, Happier tries the next one. Owners say whether everyone may start one and how many hours each person gets; on a Home with plans, the plans decide. Nobody else sees the key.`,
         ],
         [
+          'Can a Team bring its own provider account?',
+          'Yes. The Team’s owners and admins connect it on the Team’s page, and members start cloud computers there without seeing the key. The provider bills the Team. The machine picker says so before you start, and the computer’s page names who pays.',
+        ],
+        [
           'Where do I see which cloud machines are running, and stop them?',
           'In Machines, under Cloud. Each row says who pays and, while the machine runs, when it stops by itself. The page of a cloud computer your Home provides also shows the hours left. Stop and wake controls live in the row’s menu, from your phone too. People you only let use a machine see neither the payer nor Stop.',
         ],

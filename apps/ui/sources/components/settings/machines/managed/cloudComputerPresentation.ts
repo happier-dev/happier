@@ -28,9 +28,14 @@ export function formatCloudComputerHoursReset(nowMs: number): string {
     return formatCalendarDate(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 12), undefined, nowMs);
 }
 
-/** No hours for even a moment of the smallest computer; hours that aren't counted never run out. */
+/** The Team's own provider makes the computer and is paid for it; the Team's hours only take over where it can't. */
+export function cloudComputerFromTeamProvider(source: Pick<CloudComputerSource, 'directTeamProviderSizes'>): boolean {
+    return (source.directTeamProviderSizes?.length ?? 0) > 0;
+}
+
+/** No hours for even a moment of the smallest computer; hours that aren't counted never run out, nor does a Team's own provider. */
 export function cloudComputerHoursUsedUp(source: CloudComputerSource): boolean {
-    return source.availableMillicredits !== null && source.availableMillicredits <= 0;
+    return !cloudComputerFromTeamProvider(source) && source.availableMillicredits !== null && source.availableMillicredits <= 0;
 }
 
 export function cloudComputerSizeFacts(size: HomeComputeSizeV1): Readonly<{ cpuCores: number; memoryBytes: number }> {
@@ -65,7 +70,7 @@ export function describeCloudComputerHours(funding: ManagedMachineIncludedHoursV
     const left = { id: 'hours-left', label: t('cloudComputers.hoursLeftLabel') };
     if (read.loading) return [{ ...paidBy, value: payer }, { ...left, value: null }];
     const rate = funding.size ? HOSTED_COMPUTE_SIZES[funding.size].multiplier : 1;
-    const counted = source && source.includedMillicredits !== null && source.availableMillicredits !== null;
+    const counted = source && source.includedMillicredits !== null && source.availableMillicredits !== null && !cloudComputerPaidByTeamProviderOnly(source);
     return [...(payer ? [{ ...paidBy, value: payer }] : []), ...(counted ? [{ ...left,
         value: describeHoursLeft(source.includedMillicredits!, source.availableMillicredits!, source.purchasedMillicredits ?? 0),
         note: [...(rate === 1 ? [] : [rate === 0.5 ? t('cloudComputers.rateHalf')
@@ -80,7 +85,15 @@ function describeHoursLeft(included: number, available: number, purchased: numbe
         ...(purchased > 0 ? [t('cloudComputers.hoursAdded', { hours: formatCloudComputerHours(purchased) })] : [])].join(' · ');
 }
 
-/** Whose hours pay, in the words of the computer's receipt. */
-export function describeCloudComputerPayer(source: Readonly<{ team?: Readonly<{ name: string }> }>): string {
+/** A Team without hours of its plan: there is no number of hours to name. */
+export function cloudComputerPaidByTeamProviderOnly(source: CloudComputerSource): boolean {
+    return cloudComputerFromTeamProvider(source) && source.availableMillicredits !== null && source.availableMillicredits <= 0;
+}
+
+/** Who pays, in the words of the computer's receipt: the Team's own provider, or whose hours. */
+export function describeCloudComputerPayer(source: Readonly<{ team?: Readonly<{ name: string }> }> | CloudComputerSource): string {
+    if (source.team && 'includedMillicredits' in source && cloudComputerFromTeamProvider(source)) {
+        return t(cloudComputerPaidByTeamProviderOnly(source) ? 'cloudComputers.teamProvider' : 'cloudComputers.teamProviderThenHours', { team: source.team.name });
+    }
     return source.team ? t('cloudComputers.teamHours', { team: source.team.name }) : t('cloudComputers.yourHours');
 }

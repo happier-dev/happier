@@ -194,6 +194,22 @@ describe('Team overview on a Home that sells plans', () => {
     await screen.unmount();
   });
 
+  it('shows the hours on the Team’s own providers apart from the plan’s, most first', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, ROSTER_PATH, { body: { items: [owner, guest], nextCursor: null } });
+    harness.answer(serverId, USAGE_PATH, { body: {
+      quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] },
+      members: [{ accountId: 'account-nora', meters: [], teamProviderStandardHoursThisMonth: 4 }, { accountId: 'account-eva', meters: [], teamProviderStandardHoursThisMonth: 31.5 }],
+    } });
+    const screen = await renderScreen(<AppPaneProvider><TeamUsageScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>);
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-provider-hours'));
+    const said = screen.getTextContent();
+    expect(said.indexOf('cloudComputers.hours(hours=31.5)')).toBeGreaterThan(-1);
+    expect(said.indexOf('cloudComputers.hours(hours=4)')).toBeGreaterThan(said.indexOf('cloudComputers.hours(hours=31.5)'));
+    await screen.unmount();
+  });
+
   it('says nobody used the plan yet instead of drawing a header-only By member table', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, ROSTER_PATH, { body: { items: [owner], nextCursor: null } });

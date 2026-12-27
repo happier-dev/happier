@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { accountDisplayProfileFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -71,7 +72,8 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; read?: Par
     harness.answer(serverId, `${PATH}/machines/list`, { select: () => ({ body: { items: machines, nextCursor: null } }) });
     harness.answer(serverId, `${PATH}/machines/stop`, { select: () => { machines = []; return { body: { ok: true } }; } });
     resetHomeGovernanceEngineForTests();
-    return { serverId, refuse: (path: string, status: number, error: string) => refusals.set(path, { status, body: { error } }), allow: (path: string) => refusals.delete(path) };
+    return { serverId, refuse: (path: string, status: number, error: string) => refusals.set(path, { status, body: { error } }),
+        allow: (path: string) => refusals.delete(path), replaceMachines: (rows: HomeComputeMachineV1[]) => { machines = rows; } };
 }
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
@@ -281,6 +283,29 @@ describe('Cloud computers', () => {
         await page.pressByTestIdAsync('home-compute-stop:running');
         await appears(page, 'home-compute-running-empty');
         expect(sent('machines/stop')).toEqual([{ managedId: 'running' }]);
+    });
+
+    it('refreshes the retained Running list when the operator comes back after another person stopped a computer', async () => {
+        const home = await openHome({ read: { providers: twoProviders() }, machines: [{
+            managedId: 'running', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'first', size: 'small', status: 'running', canStop: true, since: Date.now(),
+        }] });
+        const tree = (focused: boolean) => <DestinationInstanceContext.Provider value={{
+            tabId: 'compute', ref: { kind: 'settings', params: {} }, pathname: '/settings/home/compute',
+            focused, visible: focused, isFocused: () => focused, stackOwned: true,
+        }}><HomeAdministrationComputeScreen serverId={home.serverId} /></DestinationInstanceContext.Provider>;
+        const page = await renderScreen(tree(true));
+        await appears(page, 'home-compute-tab:running');
+        await page.pressByTestIdAsync('home-compute-tab:running');
+        await appears(page, 'home-compute-machine:running');
+        expect(sent('machines/list')).toHaveLength(1);
+
+        await page.update(tree(false));
+        home.replaceMachines([]);
+        await page.update(tree(true));
+        await appears(page, 'home-compute-running-empty');
+        expect(sent('machines/list')).toHaveLength(2);
+        expect(sent('machines/stop')).toEqual([]);
     });
 
     it('appends the paying Team to the Running row subtitle', async () => {

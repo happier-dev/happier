@@ -1464,6 +1464,7 @@ export default {
         { icon: 'apps', title: 'Team-owned reusable setup', text: 'Give the Team its own Roles, Presets and Workflows. Everyone starts from the same setup, and it stays when someone leaves.' },
         { icon: 'clock', title: 'Usage & access-log retention', text: 'Usage history stays until the Home sets an age. Public-link access logs are kept for 90 days by default.' },
         { icon: 'check', title: 'Cloud hours in every seat', text: 'Each paid seat includes 30 standard cloud computer hours a month (preview, may change). Admins see hours and cost, never what a private Session says.', href: '/plans' },
+        { icon: 'server', title: 'Your Team’s own cloud account', text: 'Connect the provider your Team already pays. Members start cloud computers there without seeing the key, you set the hours for each member, and one list shows every computer with its hours and cost.', href: '/features/machines' },
       ],
     },
 
@@ -1531,6 +1532,10 @@ export default {
         [
           'Can our developers use Team model credentials from other editors or scripts?',
           'Yes. Create an External API key to call /api/provider-broker/v1 (OpenAI Responses, Chat Completions, and Anthropic Messages). Note that External API traffic is not end-to-end encrypted, enforces request-count limits only, and does not record cost.',
+        ],
+        [
+          'Can our Team pay for cloud computers with its own provider account?',
+          'Yes. An owner or admin connects one or more providers with the Team’s key and puts them in order. Members pick the Team in New Session, and the entry says that the Team pays its own provider. You set how many hours each member gets a month, see every running and stopped computer with its hours and estimated cost, and stop or delete one from any device. Usage keeps these hours apart from those of your plan.',
         ],
         [
           'Is a shared Machine a security sandbox?',

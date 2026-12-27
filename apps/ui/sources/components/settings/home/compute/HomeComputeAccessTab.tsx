@@ -3,29 +3,28 @@ import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeAccessV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { ComputeLimitRow } from '@/components/settings/compute/ComputeLimitRow';
+import { alertComputeFailure, computeRefusal } from '@/components/settings/compute/computeOwner';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { homeAdministrationPlansPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { useHomeConsoleFeatures } from '@/components/settings/home/governance/HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from '@/components/settings/home/governance/homeConsoleDestinations';
-import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import { setHomeComputeAccess } from '@/sync/ops/home/homeComputeOperations';
 import { t } from '@/text';
 
-import { HomeComputeLimitRow } from './HomeComputeLimitRow';
-import { alertHomeComputeFailure, type HomeComputeWrite } from './useHomeCompute';
+import type { HomeComputeOwner } from './useHomeCompute';
 
 /** Who may start computers on the Home's providers. On a Home with plans the plans say it, so this only points there. */
 export function HomeComputeAccessTab(props: Readonly<{
   context: HomeAdministrationContext;
+  owner: HomeComputeOwner;
   read: HomeComputeReadV1;
-  write: HomeComputeWrite;
-  disabled: boolean;
 }>) {
-  const { context: { scope, projection }, read, write, disabled } = props;
+  const { context: { scope, projection }, owner, read } = props;
+  const disabled = !owner.canChange;
   const router = useRouter();
   const features = useHomeConsoleFeatures(scope.serverId);
   const [choosing, setChoosing] = React.useState<HomeComputeAccessV1['who'] | null>(null);
@@ -40,11 +39,8 @@ export function HomeComputeAccessTab(props: Readonly<{
       </ItemGroup>
     );
   }
-  const save = (change: (access: HomeComputeAccessV1) => HomeComputeAccessV1) => write(({ revision, access }) =>
-    setHomeComputeAccess({ scope, expectedRevision: revision, access: change(access) }));
   const saveLimit = async (key: 'machinesAtOncePerPerson' | 'standardHoursPerPersonPerMonth', value: number | null) => {
-    const result = await save(({ [key]: _previous, ...access }) => ({ ...access, ...(value === null ? {} : { [key]: value }) }));
-    return result.kind === 'failed' ? homeGovernanceFailureNotice(result.failure).body : null;
+    return computeRefusal(await owner.setAccess(({ [key]: _previous, ...access }) => ({ ...access, ...(value === null ? {} : { [key]: value }) })));
   };
   const { access } = read;
   return (
@@ -63,18 +59,18 @@ export function HomeComputeAccessTab(props: Readonly<{
           onChange={async (who) => {
             if (who === access.who) return;
             setChoosing(who);
-            const result = await save((current) => ({ ...current, who }));
+            const result = await owner.setAccess((current) => ({ ...current, who }));
             setChoosing(null);
-            await alertHomeComputeFailure(result);
+            await alertComputeFailure(result);
           }}
         />
       </ItemGroup>
       {access.who === 'everyone' ? (
         <ItemGroup title={t('homeGovernance.compute.eachPerson')} description={t('homeGovernance.compute.eachPersonBody')}>
-          <HomeComputeLimitRow testID="home-compute-person-hours" kind="count" disabled={disabled}
+          <ComputeLimitRow testID="home-compute-person-hours" kind="count" disabled={disabled}
             title={t('homeGovernance.compute.hoursPerMonth')} hint={t('homeGovernance.compute.hoursPerMonthBody')}
             value={access.standardHoursPerPersonPerMonth} onCommit={(value) => saveLimit('standardHoursPerPersonPerMonth', value)} />
-          <HomeComputeLimitRow testID="home-compute-person-at-once" kind="count" disabled={disabled}
+          <ComputeLimitRow testID="home-compute-person-at-once" kind="count" disabled={disabled}
             title={t('homeGovernance.compute.atOnce')}
             value={access.machinesAtOncePerPerson} onCommit={(value) => saveLimit('machinesAtOncePerPerson', value)} />
         </ItemGroup>

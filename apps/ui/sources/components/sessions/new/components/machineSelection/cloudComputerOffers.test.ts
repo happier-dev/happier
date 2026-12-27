@@ -67,6 +67,23 @@ describe('cloud computer offers', () => {
         expect(build([own, acme], { running: running.slice(0, 1), onStopRunning })).toHaveLength(2);
     });
 
+    it('says that a Team’s own provider pays, also where the Home offers nothing itself, and starts a size that provider has', () => {
+        const onChoose = vi.fn();
+        const direct = { ...acme, includedMillicredits: 0, directTeamProviderSizes: ['standard' as const] };
+        const [only] = build([direct], { onChoose, offer: { sizes: [], sources: [direct], encrypted: false } });
+        expect(only).toMatchObject({ subtitle: t('cloudComputers.teamProviderPays', { team: 'Acme' }) });
+        expect(only?.disabled).toBeUndefined();
+        expect(only?.sectionNote).not.toContain(t('cloudComputers.hoursNote'));
+        only?.onSelect?.();
+        expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'standard', teamId: 'acme' }, null, undefined);
+    });
+
+    it('names both where the Team’s provider pays before its hours, and leaves the other entries as they are', () => {
+        const [mine, both] = build([own, { ...acme, availableMillicredits: 12_000, directTeamProviderSizes: ['small'] }]);
+        expect(mine?.subtitle).toBe(build([own, acme])[0]?.subtitle);
+        expect(both?.subtitle).toBe([t('cloudComputers.teamProviderPaysFirst', { team: 'Acme' }), t('cloudComputers.hoursLeft', { hours: '12' })].join(' · '));
+    });
+
     it('uses the preset already made for exactly this source, whatever it is called', () => {
         const onChoose = vi.fn();
         const mine = preset('mine', { kind: 'home', size: 'small' });

@@ -100,6 +100,7 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
         case 'teams_unavailable': return t('teams.unavailable.disabled');
         case 'team_authentication_unavailable': return t('teams.credentials.externalApi.authenticationUnavailable');
         case 'team_archived': return t('teams.errors.archived');
+        case 'team_compute_provider_has_machines': return t('teams.errors.computeHasMachines');
         case 'invitation_link_unavailable': return t('teams.invitations.linkUnavailableBody');
         case 'team_member_limit_reached': return t('teams.seats.memberLimit');
         case 'receipt_email_refused': return t('teams.seats.receiptEmailRefused');

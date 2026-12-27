@@ -38,8 +38,8 @@ import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE } from '@/components/s
  * (no Retry) or has passed (Retry again), drawn by the real row and copy owners.
  * `cloud-1|cloud-2|cloud-4|cloud-none|cloud-encrypted|cloud-first`: the cloud computers the Home provides, from the real
  * offer builder: one, two or four sources of hours, one of two without hours left, an encrypted Account, and a person
- * who has no computer yet. `cloud-team|cloud-all-none|cloud-loading|cloud-failed`: only a Team pays, no source has hours
- * left, the first read, and a failed one.
+ * who has no computer yet. `cloud-team|cloud-team-own|cloud-all-none|cloud-loading|cloud-failed`: only a Team pays, two Teams
+ * pay their own provider (one also has hours), no source has hours left, the first read, and a failed one.
  * `schedule`: a schedule's "Triggers run on" chips, whose Machine list names two people's computers, one of them Restricted.
  */
 const SERVER_NAME = 'Personal Home';
@@ -161,6 +161,7 @@ const CLOUD_SOURCES: Readonly<Record<string, Parameters<typeof buildCloudCompute
   'cloud-none': { sizes: ['small'], encrypted: false, sources: [own(0), team('fathom', 'Fathom', 30)] },
   'cloud-encrypted': { sizes: ['small'], encrypted: true, sources: [own(30)] },
   'cloud-team': { sizes: ['small'], encrypted: false, sources: [team('fathom', 'Fathom', 30)] },
+  'cloud-team-own': { sizes: ['small'], encrypted: false, sources: [own(24.5), { ...team('fathom', 'Fathom', 0), directTeamProviderSizes: ['small'] }, { ...team('studio', 'Studio', 12), directTeamProviderSizes: ['standard'] }] },
   'cloud-all-none': { sizes: ['small'], encrypted: false, sources: [own(0), team('fathom', 'Fathom', 0)] },
   'cloud-first': { sizes: ['small'], encrypted: false, sources: [own(30)] },
 };

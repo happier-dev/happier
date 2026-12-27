@@ -1,6 +1,6 @@
 import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
-import { cloudComputerHoursUsedUp, formatCloudComputerHours, formatCloudComputerHoursReset, type CloudComputerFunding, type CloudComputerSource, type RunningCloudComputer } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import { cloudComputerFromTeamProvider, cloudComputerHoursUsedUp, cloudComputerPaidByTeamProviderOnly, formatCloudComputerHours, formatCloudComputerHoursReset, type CloudComputerFunding, type CloudComputerSource, type RunningCloudComputer } from '@/components/settings/machines/managed/cloudComputerPresentation';
 import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferApi';
 import { isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { t } from '@/text';
@@ -48,32 +48,38 @@ export function buildCloudComputerOffers(params: Readonly<{
     onChoose: (funding: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null, poolId?: string) => void;
 }>): readonly ManagedMachineSelectionOffer[] {
     const { homeId, homeName, offer } = params;
-    // The smallest offered size makes the hours last longest.
-    const size = offer?.sizes[0];
-    if (!offer || !size || offer.sources.length === 0) return [];
-    const base = { homeId, kind: 'cloud' as const, provisionerKind: 'cloud' as const, ...params.partsFor?.(size) };
-    if (offer.encrypted) return [{ ...base, columns: undefined, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
+    if (!offer) return [];
+    // The smallest offered size makes the hours last longest. A Team's own provider has sizes of its own.
+    const sizeOf = (source: CloudComputerSource) => source.directTeamProviderSizes?.[0] ?? offer.sizes[0];
+    const sources = offer.sources.filter(source => sizeOf(source));
+    if (sources.length === 0) return [];
+    const base = { homeId, kind: 'cloud' as const, provisionerKind: 'cloud' as const };
+    const countsHours = (source: CloudComputerSource) => source.availableMillicredits !== null && !cloudComputerPaidByTeamProviderOnly(source);
+    if (offer.encrypted) return [{ ...base, mark: params.partsFor?.(sizeOf(sources[0]!)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
         disabled: true, unavailableText: t('cloudComputers.encrypted', { home: homeName }) }];
-    const only = offer.sources.length === 1;
+    const only = sources.length === 1;
     const runningOn = (source: CloudComputerSource) => (params.running ?? []).filter(computer => computer.teamId === source.team?.id);
     // Said once for the group, and only where a number of hours stands.
     const note = [t(only ? 'cloudComputers.operatorNote' : 'cloudComputers.operatorNoteMany', { home: homeName }),
-        ...(offer.sources.some(source => source.availableMillicredits !== null) ? [t('cloudComputers.hoursNote')] : []),
-        ...(offer.sources.some(source => source.availableMillicredits !== null && !cloudComputerHoursUsedUp(source) && runningOn(source).length > 0) ? [t('cloudComputers.heldWhileOn')] : [])].join(' ');
+        ...(sources.some(countsHours) ? [t('cloudComputers.hoursNote')] : []),
+        ...(sources.some(source => countsHours(source) && !cloudComputerHoursUsedUp(source) && runningOn(source).length > 0) ? [t('cloudComputers.heldWhileOn')] : [])].join(' ');
     const ofProject = (source: CloudComputerSource) => source.team !== undefined && source.team.id === params.projectTeamId;
-    return [...offer.sources.filter(ofProject), ...offer.sources.filter(source => !ofProject(source))].flatMap((source): readonly ManagedMachineSelectionOffer[] => {
+    return [...sources.filter(ofProject), ...sources.filter(source => !ofProject(source))].flatMap((source): readonly ManagedMachineSelectionOffer[] => {
+        const size = sizeOf(source)!;
         const funding: CloudComputerFunding = { kind: 'home', size, ...(source.team ? { teamId: source.team.id } : {}) };
         const preset = findCloudComputerPreset(params.presets, params.accountId, funding);
         const whose = only || source.team ? null : t('cloudComputers.yourHours');
-        const left = source.availableMillicredits === null ? null
-            : t(params.compact || source.purchasedMillicredits ? 'cloudComputers.hoursLeftShort' : 'cloudComputers.hoursLeft', { hours: formatCloudComputerHours(source.availableMillicredits) });
+        const provider = source.team && cloudComputerFromTeamProvider(source)
+            ? t(countsHours(source) ? 'cloudComputers.teamProviderPaysFirst' : 'cloudComputers.teamProviderPays', { team: source.team.name }) : null;
+        const left = !countsHours(source) ? null
+            : t(params.compact || source.purchasedMillicredits ? 'cloudComputers.hoursLeftShort' : 'cloudComputers.hoursLeft', { hours: formatCloudComputerHours(source.availableMillicredits!) });
         const usedUp = cloudComputerHoursUsedUp(source);
         const stoppable = usedUp ? runningOn(source).map(computer => computer.managedId) : [];
-        return [{ ...base, title: source.team && !only ? cloudComputerName(source) : t('managedMachines.receipt.newCloudComputer'),
+        return [{ ...base, ...params.partsFor?.(size), title: source.team && !only ? cloudComputerName(source) : t('managedMachines.receipt.newCloudComputer'),
             id: preset ? managedMachineSelectionOptionId({ kind: 'preset', homeId, id: preset.id, revision: preset.revision })
                 : `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}`,
             ...(preset ? { presetId: preset.id } : {}),
-            subtitle: [whose, left].filter(Boolean).join(' · ') || undefined,
+            subtitle: [whose, provider, left].filter(Boolean).join(' · ') || undefined,
             sectionNote: note,
             ...(usedUp
                 ? { disabled: true, unavailableText: [whose, t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(params.nowMs) })].filter(Boolean).join(' · ') }

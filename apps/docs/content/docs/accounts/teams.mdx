@@ -158,6 +158,35 @@ complete usable journey. See
 [Direct delivery](/accounts/team-credentials#direct-delivery-on-a-shared-machine)
 before choosing a shared target.
 
+### The Team's own cloud computers
+
+A Team with its own account at a compute provider can start cloud computers there.
+The provider bills the Team, and members never see the key. The operator of your Home
+can technically use it. Owners and admins set this up under **Cloud computers** on the
+Team page:
+
+- **Add provider** connects an account with its key. Connect several and drag them
+  into the order they are tried. A computer starts on the first one that is active,
+  under its limits and offers the size.
+- Each provider is **Active**, **Draining** (no new computers, the ones it has go on)
+  or **Paused** (stopped ones stay off too). You can also set how many computers run
+  at once, the price of a standard hour (4 vCPU, 8 GB) and a spending limit per month.
+- **Replace** takes a new key of the same provider account. **Remove** works once
+  the provider has no computers left, and deletes nothing at the provider.
+- **Hours per month** under **Each member** is one limit for all of the Team's
+  providers together. Empty means no limit. With 0, nobody starts a computer there.
+- **Computers** lists the running and the stopped ones with their member, size, hours
+  this month and estimated cost. **Stop** ends the work on a computer and keeps its
+  files. **Delete** removes the computer and its files for good.
+
+In **New Session**, a member opens the machine picker and chooses the Team's entry. It
+says that the Team pays its own provider. If the Team's plan includes hours too, its own
+provider comes first and the hours take over when it can't start a computer.
+
+On a Home with plans, **Usage** shows these hours by member under **On the Team's own
+providers**, apart from the hours of the plan. A Team can be archived once the computers on
+its own providers are deleted.
+
 ### Team pools and presets in 0.3 development
 
 An administrator can make a Machine Pool available to a Team from the existing
@@ -614,6 +643,7 @@ Team or Session opens.
 | **Someone else changed this first** | Another manager saved first. Review the current values, then apply your change again. |
 | **You do not have permission for this change** | Your role does not allow it. Owners and admins manage the Team. |
 | **This Team is archived** | Restore it before making changes. |
+| **Delete the computers on the Team's own providers first** | The Team still has cloud computers at a provider it pays. Delete them under **Cloud computers**, then archive the Team. |
 | **The Home may have completed this change** | The result was lost in transit. Refresh the Team before retrying, rather than repeating the change blind. |
 
 ## Related

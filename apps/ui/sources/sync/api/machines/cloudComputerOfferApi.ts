@@ -1,4 +1,4 @@
-import { CLOUD_COMPUTER_OFFER_PATH_V1, CloudComputerOfferV1Schema, type CloudComputerOfferV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { CloudComputerOfferV1Schema, DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1, type CloudComputerOfferV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -13,9 +13,9 @@ const NO_OFFER: CloudComputerOffer = Object.freeze({ sizes: [], sources: [], enc
 /** What this Account can start on this Home without a provider account of its own. A Home without the offer has none. */
 export async function fetchCloudComputerOffer(scope: ServerAccountScope, signal?: AbortSignal): Promise<CloudComputerOffer> {
     return runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch, ...(signal ? { signal } : {}) }, async authority => {
-        const response = await authority.request(CLOUD_COMPUTER_OFFER_PATH_V1, { method: 'GET', signal });
+        const response = await authority.request(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1, { method: 'GET', signal });
         if (response.status === 404) return NO_OFFER;
-        if (!response.ok) throw new Error(`${CLOUD_COMPUTER_OFFER_PATH_V1} answered ${response.status}`);
+        if (!response.ok) throw new Error(`${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1} answered ${response.status}`);
         const offer = CloudComputerOfferV1Schema.parse(await response.json());
         if (offer.sources.length === 0) return { ...offer, encrypted: false };
         const { mode } = await fetchAccountEncryptionMode(authority.context.credentials ?? { token: authority.context.token },

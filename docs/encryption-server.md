@@ -88,6 +88,12 @@ The server opens sealed values
 for authorized application use and returns canonical
 plain envelopes, never the internal `sealed_v1`/`server_sealed` wrapper.
 
+The key of a Team's own cloud computer provider is always sealed this way, whatever
+the setting for new writes says. `TeamComputeProvider.encryptedSecrets` holds it, and
+the seal is bound to the Team and the provider entry. The server opens it only to call
+that provider, and no route returns it. An operator with the database and the storage
+key can technically use it.
+
 Happier Cloud requires both keyrings in the deployment configuration before
 the server starts. Use distinct secrets for auth signing and storage sealing,
 including retained keys. Self-hosted Homes can continue to use legacy

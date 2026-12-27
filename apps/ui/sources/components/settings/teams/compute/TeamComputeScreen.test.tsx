@@ -1,0 +1,217 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TeamComputeMachinesListResultV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
+
+import { accountDisplayProfileFixture, collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
+
+import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const modal = createModalModuleMock({ confirmResult: true });
+installSettingsViewCommonModuleMocks({
+  storage: 'real',
+  modal: () => modal.module,
+  router: async () => ({
+    useRouter: () => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn() }),
+    useNavigation: () => ({ setOptions: vi.fn() }),
+    useLocalSearchParams: () => ({}),
+  }),
+});
+
+const harness = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(harness);
+const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
+const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
+const { TeamComputeProviderScreen, TeamComputeScreen } = await import('./TeamComputeScreen');
+
+type Machine = TeamComputeMachinesListResultV1['items'][number];
+type Provider = TeamComputeReadV1['providers'][number];
+
+const PATH = '/v1/teams/compute';
+const e2b = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, name: 'E2B', service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' } };
+const boat = { provider: { pluginId: 'happier.machine.boat', localId: 'boat' }, name: 'Boat', service: { pluginId: 'happier.machine.boat', localId: 'boat-account' } };
+const provider = (id: string, choice: typeof e2b): Provider => ({
+  entry: { id, provider: choice.provider, state: 'active' }, name: choice.name, service: choice.service,
+  hasKey: true, running: 0, stopped: 0, standardHoursThisMonth: 0,
+});
+const machine = (managedId: string, name: string, more: Partial<Machine>): Machine => ({
+  managedId, accountId: `account-${managedId}`, profile: accountDisplayProfileFixture(name), providerId: 'first', size: 'small',
+  since: Date.now() - 60_000, status: 'running', canStop: true, standardHoursThisMonth: 12, ...more,
+} as Machine);
+
+/** A Team that keeps what is written to it, and refuses a change made against an older state. */
+async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<TeamComputeReadV1>; machines?: readonly Machine[] }> = {}) {
+  const serverId = await harness.addHome({ name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-nora', teamsEnabled: true });
+  await harness.selectHomes([serverId]);
+  harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
+    capabilities: teamCapabilitiesFixture({ viewRoster: true, manageMembers: options.manages ?? true }) }) });
+  let read: TeamComputeReadV1 = { revision: 3, isDeploymentLocked: false, providers: [], choices: [boat, e2b], memberLimit: { revision: 5, standardHoursPerMemberPerMonth: null }, ...options.read };
+  const refusals = new Map<string, string>();
+  const onWrite = (path: string, next: (input: any) => Partial<TeamComputeReadV1>) => harness.answer(serverId, `${PATH}/${path}`, { select: (input) => {
+    const refusal = refusals.get(path);
+    if (refusal) return { status: 409, body: { error: refusal } };
+    const { expectedRevision, memberLimit } = input as { expectedRevision: number; memberLimit?: { expectedRevision: number } };
+    if (expectedRevision !== read.revision || (memberLimit && memberLimit.expectedRevision !== read.memberLimit.revision)) {
+      return { status: 409, body: { error: 'home_settings_revision_conflict' } };
+    }
+    read = { ...read, ...next(input) };
+    return { body: read };
+  } });
+  harness.answer(serverId, `${PATH}/get`, { select: () => ({ body: read }) });
+  onWrite('providers/set', ({ providers, memberLimit }) => ({
+    ...(providers ? { revision: read.revision + 1, providers: providers.map((entry: Provider['entry']) => ({ ...read.providers.find((row) => row.entry.id === entry.id)!, entry })) } : {}),
+    ...(memberLimit ? { memberLimit: { revision: read.memberLimit.revision + 1, standardHoursPerMemberPerMonth: memberLimit.standardHoursPerMemberPerMonth } } : {}),
+  }));
+  onWrite('providers/connect', ({ provider: chosen }) => ({ revision: read.revision + 1, providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
+  onWrite('providers/remove', ({ providerId }) => ({ revision: read.revision + 1, providers: read.providers.filter(({ entry }) => entry.id !== providerId),
+    invalidProviders: read.invalidProviders?.filter(({ id }) => id !== providerId) }));
+  let machines = [...options.machines ?? []];
+  harness.answer(serverId, `${PATH}/machines/list`, { select: () => ({ body: { items: machines, nextCursor: null } }) });
+  harness.answer(serverId, `${PATH}/machines/stop`, { select: (input) => {
+    machines = machines.map((row) => row.managedId === (input as { managedId: string }).managedId ? { ...row, status: 'stopped', canStop: false } as Machine : row);
+    return { body: { ok: true } };
+  } });
+  harness.answer(serverId, `${PATH}/machines/delete`, { select: (input) => {
+    if (refusals.has('machines/delete')) return { status: 409, body: { error: refusals.get('machines/delete') } };
+    machines = machines.filter((row) => row.managedId !== (input as { managedId: string }).managedId);
+    return { body: { ok: true } };
+  } });
+  return {
+    serverId,
+    refuse: (path: string, error: string) => refusals.set(path, error),
+    /** Somebody else's change, behind this page's back. */
+    meanwhile: (next: Partial<TeamComputeReadV1>) => { read = { ...read, ...next }; },
+    open: () => renderScreen(<TeamComputeScreen serverId={serverId} teamId="team-1" />),
+  };
+}
+
+type Screen = Awaited<ReturnType<typeof renderScreen>>;
+const ids = (screen: Screen) => collectRenderedTestIds(screen.tree.toJSON());
+const sent = (path: string) => harness.requestsFor(`${PATH}/${path}`).map((request) => request.input as any);
+const appears = (screen: Screen, testID: string) => waitForHomeGovernance(() => expect(ids(screen)).toContain(testID));
+const HOURS = 'team-compute-member-hours.input';
+const field = (screen: Screen, testID: string) => screen.tree.findAll((node) => node.props?.testID === testID && typeof node.props?.onChangeText === 'function')[0]!;
+async function fill(screen: Screen, testID: string, text: string) {
+  await act(async () => { field(screen, testID).props.onChangeText(text); });
+  await act(async () => { field(screen, testID).props.onBlur(); });
+}
+/** Presses an entry of a computer's menu. */
+async function choose(screen: Screen, managedId: string, action: string) {
+  const { actions } = screen.tree.findAll((node) => node.props?.overflowTriggerTestID === `team-compute-actions:${managedId}` && node.props?.actions)[0]!.props;
+  await act(async () => { actions.find((entry: { id: string }) => entry.id === action).onPress(); });
+}
+
+beforeEach(async () => {
+  resetTeamsSnapshotsForTests();
+  resetTeamsDirectoryEngineForTests();
+  resetTeamActionClientForTests();
+  await harness.reset();
+  await harness.selectHomes([]);
+  vi.clearAllMocks();
+});
+afterEach(standardCleanup);
+
+describe('Team › Cloud computers', () => {
+  it('reads nothing for somebody who does not manage the Team’s credentials', async () => {
+    const team = await openTeam({ manages: false });
+    const page = await team.open();
+    await appears(page, 'team-compute-forbidden');
+    const detail = await renderScreen(<TeamComputeProviderScreen serverId={team.serverId} teamId="team-1" providerId="first" />);
+    await appears(detail, 'team-compute-forbidden');
+    expect(sent('get')).toEqual([]);
+  });
+
+  it('connects the first provider for the Team', async () => {
+    const team = await openTeam();
+    const page = await team.open();
+    await appears(page, 'team-compute-empty');
+    // The page itself offers the first one; its head doesn't ask twice.
+    expect(ids(page)).not.toContain('team-compute-add');
+    await page.pressByTestIdAsync('team-compute-empty-add');
+    const { component: Sheet, props } = modal.spies.show.mock.calls.at(-1)![0] as { component: React.ComponentType<any>; props: object };
+    const onClose = vi.fn();
+    const setChrome = vi.fn();
+    const sheet = await renderScreen(<Sheet {...props} onClose={onClose} setChrome={setChrome} />);
+    await sheet.pressByTestIdAsync('team-compute-choice:happier.machine.e2b/e2b');
+    await act(async () => { field(sheet, 'team-compute-key-input').props.onChangeText('e2b_key'); });
+    const footer = await renderScreen(setChrome.mock.calls.at(-1)![0].footer);
+    await act(async () => { footer.findByTestId('team-compute-key-save')?.props.onPress(); });
+    await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalled());
+    expect(sent('providers/connect')).toEqual([{ teamId: 'team-1', expectedRevision: 3, provider: e2b.provider, key: 'e2b_key' }]);
+    await appears(page, 'team-compute-provider:added');
+    await appears(page, 'team-compute-add');
+  });
+
+  it('saves a member limit, keeps 0 apart from none, and clears it again', async () => {
+    const team = await openTeam({ read: { providers: [provider('first', boat)] } });
+    const page = await team.open();
+    await appears(page, HOURS);
+    expect(field(page, HOURS).props.value).toBe('');
+    await fill(page, HOURS, '0');
+    await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(field(page, HOURS).props.value).toBe('0'));
+    await fill(page, HOURS, '');
+    expect(sent('providers/set')).toEqual([
+      { teamId: 'team-1', expectedRevision: 3, memberLimit: { expectedRevision: 5, standardHoursPerMemberPerMonth: 0 } },
+      { teamId: 'team-1', expectedRevision: 3, memberLimit: { expectedRevision: 6, standardHoursPerMemberPerMonth: null } },
+    ]);
+  });
+
+  it('shows what somebody else saved meanwhile and keeps the typed number until the person saves it again', async () => {
+    const team = await openTeam({ read: { providers: [provider('first', boat)] } });
+    const page = await team.open();
+    await appears(page, HOURS);
+    team.meanwhile({ memberLimit: { revision: 8, standardHoursPerMemberPerMonth: 20 } });
+    await fill(page, HOURS, '35');
+    await waitForHomeGovernance(() => expect(field(page, HOURS).props.error).toBe('homeGovernance.compute.changedMeanwhile(value=20)'));
+    expect(field(page, HOURS).props.value).toBe('35');
+    // Leaving the field again doesn't overwrite the other person's value; Enter does.
+    await act(async () => { field(page, HOURS).props.onBlur(); });
+    expect(sent('providers/set')).toHaveLength(1);
+    await act(async () => { field(page, HOURS).props.onSubmitEditing(); });
+    expect(sent('providers/set').at(-1)).toEqual({ teamId: 'team-1', expectedRevision: 3, memberLimit: { expectedRevision: 8, standardHoursPerMemberPerMonth: 35 } });
+    await waitForHomeGovernance(() => expect(field(page, HOURS).props.error).toBeNull());
+  });
+
+  it('keeps the others usable beside a provider that can’t be read, which can only be removed', async () => {
+    const team = await openTeam({ read: { providers: [provider('first', boat)], invalidProviders: [{ id: 'broken', code: 'invalid_compute_provider_entry' }] } });
+    const page = await team.open();
+    await appears(page, 'team-compute-unreadable:broken');
+    expect(ids(page)).toContain('team-compute-provider:first');
+    await page.pressByTestIdAsync('team-compute-unreadable-remove:broken');
+    await waitForHomeGovernance(() => expect(ids(page)).not.toContain('team-compute-unreadable:broken'));
+    expect(sent('providers/remove')).toEqual([{ teamId: 'team-1', expectedRevision: 3, providerId: 'broken' }]);
+  });
+
+  it('stops one member’s computer and deletes another’s stopped one, each after one question', async () => {
+    const team = await openTeam({ read: { providers: [provider('first', boat)] },
+      machines: [machine('a', 'Ana', { estimatedCostUsd: 1.5 }), machine('b', 'Ben', { status: 'stopped', canStop: false } as Partial<Machine>)] });
+    const page = await team.open();
+    await appears(page, 'team-compute-machine:a');
+    expect(page.getTextContent()).toContain('$1.50');
+    await choose(page, 'a', 'stop');
+    await waitForHomeGovernance(() => expect(sent('machines/stop')).toEqual([{ teamId: 'team-1', managedId: 'a' }]));
+    expect(modal.spies.confirm.mock.calls.at(-1)!.slice(0, 2)).toEqual(['homeGovernance.compute.stopTitle(name=Ana)', 'homeGovernance.compute.stopBody']);
+    await choose(page, 'b', 'delete');
+    await waitForHomeGovernance(() => expect(ids(page)).not.toContain('team-compute-machine:b'));
+    expect(modal.spies.confirm.mock.calls.at(-1)!.slice(0, 2)).toEqual(['homeGovernance.compute.deleteTitle(name=Ben)', 'homeGovernance.compute.deleteBody']);
+    expect(sent('machines/delete')).toEqual([{ teamId: 'team-1', managedId: 'b', reviewedDependencies: true }]);
+    expect(modal.spies.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the list again when a computer changed before it could be deleted', async () => {
+    const team = await openTeam({ read: { providers: [provider('first', boat)] }, machines: [machine('a', 'Ana', {})] });
+    const page = await team.open();
+    await appears(page, 'team-compute-machine:a');
+    team.refuse('machines/delete', 'home_compute_machine_changed');
+    const before = sent('machines/list').length;
+    await choose(page, 'a', 'delete');
+    await waitForHomeGovernance(() => expect(sent('machines/list').length).toBe(before + 1));
+    expect(modal.spies.alertAsync.mock.calls.at(-1)).toContain('homeGovernance.compute.refusedMachineChanged');
+  });
+});

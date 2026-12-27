@@ -139,6 +139,15 @@ export function teamSettingsPath(address: TeamAddress): `/settings/teams/${strin
     return `${teamDetailPath(address)}/settings`;
 }
 
+/** The Team's own cloud computer providers, their limits and what runs on them. */
+export function teamComputePath(address: TeamAddress): `/settings/teams/${string}/${string}/compute` {
+    return `${teamDetailPath(address)}/compute`;
+}
+
+export function teamComputeProviderPath(address: TeamAddress, providerId: string): `/settings/teams/${string}/${string}/compute/${string}` {
+    return `${teamComputePath(address)}/${encodeURIComponent(providerId)}`;
+}
+
 export function teamSeatsPath(address: TeamAddress): `/settings/teams/${string}/${string}/seats` {
     return `${teamDetailPath(address)}/seats`;
 }

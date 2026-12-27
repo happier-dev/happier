@@ -220,8 +220,8 @@ function readCloudFacts(machine: ManagedMachineV1, input: Readonly<{
     const providerName = provider ? describeManagedProvisionerKind(provider)?.provider : undefined;
     // Before its resource exists, only its own page knows whether an account or included hours will pay.
     const hours = readManagedMachineIncludedHours(machine);
-    // The row doesn't read the Team's name; the computer's own page says which Team pays.
-    const payer = hours?.kind && !hours.teamId ? describeCloudComputerPayer({}) : hours ? t('managedMachines.receipt.paidByIncludedHours')
+    // The row doesn't read the Team; the computer's own page says which one pays, and from what.
+    const payer = hours?.kind ? hours.teamId ? t('cloudComputers.teamPays') : describeCloudComputerPayer({}) : hours ? t('managedMachines.receipt.paidByIncludedHours')
         : providerName && machine.allocation === 'bound' ? t('managedMachines.receipt.paidByAccount', { provider: providerName }) : undefined;
     const running = machine.observation?.power === 'running' || input.enrolled?.online === true;
     const retention = isDeleteNobodyCarriesOut(machine.retention, isManagedMachineLeftToItsPerson(machine, machine.reviewedFacts?.retentionCapabilities.finiteOnly))

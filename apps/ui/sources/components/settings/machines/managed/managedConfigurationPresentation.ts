@@ -14,7 +14,7 @@ import { describeManagedSize as describeSharedManagedSize, managedSizeDimensions
 export { formatManagedSizeBytes } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { cloudComputerSizeFacts, describeCloudComputerPayer } from './cloudComputerPresentation';
+import { cloudComputerSizeFacts } from './cloudComputerPresentation';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { countryFlag, type ManagedReceiptCost } from './managedMachineDisplay';
 import type { ManagedLocalResourceFactsV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -359,7 +359,7 @@ export function describeManagedPresetOffer(preset: ManagedPresetOfferInput,
 
 /**
  * What agreeing to a start from this preset makes: a cloud computer or a machine on one's own, then in one line where
- * and how big, and who pays for it: a Team whose hours it uses is named. A fact the preset doesn't carry is left out.
+ * and how big, and who pays for it: a Team that pays is named. A fact the preset doesn't carry is left out.
  */
 export function describeMachineMadeFromPreset(preset: Pick<ManagedMachinePresetContentV1, 'name' | 'launch' | 'reviewedFacts' | 'funding'>
     & MachineRetentionOverrideV1, provider: Readonly<{ descriptor: MachineProvisionerContributionV1; inputHints?: ActionInputHints }> | null,
@@ -369,7 +369,7 @@ export function describeMachineMadeFromPreset(preset: Pick<ManagedMachinePresetC
     const facts = describeManagedPresetFacts({ ...preset, providerTitle,
         ...(provider ? { savedLaunchPresentation: { schema: provider.descriptor.launchSchema, inputHints: provider.inputHints } } : {}) });
     const local = !homePays && (preset.reviewedFacts?.billing ?? readDeclaredManagedBilling(provider?.descriptor, preset.launch?.choices))?.location === 'local';
-    const payer = homePays ? teamName ? describeCloudComputerPayer({ team: { name: teamName } }) : t('common.homeProductName')
+    const payer = homePays ? teamName ?? t('common.homeProductName')
         : !local && providerTitle ? t('managedMachines.receipt.paidByAccount', { provider: providerTitle }) : null;
     return { label: t(local ? 'newSession.managedMachine.title' : 'managedMachines.receipt.newCloudComputer'), note: [
         [t('artifacts.teamReferences.kinds.preset'), facts.provider, ...facts.size, ...facts.place, facts.keep].filter(Boolean).join(' · '),

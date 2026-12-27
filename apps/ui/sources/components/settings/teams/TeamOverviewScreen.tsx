@@ -49,6 +49,7 @@ import {
   teamDirectorySourcePath,
   teamGroupsPath,
   teamInvitationsPath,
+  teamComputePath,
   teamMembersPath,
   teamSeatsPath,
   teamSetupPath,
@@ -572,6 +573,15 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
               ? { subtitleLeading: <StatusDot size={6} color={theme.colors.state.warning.foreground} /> }
               : {})}
             onPress={() => router.push(teamUsagePath(address))}
+          />
+        ) : null}
+        {shown('compute') ? (
+          <Item
+            testID="team-overview-compute"
+            icon={<Icon name="desktop" />}
+            title={t('homeGovernance.compute.title')}
+            subtitle={t('teams.compute.overview')}
+            onPress={() => router.push(teamComputePath(address))}
           />
         ) : null}
         {offersSharing ? <TeamOverviewUsageSharing context={context} /> : null}

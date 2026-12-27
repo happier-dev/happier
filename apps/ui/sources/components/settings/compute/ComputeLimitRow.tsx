@@ -1,0 +1,94 @@
+import * as React from 'react';
+
+import { SCHEMA_FIELD_INPUT_STYLE, SchemaFieldRow, SchemaFieldValueSlot } from '@/components/settings/schemaFields/SchemaFieldRow';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Text } from '@/components/ui/text/Text';
+import { t } from '@/text';
+
+/** `count` starts at 1; an amount and hours may also be 0. */
+type LimitKind = 'count' | 'usd' | 'hours';
+
+/** Blank text is no limit; `undefined` is text that isn't a value. */
+export function parseComputeLimit(text: string, kind: LimitKind): number | null | undefined {
+  const typed = text.trim();
+  if (!typed) return null;
+  const value = Number(typed.replace(',', '.'));
+  const isValid = kind === 'count' ? Number.isSafeInteger(value) && value >= 1 : Number.isFinite(value) && value >= 0;
+  return isValid ? value : undefined;
+}
+
+/** One optional number of the compute settings, saved when the person leaves the field or presses Enter. */
+export const ComputeLimitRow = React.memo(function ComputeLimitRow(props: Readonly<{
+  testID: string;
+  title: string;
+  hint?: string;
+  kind: LimitKind;
+  value: number | undefined;
+  disabled: boolean;
+  /** Saves the value (null: none) and answers why it was refused, if it was. */
+  onCommit: (value: number | null) => Promise<string | null>;
+  placeholder?: string;
+}>) {
+  const saved = props.value ?? null;
+  const savedText = saved === null ? '' : String(saved);
+  /** What the person typed, and the saved value it was typed over. Null: the field shows what is saved. */
+  const [draft, setDraft] = React.useState<Readonly<{ text: string; over: number | null }> | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const text = draft?.text ?? savedText;
+  const isSaved = draft !== null && parseComputeLimit(draft.text, props.kind) === saved;
+  React.useEffect(() => { if (isSaved) { setDraft(null); setError(null); } }, [saved]);
+  // Somebody else saved another value meanwhile: both stay in view, and only the person's own save replaces it.
+  const isReplaced = draft !== null && !isSaved && draft.over !== saved;
+  const placeholder = props.placeholder ?? t('homeGovernance.compute.noLimit');
+  const shown = isReplaced ? t('homeGovernance.compute.changedMeanwhile', { value: savedText || placeholder }) : error;
+  // Enter saves, and leaving the field right after must not save the same value again.
+  const saving = React.useRef<number | null | undefined>(undefined);
+  const commit = async () => {
+    if (draft === null) return;
+    const value = parseComputeLimit(draft.text, props.kind);
+    if (value === undefined) {
+      return setError(t(props.kind === 'count' ? 'homeGovernance.compute.wholeNumber'
+        : props.kind === 'hours' ? 'homeGovernance.compute.hoursInvalid' : 'homeGovernance.compute.amountInvalid'));
+    }
+    if (value === saved) {
+      setDraft(null);
+      return setError(null);
+    }
+    if (saving.current === value) return;
+    saving.current = value;
+    try {
+      const refusal = await props.onCommit(value);
+      setError(refusal);
+      // Text typed on meanwhile stands over the value just saved.
+      if (refusal === null) setDraft((current) => current && { ...current, over: value });
+    } finally { saving.current = undefined; }
+  };
+  return (
+    <SchemaFieldRow
+      testID={props.testID}
+      title={props.title}
+      hint={props.hint}
+      layout="adaptive"
+      control={
+        <SchemaFieldValueSlot kind="number">
+          <FieldTextInput
+            testID={`${props.testID}.input`}
+            accessibilityLabel={props.title}
+            accessibilityHint={props.hint}
+            value={text}
+            onChangeText={(typed) => { setDraft({ text: typed, over: draft ? draft.over : saved }); setError(null); }}
+            onBlur={() => { if (!isReplaced) void commit(); }}
+            onSubmitEditing={() => { void commit(); }}
+            placeholder={placeholder}
+            keyboardType={props.kind === 'count' ? 'number-pad' : 'decimal-pad'}
+            inputMode={props.kind === 'count' ? 'numeric' : 'decimal'}
+            leading={props.kind === 'usd' ? <Text variant="body">{text ? '$' : ''}</Text> : undefined}
+            editable={!props.disabled}
+            error={shown}
+            style={SCHEMA_FIELD_INPUT_STYLE}
+          />
+        </SchemaFieldValueSlot>
+      }
+    />
+  );
+});

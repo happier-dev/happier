@@ -1,4 +1,4 @@
-import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeReadV1, TeamComputeMachinesListResultV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 
@@ -8,23 +8,28 @@ import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 
-export type HomeComputeProviderRow = HomeComputeReadV1['providers'][number];
+/** What a Home and a Team read alike about their own compute providers. */
+export type ComputeRead = Omit<HomeComputeReadV1, 'access' | 'plansDecide'>;
+type TeamMachine = TeamComputeMachinesListResultV1['items'][number];
+/** One computer on such a provider: a Home lists those that are on, a Team also the stopped ones and what each used. */
+export type ComputeMachine = Omit<TeamMachine, 'standardHoursThisMonth'> & Readonly<{ standardHoursThisMonth?: number; teamName?: string }>;
+export type ComputeProviderRow = ComputeRead['providers'][number];
 type ProviderState = HomeComputeProviderV1['state'];
 
-export const HOME_COMPUTE_STATES: readonly ProviderState[] = ['active', 'draining', 'paused'];
+export const COMPUTE_STATES: readonly ProviderState[] = ['active', 'draining', 'paused'];
 
-export function homeComputeStateLabel(state: ProviderState): string {
+export function computeStateLabel(state: ProviderState): string {
   return state === 'active' ? t('homeGovernance.compute.stateActive')
     : state === 'draining' ? t('homeGovernance.compute.stateDraining') : t('homeGovernance.compute.statePaused');
 }
 
-export function homeComputeStateDescription(state: ProviderState): string {
+export function computeStateDescription(state: ProviderState): string {
   return state === 'active' ? t('homeGovernance.compute.stateActiveBody')
     : state === 'draining' ? t('homeGovernance.compute.stateDrainingBody') : t('homeGovernance.compute.statePausedBody');
 }
 
 /** Two accounts of one provider carry the start of their id, so a name stays the same in any order. */
-export function homeComputeProviderName(read: HomeComputeReadV1, providerId: string): string {
+export function computeProviderName(read: ComputeRead, providerId: string): string {
   const row = read.providers.find(({ entry }) => entry.id === providerId);
   if (!row) return t('homeGovernance.compute.unknownProvider');
   const { pluginId, localId } = row.entry.provider;
@@ -33,22 +38,22 @@ export function homeComputeProviderName(read: HomeComputeReadV1, providerId: str
   return isShared ? `${name} · ${row.entry.id.slice(0, 4)}` : name;
 }
 
-export function formatHomeComputeUsd(usd: number): string {
+export function formatComputeUsd(usd: number): string {
   return formatUsageCost(usd, 'USD');
 }
 
-export function formatHomeComputeHours(hours: number): string {
+export function formatComputeHours(hours: number): string {
   return formatWithCachedNumberFormatter(Math.round(hours * 10) / 10, undefined);
 }
 
 /** What the month cost here, from the entry's rate; null without one. */
-export function homeComputeSpend(row: HomeComputeProviderRow): number | null {
+export function computeSpend(row: ComputeProviderRow): number | null {
   const { standardHourUsd } = row.entry;
   return standardHourUsd === undefined ? null : row.standardHoursThisMonth * standardHourUsd;
 }
 
-export function homeComputeTotals(read: HomeComputeReadV1) {
-  const spends = read.providers.map(homeComputeSpend);
+export function computeTotals(read: ComputeRead) {
+  const spends = read.providers.map(computeSpend);
   const tracked = spends.filter((spend): spend is number => spend !== null);
   const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
   return {
@@ -61,7 +66,7 @@ export function homeComputeTotals(read: HomeComputeReadV1) {
 }
 
 /** The last unsuccessful Start's reason in the operator's provider row. */
-export function homeComputeStartRefusal(row: HomeComputeProviderRow): string | null {
+export function computeStartRefusal(row: ComputeProviderRow): string | null {
   switch (row.lastStart?.code) {
     case 'native_billing_required': return t('homeGovernance.compute.billUnpaid');
     case 'native_authorization_failed': return t('homeGovernance.compute.refusedKey');
@@ -70,13 +75,13 @@ export function homeComputeStartRefusal(row: HomeComputeProviderRow): string | n
 }
 
 /** Why no computer can start here although the operator wants it to; null when nothing needs them. */
-export function homeComputeProviderProblem(row: HomeComputeProviderRow): string | null {
+export function computeProviderProblem(row: ComputeProviderRow): string | null {
   if (!row.name) return t('homeGovernance.compute.unknownProvider');
   if (!row.hasKey) return t('homeGovernance.compute.keyMissing');
-  return row.lastStart?.result === 'failed' ? homeComputeStartRefusal(row) ?? t('homeGovernance.compute.startFailed') : null;
+  return row.lastStart?.result === 'failed' ? computeStartRefusal(row) ?? t('homeGovernance.compute.startFailed') : null;
 }
 
-export function homeComputeSizeText(size: HomeComputeSizeV1): string {
+export function computeSizeText(size: HomeComputeSizeV1): string {
   const { cpuCores, memoryGb } = HOSTED_COMPUTE_SIZES[size];
   return managedSizeDimensions({ cpuCores, memoryBytes: memoryGb * 1024 ** 3 }).join(' · ');
 }

@@ -19,10 +19,19 @@ export function useTeamOverviewDestinations(serverId: string, team: Pick<TeamSum
     };
 }
 
+/**
+ * Who manages the Team's credentials also manages the providers it pays itself. The Team's own projection doesn't carry
+ * that authority; the Home grants it to exactly those who manage members, and decides again on every request.
+ */
+export function managesTeamCompute(capabilities: Pick<TeamCapabilitiesV1, 'manageMembers'>): boolean {
+    return capabilities.manageMembers;
+}
+
 export type TeamOverviewDestinationId =
     | 'members'
     | 'seats'
     | 'usage'
+    | 'compute'
     | 'groups'
     | 'invitations'
     | 'authentication'
@@ -54,6 +63,7 @@ export function resolveTeamOverviewDestinationIds(
     if (capabilities.viewRoster) rows.push('members');
     if (options.plans && (options.paidPlans || options.hasPaidSeats) && capabilities.manageOwners) rows.push('seats');
     if (capabilities.manageMembers) rows.push('usage');
+    if (managesTeamCompute(capabilities)) rows.push('compute');
     if (capabilities.viewRoster) rows.push('groups');
     if (capabilities.manageInvitations) rows.push('invitations');
     if (capabilities.manageAuthentication) rows.push('authentication');

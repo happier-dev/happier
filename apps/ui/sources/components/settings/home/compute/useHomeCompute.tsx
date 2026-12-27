@@ -1,0 +1,95 @@
+import * as React from 'react';
+import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeAccessV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+
+import { isComputeOutdated, useComputeWrite, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
+import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
+import { homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { homeGovernanceFailureNotice, homePagedReadFailureLabel } from '@/components/settings/home/governance/homeGovernanceLabels';
+import { HomePagedReadFailure } from '@/components/settings/home/governance/HomePagedReadFailure';
+import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
+import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
+import { homeComputeRead } from '@/sync/engine/home/governance/homeComputeRead';
+import {
+  connectHomeComputeProvider,
+  listHomeComputeMachines,
+  removeHomeComputeProvider,
+  replaceHomeComputeProviderKey,
+  setHomeComputeAccess,
+  setHomeComputeProviders,
+  stopHomeComputeMachine,
+} from '@/sync/ops/home/homeComputeOperations';
+import type { HomeGovernanceValueMutationOutcome } from '@/sync/ops/home/homeGovernanceOperations';
+import { t } from '@/text';
+
+import { showHomeComputeKeySheet } from './HomeComputeKeySheet';
+
+/** The Home's compute state for its owner; nobody else's page asks for it. */
+export function useHomeCompute(serverId: string) {
+  const binding = useHomeAdministration(serverId);
+  const isOwner = binding.kind === 'bound' && binding.state.kind === 'ready' && binding.state.projection.capabilities.manageHomeSettings;
+  return useHomeAdministrationRead(isOwner ? homeComputeRead : null, binding.kind === 'bound' ? binding.scope : null);
+}
+
+export type HomeComputeOwner = ComputeOwner<HomeComputeReadV1> & Readonly<{
+  setAccess: (change: (access: HomeComputeAccessV1) => HomeComputeAccessV1) => Promise<ComputeWriteResult>;
+  setDailySpend: (dailySpendUsd: number | null) => Promise<ComputeWriteResult>;
+}>;
+
+/** The Home as the owner of its compute providers, for the pages it shares with a Team. */
+export function useHomeComputeOwner(context: HomeAdministrationContext): HomeComputeOwner {
+  const { scope, credentialLifetime, mutationsAvailable, requestApproval } = context;
+  const { snapshot, refresh, adopt } = useHomeCompute(scope.serverId);
+  const state = React.useMemo<ComputeState<HomeComputeReadV1>>(() => ({
+    read: snapshot?.data ?? null,
+    readAt: snapshot?.readAt ?? null,
+    failure: snapshot?.failure ? homeGovernanceFailureNotice(snapshot.failure, { effect: 'read' }).body : null,
+    isLoading: snapshot?.loading === true,
+    refresh,
+  }), [refresh, snapshot]);
+  const write = useComputeWrite(state, adopt);
+  return React.useMemo<HomeComputeOwner>(() => {
+    const settle = async <Value,>(sent: Promise<HomeGovernanceValueMutationOutcome<Value>>): Promise<ComputeOutcome<Value>> => {
+      const outcome = await sent;
+      if (outcome.kind === 'succeeded') return outcome;
+      if (outcome.kind === 'approval_pending') {
+        requestApproval?.(outcome.artifactId);
+        return { kind: 'waiting' };
+      }
+      return { kind: 'failed', failure: { code: outcome.failure.code, ...homeGovernanceFailureNotice(outcome.failure) }, isOutdated: isComputeOutdated(outcome.failure) };
+    };
+    return {
+      testID: 'home-compute',
+      scope,
+      ...(credentialLifetime === undefined ? {} : { lifetime: credentialLifetime }),
+      listKey: JSON.stringify([scope.serverId, scope.accountId]),
+      state,
+      canChange: mutationsAvailable && state.read?.isDeploymentLocked === false && state.failure === null,
+      canChangeMachines: mutationsAvailable,
+      setProviders: (change) => write(({ revision, providers }) =>
+        settle(setHomeComputeProviders({ scope, expectedRevision: revision, providers: [...change(providers.map(({ entry }) => entry))] }))),
+      setDailySpend: (dailySpendUsd) => write(({ revision }) => settle(setHomeComputeProviders({ scope, expectedRevision: revision, dailySpendUsd }))),
+      setAccess: (change) => write(({ revision, access }) => settle(setHomeComputeAccess({ scope, expectedRevision: revision, access: change(access) }))),
+      connect: (input) => write(({ revision }) => settle(connectHomeComputeProvider({ scope, expectedRevision: revision, ...input }))),
+      replaceKey: (input) => write(({ revision }) => settle(replaceHomeComputeProviderKey({ scope, expectedRevision: revision, ...input }))),
+      remove: (providerId) => write(({ revision }) => settle(removeHomeComputeProvider({ scope, expectedRevision: revision, providerId }))),
+      listMachines: (cursor) => listHomeComputeMachines({ scope, cursor }),
+      stopMachine: (managedId) => settle(stopHomeComputeMachine({ scope, managedId })),
+      machinesReadFailure: {
+        label: (failure) => homePagedReadFailureLabel(failure, t('homeGovernance.compute.runningFailed')),
+        render: (failed) => <HomePagedReadFailure {...failed} fallback={t('homeGovernance.compute.runningFailed')} serverId={scope.serverId} />,
+      },
+      showKeySheet: (target) => showHomeComputeKeySheet({ context, target }),
+      listPath: homeAdministrationComputePath(scope.serverId),
+      providerPath: (providerId) => homeAdministrationComputeProviderPath(scope.serverId, providerId),
+      words: () => ({
+        which: t('homeGovernance.compute.which'),
+        whichBody: t(state.read?.plansDecide ? 'homeGovernance.compute.whichPlans'
+          : state.read?.access.who === 'nobody' ? 'homeGovernance.compute.whichNobody' : 'homeGovernance.compute.whichEveryone'),
+        hourPriceBody: t('homeGovernance.compute.hourPriceBody'),
+        machinesEmptyTitle: t('homeGovernance.compute.runningEmptyTitle'),
+        machinesEmptyBody: t('homeGovernance.compute.runningEmptyBody'),
+      }),
+    };
+  }, [context, credentialLifetime, mutationsAvailable, requestApproval, scope, state, write]);
+}
