@@ -237,7 +237,7 @@ export async function startRealCliCheck(testDir: string) {
         expectReply('Reopen', await ask('Which word did I ask you to remember? Do not use any tools. Reply with exactly that word and nothing else.'), word);
         const reopened = await readConversation();
         if (reopened !== conversation) throw new Error(`Reopen: vendor conversation changed from ${conversation} to ${reopened}`);
-        return { agentId, status: 'passed', detail: about };
+        return { agentId, status: 'passed', detail: about, route: route ?? null };
       } catch (error) {
         throw new Error(`${error instanceof Error ? error.message : String(error)} (${about})`, { cause: error });
       } finally {

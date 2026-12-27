@@ -1,3 +1,6 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { selectRealCliAgentIds } from '../../src/testkit/providers/realCli/agents';
@@ -14,15 +17,22 @@ describe.skipIf(!selection)('one short check against each real Agent CLI', () =>
   const chosen = selection ? selectRealCliAgentIds(selection) : [];
   if (JOURNEYS.length === 0) throw new Error('HAPPIER_E2E_REAL_CLI_JOURNEY is neither session nor run');
   let run: Awaited<ReturnType<typeof startRealCliCheck>>;
+  let testDir: string;
 
   beforeAll(async () => {
     const { startRealCliCheck } = await import('../../src/testkit/providers/realCli/runRealCliCheck');
-    run = await startRealCliCheck(createRunDirs({ runLabel: 'real-cli-check' }).testDir('real-cli-check'));
+    testDir = createRunDirs({ runLabel: 'real-cli-check' }).testDir('real-cli-check');
+    run = await startRealCliCheck(testDir);
   }, 600_000);
   afterAll(async () => run?.stop(), 120_000);
 
   describe.for(JOURNEYS)('as a %s', (journey) => {
     const outcomes: RealCliOutcome[] = [];
+    afterAll(async () => {
+      if (journey === 'session' && run) {
+        await writeFile(join(testDir, 'session-results.json'), JSON.stringify(outcomes, null, 2) + '\n');
+      }
+    });
     it.for(chosen)('%s answers, stops and reopens its conversation', { timeout: 900_000 }, async (agentId, context) => {
       let outcome: RealCliOutcome;
       try {

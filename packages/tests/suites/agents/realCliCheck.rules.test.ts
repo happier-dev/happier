@@ -30,9 +30,15 @@ describe('real CLI check selection', () => {
     expect(() => selectRealCliAgentIds(',')).toThrow(/none named/);
   });
 
-  it('starts the daemon without a Codex route from the shell', () => {
-    const inherited = { HAPPIER_CODEX_BACKEND_MODE: 'acp', CLAUDE_CONFIG_DIR: '/claude' };
-    expect({ ...inherited, ...realCliDaemonEnv(inherited) }).toMatchObject({ HAPPIER_CODEX_BACKEND_MODE: undefined, HAPPIER_CLAUDE_CONFIG_DIR: '/claude' });
+  it('starts the daemon with the default Codex and OpenCode routes', () => {
+    const inherited = {
+      HAPPIER_CODEX_BACKEND_MODE: 'acp', CODEX_BACKEND_MODE: 'acp',
+      HAPPIER_OPENCODE_BACKEND_MODE: 'acp', CLAUDE_CONFIG_DIR: '/claude',
+    };
+    expect({ ...inherited, ...realCliDaemonEnv(inherited) }).toMatchObject({
+      HAPPIER_CODEX_BACKEND_MODE: undefined, CODEX_BACKEND_MODE: undefined,
+      HAPPIER_OPENCODE_BACKEND_MODE: undefined, HAPPIER_CLAUDE_CONFIG_DIR: '/claude',
+    });
   });
 
   it('uses the low-cost model unless the environment names one', async () => {

@@ -5,6 +5,7 @@ export type RealCliOutcome = Readonly<{
   agentId: string;
   status: 'passed' | 'failed' | 'no account' | 'not installed';
   detail: string;
+  route?: string | null;
 }>;
 
 /** What the Agent's reported state already settles; `null` means the check can start. */

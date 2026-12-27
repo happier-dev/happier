@@ -12,6 +12,8 @@ export function realCliDaemonEnv(env: NodeJS.ProcessEnv) {
     HAPPIER_CLAUDE_CONFIG_DIR: env.HAPPIER_CLAUDE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'),
     // The check covers the route a person gets without this setting.
     HAPPIER_CODEX_BACKEND_MODE: undefined,
+    CODEX_BACKEND_MODE: undefined,
+    HAPPIER_OPENCODE_BACKEND_MODE: undefined,
   };
 }
 
