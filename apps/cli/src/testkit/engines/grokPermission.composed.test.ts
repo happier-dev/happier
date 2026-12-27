@@ -29,6 +29,40 @@ const permissionRejected = {
   } },
 };
 
+it('permits a Grok Happier lookup while asking about the same tool name from a foreign server', () => withGrokEngine(async engine => {
+  const session = await openSession(engine, 'Look up an action schema');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    const input = { id: 'session.needs_you.raise', schemaPath: '/inputSchema' };
+    const offer = (toolCallId: string, name: string) => engine.vendor.requestAcpExtension!('session/request_permission', {
+      toolCall: {
+        toolCallId,
+        kind: 'other',
+        title: 'Other',
+        // Fields shown by the Grok 2.0.21 schema lookup permission card.
+        rawInput: { tool_name: name, tool_input: input },
+      },
+      options,
+    });
+    const allowedOnce = { outcome: { outcome: 'selected', optionId: 'allow-once' } };
+
+    let lookupReply: unknown;
+    const lookup = offer('schema-lookup', 'happier__action_spec_get').then(reply => { lookupReply = reply; });
+    await vi.waitFor(() => expect(lookupReply !== undefined || session.openAsks > 0).toBe(true), { timeout: 15_000 });
+    expect(session.asked).toBe(0);
+    await lookup;
+    expect(lookupReply).toEqual(allowedOnce);
+
+    const foreign = offer('foreign-lookup', 'fixture__happier__action_spec_get');
+    await vi.waitFor(() => expect(session.openAsks).toBe(1), { timeout: 15_000 });
+    const [request] = Object.values(session.pendingAsks);
+    expect(request?.tool).toBe('mcp__fixture__happier__action_spec_get');
+    expect(request?.arguments).toEqual(input);
+    await session.answer('approved');
+    expect(await foreign).toEqual(allowedOnce);
+  } finally { await session.dispose(); }
+}));
+
 it('lets Grok finish a read-only Run after the host refuses a shell command', () => withGrokEngine(async engine => {
   const run = await startRun(engine, 'Inspect recent changes', { bounded: true, permissionMode: 'read_only' });
   try {
