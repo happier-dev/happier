@@ -65,7 +65,7 @@ describe("W84-P3 CLI local sandbox workspace & connected-service spawn cost cont
             topEntries.push({ name: dirName, isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false });
             const children: WorkspaceDirent[] = [];
             for (let f = 0; f < filesPerDir; f++) {
-                children.push({ name: `file_${f}.txt`, isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, stats: { size: 12, mtime: new Date() } });
+                children.push({ name: `file_${f}.txt`, isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, stats: { size: 12, mtime: new Date(), mode: 0o100644 } });
             }
             tree.set(join(rootFrom, dirName), children);
         }

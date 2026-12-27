@@ -53,23 +53,19 @@ export async function copyWorkspaceTree(input: Readonly<{
     await to.source.symlink(linkTarget, destination);
   };
 
-  const copyFile = async (source: string, destination: string, knownSize: number | undefined, parentDirCreated: boolean): Promise<void> => {
-    if (limits?.maxTotalBytes !== undefined) {
-      const size = knownSize ?? (await from.source.lstat(source)).size;
-      count(size);
-    } else {
-      count(knownSize ?? 0);
-    }
+  const copyFile = async (source: string, destination: string, knownStats: WorkspaceDirent['stats'], parentDirCreated: boolean): Promise<void> => {
+    const stats = knownStats?.mode === undefined ? await from.source.lstat(source) : { size: knownStats.size, mode: knownStats.mode };
+    count(stats.size);
     if (!parentDirCreated) {
       await to.source.mkdir(dirname(destination), { recursive: true });
     }
-    await to.source.writeFile(destination, await from.source.readFile(source));
+    await to.source.writeFile(destination, await from.source.readFile(source), { mode: stats.mode & 0o777 });
   };
 
   const copyDirectory = async (source: string, destination: string, depth: number): Promise<void> => {
     count(0);
     await to.source.mkdir(destination, { recursive: true });
-    const dirents = await from.source.readdir(source);
+    const dirents = await from.source.readdir(source, { fileStatConcurrency: COPY_TREE_CONCURRENCY });
     const visible: WorkspaceDirent[] = [];
     for (const entry of dirents) {
       if (depth === 0 && excludedTopLevel?.has(entry.name) && entry.isDirectory()) continue;
@@ -84,7 +80,7 @@ export async function copyWorkspaceTree(input: Readonly<{
       } else if (entry.isDirectory()) {
         await copyDirectory(childSource, childDestination, depth + 1);
       } else if (entry.isFile()) {
-        await copyFile(childSource, childDestination, entry.stats?.size, true);
+        await copyFile(childSource, childDestination, entry.stats, true);
       } else {
         await copyWithLstat(childSource, childDestination, depth + 1, true);
       }
@@ -103,7 +99,7 @@ export async function copyWorkspaceTree(input: Readonly<{
       return;
     }
     if (!stats.isFile()) return;
-    await copyFile(source, destination, stats.size, parentDirCreated);
+    await copyFile(source, destination, stats, parentDirCreated);
   };
 
   await copyWithLstat(from.path, to.path, 0, false);

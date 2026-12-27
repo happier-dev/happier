@@ -181,11 +181,11 @@ func runWorkspaceTargetMetaWithRoot(pinnedRoot *workspaceConfinedUnixHandle, req
 				result := runWorkspaceTargetMetaWithRoot(pinnedRoot, workspaceTargetMetaRequest{rootPath: request.rootPath,
 					relativePath: filepath.Join(request.relativePath, name), op: "stat"})
 				if result.Entry != nil {
-					entry.Stats = &workspaceTargetListStats{Size: result.Entry.Size, MtimeMs: result.Entry.MtimeMs}
+					entry.Stats = &workspaceTargetListStats{Size: result.Entry.Size, MtimeMs: result.Entry.MtimeMs, Mode: result.Entry.Mode}
 				}
 			case workspaceConfinedKindDirectory, workspaceConfinedKindFile:
 				statEntry := workspaceTargetEntryFromStat(kind, stat)
-				entry.Stats = &workspaceTargetListStats{Size: statEntry.Size, MtimeMs: statEntry.MtimeMs}
+				entry.Stats = &workspaceTargetListStats{Size: statEntry.Size, MtimeMs: statEntry.MtimeMs, Mode: statEntry.Mode}
 			}
 			entries = append(entries, entry)
 		}

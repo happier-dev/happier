@@ -477,8 +477,17 @@ export function createHolderWorkspaceSource(input: Readonly<{
       ...(expectedDigest === undefined ? {} : { expectedDigest }) }, helper);
   };
 
-  const put = (target: string, bytes: Uint8Array, expect: string) =>
-    write({ op: 'put', relativePath: relative(target), sizeBytes: bytes.byteLength, expect }, bytes);
+  const put = async (target: string, bytes: Uint8Array, expect: string, mode?: number) => {
+    if (mode === undefined && expect !== 'absent') {
+      const current = await meta(target, 'lstat').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (current?.entry?.kind === 'file') mode = current.entry.mode & 0o777;
+    }
+    return await write({ op: 'put', relativePath: relative(target), sizeBytes: bytes.byteLength, expect,
+      ...(mode === undefined ? {} : { mode }) }, bytes);
+  };
 
   const watch = (target: string, recursive: boolean, onEvent: (event: Readonly<{ path: string; kind: 'directory' | 'file' | 'unknown'; event: string }>) => void,
     onReady?: () => void, onUnavailable?: (error: Error) => void): (() => void) => {
@@ -553,7 +562,10 @@ export function createHolderWorkspaceSource(input: Readonly<{
     readdir: async target => ((await meta(target, 'list')).entries ?? []).map((entry): WorkspaceDirent => ({
       name: entry.name, isFile: () => entry.kind === 'file', isDirectory: () => entry.kind === 'directory', isSymbolicLink: () => entry.kind === 'symlink',
       ...(entry.stats === undefined ? {} : {
-        stats: entry.stats === null ? null : { size: entry.stats.size, mtime: new Date(entry.stats.mtimeMs) },
+        stats: entry.stats === null ? null : {
+          size: entry.stats.size, mtime: new Date(entry.stats.mtimeMs),
+          ...(entry.stats.mode === undefined ? {} : { mode: entry.stats.mode }),
+        },
       }),
     })),
     realpath: async target => addressedPath.join(root, (await meta(target, 'realpath')).path ?? ''),
@@ -590,7 +602,7 @@ export function createHolderWorkspaceSource(input: Readonly<{
       };
       return handle;
     },
-    writeFile: async (target, bytes) => { await put(target, bytes, 'any'); },
+    writeFile: async (target, bytes, options) => { await put(target, bytes, 'any', options?.mode); },
     mkdir: async (target, options) => {
       const result = await write({ op: 'mkdir', relativePath: relative(target), recursive: options?.recursive === true,
         ...(options?.mode === undefined ? {} : { mode: options.mode }) });

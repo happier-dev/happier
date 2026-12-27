@@ -25,7 +25,7 @@ export type ConfinedTargetEntry = Readonly<{
 export type ConfinedTargetListEntry = Readonly<{
   name: string;
   kind: string;
-  stats?: Pick<ConfinedTargetEntry, 'size' | 'mtimeMs'> | null;
+  stats?: Pick<ConfinedTargetEntry, 'size' | 'mtimeMs'> & Partial<Pick<ConfinedTargetEntry, 'mode'>> | null;
 }>;
 
 export type ConfinedTargetResult = Readonly<{

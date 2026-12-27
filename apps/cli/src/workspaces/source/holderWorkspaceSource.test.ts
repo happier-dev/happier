@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, win32 } from 'node:path';
 import { Duplex } from 'node:stream';
@@ -29,6 +29,10 @@ import { applyManagedWorkspaceReturn, prepareManagedWorkspaceReturnFromStage } f
 import { scanWorkspaceManifest } from '@/scm/workspace/workspaceExportPackaging/scanWorkspaceManifest';
 import { prepareEnrolledWorkspaceReturn, prepareEnrolledWorkspaceReturnChildren } from '@/workspaces/sync/enrolledWorkspaceReturn';
 import { runManagedWorkspaceReturnTarget } from '@/workspaces/sync/managedWorkspaceReturnTarget';
+import { installWorkspaceTree } from './copyWorkspaceTree';
+import { localWorkspaceSource } from './localWorkspaceSource';
+import { createWorkspaceEntryExportSource } from '@/machines/transfer/prepareWorkspaceFileExport';
+import { stageWorkspaceSyncEntryExport } from '@/workspaces/sync/workspaceSyncEntryTransfer';
 
 /**
  * The target workspace source runs every operation through the Session's
@@ -451,6 +455,73 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         await expect(source.lstat(join(root, 'dir'))).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(source.writeFile(join(root, 'escape/x'), Buffer.from('x'))).rejects.toBeTruthy();
     }, 60_000);
+
+    it.each(['copy', 'overwrite-local', 'save', 'export'] as const)('preserves executable and ordinary files on managed %s', async operation => {
+        const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
+        const input = join(root, `modes-${operation}`);
+        await mkdir(input);
+        const files = [['run.sh', 0o750], ['notes.txt', 0o640], ['tools.sh', 0o700]] as const;
+        for (const [file, mode] of files) {
+            await writeFile(join(input, file), file);
+            await chmod(join(input, file), mode);
+        }
+
+        let output = input;
+        if (operation === 'copy') {
+            const lstat = vi.fn(source.lstat);
+            output = join(root, 'modes-installed');
+            await expect(installWorkspaceTree({ from: { source: { ...source, lstat }, path: input }, to: { source, path: output }, overwrite: false }))
+                .resolves.toEqual({ status: 'installed' });
+            expect(lstat.mock.calls.filter(([path]) => files.some(([file]) => path === join(input, file)))).toEqual([]);
+        } else if (operation === 'overwrite-local') {
+            output = join(directory, 'mode-local-overwrite');
+            await mkdir(output);
+            for (const [file, mode] of files) {
+                const destination = join(output, file);
+                await writeFile(destination, 'old');
+                await chmod(destination, mode & 0o111 ? 0o600 : 0o700);
+                await expect(installWorkspaceTree({
+                    from: { source, path: join(input, file) },
+                    to: { source: localWorkspaceSource, path: destination },
+                    overwrite: true,
+                })).resolves.toEqual({ status: 'installed' });
+            }
+        } else if (operation === 'save') {
+            for (const [file] of files) {
+                await expect(source.replaceFile({ destPath: join(input, file), source: { kind: 'bytes', bytes: Buffer.from(`edited ${file}`) } }))
+                    .resolves.toMatchObject({ success: true });
+                await expect(readFile(join(input, file), 'utf8')).resolves.toBe(`edited ${file}`);
+            }
+        } else {
+            const exported = await runWithWorkspaceSource(source, () => createWorkspaceEntryExportSource({
+                rootPath: root, path: input, operationId: 'managed-mode-export',
+                accessPolicy: { kind: 'restrictedRoots', roots: [root] }, assertCurrentAuthority: async () => {},
+            }));
+            try {
+                output = (await stageWorkspaceSyncEntryExport({
+                    operationId: exported.entryTree.operationId,
+                    stagingDirectory: join(directory, 'mode-export-received'),
+                    expectation: exported.entryTree.expectation,
+                    requestPayload: async ({ transferId, destinationPath }) => {
+                        const size = transferId === exported.entryTree.operationId ? exported.sizeBytes
+                            : exported.entryTree.blobs.find(blob => blob.transferId === transferId)!.sizeBytes;
+                        const payload = transferId === exported.entryTree.operationId ? exported.payloadSource
+                            : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: {} });
+                        const bytes = await readTransferPayloadChunk({ source: payload, offset: 0, length: size });
+                        await writeFile(destinationPath, bytes);
+                    },
+                }))!;
+            } finally {
+                await exported.payloadSource.dispose?.();
+            }
+        }
+        for (const [file, mode] of files) {
+            const actual = (await stat(join(output, file))).mode;
+            expect(Boolean(actual & 0o111)).toBe(Boolean(mode & 0o111));
+            if (operation === 'save') expect(actual & 0o777).toBe(mode);
+            else await expect(readFile(join(output, file), 'utf8')).resolves.toBe(file);
+        }
+    });
 
     it('observes worktree edits and Git ignore metadata created after attachment', async () => {
         const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });

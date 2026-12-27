@@ -26,7 +26,7 @@ export function workspacePathApi(rootPath: string): typeof posix {
 export type WorkspaceEntryStats = Pick<Stats, 'isFile' | 'isDirectory' | 'isSymbolicLink' | 'size' | 'mtimeMs' | 'ctimeMs' | 'mtime' | 'dev' | 'ino' | 'mode'>;
 export type WorkspaceDirent = Pick<Dirent, 'name' | 'isFile' | 'isDirectory' | 'isSymbolicLink'> & Readonly<{
   /** null means stat was unavailable; undefined means this source did not supply it. */
-  stats?: Pick<WorkspaceEntryStats, 'size' | 'mtime'> | null;
+  stats?: Pick<WorkspaceEntryStats, 'size' | 'mtime'> & Partial<Pick<WorkspaceEntryStats, 'mode'>> | null;
 }>;
 /** Positional reads over one opened file; node `FileHandle` satisfies it. */
 export type WorkspaceReadHandle = Pick<FileHandle, 'read' | 'close'> & Readonly<{ stat(): Promise<WorkspaceEntryStats> }>;
@@ -119,7 +119,7 @@ export interface WorkspaceSource {
   }>;
   stat(path: string): Promise<WorkspaceEntryStats>;
   lstat(path: string): Promise<WorkspaceEntryStats>;
-  readdir(path: string): Promise<WorkspaceDirent[]>;
+  readdir(path: string, options?: Readonly<{ fileStatConcurrency?: number }>): Promise<WorkspaceDirent[]>;
   realpath(path: string): Promise<string>;
   readlink(path: string): Promise<string>;
   readFile(path: string): Promise<Buffer>;
@@ -127,7 +127,7 @@ export interface WorkspaceSource {
   open(path: string, options?: Readonly<{ noFollow?: boolean }>): Promise<WorkspaceReadHandle>;
   /** SHA-256 of a regular file, computed in place without following the final symlink. */
   hashFile?(path: string): Promise<string>;
-  writeFile(path: string, bytes: Uint8Array): Promise<void>;
+  writeFile(path: string, bytes: Uint8Array, options?: Readonly<{ mode?: number }>): Promise<void>;
   mkdir(path: string, options?: Readonly<{ recursive?: boolean; mode?: number }>): Promise<void>;
   /** Empty directory only: concurrent contents are preserved. */
   rmdir(path: string): Promise<void>;

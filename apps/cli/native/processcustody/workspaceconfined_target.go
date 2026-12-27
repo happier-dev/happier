@@ -43,6 +43,7 @@ type workspaceTargetEntry struct {
 type workspaceTargetListStats struct {
 	Size    uint64  `json:"size"`
 	MtimeMs float64 `json:"mtimeMs"`
+	Mode    uint32  `json:"mode"`
 }
 
 type workspaceTargetListEntry struct {
