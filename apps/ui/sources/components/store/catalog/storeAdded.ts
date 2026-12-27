@@ -3,7 +3,6 @@ import { registrySkillReferenceKeyV1, type RegistrySkillReferenceV1 } from '@hap
 import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
-import { STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
@@ -18,7 +17,7 @@ import { useAcpCatalogData } from '@/sync/store/useAcpCatalog';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 
-import { heldCopyScope, noSubscription, readStoreCopySource } from '../community/useHeldStoreCopy';
+import { HELD_STORE_COPY_ARTIFACT_KINDS, heldCopyScope, noSubscription, readStoreCopySource } from '../community/useHeldStoreCopy';
 import { matchInstalledAssetCopy, useInstalledAssetCopies } from './storeAssetsInstalled';
 
 const NO_COPIES: readonly string[] = Object.freeze([]);
@@ -79,11 +78,11 @@ export function useAssetPackAdded(presented: boolean): (item: RegistryCatalogIte
 
 /** A Prompt, Role, design and the like is Added while the Account holds its own copy of it, whichever version that is. */
 export function useCopyAdded(presented: boolean): (item: RegistryCatalogItemSummary) => boolean {
-    const loaded = useStorage(state => presented && isArtifactInventoryReady(state, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1),
+    const loaded = useStorage(state => presented && isArtifactInventoryReady(state, HELD_STORE_COPY_ARTIFACT_KINDS),
         presented ? heldCopyScope : noSubscription);
-    useArtifactInventoryRead(presented && !loaded, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1);
+    useArtifactInventoryRead(presented && !loaded, HELD_STORE_COPY_ARTIFACT_KINDS);
     const copies = useStorage(useShallow(state => !presented ? NO_COPIES : Object.values(state.artifacts).flatMap(artifact => {
-        const source = STORE_COPY_UPDATE_ARTIFACT_KINDS_V1.includes(String(artifact.rawHeader?.kind)) && readArtifactAccessCapabilities(artifact).isOwner
+        const source = HELD_STORE_COPY_ARTIFACT_KINDS.includes(String(artifact.rawHeader?.kind)) && readArtifactAccessCapabilities(artifact).isOwner
             ? readStoreCopySource(artifact) : null;
         return source ? [registryItemKey(source.sourceId, source.itemId)] : [];
     })), presented ? heldCopyScope : noSubscription);

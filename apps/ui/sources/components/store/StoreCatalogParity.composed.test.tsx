@@ -182,6 +182,90 @@ it('uses a pinned Store Workflow bundle in the recipient Home without creating a
     expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
 });
 
+it('opens an earlier Workflow copy on a later listing visit and can deliberately make another', async () => {
+    const { answer, fixture, sourceId } = await setup('workflow-held', 'workflow');
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const { createWorkflowDefinitionRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
+    const { t } = await import('@/text');
+    const itemId = 'release-checklist';
+    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId } as const;
+    for (const version of ['1', '2']) {
+        const payload = freezeRegistryWorkflowV1({ version, definition: { version: 1, inputs: [], defaults: {},
+            blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check the release', references: [], attachments: [] } }] } });
+        answer(`/v1/community-index/listings/${itemId}/versions/${version}`, { body: { fetchedAt: 1, payload,
+            summary: { sourceId, kind: 'workflow', itemId, version, title: 'Release checklist' } } });
+    }
+    const onOpen = vi.fn();
+    const open = (version: string) => renderScreen(<StoreListingBody reference={{ ...reference, version }}
+        presentation="pane" onClose={() => {}} onOpen={onOpen} />);
+    const first = await open('1');
+    await waitForHomeGovernance(() => expect(first.getTextContent()).toContain(t('common.use')));
+    await first.pressByTestIdAsync('store.workflow:primary');
+    await waitForHomeGovernance(() => expect(fixture.boundary.list()).toHaveLength(1));
+    const [saved] = fixture.boundary.list();
+    await first.unmount();
+
+    const returned = await open('2');
+    await waitForHomeGovernance(() => expect(returned.getTextContent()).toContain(t('capabilities.store.added')));
+    expect(returned.getTextContent()).not.toContain(t('common.update'));
+    await returned.pressByTestIdAsync('store.workflow:primary');
+    expect(onOpen).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(saved!.id, fixture.home.id));
+    expect(fixture.boundary.list()).toHaveLength(1);
+    await returned.pressByTestIdAsync('store.workflow.duplicate');
+    await waitForHomeGovernance(() => expect(fixture.boundary.list()).toHaveLength(2));
+});
+
+it.each([
+    ['designTemplate', 'work', 'DESIGN_WORK_ARTIFACT_KIND_V1'],
+    ['designSystem', 'system', 'DESIGN_SYSTEM_ARTIFACT_KIND_V1'],
+] as const)('shows a saved %s as Added in the directory and opens it in Studio', async (kind, studioView, artifactKindKey) => {
+    const { answer, fixture, sourceId } = await setup(`held-${kind}`, 'workflow', undefined, undefined, [kind]);
+    const artifactKind = (await import('@happier-dev/protocol/artifacts/artifactKindV1'))[artifactKindKey];
+    const { hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginAppPageRoutePath');
+    const { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID } = await import('@happier-dev/plugins-design');
+    const { StoreDirectory } = await import('./discover/StoreDirectorySection');
+    const { t } = await import('@/text');
+    const id = '11111111-1111-4111-8111-000000020007';
+    const itemId = 'layout';
+    const title = 'Layout';
+    const source = { sourceId, itemId, version: '1' };
+    const storedBody = 'Layout';
+    fixture.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id, title, isDecrypted: true,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, access: 'owner', ownerAccountId: 'alice',
+        rawHeader: { kind: artifactKind, title, storeLineage: { source, baseContentHash: hashRegistryCopyContentV1(storedBody) } },
+        body: storedBody,
+    }, 'alice'));
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    try {
+        // The signed Home fixture has no connected Sync. Admit its persisted copy through the real HTTP reader.
+        expect((await account.fetchArtifact(id))?.isDecrypted).toBe(true);
+    } finally { account.dispose(); }
+    const version = '2';
+    const reference = { type: 'registryItem', kind, sourceId, itemId, version } as const;
+    const frozen = { version, contentBase64: 'IyBMYXlvdXQ=' };
+    answer(`/v1/community-index/listings/${itemId}/versions/${version}`, { body: { fetchedAt: 1,
+        summary: { sourceId, kind, itemId, title, version },
+        payload: kind === 'designSystem' ? { ...frozen, kind, state: 'published' } : { ...frozen, kind },
+    } });
+    const onOpen = vi.fn();
+    const screen = await renderScreen(<>
+        <StoreListingBody reference={reference} presentation="pane" onClose={() => {}} onOpen={onOpen} />
+        <StoreDirectory testID="held-design" accessibilityLabel="Designs" showKind={false} onOpen={() => {}} onAdd={() => {}}
+            sections={[{ key: 'designs', title: 'Designs',
+                items: [{ id: itemId, key: itemId, sourceId, kind, title, description: null, reference }] }]} />
+    </>);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`store.${kind}:primary`)).not.toBeNull());
+    expect(screen.findByTestId('held-design.layout.add.added')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('common.open'));
+    expect(screen.getTextContent()).not.toContain(t('common.update'));
+    await screen.pressByTestIdAsync(`store.${kind}:primary`);
+    expect(onOpen).toHaveBeenLastCalledWith(buildPluginAppPageRoutePath({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID,
+        subPath: `${studioView}/${id}` }));
+    expect(fixture.boundary.list()).toHaveLength(1);
+});
+
 it('preserves a locally edited bundled Prompt until the recipient confirms replacement', async () => {
     const { fixture: publisher, answer: publisherAnswer } = await setup('workflow-prompt-publisher', 'workflow');
     for (const path of ['/v3/automations', '/v3/automations/query']) {

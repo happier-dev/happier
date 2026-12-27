@@ -1,7 +1,11 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { readStoreArtifactCopyLineageV1, isWave2CommunityPayloadV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1,
+    WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readStoreArtifactCopyLineageV1, isWave2CommunityPayloadV1, RegistryCopyLineageV1Schema,
+    type RegistryCopyLineageV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
+import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
 import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
@@ -14,6 +18,16 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 
 type HeldStoreCopy = Readonly<{ artifactId: string; version: string }>;
 
+const OPEN_ONLY_COPY_KINDS: Readonly<Partial<Record<RegistryItemV1['payload']['kind'], string>>> = {
+    designTemplate: DESIGN_WORK_ARTIFACT_KIND_V1,
+    designSystem: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+    workflow: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+};
+export const HELD_STORE_COPY_ARTIFACT_KINDS = Object.freeze([
+    ...STORE_COPY_UPDATE_ARTIFACT_KINDS_V1,
+    ...Object.values(OPEN_ONLY_COPY_KINDS),
+]);
+
 const NO_KINDS: readonly string[] = Object.freeze([]);
 export const heldCopyScope = { settingsScope: true, artifacts: true, artifactsLoaded: true,
     artifactInventoryKindsLoaded: true, artifactInventoryKindsPartial: true } satisfies StorageSubscriptionScope;
@@ -21,40 +35,58 @@ export const noSubscription = {} satisfies StorageSubscriptionScope;
 
 /** Where the Account's own document came from in the Store; its header says it, so no body is read. */
 export function readStoreCopySource(artifact: DecryptedArtifact) {
-    const lineage = readStoreArtifactCopyLineageV1(artifact.rawHeader);
+    const header = artifact.rawHeader;
+    let lineage: RegistryCopyLineageV1 | null | undefined;
+    switch (header?.kind) {
+        case DESIGN_WORK_ARTIFACT_KIND_V1:
+        case DESIGN_SYSTEM_ARTIFACT_KIND_V1:
+            lineage = RegistryCopyLineageV1Schema.safeParse(header.storeLineage).data;
+            break;
+        case WORKFLOW_DEFINITION_ARTIFACT_KIND_V1:
+            lineage = WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(header).data?.metadata.storeCopy?.lineage;
+            break;
+        default:
+            lineage = readStoreArtifactCopyLineageV1(header);
+    }
     return lineage && lineage.memberKey === undefined ? lineage.source : null;
 }
 
 /**
- * The Account's own copy of the open listing: at this version its button opens it, at an earlier one it updates it, so
- * nobody adds a second one by accident. When Updates opened the listing for one copy it is that one or none, and
- * `resolving` until it is read; otherwise, with several copies, the one at this version.
+ * The Account's own copy of the listing. Prefer its exact version, except when
+ * Review named one copy. The Design and Workflow editors handle their own updates.
  */
-export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean): Readonly<{ copy: HeldStoreCopy | null; resolving: boolean }> {
-    const payload = item?.payload;
-    const updatable = enabled && payload && isWave2CommunityPayloadV1(payload)
-        && STORE_COPY_UPDATE_ARTIFACT_KINDS_V1.includes(payload.artifactKind) ? payload : null;
+export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean): Readonly<{
+    copy: HeldStoreCopy | null;
+    resolving: boolean;
+    editorArtifactKind: string | null;
+}> {
+    const payload = enabled ? item?.payload : undefined;
+    const versionListed = payload && 'version' in payload ? payload.version : null;
+    const editorArtifactKind = (payload && OPEN_ONLY_COPY_KINDS[payload.kind]) ?? null;
+    const artifactKind = editorArtifactKind ?? (payload && isWave2CommunityPayloadV1(payload)
+        && STORE_COPY_UPDATE_ARTIFACT_KINDS_V1.includes(payload.artifactKind) ? payload.artifactKind : null);
     const reviewed = useDestinationGlobalParamsSelector(readStoreCopyRoute);
-    const kinds = React.useMemo(() => updatable ? [updatable.artifactKind] : NO_KINDS, [updatable?.artifactKind]);
+    const kinds = React.useMemo(() => artifactKind ? [artifactKind] : NO_KINDS, [artifactKind]);
     const held = useStorage(useShallow(state => {
-        if (!item || !updatable) return { loaded: false, artifactId: null, version: null };
+        if (!item || !artifactKind) return { loaded: false, artifactId: null, version: null };
         const loaded = isArtifactInventoryReady(state, kinds);
         let current: HeldStoreCopy | null = null;
         let earlier: HeldStoreCopy | null = null;
         for (const artifact of Object.values(state.artifacts)) {
-            if (artifact.rawHeader?.kind !== updatable.artifactKind || !readArtifactAccessCapabilities(artifact).isOwner) continue;
+            if (artifact.rawHeader?.kind !== artifactKind || !readArtifactAccessCapabilities(artifact).isOwner) continue;
             const source = readStoreCopySource(artifact);
             if (source?.sourceId !== item.summary.sourceId || source.itemId !== item.summary.itemId) continue;
             const copy = { artifactId: artifact.id, version: source.version };
             if (artifact.id === reviewed) return { loaded, ...copy };
-            if (source.version === updatable.version) current ??= copy;
+            if (source.version === versionListed) current ??= copy;
             else earlier ??= copy;
         }
         const copy = reviewed ? null : current ?? earlier;
         return { loaded, artifactId: copy?.artifactId ?? null, version: copy?.version ?? null };
-    }), updatable ? heldCopyScope : noSubscription);
-    const { failed } = useArtifactInventoryRead(updatable !== null && !held.loaded, kinds);
+    }), artifactKind ? heldCopyScope : noSubscription);
+    const { failed } = useArtifactInventoryRead(artifactKind !== null && !held.loaded, kinds);
     const { artifactId, version } = held;
-    const resolving = updatable !== null && reviewed !== null && artifactId === null && !held.loaded && !failed;
-    return React.useMemo(() => ({ copy: artifactId && version ? { artifactId, version } : null, resolving }), [artifactId, version, resolving]);
+    const resolving = artifactKind !== null && reviewed !== null && artifactId === null && !held.loaded && !failed;
+    return React.useMemo(() => ({ copy: artifactId && version ? { artifactId, version } : null, resolving, editorArtifactKind }),
+        [artifactId, version, resolving, editorArtifactKind]);
 }

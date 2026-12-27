@@ -58,6 +58,8 @@ import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
 import { HappyError } from '@/utils/errors/errors';
 import { openStoreWorkflowDraft, storeWorkflowNeedsChoices } from './community/storeWorkflowDraft';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
+import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useHeldStoreCopy } from './community/useHeldStoreCopy';
 import { StoreAssetPackInstalled } from './StoreAssetPackInstalled';
 import { storeKindWord } from './catalog/storeKindCopy';
@@ -263,13 +265,13 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
     const { copy: packCopy, exact: packAdded } = useInstalledAssetCopy(
         kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
-    const { copy: storedCopy, resolving: copyResolving } = useHeldStoreCopy(read.item, recipient !== null);
-    // What Use just made here, for the kinds whose copies don't say which listing they came from.
+    const { copy: storedCopy, resolving: copyResolving, editorArtifactKind } = useHeldStoreCopy(read.item, recipient !== null);
+    // A bot template uses the recipient flow; the other copies carry their own Store lineage.
     const listingKey = JSON.stringify([recipient, reference]);
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
     const openedVersion = read.item && 'version' in read.item.payload ? read.item.payload.version : null;
     const heldCopy = made?.listingKey === listingKey && made.version === openedVersion ? made : storedCopy;
-    const holdsThisVersion = heldCopy !== null && heldCopy.version === openedVersion;
+    const opensHeldCopy = heldCopy !== null && (editorArtifactKind !== null || heldCopy.version === openedVersion);
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
         catalog: { itemKey: item => item.summary.itemId },
@@ -283,7 +285,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 {...(reportTarget ? { menuItems: [{ id: 'report', title: t('capabilities.store.community.report.entry'),
                     icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
                         target: reportTarget, slug: item.summary.itemId, name: item.summary.title }) }] } : {})} />
-            {recipient && !packAdded && isAdoptableStoreArtifact(item.payload) ? <CapabilityAddDetailAction /> : null}
+            {recipient && !packAdded && (opensHeldCopy || isAdoptableStoreArtifact(item.payload)) ? <CapabilityAddDetailAction /> : null}
             {packCopy ? <StoreAssetPackInstalled copy={packCopy} title={item.summary.title}
                 {...(packAdded && engagement.like ? { accessory: <StoreListingLikeButton like={engagement.like}
                     likes={item.summary.adoption?.likes ?? null} /> } : {})} /> : null}
@@ -301,22 +303,9 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                     <StatusPill key={`${tag}-${index}`} variant="neutral" hideDot label={tag} />)}</View>
             </View> : null}
         </>,
-        ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => ({
-            provenance: <Text variant="meta" style={styles.consequence}>{heldCopy
-                ? holdsThisVersion ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}`
-                    : t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(item.payload.kind === 'asset'
-                ? 'capabilities.store.community.listing.useAddsPack' : item.payload.kind === 'workflow'
-                    ? storeWorkflowNeedsChoices(item.payload) ? 'capabilities.store.community.listing.useWorkflowFillIn'
-                        : 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
-            ...(engagement.like ? { secondary: <StoreListingLikeButton like={engagement.like}
-                likes={item.summary.adoption?.likes ?? null} /> } : {}),
-            primary: { ...(copyResolving && !heldCopy ? { disabledReason: t('common.loading') } : {}),
-                label: content?.actionLabel ?? t(!heldCopy ? 'common.use' : holdsThisVersion ? 'common.open' : 'common.update'), onPress: async () => {
-                const { payload } = item;
-                if (!content && heldCopy && holdsThisVersion) {
-                    openRoute(artifactViewRoute(heldCopy.artifactId));
-                    return null;
-                }
+        ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => {
+            const { payload } = item;
+            const adopt = async () => {
                 if (!isAdoptableStoreArtifact(payload)) return null;
                 const source = { sourceId: item.summary.sourceId, itemId: item.summary.itemId, version: payload.version };
                 const lifetime = captureActiveServerAccountScopeLifetime();
@@ -347,14 +336,49 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                     adoption.recordStoreUse(reportScope, source);
                 }
                 if (payload.kind === 'botTemplate' && lifetime.isCurrent()) {
+                    setMade({ listingKey, artifactId: itemId, version: payload.version });
                     openRoute(buildBotTemplateRecipientRoute({ kind: 'registry', registryItem: source }, lifetime.scope.serverId));
                 }
-                // An installed pack says Added from its own copy, so Uninstall brings Use back.
-                if (payload.kind !== 'asset') setMade({ listingKey, artifactId: itemId, version: payload.version });
                 return null;
-            } },
-        }) } : {}),
-    }), [content, copyResolving, engagement, heldCopy, holdsThisVersion, kind, likeInFooter, listingKey, openRoute, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
+            };
+            const canAddSeparateCopy = editorArtifactKind !== null && opensHeldCopy && isAdoptableStoreArtifact(payload);
+            return {
+                provenance: <Text variant="meta" style={styles.consequence}>{heldCopy
+                    ? opensHeldCopy ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}`
+                        : t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(payload.kind === 'asset'
+                    ? 'capabilities.store.community.listing.useAddsPack' : payload.kind === 'workflow'
+                        ? storeWorkflowNeedsChoices(payload) ? 'capabilities.store.community.listing.useWorkflowFillIn'
+                            : 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
+                ...(engagement.like || canAddSeparateCopy ? { secondary: <>
+                    {canAddSeparateCopy ? <RoundButton testID={`store.${kind}.duplicate`} display="secondary"
+                        title={t('capabilities.store.community.listing.addSeparateCopy')} titleNumberOfLines="complete" action={async () => {
+                            try { await adopt(); }
+                            catch (error) { Modal.alert(t('common.error'), error instanceof Error ? error.message : t('capabilities.add.addFailed')); }
+                        }} /> : null}
+                    {engagement.like ? <StoreListingLikeButton like={engagement.like} likes={item.summary.adoption?.likes ?? null} /> : null}
+                </> } : {}),
+                primary: {
+                    ...(copyResolving && !heldCopy ? { disabledReason: t('common.loading') } : {}),
+                    label: content?.actionLabel ?? t(!heldCopy ? 'common.use' : opensHeldCopy ? 'common.open' : 'common.update'),
+                    onPress: !content && heldCopy && opensHeldCopy ? async () => {
+                        if (payload.kind === 'workflow') {
+                            openRoute(createWorkflowDefinitionRoute(heldCopy.artifactId, recipient.serverId));
+                        } else if (editorArtifactKind) {
+                            const lifetime = captureActiveServerAccountScopeLifetime();
+                            const design = await import('@happier-dev/plugins-design');
+                            if (!lifetime?.isCurrent() || lifetime.scope.serverId !== recipient.serverId || lifetime.scope.accountId !== recipient.accountId) return null;
+                            const subPath = design.resolveDesignStudioArtifactPath(
+                                editorArtifactKind, heldCopy.artifactId);
+                            if (subPath) openRoute(buildPluginAppPageRoutePath({ pluginId: design.DESIGN_PLUGIN_ID, localId: design.DESIGN_STUDIO_ID, subPath }) as Href);
+                        } else {
+                            openRoute(artifactViewRoute(heldCopy.artifactId));
+                        }
+                        return null;
+                    } : adopt,
+                },
+            };
+        } } : {}),
+    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 
