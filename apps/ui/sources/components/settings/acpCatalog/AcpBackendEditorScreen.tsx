@@ -373,7 +373,7 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
                 <PageHeader
                     testID={`${TEST_ID}.header`}
                     alwaysShowTitle
-                    title={props.backendId ?? ''}
+                    title={t('settingsAgents.notFoundTitle')}
                     description={t('settingsAgents.customAcp.notFound')}
                 />
             </ItemList>

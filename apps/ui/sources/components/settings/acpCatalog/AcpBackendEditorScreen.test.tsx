@@ -739,7 +739,8 @@ describe('AcpBackendEditorScreen', () => {
         expect(loading.findAll((node) => node.props?.description === 'settingsAgents.customAcp.notFound')).toHaveLength(0);
 
         await act(async () => { rowRead.resolve(); });
-        await vi.waitFor(() => expect(loading.findAll((node) => node.props?.description === 'settingsAgents.customAcp.notFound').length).toBeGreaterThan(0));
+        await vi.waitFor(() => expect(loading.findAll((node) => node.props?.description === 'settingsAgents.customAcp.notFound'
+            && node.props?.title === 'settingsAgents.notFoundTitle').length).toBeGreaterThan(0));
     });
 
     it('opens a saved agent with its fixed ID and short name when the catalog loads after the page', async () => {
