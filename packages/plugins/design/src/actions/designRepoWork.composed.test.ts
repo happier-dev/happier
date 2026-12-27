@@ -403,6 +403,31 @@ it('leaves every old scene reference readable after a staged edit loses the fina
     expect(reopened.work).toEqual(opened.work);
 });
 
+it.each(['DESIGN.md', 'tokens.css'] as const)('refuses first copy when %s appears while staging an asset', async appeared => {
+    const io = await checkout();
+    const system = '# System';
+    const tokens = projectDesignTokensCss([
+        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': 'blue' } },
+    ]);
+    if (appeared === 'tokens.css') await writeFile(join(root, 'DESIGN.md'), system);
+    else await writeFile(join(root, 'tokens.css'), tokens);
+    io.beforeWrite(async path => {
+        if (path.startsWith(folder + 'assets/')) {
+            await writeFile(join(root, appeared), appeared === 'DESIGN.md' ? system : tokens);
+        }
+    });
+    const copy = () => copyDesignWorkToRepo(io.port, { ref, title: 'Linked Work', work, media: { assets: [image] } });
+    await expect(copy()).rejects.toMatchObject({ code: 'version_mismatch' });
+    await expect(readFile(join(root, ref.path))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    io.beforeWrite(undefined);
+    const saved = await copy();
+    const opened = await openDesignRepoWork(io.port, ref);
+    expect(opened.repoSaveBasis).toEqual(saved.repoSaveBasis);
+    expect(opened.designSystemRef).toEqual({ kind: 'repo', designMdPath: 'DESIGN.md', tokensCssPath: 'tokens.css' });
+    expect(opened.repoTokenModes?.[0]?.tokens['--sc-ink']).toBe('blue');
+});
+
 it('publishes combined HTML, CSS and image changes while retaining untouched files and returning the reopened revision', async () => {
     const io = await checkout();
     await writeFile(join(root, 'DESIGN.md'), '# System');
