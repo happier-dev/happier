@@ -12,7 +12,7 @@ import { resolveStackAuthCliLaunch } from '../utils/auth/stack_guided_login.mjs'
 import { recordStackRuntimeStart } from '../utils/stack/runtime_state.mjs';
 import { resolveStackBaseDir } from '../utils/paths/paths.mjs';
 
-for (const evidence of ['absent', 'previous-boot', 'live']) {
+for (const evidence of ['absent', 'previous-boot', 'foreign-live']) {
   test(`stale source daemon cleanup preserves process authority (${evidence})`, async t => {
     const fixture = await createTempFixture(t, { prefix: 'hstack-stale-source-retirement-' });
     const bundleDir = fixture.path('retained-source');
@@ -37,12 +37,10 @@ for (const evidence of ['absent', 'previous-boot', 'live']) {
       if (target === process.pid) assert.equal(signal, 0, 'cleanup must not signal the live replacement');
       return kill(target, signal);
     });
-    const stop = () => stopLocalDaemon({ cliBin: fixture.path('missing-cli'),
+    await stopLocalDaemon({ cliBin: fixture.path('missing-cli'),
       cliHomeDir: fixture.path('cli'), internalServerUrl: '', runtimeStatePath, stackName,
       env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
         HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName } });
-    if (evidence === 'live') await assert.rejects(stop, { code: 'daemon_stop_incomplete' });
-    else await stop();
     assert.doesNotThrow(() => kill(process.pid, 0));
   });
 }

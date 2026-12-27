@@ -30,7 +30,8 @@ test('remote source controller auth status remains reachable after a public URL 
   });
   const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
   const stackDir = fileURLToPath(new URL('../../', import.meta.url));
-  await fixture.writeStackEnv({ repoDir });
+  await appendFile(await fixture.writeStackEnv({ repoDir }),
+    'HAPPIER_STACK_RUNTIME_MODE=direct\nHAPPIER_STACK_TOOLING_PACKAGES=live\n');
   const serverId = buildStackStableScopeId({ stackName: fixture.stackName });
   const oldOrigin = 'https://previous-home.example.invalid';
   const publicOrigin = 'https://current-home.example.invalid';
@@ -42,9 +43,14 @@ test('remote source controller auth status remains reachable after a public URL 
   await writeFile(join(fixture.stackCliHome, 'settings.json'), JSON.stringify({
     schemaVersion: 6, activeServerId: serverId, servers: { [serverId]: profile },
   }));
+  const target = { name: 'remote', platform: 'posix', ssh: 'fixture-daemon',
+    repoDir: fixture.monoRoot, cliHomeDir: fixture.path('remote') };
+  await writeFile(join(fixture.storageDir, fixture.stackName, 'dev-targets.json'), JSON.stringify(parseDevTargetsConfig({
+    version: 3, targets: [target], runtimePlacement: { daemon: { mode: 'prefer-target', target: target.name, fallback: 'local' } },
+  })));
   await writeFile(join(fixture.storageDir, fixture.stackName, 'stack.runtime.json'), JSON.stringify({
     version: 1, stackName: fixture.stackName, ownerPid: process.pid,
-    placement: { daemon: 'remote' }, remoteTargets: { remote: { services: { daemon: true }, runtimeMode: 'source-snapshot' } },
+    placement: { daemon: 'remote' }, remoteTargets: { remote: { services: { daemon: true }, runtimeMode: 'source' } },
     sourceRuntimeIdentities: { daemon: { selected: 'fixture-source', loaded: 'fixture-source' } },
   }));
   const server = createServer((_request, response) => response.writeHead(401).end());
@@ -54,16 +60,18 @@ test('remote source controller auth status remains reachable after a public URL 
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   });
 
-  // This fixture has no retained runtime. Select the checkout CLI directly.
+  const env = { ...fixture.baseEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_PUBLIC_SERVER_URL: publicOrigin,
+    HAPPIER_STACK_TOOLING_PACKAGES: 'live', HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', TSX_DISABLE_CACHE: '1' };
+  const ssh = writeFakeBin({ root: fixture.root, name: 'ssh', content: '#!/bin/sh\nexit 99\n' });
+  // The default identity of this ephemeral target uses the controller's Home.
   const result = await runNodeCapture([join(stackDir, 'bin', 'hstack.mjs'), 'stack', 'happier', fixture.stackName,
     '--source', '--', 'auth', 'status', '--json'], {
     cwd: stackDir,
-    env: { ...fixture.baseEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_PUBLIC_SERVER_URL: publicOrigin,
-      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1', TSX_DISABLE_CACHE: '1' },
+    env: buildStackHarnessEnv({ baseEnv: env, binDirs: [ssh.binDir] }),
   });
   const status = JSON.parse(result.stdout.trim() || 'null');
-  t.diagnostic(`profile reconciliation refused before auth status: ${result.stderr.includes('failed to refresh the stack-owned relay profile before launch')}`);
-  assert.equal(status?.kind, 'auth_status', 'signed-out status must reach the CLI instead of refusing profile reconciliation');
+  const launchDiagnostic = result.stderr.split('\n').filter(line => !/:\/\/|bearer |token|secret|password|api_?key|credential|-----begin|private_key/i.test(line)).join('\n');
+  assert.equal(status?.kind, 'auth_status',  `signed-out status must reach the CLI: ${launchDiagnostic}`);
   assert.equal(result.code, 1, 'the CLI JSON contract reports signed-out status as an expected failure');
   assert.deepEqual(status, {
     v: 1, ok: false, kind: 'auth_status', error: { code: 'not_authenticated', credentialState: 'missing' },
@@ -74,8 +82,8 @@ test('remote source controller auth status remains reachable after a public URL 
   const runServerCurrent = (...flags) => runNodeCapture([join(stackDir, 'bin', 'hstack.mjs'), 'stack', 'happier', fixture.stackName,
     '--source', '--', 'server', 'current', ...flags], {
     cwd: stackDir,
-    env: { ...fixture.baseEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_PUBLIC_SERVER_URL: publicOrigin,
-      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1', TSX_DISABLE_CACHE: '1' },
+    // Inspect the refusal inside the receiving Stack, after placement.
+    env: { ...env, HAPPIER_DEV_TARGET_EXECUTION: '1' },
   });
   const refused = await runServerCurrent('--json');
   assert.equal(refused.code, 1, 'non-auth commands still require authenticated endpoint reconciliation');
@@ -114,9 +122,7 @@ for (const { authArgs, cancelled = false, identity = 'default', otherServerOnly 
     : topLevel ? ' top-level alias' : prefixed ? ' CLI prefix' : stopFails ? ' stop failure' : noController ? ' target-only'
     : controllerExecutionMarker ? ' execution-marked controller' : staleController ? ' stale target graph on controller' : '';
   test(`ephemeral remote stack auth ${authArgs.join(' ')}${cancelled ? ' cancelled' : ''}${shape} (${identity}) keeps its controller decision across materialization`, { skip: process.platform === 'win32' }, async t => {
-    const fixture = await createStackHappierCliCommandFixture(t, {
-      prefix: 'hstack-auth-owner-',
-      distIndexScript: `import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+    const cliScript = `import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 const args = process.argv.slice(2);
 while (args[0]?.startsWith('--server-url=')) args.shift();
@@ -131,8 +137,13 @@ if (args[0] === 'auth') {
   else writeFileSync(file, JSON.stringify({ token: ['fixture', Buffer.from(JSON.stringify({ sub: 'fixture-new-account' })).toString('base64url'), 'unsigned'].join('.') }));
   writeFileSync(process.env.HSTACK_AUTH_OWNER_METADATA, JSON.stringify({ home: process.env.HAPPIER_HOME_DIR, serverId }));
 }
-`,
+`;
+    const fixture = await createStackHappierCliCommandFixture(t, {
+      prefix: 'hstack-auth-owner-',
+      distIndexScript: cliScript,
+      ...(staleController ? { srcIndexScript: cliScript } : {}),
     });
+    if (staleController) await appendFile(fixture.envPath, 'HAPPIER_STACK_RUNTIME_MODE=direct\n');
     const serverId = buildStackStableScopeId({ stackName: fixture.stackName, cliIdentity: identity });
     const controllerHome = resolveCliHomeDirForIdentity({ cliHomeDir: fixture.stackCliHome, identity });
     const controllerPath = join(controllerHome, 'servers', serverId, 'access.key');
@@ -240,6 +251,7 @@ process.exit(result.status ?? 1);
       ...(topLevel ? [] : ['auth']), ...authArgs], {
       cwd: fixture.root, env: buildStackHarnessEnv({ baseEnv: fixture.baseEnv, binDirs: [ssh.binDir, mutagen.binDir], extraEnv: {
         HAPPIER_DEV_TARGET_EXECUTION: controllerExecutionMarker ? '1' : '', HSTACK_AUTH_OWNER_METADATA: metadataPath,
+        HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
         HSTACK_TEST_AUTH_ACTION: authArgs[0], HSTACK_TEST_REMOTE_PATH: remotePath,
         HSTACK_TEST_REMOTE_HOME: remoteHome, HSTACK_TEST_AUTH_ALL: authArgs.includes('--all') ? '1' : '',
         HSTACK_TEST_CANCEL_LOGOUT: cancelled ? '1' : '', HSTACK_TEST_SSH_CALLS: sshCallsPath,
@@ -462,6 +474,9 @@ test('stack named-identity auth stays with its target-native owner', { skip: pro
     sourceRuntimeLaunch: { entrypoint: join(fixture.monoRoot, 'apps/cli/dist/index.mjs'), cliDir: join(fixture.monoRoot, 'apps/cli') },
   }));
   // The process boundary reports metadata only; no real target or auth is used.
+  const preload = join(fixture.monoRoot, 'packages/cli-common/registerSourceRuntime.mjs');
+  await mkdir(dirname(preload), { recursive: true });
+  await writeFile(preload, '');
   await mkdir(join(fixture.monoRoot, 'apps/stack/bin'), { recursive: true });
   await writeFile(join(fixture.monoRoot, 'apps/stack/bin/hstack.mjs'),
     'console.log(JSON.stringify(process.argv.slice(2))); process.exit(7);');
@@ -507,14 +522,13 @@ test('stack happier keeps recorded local daemon placement despite a configured r
 test('two named identities on one CLI tree write their compilation cache once, on a Stack without QA targets', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createStackHappierCliCommandFixture(t, {
     prefix: 'hstack-qa-compile-cache-',
-    stackName: 'agent-qa-compile-cache',
     distIndexScript: `import { tsImport } from ${JSON.stringify(import.meta.resolve('tsx/esm/api'))};
 import { flushCompileCache, getCompileCacheDir } from 'node:module';
 import { pathToFileURL } from 'node:url';
 const args = process.argv.slice(2);
 ${buildStubHappierServerSetSource()}
-const { enableShortLivedCliCompileCache } = await tsImport(${JSON.stringify(new URL('../../../cli/src/cli/compileCache.ts', import.meta.url).href)}, { parentURL: import.meta.url, tsconfig: ${JSON.stringify(fileURLToPath(new URL('../../../cli/tsconfig.json', import.meta.url)))} });
-enableShortLivedCliCompileCache(args);
+const { enableCliCompileCache } = await tsImport(${JSON.stringify(new URL('../../../cli/src/cli/compileCache.ts', import.meta.url).href)}, { parentURL: import.meta.url, tsconfig: ${JSON.stringify(fileURLToPath(new URL('../../../cli/tsconfig.json', import.meta.url)))} });
+enableCliCompileCache();
 await import(pathToFileURL(process.env.HSTACK_FIXTURE_COMPILE_SOURCE));
 flushCompileCache();
 console.log(JSON.stringify({ home: process.env.HAPPIER_HOME_DIR, dir: getCompileCacheDir() }));

@@ -9,6 +9,7 @@ import { runNodeCapture as runNode } from './testkit/core/run_node_capture.mjs';
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
+import { inspectDependencyInputs, publishDependencyRefreshMarker } from './utils/proc/dependency_refresh.mjs';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = dirname(dirname(dirname(scriptsDir)));
@@ -19,6 +20,12 @@ const devScript = join(scriptsDir, 'dev.mjs');
 const retryingExpoFailure = /\[expo\] Expo startup failed \([\s\S]*?\); retrying in /;
 const isolatedExpoFailure = /expo startup failed; keeping other components running/;
 
+async function publishFixtureDependencies(installDir) {
+  await mkdir(join(installDir, 'node_modules'), { recursive: true });
+  const { installIdentity } = await inspectDependencyInputs({ installDir });
+  await publishDependencyRefreshMarker({ installDir, identity: installIdentity });
+}
+
 test('dev fails before daemon readiness when its requested server cannot start', { timeout: 15000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-dev-server-failure-' });
   const fakeRepo = fixture.path('repo');
@@ -27,9 +34,9 @@ test('dev fails before daemon readiness when its requested server cannot start',
     await writeFile(join(fakeRepo, 'apps', app, 'package.json'), JSON.stringify({ name: `fixture-${app}` }));
   }
   await writeFile(join(fakeRepo, 'package.json'), '{"private":true}');
-  await mkdir(join(fakeRepo, 'node_modules'), { recursive: true });
   await writeFile(join(fakeRepo, 'pnpm-lock.yaml'), '# fixture');
   await writeFile(join(fakeRepo, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n');
+  await publishFixtureDependencies(fakeRepo);
   const fakePm = writeFakeBin({ root: fixture.root, name: 'pnpm', content: '#!/bin/sh\nexit 0\n' });
   const child = spawn(process.execPath, [devScript, '--no-ui', '--no-mobile', '--no-watch', '--no-dev-targets', '--no-browser'], {
     cwd: repoRoot, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -65,7 +72,7 @@ test('dev fails before daemon readiness when its requested server cannot start',
 });
 
 for (const failure of ['preflight', 'missing-directory']) {
-test(`dev isolates a cold Expo ${failure} failure instead of terminating the disposable stack`, { timeout: 15000 }, async t => {
+test(`dev isolates a cold Expo ${failure} failure instead of exiting`, { timeout: 15000 }, async t => {
   const tempRoot = await mkdtemp(join(tmpdir(), 'hstack-dev-component-failure-'));
   let child;
   t.after(async () => { await stopProcess(child); await rm(tempRoot, { recursive: true, force: true }); });
@@ -76,10 +83,11 @@ test(`dev isolates a cold Expo ${failure} failure instead of terminating the dis
     await writeFile(join(fakeRepo, 'apps', app, 'package.json'), JSON.stringify({ name: `fixture-${app}` }));
   }
   await writeFile(join(fakeRepo, 'package.json'), '{"private":true}');
-  await mkdir(join(fakeRepo, 'node_modules'), { recursive: true });
   await writeFile(join(fakeRepo, 'pnpm-lock.yaml'), '# fixture');
   await writeFile(join(fakeRepo, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n');
+  await publishFixtureDependencies(fakeRepo);
   const fakePm = writeFakeBin({ root: tempRoot, name: 'pnpm', content: '#!/bin/sh\nexit 0\n' });
+  await writeFile(join(tempRoot, 'env'), 'HAPPIER_STACK_EXPO_SUPERVISE_RESTARTS=1\n');
   if (failure === 'preflight') {
     await mkdir(join(fakeRepo, 'apps/ui/scripts'));
     await writeFile(join(fakeRepo, 'apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'), `
@@ -96,9 +104,7 @@ test(`dev isolates a cold Expo ${failure} failure instead of terminating the dis
       PATH: `${fakePm.binDir}:${process.env.PATH}`,
       HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
       CI: '1', HAPPIER_STACK_RUNTIME_MODE: 'source',
-      HAPPIER_STACK_REPO_DIR: fakeRepo, HAPPIER_STACK_STACK: 'last-green-qa',
-      HAPPIER_STACK_STORAGE_DIR: join(tempRoot, 'stacks'),
-      HAPPIER_STACK_RUNTIME_STATE_PATH: join(tempRoot, 'runtime.json'),
+      HAPPIER_STACK_REPO_DIR: fakeRepo,
       HAPPIER_STACK_ENV_FILE: join(tempRoot, 'env'),
       HAPPIER_STACK_SERVER_COMPONENT: 'happier-server', HAPPIER_STACK_AUTH_FLOW: '0',
       HAPPIER_STACK_EXPO_TAILSCALE: '0', HAPPIER_STACK_EXPO_SOURCE_STACK: '',
@@ -237,6 +243,7 @@ test('run proves a projected proxy PID when proxy metadata is missing and never 
   await writeFile(join(fakeRepo, 'apps', 'cli', 'package.json'), JSON.stringify({ name: 'fake-cli', private: true }) + '\n');
   await writeFile(join(fakeRepo, 'apps', 'ui', 'package.json'), JSON.stringify({ name: 'fake-ui', private: true }) + '\n');
   await writeFile(join(fakeRepo, 'apps', 'cli', 'dist', 'index.mjs'), 'process.exit(0);\n');
+  await publishFixtureDependencies(fakeRepo);
   await writeFile(envPath, `HAPPIER_STACK_STACK=${stackName}\n`);
   await writeFile(foreignEnvPath, 'HAPPIER_STACK_STACK=foreign-stack\n');
 
@@ -328,7 +335,6 @@ test('run admits the shared installation once when starting both server and Expo
   const lockfile = join(fakeRepo, 'pnpm-lock.yaml');
   const inputTrace = fixture.path('dependency-inputs');
   const providerTrace = fixture.path('provider-checks');
-  await mkdir(join(fakeRepo, 'node_modules'), { recursive: true });
   for (const [component, manifest] of Object.entries({
     cli: { name: '@happier-dev/cli' },
     server: { name: '@happier-dev/server', scripts: { 'generate:providers': 'fixture' } },
@@ -340,9 +346,7 @@ test('run admits the shared installation once when starting both server and Expo
   await writeFile(join(fakeRepo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
   await writeFile(join(fakeRepo, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n');
   await writeFile(lockfile, 'lockfileVersion: 9.0\n');
-  const { inspectDependencyInputs, publishDependencyRefreshMarker } = await import('./utils/proc/dependency_refresh.mjs');
-  const { installIdentity } = await inspectDependencyInputs({ installDir: fakeRepo });
-  await publishDependencyRefreshMarker({ installDir: fakeRepo, identity: installIdentity });
+  await publishFixtureDependencies(fakeRepo);
 
   // Trace the actual read boundary. Count lockfile bytes read by the runner,
   // regardless of how its dependency admission is implemented.

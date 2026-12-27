@@ -18,7 +18,7 @@ test('public stop admits daemon preservation independently of aggressive cleanup
   assert.equal(command.resolveStackStopOptions([]).preserveDaemon, false);
 });
 
-test('public stop prints its failing browser target and redacted cause', { skip: process.platform === 'win32' }, async t => {
+test('public stop reports a retryable browser cleanup warning after the core Stack stops', { skip: process.platform === 'win32' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-stop-cause-' });
   const stackName = 'fixture-stop-cause';
   const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -47,12 +47,24 @@ if(args[0]==='sync' && args[1]==='list') {
     const result = await runNodeCapture(['--input-type=module', '-e', `
     import { runStackStopCommand } from ${JSON.stringify(new URL('./stack_stop_command.mjs', import.meta.url).href)};
     await runStackStopCommand({rootDir:${JSON.stringify(stackDir)},stackName:${JSON.stringify(stackName)},passthrough:['--no-docker'],json:${json}});
-  `], { env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, HAPPIER_STACK_STORAGE_DIR: root,
+  `], { env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root, repoDir }),
+    PATH: `${binDir}:${process.env.PATH}`, HAPPIER_STACK_STORAGE_DIR: root,
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: stackName, HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'),
     HAPPIER_STACK_REPO_DIR: stackDir, HAPPIER_STACK_NO_DEV_TARGETS: '', HAPPIER_TEST_API_TOKEN: '' } });
-    assert.equal(result.code, 1, result.stdout + result.stderr);
-    const diagnostic = json ? JSON.parse(result.stdout).stopped.errors[0].error : result.stderr;
-    assert.match(diagnostic, /stale-worker.*Cannot find module localSourceRuntimeBootstrap\.mjs/);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    if (json) {
+      const { ok, stopped } = JSON.parse(result.stdout);
+      assert.equal(ok, true);
+      assert.equal(stopped.finalization.finalized, true);
+      const [warning] = stopped.warnings;
+      assert.equal(warning.code, 'browser_cleanup_incomplete:stale-worker');
+      assert.equal(warning.target, 'stale-worker');
+      assert.equal(warning.retryable, true);
+      assert.match(warning.error, /Cannot find module localSourceRuntimeBootstrap\.mjs/);
+    } else {
+      assert.match(result.stderr, /browser_cleanup_incomplete:stale-worker.*cleanup will retry/);
+      assert.match(result.stderr, /Cannot find module localSourceRuntimeBootstrap\.mjs/);
+    }
     assert.doesNotMatch(result.stdout + result.stderr, /fixture-secret-token/);
   }
 });

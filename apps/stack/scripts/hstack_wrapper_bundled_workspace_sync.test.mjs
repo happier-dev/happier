@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runNodeCapture } from './testkit/core/run_node_capture.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { buildStubHappierServerSetSource } from './testkit/core/stub_happier_cli_server_set.mjs';
-import { buildStackFixtureEnv } from './testkit/core/env_scope.mjs';
+import { buildGitIdentityEnv, buildStackFixtureEnv } from './testkit/core/env_scope.mjs';
 import { ensureMinimalMonorepoLayout } from './testkit/core/minimal_monorepo_layout.mjs';
 import { createStartableRuntimeSnapshotFixture } from './testkit/runtime_snapshot_start_testkit.mjs';
 import { createRuntimeSnapshotFixture } from './testkit/runtime_snapshot_testkit.mjs';
@@ -213,10 +214,16 @@ test('runtime activation publishes stored components without preparing source wo
   const repoRoot = coerceHappyMonorepoRootFromPath(rootDir);
   const fixture = await createRuntimeSnapshotFixture(t);
   await writeManagedRuntimeSnapshotLayout({ stackDir: fixture.stackDir, snapshotId: 'stored' });
-  const gitHead = 'a'.repeat(40);
-  const { loaderPath, markerPath } = createSourceWorkspaceReadBoundary(fixture.root, repoRoot, { gitHead });
+  const sourceRepo = join(fixture.root, 'source');
+  await ensureMinimalMonorepoLayout(sourceRepo);
+  const git = (...args) => execFileSync('git', args, { cwd: sourceRepo, env: buildGitIdentityEnv(), encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'Fixture source');
+  const gitHead = git('rev-parse', 'HEAD').trim();
+  const { loaderPath, markerPath } = createSourceWorkspaceReadBoundary(fixture.root, repoRoot);
   writeFileSync(join(fixture.stackDir, 'env'), [
-    `HAPPIER_STACK_STACK=${fixture.stackName}`, `HAPPIER_STACK_REPO_DIR=${repoRoot}`,
+    `HAPPIER_STACK_STACK=${fixture.stackName}`, `HAPPIER_STACK_REPO_DIR=${sourceRepo}`,
     `HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK=${fixture.stackName}`,
     'HAPPIER_STACK_RUNTIME_MODE=require', '',
   ].join('\n'));
@@ -245,39 +252,10 @@ function bundledWorkspaceFailureEnv({ fixtureDir, loaderPath, storageDir }) {
   });
 }
 
-function createSourceWorkspaceReadBoundary(fixtureDir, repoRoot, { rejectPublicationLock = false, gitHead } = {}) {
+function createSourceWorkspaceReadBoundary(fixtureDir, repoRoot, { rejectPublicationLock = false } = {}) {
   const markerPath = join(fixtureDir, 'source-workspace-read.txt');
   const loaderPath = join(fixtureDir, 'source-workspace-read-loader.mjs');
   const stubPaths = new Map();
-  if (gitHead) {
-    // Git provenance is an external process boundary. The moving worker mirror
-    // can report untracked tsconfigs; hashing those bytes is not source preparation.
-    const gitPath = join(fixtureDir, 'git-provenance.mjs');
-    writeFileSync(gitPath, [
-      `const responses = ${JSON.stringify([
-        { args: ['-c', 'core.fsmonitor=false', 'rev-parse', 'HEAD'], output: `${gitHead}\n` },
-        { args: ['-c', 'core.fsmonitor=false', 'diff', '--no-ext-diff', '--binary', 'HEAD', '--'], output: '' },
-        { args: ['-c', 'core.fsmonitor=false', 'ls-files', '--others', '--exclude-standard', '-z'], output: '' },
-      ])};`,
-      'const result = responses.find(response => JSON.stringify(response.args) === JSON.stringify(process.argv.slice(2)));',
-      'if (!result) process.exit(9);',
-      'process.stdout.write(result.output);',
-      '',
-    ].join('\n'), 'utf8');
-    const processBoundaryPath = join(fixtureDir, 'git-process-boundary.mjs');
-    stubPaths.set('node:child_process', pathToFileURL(processBoundaryPath).href);
-    writeFileSync(processBoundaryPath, [
-      "import * as real from 'node:child_process';",
-      "export * from 'node:child_process';",
-      'export function spawn(command, args, options) {',
-      `  return /(^|[\\\\/])git(?:\\.exe)?$/i.test(String(command))`,
-      `    ? real.spawn(process.execPath, [${JSON.stringify(gitPath)}, ...args], options)`,
-      '    : real.spawn(command, args, options);',
-      '}',
-      'export default { ...real, spawn };',
-      '',
-    ].join('\n'), 'utf8');
-  }
   // Source execution needs package export metadata; compilation/build
   // preparation must still fail at its real source-input filesystem boundary.
   for (const [specifier, functionName] of [['node:fs', 'readFileSync'], ['node:fs/promises', 'readFile']]) {
@@ -403,41 +381,6 @@ test('required runtime auth login does not admit checkout source workspaces befo
   assert.match(JSON.parse(result.stdout).cmd, /runtime\/builds\/snap-1\/cli\/happier\.mjs/);
 });
 
-test('source auth login reaches its CLI owner without launcher workspace publication', async (t) => {
-  const rootDir = stackRootDirFromMeta(import.meta.url);
-  const repoRoot = coerceHappyMonorepoRootFromPath(rootDir);
-  const fixture = await createTempFixture(t, { prefix: 'hstack-source-auth-preflight-' });
-  const { stackName, storageDir, envPath } = createStackManagementFixture(fixture.root);
-  writeFileSync(envPath, [
-    `HAPPIER_STACK_STACK=${stackName}`, `HAPPIER_STACK_REPO_DIR=${repoRoot}`,
-    'HAPPIER_STACK_RUNTIME_MODE=source', 'HAPPIER_STACK_SERVER_PORT=4102',
-    'HAPPIER_STACK_TAILSCALE_PREFER_PUBLIC_URL=0', 'HAPPIER_STACK_TAILSCALE_SERVE=0', '',
-  ].join('\n'));
-  const { loaderPath, markerPath } = createSourceWorkspaceReadBoundary(fixture.root, repoRoot, { rejectPublicationLock: true });
-  const env = {
-    ...bundledWorkspaceFailureEnv({ fixtureDir: fixture.root, loaderPath, storageDir }),
-    HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: envPath,
-  };
-  for (const argv of [
-    ['stack', 'auth', stackName, 'login'],
-    [stackName, 'auth', 'login'],
-    ['auth', 'login'],
-  ]) {
-    await t.test(argv.join(' '), async () => {
-      rmSync(markerPath, { force: true });
-      const result = await runNodeCapture([
-        join(rootDir, 'bin', 'hstack.mjs'), ...argv, '--no-open', '--print', '--json',
-      ], { cwd: rootDir, env });
-      assert.equal(existsSync(markerPath), false, 'auth login must not prepare launcher workspace dist');
-      assert.equal(result.code, 0, result.stderr);
-      const printed = JSON.parse(result.stdout);
-      assert.equal(printed.stackName, stackName);
-      assert.ok(printed.cmd.includes(join(repoRoot, 'apps', 'cli')), 'auth must select its real CLI entrypoint');
-      assert.match(printed.cmd, /"auth" "login"/);
-    });
-  }
-});
-
 test('runtime CLI wrapper does not admit checkout source workspaces before auth login', async (t) => {
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const repoRoot = coerceHappyMonorepoRootFromPath(rootDir);
@@ -496,15 +439,20 @@ test('source snapshot CLI and auth wrappers bypass native workspace publication 
       assert.deepEqual(JSON.parse(result.stdout), cliArgs);
     });
   }
-  await t.test('source stack auth print', async () => {
-    rmSync(markerPath, { force: true });
-    const printed = await runNodeCapture([
-      join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'auth', stackName, 'login', '--no-open', '--print', '--json',
-    ], { cwd: rootDir, env });
-    assert.equal(existsSync(markerPath), false, 'source snapshot auth must not read native workspace build inputs');
-    assert.equal(printed.code, 0, printed.stderr);
-    assert.ok(JSON.parse(printed.stdout).cmd.includes(entrypoint));
-  });
+  for (const argv of [['stack', 'auth', stackName], [stackName, 'auth'], ['auth']]) {
+    await t.test(argv.join(' '), async () => {
+      rmSync(markerPath, { force: true });
+      const printed = await runNodeCapture([
+        join(rootDir, 'bin', 'hstack.mjs'), ...argv, 'login', '--no-open', '--print', '--json',
+      ], { cwd: rootDir, env });
+      assert.equal(existsSync(markerPath), false, 'source snapshot auth must not read native workspace build inputs');
+      assert.equal(printed.code, 0, printed.stderr);
+      const plan = JSON.parse(printed.stdout);
+      assert.equal(plan.stackName, stackName);
+      assert.ok(plan.cmd.includes(entrypoint));
+      assert.match(plan.cmd, /"auth" "login"/);
+    });
+  }
 });
 
 test('compiled hstack wrapper refreshes bundled workspace packages for normal commands without replacing existing directories', async () => {
@@ -874,7 +822,8 @@ test('hstack wrapper lets a direct watched stack restart reach its scoped dev ow
       failPreflight: true,
       healthResults: [false],
     });
-    const { stackName, storageDir } = createStackManagementFixture(fixtureDir);
+    const { stackName, storageDir, envPath } = createStackManagementFixture(fixtureDir, 'fixture-dev');
+    appendFileSync(envPath, 'HAPPIER_STACK_RUNTIME_MODE=direct\n');
     const env = bundledWorkspaceFailureEnv({ fixtureDir, loaderPath, storageDir });
     const res = await runNodeCapture(
       [join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'dev', stackName, '--watch', '--restart', '--json'],
@@ -900,7 +849,8 @@ test('hstack wrapper lets direct non-watch Expo startup reach its component owne
   try {
     const repoRoot = coerceHappyMonorepoRootFromPath(rootDir);
     const { loaderPath, markerPath } = createSourceWorkspaceReadBoundary(fixtureDir, repoRoot);
-    const { stackName, storageDir } = createStackManagementFixture(fixtureDir);
+    const { stackName, storageDir, envPath } = createStackManagementFixture(fixtureDir, 'fixture-dev');
+    appendFileSync(envPath, 'HAPPIER_STACK_RUNTIME_MODE=direct\n');
     const env = bundledWorkspaceFailureEnv({ fixtureDir, loaderPath, storageDir });
     const res = await runNodeCapture(
       [join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'dev', stackName, '--no-watch', '--restart', '--json'],

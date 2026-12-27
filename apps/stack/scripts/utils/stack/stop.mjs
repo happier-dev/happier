@@ -440,6 +440,15 @@ async function withStackCleanupExecutorLock(input, dependencies, fn) {
   });
 }
 
+function reportStackCleanupWarning(actions, warning) {
+  actions.warnings.push(warning);
+  const target = warning.target ? ` for ${warning.target}` : '';
+  const session = warning.sessionId ? ` for Session ${warning.sessionId}` : '';
+  const reason = warning.reason ? ` (${warning.reason})` : '';
+  const detail = warning.error ? `: ${warning.error}` : '';
+  console.warn(`[stack] ${warning.code}${target}${session}${reason}; cleanup will retry at the next boundary${detail}`);
+}
+
 async function retireStackQaBrowsers({ stackName, baseDir, sourceDir, env, capture, warn, actions, ownerStartedAt }) {
   try {
     actions.browsers = await stopStackQaBrowsers({ stackName, baseDir, sourceDir, env, ownerStartedAt }, { capture });
@@ -455,10 +464,7 @@ export async function retireStackQaBrowsersAfterStop({ rootDir, stackName, baseD
   assertStackTestLifecycleScope(env, { baseDir });
   if (!ownerStartedAt) return { warnings: [] };
   const actions = { warnings: [] };
-  const warn = warning => {
-    actions.warnings.push(warning);
-    console.warn(`[stack] ${warning.code}${warning.target ? ` for ${warning.target}` : ''}${warning.reason ? ` (${warning.reason})` : ''}; cleanup will retry at the next boundary`);
-  };
+  const warn = warning => reportStackCleanupWarning(actions, warning);
   await retireStackQaBrowsers({ stackName, baseDir, sourceDir: getRepoDir(rootDir, env), env, capture: runCaptureResultImpl, warn, actions, ownerStartedAt });
   if (actions.browsers) {
     for (const { target = 'local', pids } of [actions.browsers.local, ...actions.browsers.remote]) {
@@ -613,10 +619,7 @@ async function stopStackWithEnvInternal({
     warnings: [],
   };
 
-  const warn = warning => {
-    actions.warnings.push(warning);
-    console.warn(`[stack] ${warning.code}${warning.target ? ` for ${warning.target}` : ''}${warning.sessionId ? ` for Session ${warning.sessionId}` : ''}${warning.reason ? ` (${warning.reason})` : ''}; cleanup will retry at the next boundary`);
-  };
+  const warn = warning => reportStackCleanupWarning(actions, warning);
 
   const serverComponent = resolveServerComponentFromStackEnv(env);
   const port = coercePort(env.HAPPIER_STACK_SERVER_PORT);

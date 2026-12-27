@@ -337,7 +337,7 @@ if (args[0] === 'daemon' && args[1] === 'stop') {
       HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
       HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
       HAPPIER_STACK_REPO_DIR: dirname(dirname(rootDir)), HAPPIER_STACK_SERVICE_MODE: '1',
-      HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH: '1', HAPPIER_STACK_DAEMON: '1',
+      HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH: '1', HAPPIER_STACK_DAEMON: '1', HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
       HAPPIER_STACK_CLI_HOME_DIR: join(fixture.stackDir, 'cli'),
     },
   });

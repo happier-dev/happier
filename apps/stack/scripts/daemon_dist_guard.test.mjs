@@ -1,11 +1,14 @@
+import { createServer } from 'node:http';
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, cp, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, cp, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { applyStackActiveServerScopeEnv } from './utils/auth/stable_scope_id.mjs';
+import { resolveStackCredentialPaths } from './utils/auth/credentials_paths.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
@@ -419,17 +422,19 @@ test('source daemon admission reuses an exact watcher-admitted dist without a se
 test('source daemon releases publication before immutable start-to-stable verification', { skip: process.platform !== 'linux' }, async (t) => {
   withPatchedProcessEnv(t, { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: undefined });
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-source-daemon-start-publication-lease-'));
-  const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
+  const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls(t);
   const cliDir = join(tmp, 'apps', 'cli');
   const cliHomeDir = join(tmp, 'stack', 'cli');
   const runtimeStatePath = join(tmp, 'stack', 'stack.runtime.json');
   const eventsPath = join(tmp, 'daemon-events.log');
+  const closureEnvMarker = join(tmp, 'daemon-closure-env.json');
   const cliBin = await writeDelayedStopStubHappyCli({
     cliDir,
     profileDelayMs: 500,
     stopDelayMs: 750,
     startDelayMs: 500,
   });
+  await tagStubCliDistLaunchSource({ cliDir, tag: 'source-restart' });
   const lockPath = resolveCliDistBuildLockPath(tmp);
   let startPromise = null;
   let profilePublisherPromise = null;
@@ -441,8 +446,7 @@ test('source daemon releases publication before immutable start-to-stable verifi
     await writeHappyMonorepoMarkers(tmp);
     const dependencyEnv = await prepareCurrentSourceCliFixture(tmp, cliDir);
     const immutable = await prepareSelectedSourceCliFixture(tmp, cliDir, dirname(runtimeStatePath), { observeLazyGeneration: true });
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
+    await writeLoopbackServerCredential(cliHomeDir, internalServerUrl);
     await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
     const admittedDistClosureFingerprint = String(
       JSON.parse(await readFile(join(cliDir, 'dist', '.build-manifest.json'), 'utf-8')).fingerprint,
@@ -458,40 +462,37 @@ test('source daemon releases publication before immutable start-to-stable verifi
     );
     const env = buildDaemonDistGuardEnv({
       ...dependencyEnv,
+      HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
       HAPPIER_STACK_REPO_DIR: tmp,
       HAPPIER_HOME_DIR: cliHomeDir,
       HAPPIER_STACK_HOME_DIR: join(tmp, 'hstack-home'),
-      HAPPIER_STACK_TUI: '0',
-      HAPPIER_STACK_CLI_ROOT_DIR: '',
-      HAPPIER_STACK_RUNTIME_MODE: '',
-      HAPPIER_STACK_RUNTIME_DIR: '',
-      HAPPIER_STACK_NODE: '',
-      HAPPIER_STACK_ENV_FILE: '',
-      HAPPIER_CLI_SUBPROCESS_DIST_ENTRYPOINT: '',
-      HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT: '',
-      HAPPIER_CLI_SUBPROCESS_STACK_RUNTIME_STATE_PATH: '',
       HAPPIER_STACK_CLI_BUILD: '0',
       HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: '10000',
       HAPPIER_STACK_DAEMON_START_VERIFY_POLL_MS: '10',
       HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '300',
       HAPPIER_STACK_CREDENTIAL_VALIDATE_TIMEOUT_MS: '1',
       HAPPIER_TEST_DAEMON_EVENTS_PATH: eventsPath,
+      HAPPIER_TEST_DAEMON_CLOSURE_ENV_MARKER: closureEnvMarker,
     });
     daemonEnv = env;
 
-    startPromise = startLocalDaemonWithAuth({
+    const start = (forceRestart) => startLocalDaemonWithAuth({
       cliBin,
       cliHomeDir,
       internalServerUrl,
       publicServerUrl,
       runtimeStatePath,
       isShuttingDown: () => shouldShutdown,
-      forceRestart: true,
+      forceRestart,
       env,
       stackName: 'dev',
       cliIdentity: 'default',
       admittedDistClosureFingerprint,
     });
+    await start(false);
+    await writeFile(eventsPath, '', 'utf8');
+    await rm(closureEnvMarker);
+    startPromise = start(true);
 
     const waitForEvent = async (event) => {
       const deadline = Date.now() + 30_000;
@@ -520,6 +521,8 @@ test('source daemon releases publication before immutable start-to-stable verifi
     stopPublisherPromise = withCliDistBuildLock(
       async () => {
         stopPublisherEntered = true;
+        await appendFile(join(cliDir, 'dist', 'index.mjs'), '\n// publication B\n');
+        assert.notEqual(writeStubCliDistBuildManifest(cliDir).manifest.fingerprint, admittedDistClosureFingerprint);
       },
       { lockPath, timeoutMs: 10_000, pollIntervalMs: 5 },
     );
@@ -550,6 +553,9 @@ test('source daemon releases publication before immutable start-to-stable verifi
     await startPromise;
     await startPublisherPromise;
     assert.equal(startPublisherEntered, true, 'the publisher proceeds while immutable daemon startup remains pending');
+    assert.deepEqual(JSON.parse(await readFile(closureEnvMarker, 'utf8')), {
+      distEntrypoint: null, subprocessEntrypoint: immutable.entrypoint, preferTsx: '0', fingerprint: null,
+    });
     const selected = await readStackRuntimeStateFile(runtimeStatePath);
     assert.equal(selected.sourceRuntimeLaunch.entrypoint, immutable.entrypoint);
     assert.equal('PATH' in selected.sourceRuntimeLaunch.env, false,
@@ -567,123 +573,7 @@ test('source daemon releases publication before immutable start-to-stable verifi
       cliBin,
       internalServerUrl,
       cliHomeDir,
-      env: daemonEnv ?? buildDaemonDistGuardEnv({
-        HAPPIER_STACK_REPO_DIR: tmp,
-        HAPPIER_HOME_DIR: cliHomeDir,
-        HAPPIER_STACK_HOME_DIR: join(tmp, 'hstack-home'),
-      }),
-      stackName: 'dev',
-    }).catch(() => {});
-    const { setBundleReadOnly } = await import('./build/build_source_runtime.mjs');
-    await setBundleReadOnly(join(tmp, 'source-bundles'), false).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-    });
-    await rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('ordinary source restart retains the prepared immutable launch across mutable publication', { skip: process.platform !== 'linux' }, async (t) => {
-  const tmp = await mkdtemp(join(tmpdir(), 'hstack-source-daemon-final-publication-'));
-  const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
-  const cliDir = join(tmp, 'apps', 'cli');
-  const cliHomeDir = join(tmp, 'stack', 'cli');
-  const runtimeStatePath = join(tmp, 'stack', 'stack.runtime.json');
-  const eventsPath = join(tmp, 'daemon-events.log');
-  const closureEnvMarker = join(tmp, 'daemon-closure-env.json');
-  const cliBin = await writeDelayedStopStubHappyCli({
-    cliDir,
-    stopDelayMs: 500,
-  });
-  await tagStubCliDistLaunchSource({ cliDir, tag: 'ordinary-source-restart' });
-  let daemonEnv = null;
-  let restart = null;
-  let restartError = null;
-  try {
-    await writeHappyMonorepoMarkers(tmp);
-    const dependencyEnv = await prepareCurrentSourceCliFixture(tmp, cliDir);
-    const immutable = await prepareSelectedSourceCliFixture(tmp, cliDir, dirname(runtimeStatePath));
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
-    await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
-    const initialFingerprint = String(
-      JSON.parse(await readFile(join(cliDir, 'dist', '.build-manifest.json'), 'utf-8')).fingerprint,
-    );
-    const env = buildDaemonDistGuardEnv({
-      ...dependencyEnv,
-      HAPPIER_STACK_REPO_DIR: tmp,
-      HAPPIER_HOME_DIR: cliHomeDir,
-      HAPPIER_STACK_HOME_DIR: join(tmp, 'hstack-home'),
-      HAPPIER_STACK_TUI: '0',
-      HAPPIER_STACK_CLI_ROOT_DIR: '',
-      HAPPIER_STACK_RUNTIME_MODE: '',
-      HAPPIER_STACK_RUNTIME_DIR: '',
-      HAPPIER_STACK_NODE: '',
-      HAPPIER_STACK_ENV_FILE: '',
-      HAPPIER_CLI_SUBPROCESS_DIST_ENTRYPOINT: '',
-      HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT: '',
-      HAPPIER_CLI_SUBPROCESS_STACK_RUNTIME_STATE_PATH: '',
-      HAPPIER_STACK_CLI_BUILD: '0',
-      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
-      HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: '3000',
-      HAPPIER_STACK_DAEMON_START_VERIFY_POLL_MS: '10',
-      HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0',
-      HAPPIER_STACK_CREDENTIAL_VALIDATE_TIMEOUT_MS: '1',
-      HAPPIER_TEST_DAEMON_EVENTS_PATH: eventsPath,
-      HAPPIER_TEST_DAEMON_CLOSURE_ENV_MARKER: closureEnvMarker,
-    });
-    daemonEnv = env;
-
-    restart = startLocalDaemonWithAuth({
-      cliBin,
-      cliHomeDir,
-      internalServerUrl,
-      publicServerUrl,
       runtimeStatePath,
-      isShuttingDown: () => false,
-      forceRestart: true,
-      env,
-      stackName: 'dev',
-      cliIdentity: 'default',
-    });
-    restart.catch((error) => {
-      restartError = error;
-    });
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      const events = await readFile(eventsPath, 'utf-8').catch(() => '');
-      if (events.split(/\n+/).includes('stop')) break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    assert.match(
-      await readFile(eventsPath, 'utf-8').catch(() => ''),
-      /(^|\n)stop(\n|$)/,
-      `the test must mutate the source publication while the old daemon is stopping${
-        restartError ? `; restart failed: ${String(restartError?.stack ?? restartError)}` : ''
-      }`,
-    );
-
-    const mutableEntrypoint = join(cliDir, 'dist', 'index.mjs');
-    await writeFile(
-      mutableEntrypoint,
-      `${await readFile(mutableEntrypoint, 'utf-8')}\n// publication B\n`,
-      'utf-8',
-    );
-    const finalFingerprint = writeStubCliDistBuildManifest(cliDir).manifest.fingerprint;
-    assert.notEqual(finalFingerprint, initialFingerprint);
-
-    await restart;
-    assert.deepEqual(JSON.parse(await readFile(closureEnvMarker, 'utf-8')), {
-      distEntrypoint: null,
-      subprocessEntrypoint: immutable.entrypoint,
-      preferTsx: '0',
-      fingerprint: null,
-    });
-  } finally {
-    await restart?.catch(() => {});
-    await stopLocalDaemon({
-      cliBin,
-      internalServerUrl,
-      cliHomeDir,
       env: daemonEnv ?? buildDaemonDistGuardEnv({
         HAPPIER_STACK_REPO_DIR: tmp,
         HAPPIER_HOME_DIR: cliHomeDir,
@@ -908,8 +798,14 @@ test('runtime-backed daemon adoption requires a valid authenticated fingerprint 
   }), null);
 });
 
-async function reserveLoopbackServerUrls() {
-  const server = net.createServer();
+async function reserveLoopbackServerUrls(t) {
+  const server = t ? createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.url === '/v2/sessions' && request.headers.authorization !== 'Bearer dummy') {
+      response.writeHead(401);
+    }
+    response.end(JSON.stringify({ service: 'happier-server', status: 'ok' }));
+  }) : net.createServer();
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -917,16 +813,25 @@ async function reserveLoopbackServerUrls() {
   const address = server.address();
   assert.ok(address && typeof address !== 'string', 'expected loopback listener to expose a numeric port');
   const port = address.port;
-  await new Promise((resolve, reject) => {
+  const close = () => new Promise((resolve, reject) => {
     server.close((error) => {
       if (error) reject(error);
       else resolve();
     });
   });
+  if (t) t.after(close);
+  else await close();
   return {
     internalServerUrl: `http://127.0.0.1:${port}`,
     publicServerUrl: `http://localhost:${port}`,
   };
+}
+
+async function writeLoopbackServerCredential(cliHomeDir, serverUrl) {
+  const env = applyStackActiveServerScopeEnv({ env: {}, stackName: 'dev', cliIdentity: 'default' });
+  const { serverScopedPath } = resolveStackCredentialPaths({ cliHomeDir, serverUrl, env });
+  await mkdir(dirname(serverScopedPath), { recursive: true });
+  await writeFile(serverScopedPath, 'dummy\n');
 }
 
 function overrideProcessReleaseNameForTest(nextName) {
@@ -966,19 +871,27 @@ const server = http.createServer((req, res) => {
     }));
     return;
   }
-  res.writeHead(404, { 'content-type': 'application/json' });
+  res.setHeader('content-type', 'application/json');
+  if (req.url === '/plugins/catalog/read' && req.headers['x-happier-daemon-token'] === 'fixture-control') {
+    res.end(JSON.stringify({ kind: 'available', plugins: [] }));
+    return;
+  }
+  res.writeHead(404);
   res.end(JSON.stringify({ error: 'not-found' }));
 });
 
 server.listen(0, '127.0.0.1', () => {
   const address = server.address();
+  const logs = path.join(process.env.HAPPIER_HOME_DIR || path.dirname(statePath), 'logs');
+  fs.mkdirSync(logs, { recursive: true });
+  fs.writeFileSync(path.join(logs, process.pid + '-daemon.log'), 'Machine registered');
   fs.mkdirSync(path.dirname(statePath), { recursive: true });
   fs.writeFileSync(
     statePath,
     JSON.stringify({
       pid: process.pid,
       httpPort: address.port,
-      controlToken: '',
+      controlToken: 'fixture-control',
       startTime: new Date().toISOString(),
     }),
     'utf-8',
@@ -1653,7 +1566,7 @@ async function spawnReplacementDaemonForTest({ statePath, env, previousPid }) {
 
 async function assertRunnablePriorSourceDaemonAdmission(t, sourceProvenanceEnv) {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-stale-source-admission-'));
-  const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
+  const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls(t);
   const cliDir = join(tmp, 'apps', 'cli');
   const cliBin = await writeStubHappyCli({ cliDir });
   await writeHappyMonorepoMarkers(tmp);
@@ -1669,11 +1582,11 @@ async function assertRunnablePriorSourceDaemonAdmission(t, sourceProvenanceEnv) 
 
   const cliHomeDir = join(tmp, 'stack', 'cli');
   const statePath = join(cliHomeDir, 'daemon.state.json');
-  await mkdir(cliHomeDir, { recursive: true });
-  await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
+  await writeLoopbackServerCredential(cliHomeDir, internalServerUrl);
   await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
 
   const sourceEnv = buildDaemonDistGuardEnv({
+    HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
     HAPPIER_STACK_REPO_DIR: '',
     HAPPIER_STACK_CLI_ROOT_DIR: '',
     ...sourceProvenanceEnv(tmp),
@@ -1735,7 +1648,7 @@ test('CLI-root-only source daemon admission freezes source and preserves the exa
 
 test('source daemon startup uses its immutable generation without invoking a failing shared-dist publisher', { skip: process.platform !== 'linux' }, async (t) => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-build-failed-fallback-'));
-  const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
+  const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls(t);
   const cliDir = join(tmp, 'apps', 'cli');
   const cliBin = await writeStubHappyCli({ cliDir });
   await writeHappyMonorepoMarkers(tmp);
@@ -1764,13 +1677,13 @@ test('source daemon startup uses its immutable generation without invoking a fai
   await chmod(pnpmPath, 0o755);
 
   const cliHomeDir = join(tmp, 'stack', 'cli');
-  await mkdir(cliHomeDir, { recursive: true });
-  await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
+  await writeLoopbackServerCredential(cliHomeDir, internalServerUrl);
   await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
   const priorDistSource = await readFile(join(cliDir, 'dist', 'index.mjs'), 'utf-8');
   const priorDistManifest = await readFile(join(cliDir, 'dist', '.build-manifest.json'), 'utf-8');
   const runtimeStatePath = join(tmp, 'stack', 'stack.runtime.json');
   const env = buildDaemonDistGuardEnv({
+    HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
     // Builds below take only their locks.
     HSTACK_RUNNING: 'here',
     HAPPIER_STACK_REPO_DIR: tmp,
@@ -2079,7 +1992,7 @@ test('source daemon starts its immutable generation despite an incomplete shared
   let fixturePid = null;
   let shouldShutdown = false;
   try {
-    const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
+    const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls(t);
     const cliDir = join(tmp, 'apps', 'cli');
     const cliBin = await writeStubHappyCli({ cliDir });
     const distScript = await readFile(join(cliDir, 'dist', 'index.mjs'), 'utf-8');
@@ -2090,8 +2003,7 @@ test('source daemon starts its immutable generation despite an incomplete shared
     await rm(join(cliDir, 'dist'), { recursive: true, force: true });
 
     const cliHomeDir = join(tmp, 'stack', 'cli');
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
+    await writeLoopbackServerCredential(cliHomeDir, internalServerUrl);
     await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
 
     const lockPath = resolveCliDistBuildLockPath(tmp);
@@ -2115,6 +2027,7 @@ test('source daemon starts its immutable generation despite an incomplete shared
       'startup must begin while the concurrent publication is incomplete');
 
     const env = buildDaemonDistGuardEnv({
+      HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
       HAPPIER_STACK_CLI_BUILD: '1',
     });
 
@@ -2366,7 +2279,7 @@ test('source daemon with stale symlinked dist loads the active immutable generat
   let lockHolder = null;
   let fixturePid = null;
   try {
-    const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
+    const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls(t);
     const activeRoot = join(tmp, 'active');
     const staleRoot = join(tmp, 'T', 'hstack-runtime-start-fixture-stale');
     await writeHappyMonorepoMarkers(activeRoot);
@@ -2384,6 +2297,7 @@ test('source daemon with stale symlinked dist loads the active immutable generat
       // Builds below take only their locks.
       HSTACK_RUNNING: 'here',
       ...dependencyEnv,
+      HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
       HAPPIER_STACK_REPO_DIR: activeRoot,
       HAPPIER_STACK_CLI_BUILD: '1',
     });
@@ -2404,8 +2318,7 @@ test('source daemon with stale symlinked dist loads the active immutable generat
     );
 
     const cliHomeDir = join(tmp, 'stack', 'cli');
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
+    await writeLoopbackServerCredential(cliHomeDir, internalServerUrl);
     await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
 
     await Promise.race([
@@ -2814,7 +2727,7 @@ test('startLocalDaemonWithAuth prefers guarded source dist/index.mjs over packag
 test('source daemon repoints a stale cliBin to the active immutable source launch without a publication lease', { skip: process.platform !== 'linux' }, async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-active-checkout-repoint-'));
   try {
-    const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
+    const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls(t);
     const activeRoot = join(tmp, 'active');
     const staleRoot = join(tmp, 'T', 'hstack-runtime-start-fixture-stale');
     await writeHappyMonorepoMarkers(activeRoot);
@@ -2833,14 +2746,14 @@ test('source daemon repoints a stale cliBin to the active immutable source launc
     const cliHomeDir = join(tmp, 'stack', 'cli');
     const markerPath = join(tmp, 'daemon-launch-source.txt');
     const lockMarkerPath = join(tmp, 'daemon-launch-lock-lease.txt');
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
+    await writeLoopbackServerCredential(cliHomeDir, internalServerUrl);
     await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
 
     const env = buildDaemonDistGuardEnv({
       // Builds below take only their locks.
       HSTACK_RUNNING: 'here',
       ...dependencyEnv,
+      HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
       HAPPIER_STACK_REPO_DIR: activeRoot,
       HAPPIER_STACK_CLI_BUILD: '1',
       HAPPIER_TEST_DAEMON_SOURCE_MARKER: markerPath,
@@ -2937,7 +2850,7 @@ test('stopLocalDaemon uses the active immutable launch when stale cliBin dist is
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-active-stop-repoint-'));
   let daemonPid = null;
   try {
-    const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
+    const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls(t);
     const activeRoot = join(tmp, 'active');
     const staleRoot = join(tmp, 'T', 'hstack-runtime-start-fixture-stale');
     await writeHappyMonorepoMarkers(activeRoot);
@@ -2955,14 +2868,14 @@ test('stopLocalDaemon uses the active immutable launch when stale cliBin dist is
     const cliHomeDir = join(tmp, 'stack', 'cli');
     const eventsPath = join(tmp, 'daemon-events.log');
     const statePath = join(cliHomeDir, 'daemon.state.json');
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
+    await writeLoopbackServerCredential(cliHomeDir, internalServerUrl);
     await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
 
     const env = buildDaemonDistGuardEnv({
       // Builds below take only their locks.
       HSTACK_RUNNING: 'here',
       ...dependencyEnv,
+      HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
       HAPPIER_STACK_REPO_DIR: activeRoot,
       HAPPIER_STACK_CLI_BUILD: '1',
       HAPPIER_TEST_DAEMON_EVENTS_PATH: eventsPath,
