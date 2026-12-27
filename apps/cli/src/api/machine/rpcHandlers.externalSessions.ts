@@ -728,14 +728,18 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     = Promise.resolve(null);
   const sessionHookLifecycleStop = new AbortController();
   const reconcileSessionHookLifecycle =
-    (): Promise<PluginSessionHookManagementDaemonHost | null> => {
+    (refreshUnavailable = false): Promise<PluginSessionHookManagementDaemonHost | null> => {
       sessionHookTransition = sessionHookTransition
         .catch(() => null)
         .then(async () => {
         const enabled = !sessionHookLifecycleStop.signal.aborted
           && params.machineId !== undefined
           && resolveSessionHookFeatureDecision().state === 'enabled';
-        if (!enabled) {
+        const refreshListener = enabled && refreshUnavailable && await sessionHookListener?.then(
+          () => false,
+          () => true,
+        );
+        if (!enabled || refreshListener) {
           const priorHost = sessionHookHost;
           const priorListener = sessionHookListener;
           sessionHookHost = null;
@@ -745,7 +749,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
             async (listener) => await listener.stop(),
             () => undefined,
           );
-          return null;
+          if (!enabled) return null;
         }
         if (sessionHookHost) return sessionHookHost;
         let expectedHost:
@@ -794,9 +798,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         } catch (error) {
           // Listener startup gates active monitoring hydration, not the host's
           // durable passive-status and exact-custody cleanup operations. Keep
-          // this same host available when its listener is conclusively absent;
-          // Install and Enable already return listener_unavailable at the host
-          // boundary, while Uninstall can revoke durable credentials directly.
+          // the host available for passive operations when the listener is
+          // absent. An explicit management request can rebuild it here.
           const listenerUnavailable = await listener.then(
             () => false,
             () => true,
@@ -829,11 +832,11 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     }
     return decision;
   };
-  const waitForSessionHookHost = (signal?: AbortSignal) =>
-    raceWithAbort(reconcileSessionHookLifecycle(), signal);
+  const waitForSessionHookHost = (signal?: AbortSignal, refreshUnavailable = false) =>
+    raceWithAbort(reconcileSessionHookLifecycle(refreshUnavailable), signal);
   const sessionHookHostProxy: PluginSessionHookManagementHost = {
     status: async (target, options) => {
-      const host = await waitForSessionHookHost(options?.signal);
+      const host = await waitForSessionHookHost(options?.signal, target.intent !== 'passive_inventory');
       return host
         ? await host.status(target, options)
         : {
@@ -842,7 +845,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           };
     },
     install: async (target, options) => {
-      const host = await waitForSessionHookHost(options?.signal);
+      const host = await waitForSessionHookHost(options?.signal, true);
       return host
         ? await host.install(target, options)
         : {
@@ -860,7 +863,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           };
     },
     enable: async (target, options) => {
-      const host = await waitForSessionHookHost(options?.signal);
+      const host = await waitForSessionHookHost(options?.signal, true);
       return host
         ? await host.enable(target, options)
         : {
