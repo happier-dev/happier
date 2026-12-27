@@ -147,7 +147,7 @@ it.each(['failed', 'uncertain', 'published', 'active'] as const)('lets an edited
     expect(await store.claimPublicationDispatch(plan(2))).toMatchObject({ disposition: 'dispatch' });
     expect(await db.reviewCommentPublicationCorrelation.count({ where: { accountId: owner.id } })).toBe(1);
     await settle(2, 'published');
-    expect((await store.listSources({ accountId: owner.id, filters: { commentIds: [commentId] } })).items)
+    expect((await store.listSources({ accountId: owner.id, filters: { commentIds: [commentId], states: [], taxonomyIds: [], includeHistory: true, limit: 1 } })).items)
         .toMatchObject([{ structural: { id: commentId, published: true } }]);
 });
 
