@@ -106,6 +106,10 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
     if (status === 409 && readServerRefusalCode(data) === SESSION_RECORD_ASSOCIATION_CONFLICT) {
       throw new SessionCreationCorrespondenceConflictError();
     }
+    if (status === 409) {
+      const updateRequired = readSessionTeamCredentialBindingUpdateRequiredError(data);
+      if (updateRequired) throw updateRequired;
+    }
     if (hasTeamCredentialBindings) {
       const rejection = readSessionTeamCredentialBindingRejectedError(data, status);
       if (rejection) throw rejection;
@@ -356,8 +360,6 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     }
   }
   if (response.status !== 200) {
-    const teamCredentialUpdateRequired = readSessionTeamCredentialBindingUpdateRequiredError(response.data);
-    if (teamCredentialUpdateRequired) throw teamCredentialUpdateRequired;
     throw new Error(`Unexpected status from /v1/sessions: ${response.status}`);
   }
 

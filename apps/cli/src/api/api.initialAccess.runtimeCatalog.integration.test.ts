@@ -304,6 +304,24 @@ for (const owner of ['api', 'http'] as const) {
       expect(axios.post).toHaveBeenCalledTimes(1);
     });
 
+    it('surfaces the Home update requirement when clearing Team credential bindings', async () => {
+      const details = {
+        kind: 'update_required',
+        operation: 'session.spawn_new',
+        component: 'server',
+        reason: 'session_team_credential_binding_update_required',
+      };
+      const response = { status: 409, data: { error: 'update_required', ...details } };
+      if (owner === 'api') vi.mocked(axios.post).mockRejectedValueOnce({ isAxiosError: true, response });
+      else vi.mocked(axios.post).mockResolvedValueOnce(response);
+
+      await expect(create({ teamCredentialBindings: [] })).rejects.toMatchObject({
+        code: 'update_required', retryable: false, details,
+      });
+      expect(axios.post).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(axios.post).mock.calls[0]?.[1]).toMatchObject({ teamCredentialBindings: [] });
+    });
+
     it('keeps direct Account initial access key-free for a Plain Session', async () => {
       const directAccess: SessionInitialAccessDraftV1 = { grants: [{
         subject: { kind: 'account', accountId: 'recipient-account' },
@@ -315,10 +333,13 @@ for (const owner of ['api', 'http'] as const) {
     });
 
     it.each([
-      { created: true, lostReceipt: false },
-      { created: false, lostReceipt: false },
-      ...(owner === 'api' ? [{ created: false, lostReceipt: true }] : []),
-    ])('prepares collective E2EE access using the returned Session key ($created, lostReceipt=$lostReceipt)', async ({ created, lostReceipt }) => {
+      { created: true, lostResponse: null },
+      { created: false, lostResponse: null },
+      ...(owner === 'api' ? [
+        { created: false, lostResponse: 'creation' },
+        { created: false, lostResponse: 'recipient census' },
+      ] : []),
+    ])('prepares collective E2EE access using the returned Session key ($created, lostResponse=$lostResponse)', async ({ created, lostResponse }) => {
       vi.stubEnv('HAPPIER_API_CREATE_SESSION_RETRY_BASE_DELAY_MS', '0');
       const callerMachineKey = new Uint8Array(32).fill(7);
       const content = tweetnacl.box.keyPair();
@@ -334,12 +355,18 @@ for (const owner of ['api', 'http'] as const) {
       vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...homeFeatures,
         capabilities: { ...homeFeatures.capabilities, serverIdentity: { serverIdentityId: homeId } } })));
       let committed: PatchSessionDataKeyEnvelopesV1 | undefined;
+      let loseRecipientResponse = lostResponse === 'recipient census';
       vi.mocked(axios.get).mockImplementation(async (url) => {
         if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
           mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
           recipientEnvelopeReadiness: { status: 'available' },
         } };
-        if (String(url).includes('/created-session/data-key/envelopes')) return { status: 200, data: {
+        const isRecipientCensus = String(url).includes('/created-session/data-key/envelopes');
+        if (isRecipientCensus && loseRecipientResponse) {
+          loseRecipientResponse = false;
+          throw new axios.AxiosError('Recipient census response lost', 'ECONNRESET');
+        }
+        if (isRecipientCensus) return { status: 200, data: {
           status: 'required', items: committed ? [] : [{
             recipientAccountId: 'teammate', envelopeState: 'missing', currentRecipient, contentKey: {
               status: 'available', accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'),
@@ -365,7 +392,7 @@ for (const owner of ['api', 'http'] as const) {
         originalPayload ??= body as NonNullable<typeof originalPayload>;
         const payload = originalPayload;
         returnedOwnerEnvelope = payload.dataEncryptionKey;
-        if (firstCreate && lostReceipt) {
+        if (firstCreate && lostResponse === 'creation') {
           throw new axios.AxiosError('Committed creation response lost', 'ECONNRESET');
         }
         return { status: 200, data: { created: firstCreate || created, organizationPlacement: { folderId: null, tagIds: [] }, session: {
@@ -375,23 +402,24 @@ for (const owner of ['api', 'http'] as const) {
           agentState: payload.agentState, agentStateVersion: 0, dataEncryptionKey: returnedOwnerEnvelope,
         } } };
       });
-      if (!created && !lostReceipt) {
-        const originalParams = { ...creation, credentials: e2eeCredentials, initialAccess };
+      if (!created && !lostResponse) {
+        const originalParams = { ...creation, credentials: e2eeCredentials, initialAccess, preparedFinalSessionId: 'created-session' };
         if (owner === 'http') await getOrCreateSessionByTag(originalParams);
         else await (await ApiClient.create(e2eeCredentials)).getOrCreateSession(originalParams);
         // A rejoin may repair a missing recipient tuple, but never changes the
         // original Team grant or replaces the returned Session's key.
         committed = undefined;
       }
-      const params = { ...creation, credentials: e2eeCredentials, initialAccess };
+      const params = { ...creation, credentials: e2eeCredentials, initialAccess, preparedFinalSessionId: 'created-session' };
       if (owner === 'http') await getOrCreateSessionByTag(params);
-      else await (await ApiClient.create(e2eeCredentials)).getOrCreateSession(params);
+      else await expect((await ApiClient.create(e2eeCredentials)).getOrCreateSession(params))
+        .resolves.toMatchObject({ id: 'created-session' });
       expect(committed?.entries).toHaveLength(1);
       expect(openEncryptedDataKeyEnvelopeV1({
         envelope: decodeBase64(committed!.entries[0]!.encryptedDataKey), recipient, kem: await loadXWingDraft11(), purpose: 'session',
       })).toEqual(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(returnedOwnerEnvelope), recipientSecretKeyOrSeed: callerMachineKey }));
       expect(vi.mocked(axios.post).mock.calls[0]?.[1]).not.toHaveProperty('primaryTeamId');
-      if (lostReceipt) {
+      if (lostResponse) {
         expect(vi.mocked(axios.post).mock.calls.map(call => call[1])).toMatchObject([
           { tag: creation.tag, initialAccess },
           { tag: creation.tag, initialAccess },

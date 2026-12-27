@@ -159,6 +159,7 @@ import {
   materializeSessionInitialAccessCreateFields,
   prepareSessionInitialAccessDataKeyEnvelopes,
   readSessionInitialAccessServerError,
+  SessionTeamCredentialBindingUpdateRequiredError,
 } from './session/sessionCreationInitialAccess';
 import {
   SessionCreationCorrespondenceConflictError,
@@ -858,7 +859,7 @@ export class ApiClient {
     for (let attempt = 1; attempt <= retryMaxAttempts; attempt += 1) {
       if (opts.signal?.aborted && unresolvedCreationError) throw unresolvedCreationError;
       opts.signal?.throwIfAborted();
-      let preparingMachineAccess = false;
+      let preparingSessionAccess = false;
       try {
         const { ownerMetadataValue: submittedOwnerMetadata, ...metadataEnvelopeFields } = desiredSessionEncryptionMode === 'plain'
           ? buildSessionMetadataEnvelopeFields({
@@ -954,7 +955,7 @@ export class ApiClient {
           if (!this.localMachineId || machineAccessBindingCommittedFor === this.localMachineId) return;
           // Machine admission may begin as soon as creation settles. The
           // Session socket also ensures this binding, but can connect later.
-          preparingMachineAccess = true;
+          preparingSessionAccess = true;
           await ensureSessionMachineAccessKeyBinding({
             serverUrl: serverBaseUrl,
             token: this.credential.token,
@@ -962,7 +963,7 @@ export class ApiClient {
             machineId: this.localMachineId,
             sessionCreatedByCaller: response.data.created === true,
           });
-          preparingMachineAccess = false;
+          preparingSessionAccess = false;
         };
 
         const sessionEncryptionMode: 'e2ee' | 'plain' =
@@ -1072,6 +1073,7 @@ export class ApiClient {
           opts.metadata.sessionCreationCorrespondenceV1,
           ownerMetadata,
         );
+        preparingSessionAccess = true;
         await prepareSessionInitialAccessDataKeyEnvelopes({
           fields: initialAccessCreateFields,
           sessionId: raw.id,
@@ -1082,6 +1084,7 @@ export class ApiClient {
           serverHttpBaseUrl: serverBaseUrl,
           ...(opts.signal ? { signal: opts.signal } : {}),
         });
+        preparingSessionAccess = false;
         await ensureLocalMachineAccess();
         opts.signal?.throwIfAborted();
         const agentState = raw.agentState
@@ -1153,7 +1156,8 @@ export class ApiClient {
           || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY) {
           throw error;
         }
-        if (terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED) {
+        if (error instanceof SessionTeamCredentialBindingUpdateRequiredError
+          || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED) {
           throw unresolvedCreationError ?? error;
         }
         const upgradeRequired = readCliClientUpgradeRequired(error);
@@ -1185,11 +1189,10 @@ export class ApiClient {
           : null;
         if (initialAccessServerError) throw unresolvedCreationError ?? initialAccessServerError;
         const isRetryable5xx = typeof status === 'number' && status >= 500 && status < 600;
-        // A Session already exists here. An access-key receipt can be lost
-        // after commit; the same Session/Machine tuple is reconciled by the
-        // incumbent creation retry owner, never the generic offline/null path.
-        const retryableMachineAccessFailure = preparingMachineAccess && classifyServerEndpointError(error).retryable;
-        if ((outcomeUnknown || isRetryable5xx || retryableMachineAccessFailure) && attempt < retryMaxAttempts) {
+        // A Session already exists when access-key preparation starts.
+        // Reconcile it by replaying the same creation tag.
+        const retryableSessionAccessFailure = preparingSessionAccess && classifyServerEndpointError(error).retryable;
+        if ((outcomeUnknown || isRetryable5xx || retryableSessionAccessFailure) && attempt < retryMaxAttempts) {
           // Do not log raw Axios errors: they can contain bearer tokens or vendor keys.
           logger.debug('[API] [WARN] getOrCreateSession creation receipt unavailable, retrying the same tag:', serializeAxiosErrorForLog(error));
           const delayMs = Math.min(retryMaxDelayMs, retryBaseDelayMs * Math.pow(2, attempt - 1));
@@ -1198,7 +1201,7 @@ export class ApiClient {
         }
 
         if (unresolvedCreationError) throw unresolvedCreationError;
-        if (retryableMachineAccessFailure) throw error;
+        if (retryableSessionAccessFailure) throw error;
         return settleGetOrCreateSessionFailure(error);
       }
     }
