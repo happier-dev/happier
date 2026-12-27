@@ -7,6 +7,8 @@ import { updateAccountEncryptionMode } from './updateAccountEncryptionMode';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import type { Fastify } from '@/app/api/types';
 import { db } from '@/storage/db';
+import { TransactionDeadlineExceededError } from '@/storage/transactionErrors';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAccountPqMigrationRecipient, createSignedAccountContentBinding, signAccountPqModeConversion } from '@/testkit/accountEncryption';
@@ -63,6 +65,30 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
             expect(await inTx(tx => matchPromptLibraryAccountMigrationPostStateInTx(tx, { accountId: account.id,
                 toMode: mode }))).toEqual({ status: 'mismatch' });
         } finally { await app.close(); }
+    });
+
+    const emptyCoding = { t: 'plain', v: emptyPromptLibraryRecordV1('coding') };
+    it.each([
+        ['GET', '/v1/account/entity-rows/prompt-library', undefined],
+        ['GET', '/v1/account/entity-rows/prompt-library/coding', undefined],
+        ['POST', '/v1/account/entity-rows/prompt-library/coding', { expectedRevision: 'absent', sourceSettingsVersion: 0, content: emptyCoding }],
+        ['POST', '/v1/account/entity-rows/prompt-library', { sourceSettingsVersion: 0, rows: [{ key: 'coding', content: emptyCoding }] }],
+    ] as const)('answers a storage deadline as 503 with only the outcome storage confirmed: %s %s', async (method, url, payload) => {
+      const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+      const app = createAuthenticatedTestApp() as Fastify;
+      accountRoutes(app);
+      try {
+        for (const outcome of [undefined, 'rolled_back'] as const) {
+          const stopFailing = observeSqliteRequests({ before: request => {
+            if (request.model === 'UserKVStore' || request.rawSql?.includes('UserKVStore')) throw new TransactionDeadlineExceededError(new Error('private database diagnostic'), undefined, outcome);
+          } });
+          const response = await app.inject({ method, url, payload, headers: { 'x-test-user-id': account.id } }).finally(stopFailing);
+          expect(response.statusCode, response.body).toBe(503);
+          expect(response.json()).toEqual({ error: 'database_transaction_timeout', statusCode: 503,
+            ...(outcome ? { transactionOutcome: outcome } : {}) });
+        }
+        expect(await db.userKVStore.count({ where: { accountId: account.id } })).toBe(0);
+      } finally { await app.close(); }
     });
 
     it('serves exactly the requested Prompt Library keys, including tombstones', async () => {

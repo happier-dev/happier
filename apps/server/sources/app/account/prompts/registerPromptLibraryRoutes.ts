@@ -18,7 +18,6 @@ const params = z.strictObject({ key: asServerProtocolZod(PromptLibraryCatalogKey
 const listQuery = z.object({ keys: z.optional(z.string()) });
 const listKeys = z.array(asServerProtocolZod(PromptLibraryCatalogKeyV1Schema))
   .check(z.maxLength(PromptLibraryCatalogKeyV1Schema.options.length));
-const internal = z.strictObject({ error: z.literal('internal') });
 const promptLibraryRowEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('prompt-library-row:v1');
 const promptLibraryListEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('prompt-library-list:v1');
 
@@ -26,14 +25,13 @@ const promptLibraryListEntityTagOnSend = createAccountScopedHttpEntityTagOnSend(
 export function registerPromptLibraryRoutes(app: Fastify): void {
   const config = { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'account.settings') };
   app.get(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/:key`, { preHandler: app.authenticate, onSend: promptLibraryRowEntityTagOnSend, config,
-    schema: { params, response: { 200: asServerProtocolZod(PromptLibraryRowReadResponseV1Schema), 304: z.undefined(), 500: internal } },
+    schema: { params, response: { 200: asServerProtocolZod(PromptLibraryRowReadResponseV1Schema), 304: z.undefined() } },
   }, async (request, reply) => {
-    try { return reply.send(await inReadSnapshot(tx => readPromptLibraryRowInTx(tx, { accountId: request.userId, key: request.params.key }), { transactionClass: 'prompt-library-read', singleStatementRead: true })); }
-    catch { return reply.code(500).send({ error: 'internal' }); }
+    return reply.send(await inReadSnapshot(tx => readPromptLibraryRowInTx(tx, { accountId: request.userId, key: request.params.key }), { transactionClass: 'prompt-library-read', singleStatementRead: true }));
   });
   app.post(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/:key`, { preHandler: app.authenticate, config,
     schema: { params, body: asServerProtocolZod(PromptLibraryRowMutationV1Schema),
-      response: { 200: asServerProtocolZod(PromptLibraryRowMutationResponseV1Schema), 500: internal } },
+      response: { 200: asServerProtocolZod(PromptLibraryRowMutationResponseV1Schema) } },
   }, async (request, reply) => {
     try { return reply.send(await inTx(tx => mutatePromptLibraryRowInTx(tx, {
       accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request), key: request.params.key, ...request.body,
@@ -43,12 +41,12 @@ export function registerPromptLibraryRoutes(app: Fastify): void {
       if (conflict) return reply.send(conflict);
       if (error instanceof AccountSettingsPublicationConflict) return reply.send(error.result.status === 'version_mismatch'
         ? { status: 'settings-conflict', revision: error.result.currentVersion } : { status: 'invalid-stored-content' });
-      return reply.code(500).send({ error: 'internal' });
+      throw error;
     }
   });
   app.post(PROMPT_LIBRARY_ROWS_ROUTE_V1, { preHandler: app.authenticate, config,
     schema: { body: asServerProtocolZod(PromptLibraryRowsInitializationV1Schema),
-      response: { 200: asServerProtocolZod(PromptLibraryRowsInitializationResponseV1Schema), 500: internal } },
+      response: { 200: asServerProtocolZod(PromptLibraryRowsInitializationResponseV1Schema) } },
   }, async (request, reply) => {
     try { return reply.send(await inTx(tx => initializePromptLibraryRowsInTx(tx, {
       accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request), ...request.body,
@@ -59,16 +57,15 @@ export function registerPromptLibraryRoutes(app: Fastify): void {
       if (conflict && key) return reply.send({ status: 'conflict', key, revision: conflict.version });
       if (error instanceof AccountSettingsPublicationConflict) return reply.send(error.result.status === 'version_mismatch'
         ? { status: 'settings-conflict', revision: error.result.currentVersion } : { status: 'invalid-stored-content' });
-      return reply.code(500).send({ error: 'internal' });
+      throw error;
     }
   });
   app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, { preHandler: app.authenticate, onSend: promptLibraryListEntityTagOnSend, config,
     schema: { querystring: listQuery, response: { 200: asServerProtocolZod(PromptLibraryRowsListResponseV1Schema),
-      304: z.undefined(), 400: z.strictObject({ error: z.literal('invalid-params') }), 500: internal } },
+      304: z.undefined(), 400: z.strictObject({ error: z.literal('invalid-params') }) } },
   }, async (request, reply) => {
     const keys = request.query.keys === undefined ? undefined : listKeys.safeParse(request.query.keys.split(','));
     if (keys && !keys.success) return reply.code(400).send({ error: 'invalid-params' });
-    try { return reply.send(await inReadSnapshot(tx => listPromptLibraryRowsInTx(tx, { accountId: request.userId, keys: keys?.data }), { transactionClass: 'prompt-library-list', singleStatementRead: true })); }
-    catch { return reply.code(500).send({ error: 'internal' }); }
+    return reply.send(await inReadSnapshot(tx => listPromptLibraryRowsInTx(tx, { accountId: request.userId, keys: keys?.data }), { transactionClass: 'prompt-library-list', singleStatementRead: true }));
   });
 }

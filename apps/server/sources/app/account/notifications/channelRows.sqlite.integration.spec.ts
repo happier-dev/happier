@@ -17,6 +17,8 @@ import { encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { decodeBase64 } from 'privacy-kit';
 import { storePlainAccountSettingsDbValue } from '@/app/encryption/accountSettingsStorage';
 import { notificationChannelCatalogRowDomain, validateNotificationChannelReferenceCensusInTx } from './channelRows';
+import { TransactionDeadlineExceededError } from '@/storage/transactionErrors';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 function capturedEmptyPlainReferenceCensus() {
@@ -31,6 +33,26 @@ describe('notification channel row authority (SQLite)', () => {
   let harness: LightSqliteHarness;
   beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-notification-channels-', initEncrypt: true }); }, 120_000);
   afterAll(async () => { await harness?.close(); });
+  it.each([
+    ['GET', '/v1/account/entity-rows/notification-channels', undefined],
+    ['POST', '/v1/account/entity-rows/notification-channels', { expectedRevision: 'absent', sourceSettingsVersion: 0, content: { t: 'plain', v: { v: 1, channels: [] } } }],
+  ] as const)('answers a storage deadline as 503 with only the outcome storage confirmed: %s %s', async (method, url, payload) => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const app = createAuthenticatedTestApp() as Fastify;
+    accountRoutes(app);
+    try {
+      for (const outcome of [undefined, 'rolled_back'] as const) {
+        const stopFailing = observeSqliteRequests({ before: request => {
+          if (request.model === 'UserKVStore' || request.rawSql?.includes('UserKVStore')) throw new TransactionDeadlineExceededError(new Error('private database diagnostic'), undefined, outcome);
+        } });
+        const response = await app.inject({ method, url, payload, headers: { 'x-test-user-id': account.id } }).finally(stopFailing);
+        expect(response.statusCode, response.body).toBe(503);
+        expect(response.json()).toEqual({ error: 'database_transaction_timeout', statusCode: 503,
+          ...(outcome ? { transactionOutcome: outcome } : {}) });
+      }
+      expect(await db.userKVStore.count({ where: { accountId: account.id } })).toBe(0);
+    } finally { await app.close(); }
+  });
   it('admits source currentness once, then edits its row without preference/history writes', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7 } });
     const other = await db.account.create({ data: { encryptionMode: 'plain' } });
