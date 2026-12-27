@@ -234,14 +234,19 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
     let payload: unknown;
     if ('comment' in target) {
       let comment = target.comment;
-      // A plain reply is sealed for the link's Discussion by the host that holds its key.
-      if (comment.content.t === 'plain' && params.openReviewDiscussion) {
-        const { discussionId } = await readOwnerReview({ artifactId: target.artifactId, shareId: target.shareId, limit: 1 }, signal);
-        const discussion = discussionId ? await params.openReviewDiscussion(discussionId, signal) : null;
-        const content = await discussion?.seal(comment.content.v);
-        throwIfAborted(signal);
-        if (!content) throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
-        if (content.t === 'encrypted') comment = { ...comment, content };
+      // A reply answers an existing comment. Its envelope shows whether a host without a key may send plaintext.
+      if (comment.content.t === 'plain') {
+        const { discussionId, comments } = await readOwnerReview({ artifactId: target.artifactId, shareId: target.shareId, limit: 1 }, signal);
+        const encrypted = comments.some(row => row.content.t === 'encrypted');
+        if (params.openReviewDiscussion || encrypted) {
+          const discussion = discussionId ? await params.openReviewDiscussion?.(discussionId, signal) : null;
+          const content = await discussion?.seal(comment.content.v);
+          throwIfAborted(signal);
+          if (!content || encrypted && content.t !== 'encrypted') {
+            throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
+          }
+          if (content.t === 'encrypted') comment = { ...comment, content };
+        }
       }
       payload = await params.reply({ ...target, comment }, signal);
     } else {

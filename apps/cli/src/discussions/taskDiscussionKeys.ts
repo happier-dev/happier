@@ -8,7 +8,9 @@ import { decodeBase64, decryptWithDataKeyResult } from '@/api/encryption';
 import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import type { StoredCredentials } from '@/persistence';
 
-export async function openCliDiscussionTaskKey(credentials: StoredCredentials, wrappedDiscussionKey: string,
+type DiscussionKeyCredentials = Parameters<typeof openResourceDataKey>[0]['credentials'];
+
+export async function openCliDiscussionTaskKey(credentials: DiscussionKeyCredentials, wrappedDiscussionKey: string,
   encryptedTaskKey: string, history?: ResourceDataKeyHistory): Promise<ResourceDataKey> {
   const task = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedTaskKey, purpose: 'task', history });
   if (task.mode !== 'e2ee') throw new ResourceDataKeyUnavailableError();
@@ -27,7 +29,7 @@ async function openWrappedKey(openWrapped: typeof openDiscussionTaskWrappedKeyV1
   } finally { wrappingKey.fill(0); }
 }
 
-export async function openCliDiscussionKey(credentials: StoredCredentials,
+export async function openCliDiscussionKey(credentials: DiscussionKeyCredentials,
   row: Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>, history?: ResourceDataKeyHistory): Promise<ResourceDataKey> {
   if (row.taskKey) {
     if (row.encryptionMode !== 'e2ee' || row.dataEncryptionKey !== null) throw new ResourceDataKeyUnavailableError();

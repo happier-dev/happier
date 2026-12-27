@@ -23,6 +23,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/pro
 import { prepareTaskDiscussionKeyV1, sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { createCliTaskResourceOptions } from '@/api/client/taskResourceTransport';
 import { openCliDiscussionKey } from './taskDiscussionKeys';
+import { cryptoContext, openPayload } from './storedContent';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, type DiscussionMessagesResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -36,7 +37,7 @@ import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKey
 import type { ResourceRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, runResourceRecipientKeyPreparationV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import type { ActionExecutorContext, ActionExecutorDeps, FeatureDecision, StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionExecutorDeps, FeatureDecision } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -49,7 +50,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveCliFeatureDecision, resolveCliFeatureDecisionForServer } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { openSessionStoredContent, sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { resolveExternalActionServerRequestHeaders, type ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
 import { deriveApprovedDiscussionMutationLocalId } from './discussionPublicationIdentity';
 import { deriveCanvasCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -111,16 +112,6 @@ function projectDiscussionActionFailure(error: unknown) {
   if (error instanceof DiscussionRequestError) return failure(error.code);
   if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') return failure(error.code);
   return failure('outcome_unknown');
-}
-
-function cryptoContext(key: ResourceDataKey): SessionStoredContentCryptoContext {
-  return key.mode === 'plain' ? { mode: 'plain', ctx: null }
-    : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
-}
-
-function openPayload(crypto: SessionStoredContentCryptoContext | null, content: StrictSessionStoredMessageContentEnvelope): unknown {
-  if (!crypto) return null;
-  try { return openSessionStoredContent({ ...crypto, content }); } catch { return null; }
 }
 
 type DiscussionActionFixedHome =

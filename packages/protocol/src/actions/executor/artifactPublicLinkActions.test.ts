@@ -571,6 +571,38 @@ describe('keyholding Artifact public-link Actions', () => {
       .resolves.toMatchObject({ status: 'authenticated', value: v });
   });
 
+  it.each(['encrypted', 'plain'] as const)('uses the review page for a %s reply without a Discussion opener', async type => {
+    const value = { v: 1, parts: [{ t: 'text', text: 'Thanks' }], publicReview: { name: 'Owner' } };
+    const content = { t: 'plain' as const, v: value };
+    const posted: unknown[] = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {},
+        encryptionMode: type === 'plain' ? 'plain' : 'e2ee', dataKey: null }),
+      randomBytes: length => new Uint8Array(length),
+      request: async request => {
+        if (request.method === 'GET') {
+          expect(request.path).toBe('/v1/public-shares/share-1/review-comments?artifactId=artifact-1&limit=1');
+          return { discussionId: 'discussion-1', nextBeforeSeq: null, comments: [{
+            id: 'guest-1', createdAt: 1, mine: false, hidden: false, author: 'guest',
+            content: type === 'plain' ? content : { t: 'encrypted', c: 'Ym94' },
+          }] };
+        }
+        posted.push(request.body);
+        return { comment: { id: 'owner-1', replyTo: 'guest-1', createdAt: 2, mine: true, content } };
+      },
+    });
+    const comment = { localId: 'local-1', replyTo: 'guest-1', content };
+    const result = execute({ actionId: 'artifact.public_link.comments.reply',
+      input: { artifactId: 'artifact-1', shareId: 'share-1', comment } });
+    if (type === 'encrypted') {
+      await expect(result).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+      expect(posted).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({ comment: { content } });
+      expect(posted).toEqual([{ artifactId: 'artifact-1', comment }]);
+    }
+  });
+
   it('returns a complete signed-in link to a person in a callback-free CLI host', async () => {
     const execute = createArtifactPublicLinkActionsV1({
       read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode: 'plain', dataKey: null }),

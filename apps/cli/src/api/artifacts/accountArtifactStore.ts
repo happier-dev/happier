@@ -45,7 +45,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KI
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { artifactReadWithoutCurrentCensusV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createResourceDataKey, hasResourceContentRoot, openResourceDataKey, withResourceContentRoot, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
-  requireSavedContentAuthorship, sealOwnResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+  requireSavedContentAuthorship, sealOwnResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1, TeamArtifactCreateRecipientsResponseV1Schema, ArtifactAccessErrorCodeV1Schema, canWriteArtifactRevisionProvenanceV1, ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactBinaryBodyPresenceV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
   ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1,
@@ -76,6 +76,10 @@ import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/sk
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, isAddressedArtifactReadAllowedV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createArtifactPublicLinkActionsV1, readArtifactPublicLinkHttpFailureV1, readArtifactPublicLinksV1, type ArtifactPublicLinkRequestV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import { DiscussionDetailsResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { openCliDiscussionKey } from '@/discussions/taskDiscussionKeys';
+import { createPublicReviewDiscussionCodec } from '@/discussions/storedContent';
 import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { createCliArtifactSignedInLinkJoinAction } from './artifactSignedInLinkJoin';
 import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, ArtifactBlobReferenceV1Schema, ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -2517,8 +2521,24 @@ export function createAccountArtifactStore(params: Readonly<{
       return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>,
         onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>, authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
         resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1) => {
-        const result = await createArtifactPublicLinkActionsV1({
+        let reviewKey: ResourceDataKey | undefined;
+        const execute = createArtifactPublicLinkActionsV1({
           randomBytes: getRandomBytes,
+          openReviewDiscussion: async (discussionId, signal) => {
+            const { path } = bindDiscussionActionHttpRequestV1('discussion.get', { discussionId });
+            const { discussion } = DiscussionDetailsResponseV1Schema.parse(
+              await requestPublicLink({ method: 'GET', path, signal }, authorizationHeaders),
+            );
+            if (discussion.id !== discussionId || !discussion.keyReadiness) return null;
+            try {
+              reviewKey = await withPredecessorHistory({ signal, authorizationHeaders },
+                history => openCliDiscussionKey(contentCredentials, discussion, history));
+            } catch (error) {
+              if (error instanceof ResourceDataKeyUnavailableError) return null;
+              throw error;
+            }
+            return createPublicReviewDiscussionCodec(reviewKey);
+          },
           rememberIssuedPublicLink: reviewLinkMaterial.remember,
           ...(onPublicLinkIssued ? { onPublicLinkIssued } : {}),
           requirePrivateDelivery: true,
@@ -2545,7 +2565,8 @@ export function createAccountArtifactStore(params: Readonly<{
             return acknowledged.result;
           },
           request: request => requestPublicLink(request, authorizationHeaders),
-        })(args);
+        });
+        const result = await execute(args).finally(() => { reviewKey?.dataKey?.fill(0); });
         if (args.actionId === 'artifact.public_link.revoke' && args.input && typeof args.input === 'object' && 'shareId' in args.input && typeof args.input.shareId === 'string') {
           reviewLinkMaterial.forget(args.input.shareId);
         }

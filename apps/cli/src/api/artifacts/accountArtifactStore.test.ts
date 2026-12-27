@@ -23,6 +23,8 @@ import { ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } fr
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealPublicShareDataKeyV1 } from '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { ArtifactBlobWriteV1Schema, type ArtifactBlobReadResponseV1 } from '@happier-dev/protocol';
 import { decryptWithDataKeyResult, decryptWithDataKey, encryptWithDataKey } from '@/api/encryption';
 import { createCliArtifactActions } from '@/session/actions/artifactActions';
@@ -2257,6 +2259,91 @@ describe('createAccountArtifactStore', () => {
         expect.objectContaining({ validateStatus: expect.any(Function) }));
       expect(onPublicLinkIssued).not.toHaveBeenCalled();
     });
+
+  it.each(['encrypted', 'plain', 'unavailable'] as const)('handles a %s public review through the CLI Action', async kind => {
+    const mode = kind === 'plain' ? 'plain' : 'e2ee';
+    const token = 'header.' + Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url') + '.signature';
+    const credentials = { token, encryption: mode === 'plain' ? null
+      : { type: 'legacy' as const, secret: new Uint8Array(32).fill(7), legacyContentKey: new Uint8Array(32).fill(9) } };
+    const artifactKey = await createResourceDataKey({ credentials, mode, purpose: 'artifact', suite: 'legacy' });
+    const recipient = kind === 'unavailable'
+      ? { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } } : credentials;
+    const key = await createResourceDataKey({ credentials: recipient, mode, purpose: 'discussion', suite: 'legacy' });
+    const seal = async (value: unknown) => key.mode === 'plain' ? { t: 'plain', v: value }
+      : { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(value, key.dataKey), 'base64') };
+    const discussionId = 'discussion-1';
+    const guest = { v: 1, parts: [{ t: 'text', text: 'Can you clarify?' }], publicReview: { name: 'Guest' } };
+    const reply = { v: 1, parts: [{ t: 'text', text: 'Of course' }], publicReview: { name: 'Owner' } };
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const reactionTarget = { targetKind: 'discussion_message', targetId: 'guest-1', actorId: 'guest-actor' } as const;
+    const equalityToken = deriveMessageReactionEqualityTokenV1(reactionTarget, reaction, key.dataKey);
+    const reactionPayload = await seal(reaction);
+    const reviewPath = '/v1/public-shares/share-1/review-comments';
+    mockGet.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url);
+      if (pathname === reviewPath) return { status: 200, data: {
+        discussionId, nextBeforeSeq: null, comments: [
+          { id: 'guest-1', mine: false, createdAt: 1, author: 'guest', hidden: false, content: await seal(guest),
+            reactions: [{ ...reactionTarget, equalityToken, encryptedPayload: reactionPayload, mine: false }] },
+        ],
+      } };
+      if (pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: {
+        id: discussionId, ownerAccountId: 'owner', encryptionMode: mode, anchor: null, access: 'owner',
+        keyReadiness: true, dataEncryptionKey: key.dataEncryptionKey, creationLocalId: null,
+        titleContent: await seal({ v: 1, title: 'Review' }),
+        latestMessage: { id: 'guest-1', localId: null, seq: 1, authorAccountId: null, accountActor: null,
+          producerV1: null, content: await seal(guest), createdAt: 1 },
+        messageSeq: 1, lastReadSeq: null,
+        unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt: null,
+        capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+          askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+      } } };
+      throw new Error(`Unexpected GET ${pathname}`);
+    });
+    const header = { title: 'Document' };
+    mockPost.mockImplementation(async (url: string, body: { comment: { content: unknown } }) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/v1/artifacts/read') return { status: 200, data: { projection: 'headers', items: [{
+        artifactId: 'document', ok: true, artifact: { id: 'document', ownerAccountId: 'owner', access: 'owner',
+          publicAudience: 'none', encryptionMode: mode,
+          dataEncryptionKey: artifactKey.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+          header: artifactKey.mode === 'plain' ? encodePlainArtifactStoredContent(header)
+            : encodeBase64(encryptWithDataKey(header, artifactKey.dataKey), 'base64'),
+          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 },
+      }] } };
+      expect(pathname).toBe(reviewPath);
+      return { status: 200, data: { comment: { id: 'owner-1', replyTo: 'guest-1', mine: true, createdAt: 2, content: body.comment.content } } };
+    });
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      artifactAction: createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null }),
+    });
+    const target = { artifactId: 'document', shareId: 'share-1' };
+    const context = { surface: 'cli', serverId: 'home', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const outcome = await executor.execute('artifact.public_link.comments.reply', { ...target,
+      comment: { localId: 'local-1', replyTo: 'guest-1', content: { t: 'plain', v: reply } },
+    }, { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.comments.reply' } });
+    const replies = mockPost.mock.calls.filter(([url]) => new URL(String(url)).pathname === reviewPath);
+    if (kind === 'unavailable') {
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
+      expect(replies).toEqual([]);
+      return;
+    }
+    expect(outcome).toMatchObject({ ok: true });
+    expect(replies).toHaveLength(1);
+    const posted = replies[0]![1].comment.content;
+    if (key.mode === 'e2ee') {
+      expect(posted).toMatchObject({ t: 'encrypted', c: expect.any(String) });
+      await expect(openSessionDataKeyBundleV0(decodeBase64(posted.c, 'base64'), key.dataKey))
+        .resolves.toMatchObject({ status: 'authenticated', value: reply });
+    } else {
+      expect(posted).toEqual({ t: 'plain', v: reply });
+    }
+    await expect(executor.execute('artifact.public_link.comments.list', target, context)).resolves.toMatchObject({
+      ok: true, result: { discussionId, comments: [{ id: 'guest-1', content: guest,
+        reactions: [{ actorId: reactionTarget.actorId, equalityToken, reaction, mine: false }] }] },
+    });
+  });
 
   it.each([
     { data: { error: 'public_share_isolation_unavailable' }, expected: { errorCode: 'public_share_isolation_unavailable' } },
