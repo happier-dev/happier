@@ -1369,6 +1369,8 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         transferOwner: (input: DiscussionActionInputV1ById['discussion.owner.transfer'], signal?: AbortSignal) => run('discussion.owner.transfer', input, signal),
         listGrants: (discussionId: string, signal?: AbortSignal) => run('discussion.access.grants.list', { discussionId }, signal),
         setGrant: (input: DiscussionActionInputV1ById['discussion.access.grants.set'], signal?: AbortSignal) => run('discussion.access.grants.set', input, signal),
-        removeGrant: (input: DiscussionActionInputV1ById['discussion.access.grants.remove'], signal?: AbortSignal) => run('discussion.access.grants.remove', input, signal),
+        removeGrant: (input: DiscussionActionInputV1ById['discussion.access.grants.remove'], signal?: AbortSignal,
+            continuation?: DiscussionApprovalCallbacks<ClientActionResult<'discussion.access.grants.remove'>>) =>
+            run('discussion.access.grants.remove', input, signal, undefined, undefined, continuation),
     };
 }

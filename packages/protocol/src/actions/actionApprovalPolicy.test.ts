@@ -955,7 +955,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'home.accounts.signOutEverywhere', 'home.public_profiles.handle_reclaim', 'reviews.comments.claimPublicationDispatch',
     'account.public_profile.publish', 'account.public_profile.unpublish',
     'session.pending.resetStart.cancel', 'session.pending.sendAsNew', 'session.tags.delete',
-    'discussion.owner.transfer', 'discussion.access.grants.remove',
+    'discussion.owner.transfer',
     'localServices.publicPreview.revoke', 'localServices.actions.terminateDetected', 'scm.worktree.remove',
     'secrets.delete', 'plugins.npm_registry_profiles.remove', 'plugins.account.hosting.remove', 'projects.sources.delete',
     'roles.delete', 'roles.override.reset', 'relay.runtime.personal_home.claim', 'account.credentials.forgetAll',
@@ -965,6 +965,23 @@ describe('isApprovalRequiredByActionsSettings', () => {
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       presentUserConfirmation: { actionId } } as const;
     expect(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS }).required).toBe(false);
+  });
+
+  it('only reviews a present user removing Discussion access when policy calls for it', () => {
+    const actionId = 'discussion.access.grants.remove';
+    const spec = getActionSpec(actionId);
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const args = { actionId, spec, context, settings: EMPTY_SETTINGS };
+    const ask = normalizeActionsSettingsV1({ v: 1, actions: {
+      [actionId]: { approvalRequiredSurfaces: ['ui'] },
+    } });
+    expectOwnUiReview(resolveActionApprovalRouting({ ...args, settings: ask }), true);
+    expectOwnUiReview(resolveActionApprovalRouting({ ...args, requiredByPolicy: true }), true);
+    expectOwnUiReview(resolveActionApprovalRouting({ ...args, externalRequesterPolicy: { approvalRequired: true } }), true);
+    expect(resolveActionApprovalRouting({ ...args, context: {
+      ...context, actionCaller: { kind: 'plugin', pluginId: 'external-plugin' },
+    } }).required).toBe(true);
+    expectOwnUiReview(resolveActionApprovalRouting(args), false);
   });
 
   it('keeps host-proved exposure confirmation authoritative over reversible UI defaults (UI-17)', () => {

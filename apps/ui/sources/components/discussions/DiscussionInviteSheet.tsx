@@ -45,6 +45,7 @@ import type { DiscussionParticipantManagement } from './DiscussionParticipantsPo
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Text } from '@/components/ui/text/Text';
@@ -205,6 +206,11 @@ function useDiscussionInviteController(
     if (!seeded) void load();
   }, [load, seeded]);
 
+  const { requestApproval, approvalPending, openApproval } = useActionApprovalContinuation({
+    scopeKey: identity,
+    serverId: scope.serverId,
+    onExecuted: () => { void load(); },
+  });
   const mutate = React.useCallback(
     async (mutation: Mutation) => {
       const key = sessionAccessSubjectKey(mutation.principal);
@@ -216,63 +222,66 @@ function useDiscussionInviteController(
           [key]: { kind: mutation.kind === 'remove' ? 'removing' : 'saving' },
         },
       }));
-      const outcome = await (
-        mutation.kind === 'set'
-          ? client.setGrant({
-              discussionId,
-              principal: mutation.principal,
-              accessLevel: mutation.accessLevel,
-            })
-          : client.removeGrant({ discussionId, principal: mutation.principal })
-      ).catch(() => null);
-      if (current.current !== identity) return;
-      setState((previous) => {
-        const { [key]: _settled, ...operations } = previous.operations;
-        if (outcome?.kind === 'succeeded') {
-          const { changed: _changed, access, ...response } = outcome.value;
-          lastMutation.current.delete(key);
-          if (access === null)
+      const settle = (outcome: Awaited<ReturnType<typeof client.removeGrant>> | null) => {
+        if (current.current !== identity) return;
+        setState((previous) => {
+          const { [key]: _settled, ...operations } = previous.operations;
+          if (outcome?.kind === 'succeeded') {
+            const { changed: _changed, access, ...response } = outcome.value;
+            lastMutation.current.delete(key);
+            if (access === null)
+              return {
+                phase: 'ready',
+                response: null,
+                operations: {},
+                issue: presentDiscussionInviteFailure('discussion_manage_denied'),
+              };
             return {
+              ...previous,
               phase: 'ready',
-              response: null,
-              operations: {},
-              issue: presentDiscussionInviteFailure('discussion_manage_denied'),
+              response: { ...response, access },
+              operations,
+              issue: undefined,
             };
+          }
+          // Setting a grant still reports its approval status in the sheet.
+          if (outcome?.kind === 'approval_request_created')
+            return {
+              ...previous,
+              operations,
+              issue: { code: outcome.kind, message: t('approvals.status.open'), retryable: false },
+            };
+          if (outcome?.kind === 'failed' && outcome.errorCode === 'approval_canceled')
+            return { ...previous, operations };
           return {
             ...previous,
-            phase: 'ready',
-            response: { ...response, access },
-            operations,
-            issue: undefined,
-          };
-        }
-        // Asked first and declined, or still waiting for the answer: nothing changed, and nothing failed.
-        if (outcome?.kind === 'approval_request_created')
-          return {
-            ...previous,
-            operations,
-            issue: { code: outcome.kind, message: t('approvals.status.open'), retryable: false },
-          };
-        if (outcome?.kind === 'failed' && outcome.errorCode === 'approval_canceled')
-          return { ...previous, operations };
-        return {
-          ...previous,
-          operations: {
-            ...operations,
-            [key]: {
-              kind: 'error',
-              error: presentDiscussionInviteFailure(
-                outcome?.kind === 'failed' ? outcome.errorCode : 'failed',
-                outcome,
-              ),
+            operations: {
+              ...operations,
+              [key]: {
+                kind: 'error',
+                error: presentDiscussionInviteFailure(
+                  outcome?.kind === 'failed' ? outcome.errorCode : 'failed',
+                  outcome,
+                ),
+              },
             },
-          },
-        };
-      });
-      if (outcome?.kind === 'succeeded') onChangedRef.current?.();
-      setRevision((value) => value + 1);
+          };
+        });
+        if (outcome?.kind === 'succeeded') onChangedRef.current?.();
+        setRevision((value) => value + 1);
+      };
+      if (mutation.kind === 'set') {
+        settle(await client.setGrant({ discussionId, principal: mutation.principal,
+            accessLevel: mutation.accessLevel }).catch(() => null));
+        return;
+      }
+      const outcome = await client.removeGrant({ discussionId, principal: mutation.principal }, undefined, {
+        onPending: requestApproval,
+        onSettled: settle,
+      }).catch(() => null);
+      if (outcome?.kind !== 'approval_request_created') settle(outcome);
     },
-    [client, discussionId, identity],
+    [client, discussionId, identity, requestApproval],
   );
 
   const response = state.response;
@@ -369,6 +378,8 @@ function useDiscussionInviteController(
     model,
     actions,
     readiness,
+    approvalPending,
+    openApproval,
     issue: state.issue,
     notice,
     loading: state.phase === 'initial',
@@ -496,6 +507,10 @@ function DiscussionInviteSheet(
   } as const;
   return (
     <View testID={props.presentation === 'inline' ? 'discussion-participants-sheet' : 'discussion-invite-panel'} style={inviteStyles.panel}>
+      {controller.approvalPending ? (
+        <ActionApprovalPendingNotice presentation="banner" testID="discussion-remove-access-approval"
+          message={t('approvals.waitingForYou')} onOpenApproval={controller.openApproval} />
+      ) : null}
       {props.accountLifetime && props.management ? (
         <DiscussionInviteSheetWithAgents
           {...shared}

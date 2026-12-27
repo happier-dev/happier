@@ -50,7 +50,8 @@ afterEach(async () => {
     pushed.mockClear();
 });
 
-it('leaves the person in the list without an error when their removal is asked about and declined', async () => {
+it.each(['decline', 'approve', 'direct'] as const)('removes Discussion access with a single press, respecting an explicit Ask (%s)', async decision => {
+    const ask = decision !== 'direct';
     const serverUrl = 'https://discussion-remove-declined.test';
     const serverIdentityId = 'srv_discussion_remove_declined';
     const serverId = resolveServerProfileScopeIdForIdentifier(
@@ -61,20 +62,29 @@ it('leaves the person in the list without an error when their removal is asked a
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     homes.answer(serverId, '/v2/cursor', { body: { cursor: 0, changesFloor: 0 } });
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
-    homes.answer(serverId, '/v1/discussions/committed-thread/participants', { body: DiscussionParticipantsListResponseV1Schema.parse({
+    let removed = false;
+    const grantsPath = '/v1/discussions/committed-thread/access/grants';
+    const roster = () => DiscussionParticipantsListResponseV1Schema.parse({
         discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', participants: [],
-        grants: [{ principal: { kind: 'account', accountId: 'bob' }, accessLevel: 'edit', createdByAccountId: 'alice', createdAt: 1, display: { name: 'Bob' } }],
-    }) });
+        grants: removed ? [] : [{ principal: { kind: 'account', accountId: 'bob' }, accessLevel: 'edit',
+            createdByAccountId: 'alice', createdAt: 1, display: { name: 'Bob' } }],
+    });
+    homes.answer(serverId, '/v1/discussions/committed-thread/participants', { select: () => ({ body: roster() }) });
+    homes.answer(serverId, `DELETE ${grantsPath}`, { select: () => {
+        removed = true;
+        const { participants: _participants, ...access } = roster();
+        return { body: { ...access, changed: true } };
+    } });
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'alice', request: createSessionReadBatchFetchBoundary(homes.request) });
     await prepareSessionDraftPersistenceStorage();
-    getStorage().getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
+    getStorage().getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: ask ? {
         'discussion.access.grants.remove': { approvalRequiredSurfaces: ['ui'] },
-    } }) });
+    } : {} }) });
     const created = await createDiscussionClient({ scope: { serverId, accountId: 'alice' }, availability: 'available' }).create({
         creationLocalId: 'remove-room', messageLocalId: 'remove-first', title: 'Release discussion',
         content: { v: 1, parts: [{ t: 'text', text: 'Hello.' }] } });
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
-    vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+    if (ask) vi.mocked(Modal.confirm).mockResolvedValueOnce(decision === 'approve');
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
         target={{ kind: 'discussion', address: { serverId }, discussionId: created.value.discussion.id }} active /></SurfaceStateSizeProvider></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Release discussion'));
@@ -84,11 +94,20 @@ it('leaves the person in the list without an error when their removal is asked a
         && node.props.testID.includes(kind) && node.props.testID.endsWith('bob')).map(node => String(node.props.testID))[0];
     if (!bob('-remove:')) await screen.pressByTestIdAsync(bob('-level:') ?? 'no-row-for-bob');
     await screen.pressByTestIdAsync(bob('-remove:') ?? 'no-remove-for-bob');
-    await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
-    await flushHookEffects();
-    expect(homes.requests.some(request => request.path.includes('/access') && request.method !== 'GET')).toBe(false);
-    expect(screen.getTextContent()).toContain('Bob');
-    expect(bob('-retry:')).toBeUndefined();
+    const removals = () => homes.requestsFor(grantsPath).filter(request => request.method === 'DELETE');
+    if (ask) await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+    if (decision === 'decline') {
+        await flushHookEffects();
+        expect(removals()).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('Bob');
+        expect(bob('-retry:')).toBeUndefined();
+    } else {
+        await vi.waitFor(() => expect(removals()).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Bob'));
+        expect(Modal.confirm).toHaveBeenCalledTimes(ask ? 1 : 0);
+        expect(bob('-retry:')).toBeUndefined();
+        expect(removals()).toHaveLength(1);
+    }
 });
 
 it('offers Team sign-in when a retained Discussion message needs a different credential', async () => {

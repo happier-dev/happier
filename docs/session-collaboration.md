@@ -1062,6 +1062,9 @@ Protocol owns the contract under `packages/protocol/src/discussions/**`; the ser
 transactions under `apps/server/sources/app/discussions/**`. Human invitations are direct
 resource grants, with explicit Team/Group grants evaluated through the same shared grant
 policy used by Artifacts. View reads, edit posts, and owner/admin manages the resource.
+Removing an explicit Discussion grant directly from its Share sheet uses the
+ordinary Action admission. An explicit Ask, company policy, and requester policy
+can require approval.
 In unreleased 0.3 source, anyone with posting authority may add an executable
 participant, including to a teammate's Doc thread. Invitation and model Session
 birth use that same writer-level authority at the server participant owner;

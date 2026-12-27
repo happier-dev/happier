@@ -660,8 +660,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'access', 'grants', 'set'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.access.grants.remove', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' },
-    irreversible: true,
+    id: 'discussion.access.grants.remove', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
     title: 'Remove discussion sharing',
     description: 'Remove an explicit resource grant through the same shared resource grant owner and current access checks.',
     safety: 'danger', sideEffectClass: 'write', changesAccount: true, placements: [],
