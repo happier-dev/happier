@@ -17,7 +17,7 @@ export function resolveSessionModeOverrideValue(
 }
 
 export function readPermissionModeAdmissionFromMetadataSnapshot(opts: {
-  metadata: Metadata | null | undefined;
+  metadata: unknown;
   afterUpdatedAt?: number;
 }) {
   const resolved = resolvePermissionIntentFromSessionMetadata(opts.metadata ?? null);

@@ -3082,6 +3082,103 @@ describe('default Action executor mode and catalog contracts', () => {
       .resolves.toMatchObject({ success: false, code: 'approval_canceled' });
     expect(outgoing).toEqual([]);
   });
+  it.each([
+    ['default', 'yolo', 'in flight'], ['yolo', 'default', 'in flight'],
+    ['default', 'yolo', 'settled'], ['yolo', 'default', 'settled'],
+    ['yolo', 'default', 'refused'],
+  ] as const)('uses the selected permission for Send Again after %s → %s (%s)', async (previous, selected, timing) => {
+    await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
+    const scope = storage.getState().settingsScope;
+    if (!scope) throw new Error('Expected the restored Account draft scope');
+    const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    await ensureSessionDraftRepositoryHydrated(scope);
+    const sessionId = 'immediate-permission-send';
+    const localId = 'permission-order-input';
+    const metadata = { path: '/repo', machineId: 'machine-a', flavor: 'claude', version: '999.0.0',
+      permissionMode: previous, permissionModeUpdatedAt: 1 } as const;
+    installSession(sessionId, metadata);
+    storage.setState(state => ({ sessions: { ...state.sessions, [sessionId]: {
+      ...state.sessions[sessionId]!, permissionMode: previous, permissionModeUpdatedAt: 1,
+    } } }));
+    const baseline = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+      ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 4 } },
+    } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+    const issued = createDeferred<void>();
+    const release = createDeferred<void>();
+    const arrived = createDeferred<void>();
+    let homeMode: typeof previous | typeof selected = previous;
+    const appliedAtInput: unknown[] = [];
+    homes.answer(serverId, '/v1/actions/session.permission_mode.set', { select: async body => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      const input = SessionPermissionModeSetInputSchema.parse(request.input);
+      expect(input).toMatchObject({ sessionId, permissionMode: selected, applyTiming: 'immediate' });
+      issued.resolve();
+      await release.promise;
+      if (timing === 'refused') return { body: { v: 1, actionId: 'session.permission_mode.set', requestId: request.requestId,
+        execution: { ok: false, errorCode: 'permission_exceeds_ceiling', error: 'permission_exceeds_ceiling', effectAttempted: false } } };
+      homeMode = selected;
+      return { body: { v: 1, actionId: 'session.permission_mode.set', requestId: request.requestId,
+        execution: { ok: true, result: { ok: true, sessionId, permissionMode: selected, updatedAt: Date.now() } } } };
+    } });
+    const rawRecord = { role: 'user', content: { type: 'text', text: 'Synthetic permission check' }, meta: { permissionMode: previous } };
+    const row = { id: localId, localId, text: rawRecord.content.text,
+      source: 'server_pending', deliveryStatus: 'accepted', pendingDeliveryStatus: 'blocked',
+      pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
+      pendingOutboxScope: scope, createdAt: 1, updatedAt: 1, rawRecord } as const;
+    storage.getState().upsertPendingMessage(sessionId, row);
+    const requestedAction = { v: 1, kind: 'send_now' };
+    homes.answer(serverId, `PATCH /v2/sessions/${sessionId}/pending/${localId}/action`, { select: input => {
+      expect(input).toMatchObject({ requestedAction });
+      appliedAtInput.push(homeMode);
+      arrived.resolve();
+      return { body: { ok: true, didUpdate: true, requestedAction } };
+    } });
+
+    const { applyPermissionModeSelection } = await import('@/sync/domains/permissions/permissionModeApply');
+    const { sendPendingMessageWithIntent } = await import('@/components/sessions/pending/pendingMessageSendActions');
+    const executor = createDefaultActionExecutor();
+    const saving = applyPermissionModeSelection({ sessionId, serverId, mode: selected, applyTiming: 'immediate',
+      executeAction: executor.execute });
+    const savingSettled = Promise.allSettled([saving]);
+    try {
+      await Promise.race([issued.promise, saving.then(() => { throw new Error('Permission write did not reach Home'); })]);
+      if (timing === 'settled') {
+        release.resolve();
+        await saving;
+        expect(storage.getState().sessions[sessionId]?.permissionMode).toBe(selected);
+      }
+      const submission = sendPendingMessageWithIntent({ sessionId, serverId, expectedAccountId: scope.accountId,
+        session: storage.getState().sessions[sessionId]!, message: row, executor, deliveryIntent: 'interrupt_and_send' });
+      // Let an independent request reach Home first on the buggy path. A submission
+      // bound to the outstanding write can proceed as soon as the fixture releases it.
+      let turn: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([arrived.promise, submission, new Promise<void>(resolve => { turn = setTimeout(resolve, 750); })]);
+      } finally {
+        if (turn !== undefined) clearTimeout(turn);
+        release.resolve();
+      }
+      await submission;
+      if (timing === 'refused') {
+        expect((await savingSettled)[0]).toMatchObject({ status: 'rejected', reason: { code: 'permission_exceeds_ceiling' } });
+        expect(appliedAtInput).toEqual([]);
+        expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([expect.objectContaining(row)]);
+      } else {
+        expect(appliedAtInput).toEqual([selected]);
+      }
+    } finally {
+      release.resolve();
+      await savingSettled;
+    }
+  });
+
+
   it('stages next-prompt mode and keeps the draft when the Session host refuses an immediate change', async () => {
     const { applyPermissionModeSelection } = await import('@/sync/domains/permissions/permissionModeApply');
     const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');

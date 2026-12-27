@@ -12,12 +12,13 @@ import { createSessionClientRecoveryRuntime } from '../lifecycle/createSessionCl
 import { encodeBase64, encrypt } from '../../../encryption';
 import { runPermissionModePromptLoop, type PermissionModePromptLoopTurnOperations } from '@/agent/runtime/runPermissionModePromptLoop';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
 import type { UserMessage } from '@/api/types';
-import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import * as sessionEncryption from '@/session/transport/encryption/sessionEncryptionContext';
 import { encryptSessionPayload, encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
@@ -706,6 +707,78 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(deliver).not.toHaveBeenCalled();
     expect(axiosPostMock.mock.calls.map(([url, body]) => [String(url).replace(/^.*\/v2\//, '/v2/'), body]))
       .toEqual([['/v2/sessions/s1/pending/unconfirmed/delivery/block', { reason: 'provider_rejected_before_acceptance' }]]);
+  });
+
+  it.each([
+    { previous: 'yolo', selected: 'default', unavailableOnce: false },
+    { previous: 'default', selected: 'yolo', unavailableOnce: false },
+    { previous: 'yolo', selected: 'default', unavailableOnce: true },
+  ] as const)('binds a refused retry to $selected before the Home metadata notification arrives (read unavailable once: $unavailableOnce)', async ({ previous, selected, unavailableOnce }) => {
+    const localId = 'retry-after-mode-selection';
+    const socket = createSocketStub();
+    const contract = { mode: 'session_sync_v2_pending_input_v1' as const,
+      runtimeActivity: 'v2' as const, pendingInput: 'v1' as const, publisherAuthority: 'v1' as const,
+      sessionConnectionEpoch: 1, socket };
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' } as const;
+    const authority = settleSessionInputRequestV1({
+      request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      inputAdmissionReceipt, currentSessionPermissionCeiling: previous,
+    });
+    const content = { t: 'plain', v: {
+      role: 'user', content: { type: 'text', text: 'Send this again' },
+      meta: withSessionInputAuthority({ permissionMode: previous }, authority),
+    } };
+    let receive: SessionProviderInputConsumer | undefined;
+    let visibleMetadata = createTestMetadata({ permissionMode: previous, permissionModeUpdatedAt: 1 });
+    let homeMetadata = visibleMetadata;
+    let canReadHome = !unavailableOnce;
+    let rearmed = false;
+    const session = createMutableApiSessionClientFixture({ sessionId: 's1', overrides: {
+      onUserMessage: handler => { receive = handler; },
+      getMetadataSnapshot: () => visibleMetadata,
+    } });
+    const { messageQueue } = createPermissionModeQueueState({ session,
+      agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: previous });
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2 }),
+      getMetadata: () => visibleMetadata,
+      syncSessionSnapshotFromServer: async () => {
+        expect(rearmed).toBe(true);
+        if (!canReadHome) return false;
+        visibleMetadata = homeMetadata;
+        return true;
+      },
+      deliverMaterializedUserMessageToAgentQueue: (message, providerAction, requestedAction) => receive?.({
+        ...message, pendingProviderAction: providerAction, pendingRequestedAction: requestedAction,
+      }) === true,
+    });
+    socketAckMock.mockImplementation(async (event: string) => {
+      if (event === 'session-pending-admission-settlement-v1') return { v: 1, result: { status: 'accepted', localId } };
+      expect(rearmed).toBe(true);
+      return { ok: true, didMaterialize: true, localId, didWrite: false, pendingCount: 1, pendingVersion: 3,
+        message: { id: null, seq: null, localId, messageRole: 'user', content, inputAdmissionReceipt,
+          sentAgainAfterRefusal: true, providerAction: 'send', createdAt: 1_000, updatedAt: 1_000,
+          deliveryState: { mode: 'provider', unresolved: true } } };
+    });
+
+    // Home has confirmed its mode write and rearmed the row. Its push is still held.
+    homeMetadata = createTestMetadata({ permissionMode: selected, permissionModeUpdatedAt: 2 });
+    rearmed = true;
+    expect(visibleMetadata.permissionMode).toBe(previous);
+    if (unavailableOnce) {
+      await expect(api.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'retryable_transport' });
+      expect(messageQueue.queue).toEqual([]);
+      canReadHome = true;
+    }
+    await expect(api.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
+    expect(messageQueue.queue).toMatchObject([{
+      message: { localId, text: 'Send this again' },
+      mode: { permissionMode: selected, causalPermissionAuthority: { admittedPermissionCeiling: selected } },
+    }]);
   });
 
   it.each(['e2ee', 'plain'] as const)('ends a Resume without a message where it started: nothing reaches the transcript or the Agent (%s)', async mode => {

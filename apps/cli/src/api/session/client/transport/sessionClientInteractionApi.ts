@@ -892,6 +892,17 @@ export function createSessionClientInteractionApi(
                 : materializeResult.message;
         let materializedMessage: PendingQueueMaterializedMessage | null | undefined = materializedMessageWithLocalId;
         if (materializedMessage) {
+            // Home rearms a refused input after saving the mode. Its metadata push may arrive after the claim.
+            if (!target && materializedMessage.sentAgainAfterRefusal && materializedMessage.inputAdmissionReceipt
+                && deps.isModeSealed?.() !== true) {
+                const refreshed = await deps.syncSessionSnapshotFromServer({ reason: 'pending-retry' });
+                if (!refreshed || !hasCurrentContractAuthority()) {
+                    return {
+                        didMaterialize: false,
+                        result: { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs },
+                    };
+                }
+            }
             reportDiagnosticPhase('materialize.input_admission');
             const messageToReconcile = materializedMessage;
             const reconciled = await runWithServerHttpBaseUrl(serverUrl, () => reconcileProtectedPendingInput({

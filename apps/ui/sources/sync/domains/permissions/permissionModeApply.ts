@@ -4,6 +4,26 @@ import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+
+const pendingImmediateWrites = new Map<string, Promise<void>>();
+
+function permissionModeWriteKey(sessionId: string, serverId: string | null | undefined): string {
+    return JSON.stringify([resolveServerProfileScopeIdForIdentifier(serverId ?? getActiveServerSnapshot().serverId), sessionId]);
+}
+
+/** A pending selection owns reporting its failure. The sender only needs to know whether it can proceed. */
+export function waitForPendingPermissionModeSelection(
+    sessionId: string,
+    serverId: string | null | undefined,
+): Promise<boolean> | undefined {
+    if (pendingImmediateWrites.size === 0) return undefined;
+    return pendingImmediateWrites.get(permissionModeWriteKey(sessionId, serverId))?.then(
+        () => true,
+        () => false,
+    );
+}
 
 export async function applyPermissionModeSelection(params: Readonly<{
     sessionId: string;
@@ -12,12 +32,26 @@ export async function applyPermissionModeSelection(params: Readonly<{
     applyTiming: 'immediate' | 'next_prompt';
     executeAction: (...args: Parameters<FrontDoorActionExecute>) => ReturnType<FrontDoorActionExecute>;
 }>): Promise<void> {
-    const result = await params.executeAction(SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, buildExistingSessionPermissionModeActionInput({
-        sessionId: params.sessionId,
-        permissionMode: params.mode,
-        applyTiming: params.applyTiming,
-    }), { surface: 'ui', defaultSessionId: params.sessionId, ...(params.serverId ? { serverId: params.serverId } : {}) });
-    requireActionSuccess(result);
+    const write = async () => {
+        const result = await params.executeAction(SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, buildExistingSessionPermissionModeActionInput({
+            sessionId: params.sessionId,
+            permissionMode: params.mode,
+            applyTiming: params.applyTiming,
+        }), { surface: 'ui', defaultSessionId: params.sessionId, ...(params.serverId ? { serverId: params.serverId } : {}) });
+        requireActionSuccess(result);
+    };
+    if (params.applyTiming === 'next_prompt') return write();
+
+    const key = permissionModeWriteKey(params.sessionId, params.serverId);
+    const previous = pendingImmediateWrites.get(key);
+    // Keep rapid choices in order so an earlier write cannot overwrite the newest selection.
+    const pending = previous ? previous.then(write, write) : write();
+    pendingImmediateWrites.set(key, pending);
+    try {
+        await pending;
+    } finally {
+        if (pendingImmediateWrites.get(key) === pending) pendingImmediateWrites.delete(key);
+    }
 }
 
 /** Raw projection/publication effect; only the Action executor supplies these dependencies. */

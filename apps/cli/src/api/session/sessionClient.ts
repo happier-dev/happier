@@ -3454,7 +3454,12 @@ export class ApiSessionClient extends EventEmitter {
 
     private syncSessionSnapshotFromServer(opts: { reason: SessionSnapshotRefreshReason }): Promise<boolean> {
         if (this.closed) return Promise.resolve(false);
-        if (this.snapshotSyncInFlight) return this.snapshotSyncInFlight;
+        if (this.snapshotSyncInFlight) {
+            if (opts.reason !== 'pending-retry') return this.snapshotSyncInFlight;
+            // An existing read may have started before Home confirmed the choice and rearmed the input.
+            const readAfterClaim = () => this.syncSessionSnapshotFromServer(opts);
+            return this.snapshotSyncInFlight.then(readAfterClaim, readAfterClaim);
+        }
 
         const p = (async (): Promise<boolean> => {
             try {

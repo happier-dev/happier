@@ -435,9 +435,6 @@ vi.mock('@/sync/domains/artifacts/approvalArtifacts', async (importOriginal) => 
         return actual.listOpenApprovalArtifactsForSession(...args);
     } };
 });
-vi.mock('@/sync/domains/permissions/permissionModeApply', () => ({
-    applyPermissionModeSelection: async () => {},
-}));
 vi.mock('@/sync/domains/session/control/localControlSwitch', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/domains/session/control/localControlSwitch')>();
     return { ...actual, shouldRenderChatTimelineForSession: (args: Parameters<typeof actual.shouldRenderChatTimelineForSession>[0]) => {

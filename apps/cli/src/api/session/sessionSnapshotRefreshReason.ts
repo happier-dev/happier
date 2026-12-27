@@ -17,6 +17,7 @@ export type SessionSnapshotRefreshReason =
   | 'session-query'
   | 'session-control'
   | 'session-replay'
+  | 'pending-retry'
   | 'session-action'
   | 'session-notification'
   | 'session-content'
@@ -41,6 +42,7 @@ const PURPOSE_BY_REASON: Record<SessionSnapshotRefreshReason, string> = {
   'session-query': 'session-detail:session-query',
   'session-control': 'session-detail:session-control',
   'session-replay': 'session-detail:session-replay',
+  'pending-retry': 'session-detail:pending-retry',
   'session-action': 'session-detail:session-action',
   'session-notification': 'session-detail:session-notification',
   'session-content': 'session-detail:session-content',

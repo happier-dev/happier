@@ -41,6 +41,7 @@ import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/a
 import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { normalizePermissionModeToIntent } from './modeCanonical';
+import { readPermissionModeAdmissionFromMetadataSnapshot } from './modeFromMetadata';
 import { narrowWorkAuthority } from '../bridges/executionRun/takeExecutionRunInput';
 import { isTypedByPerson, readModeForRefusedInputSentAgain, resolvePermissionModeForQueueingUserMessage } from './modeFromUserMessage';
 import type {
@@ -192,6 +193,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   queue: SpecialCommandQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>
     & Pick<MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>, 'getContextOnlyMessages'>;
   getCurrentPermissionMode: () => PermissionMode | undefined;
+  getCurrentPermissionModeUpdatedAt?: () => number;
   setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
   /** Mode and options from a message of the Session's own person. */
   onSessionChoices?: (choices: SessionMessageChoices) => void;
@@ -268,7 +270,14 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     };
     const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored',
       receipt.success ? receipt.data : undefined);
-    const resendMode = readModeForRefusedInputSentAgain(message, receipt.success ? receipt.data : undefined, opts.getCurrentPermissionMode());
+    const retryMode = message.sentAgainAfterRefusal && receipt.success && opts.getCurrentPermissionModeUpdatedAt
+      ? readPermissionModeAdmissionFromMetadataSnapshot({
+          metadata: session.getMetadataSnapshot?.(),
+          afterUpdatedAt: opts.getCurrentPermissionModeUpdatedAt(),
+        })
+      : null;
+    const resendMode = readModeForRefusedInputSentAgain(message, receipt.success ? receipt.data : undefined,
+      retryMode?.ok ? retryMode.mode : opts.getCurrentPermissionMode());
     const storedAuthority = admittedAuthority && resendMode
       ? { ...admittedAuthority, admittedPermissionCeiling: resendMode } : admittedAuthority;
     // Work this turn starts goes on under this ceiling, so it holds the sender's highest mode too.

@@ -9666,6 +9666,87 @@ describe('SessionView (direct sessions)', () => {
     await clearCanonicalSessionDraft();
   });
 
+  it.each([
+    ['default', 'yolo', 'in flight'], ['yolo', 'default', 'in flight'],
+    ['default', 'yolo', 'settled'], ['yolo', 'default', 'settled'],
+    ['yolo', 'default', 'refused'],
+  ] as const)('uses the selected permission for composer Send after %s → %s (%s)', async (previous, selected, timing) => {
+    await seatMachineSendRelay();
+    installRunnerActiveDirectSubmitStatus();
+    useCanonicalDraftScope();
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      permissionMode: previous,
+      permissionModeUpdatedAt: 1,
+      metadata: { ...storageState.sessions.s1.metadata, permissionMode: previous, permissionModeUpdatedAt: 1 },
+    };
+    const issued = createDeferred<void>();
+    const release = createDeferred<void>();
+    const arrived = createDeferred<void>();
+    const sentModes: unknown[] = [];
+    await answerReviewedHostAction('session.message.send', input => {
+      const sent = SessionSendUserTextInputFieldsSchema.parse(input);
+      sentModes.push(sent.permissionModeOverride ?? sent.messageMeta?.permissionMode);
+      arrived.resolve();
+      return { status: 'accepted', localId: sent.localId ?? 'permission-mode-send' };
+    });
+    homes.answer(canonicalDraftScope.serverId, '/v1/actions/session.permission_mode.set', { select: async input => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      expect(request.input).toMatchObject({ sessionId: 's1', permissionMode: selected, applyTiming: 'immediate' });
+      issued.resolve();
+      await release.promise;
+      return { body: { v: 1, actionId: 'session.permission_mode.set', requestId: request.requestId,
+        execution: timing === 'refused'
+          ? { ok: false, errorCode: 'permission_exceeds_ceiling', error: 'permission_exceeds_ceiling', effectAttempted: false }
+          : { ok: true, result: { ok: true, sessionId: 's1', permissionMode: selected, updatedAt: Date.now() } } } };
+    } });
+    const text = 'Send this under the chosen mode.';
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+    try {
+      await act(async () => {
+        findAgentInput(screen).props.onChangeText(text);
+        findAgentInput(screen).props.onPermissionModeChange(selected);
+      });
+      await issued.promise;
+      expect(findAgentInput(screen).props.permissionMode).toBe(previous);
+      if (timing === 'settled') {
+        await act(async () => { release.resolve(); });
+        await vi.waitFor(() => expect(storage.getState().sessions.s1.permissionMode,
+          JSON.stringify(modalAlertSpy.mock.calls)).toBe(selected));
+        await settleDirectSessionView();
+      }
+      let submission: Promise<unknown> | undefined;
+      let secondPress: Promise<unknown> | undefined;
+      expect(findAgentInput(screen).props.isSending).toBe(false);
+      await act(async () => { submission = findAgentInput(screen).props.onSend(); });
+      const sendingDuringWrite = findAgentInput(screen).props.isSending;
+      if (timing === 'in flight') {
+        // Invoke the send callback directly to exercise a second press before the first settles.
+        await act(async () => { secondPress = findAgentInput(screen).props.onSend(); });
+      }
+      let turn: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([arrived.promise, submission, new Promise<void>(resolve => { turn = setTimeout(resolve, 750); })]);
+      } finally {
+        if (turn !== undefined) clearTimeout(turn);
+        await act(async () => { release.resolve(); await Promise.all([submission, secondPress]); });
+      }
+      await settleDirectSessionView();
+      if (timing === 'refused') {
+        expect(sentModes).toEqual([]);
+        expect(readComposerText(findAgentInput(screen))).toBe(text);
+        expect(modalAlertSpy).toHaveBeenCalledTimes(1);
+      } else {
+        expect(sentModes).toEqual([selected]);
+      }
+      if (timing !== 'settled') expect(sendingDuringWrite).toBe(true);
+      expect(findAgentInput(screen).props.isSending).toBe(false);
+    } finally {
+      release.resolve();
+      await clearCanonicalSessionDraft();
+    }
+  });
+
   it('shows permission-mode policy refusal without changing the current mode', async () => {
     installRunnerActiveDirectSubmitStatus();
     const screen = await renderSessionViewAndSettle();

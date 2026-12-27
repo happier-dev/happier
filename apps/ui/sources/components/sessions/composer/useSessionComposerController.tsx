@@ -203,7 +203,7 @@ import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId 
 import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { readExecutionRunRequestedAction } from "@/sync/domains/input/participants/executionRunRequestedAction";
 import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
-import { applyPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
+import { applyPermissionModeSelection, waitForPendingPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
 import { isSessionMachineMissing, useSessionMachineAccessRemoved, useSessionMachineListing } from "@/components/sessions/access/sessionMachineAccessRemoved";
@@ -7978,6 +7978,7 @@ export function useSessionComposerController({
 
                     await runWithSessionComposerAdmissionReservation(async () => {
                     const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
+                    let pendingModeWrite: Promise<boolean> | undefined;
                     try {
                     const activePendingEdit = pendingMessageEditRef.current;
                     if (sendOptions?.resetStart && activePendingEdit) return;
@@ -8148,6 +8149,12 @@ export function useSessionComposerController({
                             setIsComposerSending(false);
                         }
                         return;
+                    }
+
+                    pendingModeWrite = waitForPendingPermissionModeSelection(sessionId, outboundAccountLifetime.scope.serverId);
+                    if (pendingModeWrite) {
+                        setIsComposerSending(true);
+                        if (!(await pendingModeWrite) || callerSignal.aborted || !outboundAccountLifetime.isCurrent()) return;
                     }
 
                     // Resolve the cleaned authoring text before combining a main message with a permission decision.
@@ -9032,7 +9039,11 @@ export function useSessionComposerController({
                                         : {}),
                                     meta: {
                                         ...outboundForTransition.metaOverrides,
-                                        permissionMode: parsePermissionIntentAlias(submittedPermissionMode ?? permissionMode) ?? 'default',
+                                        permissionMode: parsePermissionIntentAlias(
+                                            submittedPermissionMode ?? buildLiveSessionAuthoringContext({
+                                                session: readLatestSessionForSubmit(),
+                                            }).snapshot.permissionMode,
+                                        ) ?? 'default',
                                     },
                                 },
                                 sourceAgentLabel: currentAgentLabel,
@@ -9774,6 +9785,7 @@ export function useSessionComposerController({
                         } : { ok: false, errorCode: readRpcErrorCode(error) ?? 'session_input_target_unavailable', error: getErrorMessage(error) };
                     } finally {
                         releaseAttachmentDrafts();
+                        if (pendingModeWrite && composerPresentationMountedRef.current) setIsComposerSending(false);
                         if (redirectTargets && !redirectDelivered && !submissionResult.ok && outboundAccountLifetime.isCurrent() && !callerSignal.aborted) {
                             const retry = canRetryRedirect && (nativeFeedback || declinedRedirectTargets.length === 0)
                                 ? redirectTargets.filter(target => !declinedRedirectTargets.includes(target)) : [];
