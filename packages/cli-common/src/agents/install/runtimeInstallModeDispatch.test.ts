@@ -43,6 +43,7 @@ describe('runRuntimeInstallModeDispatch', () => {
                 plan,
                 env: { PATH: '' },
                 lifecycleContext,
+                acceptResolvedAfterFailure: true,
                 deps: {},
             }),
         ).resolves.toEqual({

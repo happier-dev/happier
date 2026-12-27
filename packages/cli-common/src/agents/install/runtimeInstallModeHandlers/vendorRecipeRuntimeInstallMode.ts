@@ -16,6 +16,7 @@ export const vendorRecipeRuntimeInstallModeHandler: RuntimeInstallModeHandlerEnt
             logPath: lifecycleContext.logPath,
             vendorScratchDir: lifecycleContext.vendorScratchDir,
             runCommand: deps.execFileWithDeadline ?? execFileWithDeadline,
+            acceptResolvedAfterFailure: params.acceptResolvedAfterFailure,
             signal: params.signal,
             onProgress: params.onProgress,
             appendCommandLog: lifecycleContext.appendCommandLog,

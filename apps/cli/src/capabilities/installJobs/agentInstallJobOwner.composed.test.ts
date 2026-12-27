@@ -572,7 +572,7 @@ test.skipIf(process.platform === 'win32')('vendor cancellation waits until its d
   }
 });
 
-test.skipIf(process.platform === 'win32').each(['fresh', 'outdated', 'refused', 'failed'] as const)(
+test.skipIf(process.platform === 'win32').each(['fresh', 'outdated', 'refused', 'failed', 'forced'] as const)(
   'first Session readiness installs or updates the chosen Agent on a %s guest', async state => {
     const root = await mkdtemp(join(tmpdir(), 'agent-job-first-session-'));
     let owner: AgentInstallJobOwner | undefined;
@@ -582,7 +582,7 @@ test.skipIf(process.platform === 'win32').each(['fresh', 'outdated', 'refused', 
       const executable = join(bin, 'fixture-ready');
       const versionFile = join(root, 'version');
       const script = `#!/bin/sh\nif [ "$1" = update ]; then printf '2.0.0' > '${versionFile}'; else printf 'fixture-ready '; /bin/cat '${versionFile}'; fi\n`;
-      if (state === 'outdated' || state === 'refused') {
+      if (state === 'outdated' || state === 'refused' || state === 'forced') {
         await writeFile(executable, script, { mode: 0o755 });
         await writeFile(versionFile, '1.0.0');
       }
@@ -590,13 +590,15 @@ test.skipIf(process.platform === 'win32').each(['fresh', 'outdated', 'refused', 
         id: 'fixture-ready', title: 'Fixture ready', binaryName: 'fixture-ready',
         sourcePreferenceDefault: 'system-first', managedInstall: null, manualInstallKind: 'vendor_recipe',
         manualInstallRecipes: { [process.platform]: [{ cmd: '/bin/sh', args: ['-c',
-          state === 'failed' ? 'exit 1' : `/bin/cat > '${executable}' <<'AGENT'\n${script}\nAGENT\n/bin/chmod +x '${executable}'; printf '2.0.0' > '${versionFile}'`] }] },
+          state === 'failed' || state === 'forced' ? 'exit 7'
+            : `/bin/cat > '${executable}' <<'AGENT'\n${script}\nAGENT\n/bin/chmod +x '${executable}'; printf '2.0.0' > '${versionFile}'; exit 7`] }] },
         nativeUpdate: { args: ['update'], installPaths: ['.local/bin/fixture-ready'] }, acceptsJavaScriptFileOverride: false,
       };
       owner = createAgentInstallJobOwner({ readRegistry: () => registryWith(spec),
         env: { HOME: root, HAPPIER_HOME_DIR: root, PATH: bin } });
       const request = DaemonAgentInstallStartRequestSchema.safeParse({ agentId: spec.id,
-        intent: state === 'outdated' || state === 'refused' ? 'update' : 'install', consent: { vendorRecipe: state !== 'refused' } });
+        intent: state === 'outdated' || state === 'refused' ? 'update' : 'install',
+        force: state === 'forced', consent: { vendorRecipe: state !== 'refused' } });
       expect(request.success).toBe(true);
       if (!request.success) return;
       const started = owner.start(request.data);
@@ -606,10 +608,10 @@ test.skipIf(process.platform === 'win32').each(['fresh', 'outdated', 'refused', 
       expect(read).toMatchObject({ ok: true, done: true });
       if (!read.ok) return;
       expect(read.outcome).toMatchObject(state === 'refused'
-        ? { kind: 'failed', code: 'consent_required' } : state === 'failed'
+        ? { kind: 'failed', code: 'consent_required' } : state === 'failed' || state === 'forced'
           ? { kind: 'failed', code: 'install_failed' } : { kind: 'succeeded', version: '2.0.0' });
       if (state === 'failed') await expect(access(versionFile)).rejects.toMatchObject({ code: 'ENOENT' });
-      else expect(await readFile(versionFile, 'utf8')).toBe(state === 'refused' ? '1.0.0' : '2.0.0');
+      else expect(await readFile(versionFile, 'utf8')).toBe(state === 'refused' || state === 'forced' ? '1.0.0' : '2.0.0');
     } finally {
       await stopFixture(owner);
       await rm(root, { recursive: true, force: true });

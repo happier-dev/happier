@@ -57,6 +57,7 @@ export async function runRuntimeInstallCoordinator(params: Readonly<{
             plan,
             env,
             lifecycleContext,
+            acceptResolvedAfterFailure: params.skipIfInstalled !== false,
             deps: params.deps,
             signal: params.signal,
             onProgress: lifecycleContext.onProgress,

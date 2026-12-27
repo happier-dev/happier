@@ -9,6 +9,7 @@ export type RuntimeInstallModeHandlerParams = Readonly<{
     plan: AgentCliInstallPlan;
     env: NodeJS.ProcessEnv;
     lifecycleContext: RuntimeInstallLifecycleContext;
+    acceptResolvedAfterFailure: boolean;
     signal?: AbortSignal;
     onProgress?: AgentInstallProgressCallback;
     canReplaceExistingCurrent?: () => boolean;
