@@ -29,6 +29,7 @@ import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands }
 import { registerCurrentUiContextActionPort } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createCurrentUiContextVoiceToolPort } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
+import { machineRowKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { encodeBase64 } from '@/encryption/base64';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -294,7 +295,7 @@ describe('recipient template page', () => {
             homeServerIdentityId: 'srv_template_setup', displayName: 'Setup' }, source: 'manual', suggestedName: 'Setup' });
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
         const machine = { ...createPlainMachineRowFixture({ id: 'selected-machine', accountId: 'artifact-account' }),
-            installationId: 'selected-machine-installation', installationPublicKey: encodeBase64(installation.publicKey, 'base64') };
+            installationId: 'selected-machine-installation', ...machineRowKeysFixture(installation, 'selected-machine-installation') };
         // A Home names the caller's access class only when the read asks for it, and custody needs that answer.
         const machineRow = (init?: RequestInit) => new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1'
             ? { ...machine, accessClass: 'full' as const } : machine;
