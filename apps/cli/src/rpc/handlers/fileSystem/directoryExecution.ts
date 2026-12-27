@@ -10,7 +10,7 @@ import { authorizeFilesystemPathWithinRoot } from './accessPolicy/filesystemPath
 import type { FilesystemAccessPolicy } from './accessPolicy/filesystemAccessPolicy';
 import type { RpcActionExecutor } from '../_actionDispatchAdapter';
 import { assertFilesystemEffectCurrent } from './accessPolicy/filesystemEffectAdmission';
-import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { currentWorkspaceSource, type WorkspaceDirent } from '@/workspaces/source/workspaceSource';
 
 type ListDirectoryRequest = Readonly<{ rootPath?: string; path: string; includeGitIgnore?: boolean }>;
 
@@ -143,24 +143,31 @@ async function getDirectoryTreeForRpc(
   let truncated = false;
   const source = currentWorkspaceSource();
 
-  async function buildTree(nodePath: string, name: string, currentDepth: number): Promise<TreeNode | null> {
+  async function buildTree(nodePath: string, name: string, currentDepth: number, listed?: WorkspaceDirent): Promise<TreeNode | null> {
     if (visitedNodes >= maxNodes) {
       truncated = true;
       return null;
     }
     visitedNodes += 1;
     try {
-      await deps.assertCurrentAuthority?.();
-      const stats = await source.stat(nodePath);
+      // A listing that brought the facts along needs no read of its own.
+      let kind: Pick<WorkspaceDirent, 'isDirectory'> | undefined = listed;
+      let stats = listed?.stats;
+      if (!kind || !stats) {
+        await deps.assertCurrentAuthority?.();
+        const read = await source.stat(nodePath);
+        kind = read;
+        stats = read;
+      }
       const node: TreeNode = {
         name,
         path: nodePath,
-        type: stats.isDirectory() ? 'directory' : 'file',
+        type: kind.isDirectory() ? 'directory' : 'file',
         size: stats.size,
         modified: stats.mtime.getTime(),
       };
 
-      if (stats.isDirectory() && currentDepth < maxDepth) {
+      if (kind.isDirectory() && currentDepth < maxDepth) {
         await deps.assertCurrentAuthority?.();
         const entries = (await source.readdir(nodePath)).sort((a, b) => {
           if (a.isDirectory() && !b.isDirectory()) return -1;
@@ -179,7 +186,7 @@ async function getDirectoryTreeForRpc(
             continue;
           }
           const childPath = join(nodePath, entry.name);
-          const childNode = await buildTree(childPath, entry.name, currentDepth + 1);
+          const childNode = await buildTree(childPath, entry.name, currentDepth + 1, entry);
           if (childNode) children.push(childNode);
         }
 

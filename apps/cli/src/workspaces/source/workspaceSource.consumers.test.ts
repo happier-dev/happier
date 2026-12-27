@@ -367,6 +367,29 @@ describe('workspace source consumers', () => {
     } finally { await dispose(); }
   });
 
+  it.each([true, false])('expands a folder with one read for itself when the listing brings the facts (brings them: %s)', async bringsFacts => {
+    const names = Array.from({ length: 600 }, (_, index) => `file-${String(index).padStart(3, '0')}.txt`);
+    await fs.mkdir(join(backingRoot, 'many', 'nested'), { recursive: true });
+    await Promise.all(names.map(name => fs.writeFile(join(backingRoot, 'many', name), name)));
+    const target = createFakeTargetSource(visibleRoot, backingRoot);
+    const { readdir } = target.source;
+    const source: WorkspaceSource = bringsFacts ? { ...target.source, readdir: async path => await Promise.all(
+      (await readdir(path)).map(async entry => ({ name: entry.name, isFile: () => entry.isFile(),
+        isDirectory: () => entry.isDirectory(), isSymbolicLink: () => entry.isSymbolicLink(),
+        stats: await fs.stat(join(backingRoot, 'many', entry.name)) })),
+    ) } : target.source;
+    const { call, dispose } = registerSelected(source);
+    try {
+      const { tree } = await call('daemon.filesystem.getDirectoryTree', { rootPath: visibleRoot,
+        path: join(visibleRoot, 'many'), maxDepth: 1 }) as { tree: { children: Array<Record<string, unknown>> } };
+      expect(tree.children.map(child => child.name)).toEqual(['nested', ...names]);
+      expect(tree.children[0]).toMatchObject({ type: 'directory' });
+      expect(tree.children[1]).toEqual({ name: names[0], path: join(visibleRoot, 'many', names[0]!), type: 'file',
+        size: names[0]!.length, modified: (await fs.stat(join(backingRoot, 'many', names[0]!))).mtime.getTime() });
+      expect(target.calls).toEqual(['stat', 'readdir', ...(bringsFacts ? [] : tree.children.map(() => 'stat'))]);
+    } finally { await dispose(); }
+  });
+
   it('routes path mutations to the selected source and leaves this Machine untouched', async () => {
     const target = createFakeTargetSource(visibleRoot, backingRoot);
     const { mutate, dispose } = registerSelected(target.source);
