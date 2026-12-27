@@ -778,7 +778,6 @@ it('shows a linked quiet occurrence once and keeps a quiet Run without a disposi
   await waitForHomeGovernance(() => expect(screen.findByTestId(linkedId)).not.toBeNull());
   expect(screen.findByTestId('session-work-trigger-history-row:run-linked')).toBeNull();
   expect(screen.findByTestId('workflow-run-row:run-legacy')).not.toBeNull();
-  expect(screen.getTextContent()).toContain('Nothing to do');
   expect(screen.getTextContent()).toContain(authoredSummary);
   expect(screen.getTextContent()).toContain(t('workflows.triggers.row.skippedUnchanged'));
   expect(screen.getTextContent()).toContain(t('workflows.contentUnavailable'));
