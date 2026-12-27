@@ -12134,7 +12134,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
     permissionMode: {
       nativeModeOverrides: ({ mode }: { mode: string }) => `Le mode de l’agent ${mode} remplace le préréglage d’approbation. Supprime la dérogation du Mode pour utiliser le paramètre de permission.`,
-      agentDefaultPermissions: ({ agent }: { agent: string }) => `Le mode par défaut utilise les paramètres d’approbation de ${agent}.`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `Utilise les paramètres d’approbation de ${agent}.`,
       vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `Le mode d’autorisation de ${agent} est ${mode} (lecture seule). ${agent} ne communique pas ses règles nommées à Happier.`,
       nativeSandbox: "Bac à sable natif",
       nativeSandboxOn: "Bac à sable natif activé. Les autorisations restent applicables.",
