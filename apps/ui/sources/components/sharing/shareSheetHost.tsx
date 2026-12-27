@@ -50,7 +50,7 @@ function ShareSheetTabs(props: React.ComponentProps<ShareSheetHost['Tabs']>) {
 function ShareSheetNavigationRow(props: React.ComponentProps<ShareSheetHost['NavigationRow']>) {
     const { theme } = useUnistyles();
     return <View style={styles.navigationRow}>
-        <Item testID={props.testID} title={props.title} subtitle={props.subtitle} onPress={props.onPress}
+        <Item testID={props.testID} title={props.title} subtitle={props.subtitle} subtitleLines={0} onPress={props.onPress}
             icon={<Icon name="storefront" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />} />
     </View>;
 }

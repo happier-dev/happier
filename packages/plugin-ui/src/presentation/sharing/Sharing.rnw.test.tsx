@@ -102,6 +102,18 @@ it('keeps supplied sheet content mounted across layouts and hands off only suppl
   } finally { mounted.unmount(); }
 });
 
+it('keeps a lone Done beside the note on a phone', () => {
+  const mounted = mountThroughReactNativeWeb(surface(<publicUi.HappierShareSheet presentation="full" phone
+    note="Changes apply as you make them." done={{ label: 'Done', testID: 'done', onPress: vi.fn() }}>
+    <input aria-label="People" />
+  </publicUi.HappierShareSheet>));
+  try {
+    const doneButton = mounted.container.querySelector<HTMLElement>('[data-testid="done"]')!;
+    expect(getComputedStyle(doneButton.parentElement!).flexDirection).toBe('row');
+    expect(getComputedStyle(doneButton).alignSelf).not.toBe('stretch');
+  } finally { mounted.unmount(); }
+});
+
 it('never draws closing as the primary act: Done is quiet and only the commit is filled', () => {
   const emphases: Record<string, string> = {};
   const Button = (props: { testID?: string; label: string; emphasis: string; onPress: () => void }) => {
