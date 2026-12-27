@@ -37,7 +37,7 @@ import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { createDesignMixFixture, selection } from '../../testkit/designMixFixture.js';
-import { mountDesignEditor, type DesignArtifactEditorOpened } from './mountDesignEditor.js';
+import { mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
 import type { OpenSideChatRequest } from '@happier-dev/plugin-sdk/ui';
 
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
@@ -95,7 +95,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list', 'discussion.read']);
     });
 
-    it('sends a transcript Review change request to its producing Session', async () => {
+    it.each(['first page', 'older root', 'older reply'] as const)('sends a transcript Review change request to its producing Session from the %s', async location => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const element = document.createElement('main');
         document.body.append(element);
@@ -109,27 +109,44 @@ describe('hosted Design editor mounted observation', () => {
             lifetime.abort(); element.remove(); vi.unstubAllGlobals(); await fixture.dispose();
         });
         const { ref, revision, frameId, frameRevision } = selection.destination;
-        const receipt = DesignProposalDiscussionReceiptSchema.parse(await fixture.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
-            target: { v: 1, ref, baseRevision: revision, frameId, frameRevision, nodeId: 'copy' },
-            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Producer proposal' }],
-            localId: 'transcript-review-proposal', rationale: 'Make the headline explain why.',
-        }));
-        if (!('firstMessage' in receipt)) throw new Error('Expected a new proposal thread');
-        const { firstMessage } = receipt;
+        const target = { v: 1, ref, baseRevision: revision, frameId, frameRevision, nodeId: 'copy' };
+        const proposal = async (text: string, parentMessageRef?: ReturnType<typeof createDiscussionMessageRefV1>) =>
+            DesignProposalDiscussionReceiptSchema.parse(await fixture.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+                target, operations: [{ op: 'set_text', nodeId: 'copy', text }], localId: text,
+                ...(parentMessageRef ? { parentMessageRef } : {}),
+            }));
+        const root = await proposal(location === 'older reply' ? 'Previous proposal' : 'Producer proposal');
+        if (!('firstMessage' in root)) throw new Error('Expected a new proposal thread');
+        const receipt = location === 'older reply' ? await proposal('Producer proposal', root.firstMessage.messageRef) : root;
+        const message = 'firstMessage' in receipt ? receipt.firstMessage : receipt.message;
+        const newest = location === 'first page' ? root : await proposal('Unrelated proposal');
+        if (!('firstMessage' in newest)) throw new Error('Expected a new proposal thread');
+        let changed!: () => void;
+        const executeAction = vi.fn<DesignEditorMountInput['executeAction']>(async (id, value, options) => {
+            if (id === 'discussion.list') return { ...emptyDiscussions, nextCursor: location === 'first page' ? null : 'older-page',
+                discussions: [{ ...newest.discussion, firstMessage: newest.firstMessage }] };
+            if (id === 'discussion.get') return { v: 1, serverId: ref.serverId, discussion: root.discussion };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            return fixture.executeNative(id, value, options);
+        });
         await act(async () => { detach = mountDesignEditor({
             element, signal: lifetime.signal, serverId: ref.serverId, sessionId: 'viewing-session', chrome: 'studio',
             opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true,
             onStatus: vi.fn(),
             hostApi: { openSideChat, publishCurrentUiContext() {}, watchCurrentUiAction: async () => ({ dispose() {} }) },
-            initialProposalRef: firstMessage.messageRef,
-            async executeAction(id, value, options) {
-                if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{ ...receipt.discussion, firstMessage }] };
-                if (id === 'discussion.read') return { v: 1, serverId: ref.serverId, discussionId: firstMessage.discussionId,
-                    messages: [firstMessage], hasMoreOlder: false, messageSeq: 1, incomplete: false };
-                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-                return fixture.executeNative(id, value, options);
-            },
+            initialProposalRef: message.messageRef,
+            selfAccountId: 'viewing-account',
+            watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
+            executeAction,
         }); });
+        const review = () => element.querySelector('[aria-label="Proposal"]');
+        expect(review()?.textContent).toContain('Producer proposal');
+        expect(review()?.textContent).not.toContain('Unrelated proposal');
+        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(1);
+        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read').map(([, query]) => query)).toEqual([
+            ...(location === 'first page' ? [] : [{ discussionId: message.discussionId, messageId: message.id }]),
+            ...(location === 'older reply' ? [{ discussionId: message.discussionId, afterSeq: 0, throughSeq: 1 }] : []),
+        ]);
         expect(openSideChat).not.toHaveBeenCalled();
         const button = (name: string) => [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === name);
         const request = button('Ask for another change');
@@ -154,6 +171,11 @@ describe('hosted Design editor mounted observation', () => {
             expect.objectContaining({ signal: expect.any(AbortSignal) }),
         );
         expect(fixture.revisions.get(ref.artifactId)).toEqual(revision);
+        if (location !== 'first page') {
+            await fixture.decideProposal({ proposalRef: message.messageRef, decision: 'decline' });
+            await act(async () => changed());
+            expect(review()).toBeNull();
+        }
     });
 
     it('shows that a retained Refine proposal is stale when another editor saves the drawing', async () => {
@@ -254,9 +276,14 @@ describe('hosted Design editor mounted observation', () => {
         listed = [{ ...receipt.discussion, firstMessage }];
         await act(async () => changed());
         await vi.waitFor(() => expect(review()?.textContent).toContain('Review'));
+        await act(async () => (review() as HTMLButtonElement).click());
+        expect(element.querySelector('[aria-label="Proposal"]')).not.toBeNull();
 
-        await act(async () => { detach?.(); });
         listed = [{ ...receipt.discussion, firstMessage: decided }];
+        await act(async () => changed());
+        expect(element.querySelector('[aria-label="Proposal"]')).toBeNull();
+        expect(review()).toBeNull();
+        await act(async () => { detach?.(); });
         await act(async () => { detach = mountDesignEditor({
             element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'studio',
             opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true, ...access,

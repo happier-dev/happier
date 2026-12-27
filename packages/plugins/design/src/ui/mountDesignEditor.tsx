@@ -555,7 +555,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       existing.resolved = resolved;
       existing.capabilities = capabilities;
       existing.encryptionMode = encryptionMode;
-      projected = undefined;
+      const previous = existing.messages.get(first.id)?.row.docEditProposalDispositionV1;
+      const incoming = first.docEditProposalDispositionV1;
+      // A decision replaces the root in place, without changing the thread's sequence.
+      if (incoming && incoming.state !== 'open' && previous?.state !== incoming.state) {
+        storeReadMessage(existing, first);
+        projectDiscussion(existing);
+      } else {
+        projected = undefined;
+      }
       return;
     }
     const message = projectDesignDiscussionMessage(first, input.selfAccountId);
@@ -631,6 +639,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       for (const thread of page.threads) adoptListedDiscussion(thread);
       lockedDiscussions.active = page.locked;
       render();
+      const named = initialProposal;
+      if (named && input.initialProposalRef && selectedThread?.discussion.discussionId !== named.discussion.discussionId
+          && !page.threads.some(thread => thread.first.discussionId === named.discussion.discussionId && thread.first.id === named.messageId)) {
+        await refreshInitialProposal();
+      }
     } catch {
       // The next change, or opening Comments, reads them again.
     } finally {
@@ -781,20 +794,47 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!initialProposal) return;
     const discussion = discussions.get(initialProposal.discussion.discussionId);
     const message = discussion?.messages.get(initialProposal.messageId);
-    if (discussion && message) void refreshEditedMessages(discussion, [message.row.seq], observationSignal);
+    if (discussion && message) return refreshEditedMessages(discussion, [message.row.seq], observationSignal);
   }
 
-  async function openInitialProposal(ref: DiscussionOpenedMessageV1['messageRef']) {
-    const { discussion: { discussionId }, messageId } = ref;
-    const discussion = discussions.get(discussionId);
-    if (!discussion) return;
-    if (!discussion.messages.has(messageId)) {
-      const page = DiscussionReadResultV1Schema.parse(await input.executeAction('discussion.read', { discussionId, messageId }, { signal: observationSignal }));
-      if (!root || observationSignal.aborted || page.serverId !== input.serverId || page.discussionId !== discussionId) return;
-      for (const message of page.messages) storeReadMessage(discussion, message);
-      projectDiscussion(discussion);
+  async function openInitialProposal(proposalRef: DiscussionOpenedMessageV1['messageRef']) {
+    const { discussion: { serverId, discussionId }, messageId } = proposalRef;
+    const { ref } = artifactBasis();
+    const unavailable = () => new Error(say('plugins.design.ui.theDesignProposalCouldNot', 'The Design proposal could not be opened.'));
+    if (serverId !== ref.serverId) throw unavailable();
+
+    async function read(selection: DiscussionReadInputV1) {
+      const page = DiscussionReadResultV1Schema.parse(await input.executeAction('discussion.read', selection, { signal: observationSignal }));
+      observationSignal.throwIfAborted();
+      if (page.serverId !== serverId || page.discussionId !== discussionId) throw unavailable();
+      return page.messages;
     }
-    initialProposal = ref;
+
+    let discussion = discussions.get(discussionId);
+    const message = discussion?.messages.get(messageId)?.row
+      ?? (await read({ discussionId, messageId })).find(row => row.id === messageId);
+    const content = message?.content;
+    const target = content && 'kind' in content && content.kind === 'canvas_edit_proposal' ? content.proposal.target : undefined;
+    if (!message?.docEditProposalDispositionV1 || target?.ref.serverId !== serverId || target.ref.artifactId !== ref.artifactId) throw unavailable();
+
+    if (!discussion) {
+      // A transcript names a message independently of where its thread is listed.
+      const summary = DiscussionDetailsResultV1Schema.parse(await input.executeAction('discussion.get', { discussionId }, { signal: observationSignal }));
+      observationSignal.throwIfAborted();
+      const { id, anchor, archivedAt, capabilities, encryptionMode } = summary.discussion;
+      if (summary.serverId !== serverId || id !== discussionId || anchor?.kind !== 'canvas'
+          || anchor.canvas.ref.serverId !== serverId || anchor.canvas.ref.artifactId !== ref.artifactId) throw unavailable();
+      const first = message.seq === 1 ? message
+        : (await read({ discussionId, afterSeq: 0, throughSeq: 1 })).find(row => row.seq === 1);
+      if (!first?.content) throw unavailable();
+      addDiscussion(first, archivedAt !== null, capabilities, encryptionMode);
+      discussion = discussions.get(discussionId)!;
+    }
+    storeReadMessage(discussion, message);
+    projectDiscussion(discussion);
+    if (discussion.messages.get(messageId)?.row.docEditProposalDispositionV1?.state === 'open'
+        && !discussion.projection.proposals.some(proposal => proposal.ref.messageId === messageId)) throw unavailable();
+    initialProposal = proposalRef;
     reportInitialProposalDisposition(discussion);
     render();
   }
