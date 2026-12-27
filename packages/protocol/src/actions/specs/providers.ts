@@ -7,6 +7,7 @@ import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpe
 import { readRecord } from '../../inputs/inputRecords.js';
 import { isProviderBatchActionIdV1, PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction } from '../../providers/providerActionIdsV1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../../providers/endpointUrlSchema.js';
+import { ProviderBatchResultV1Schema } from '../../providers/batchV1.js';
 import { ProviderPublicHeadersV1Schema } from '../../providers/publicHeadersSchema.js';
 import { ProviderEndpointOverrideV1Schema } from '../../providers/connections/v1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
@@ -17,7 +18,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 /** Outputs never disclose credentials, templates, endpoints or model inventories. */
-function projectProviderObservation(input: unknown): unknown {
+function projectProviderObservation(input: unknown): Readonly<Record<string, unknown>> {
   const value = readRecord(input);
   const projected: Record<string, unknown> = Object.fromEntries(['status', 'action', 'machineId', 'connectionId', 'agentTargetKey', 'sourceProfileId']
     .filter(key => typeof value[key] === 'string').map(key => [key, value[key]]));
@@ -28,6 +29,14 @@ function projectProviderObservation(input: unknown): unknown {
     if (refreshError.success) projected.catalogRefreshError = refreshError.data;
   }
   return projected;
+}
+
+function projectProviderBatchSubmitObservation(input: unknown): unknown {
+  const projection = projectProviderObservation(input);
+  const batch = ProviderBatchResultV1Schema.safeParse(input);
+  return batch.success && batch.data.status === 'success' && 'batch' in batch.data
+    ? { ...projection, batchId: batch.data.batch.id }
+    : projection;
 }
 
 /** The same safe operands explain execution observations and approval effects. */
@@ -263,7 +272,8 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
     inputSchema: inputs[id], outputSchema: outputs[id],
-    projectObservationInput: projectProviderInputObservation, projectObservationOutput: projectProviderObservation,
+    projectObservationInput: projectProviderInputObservation,
+    projectObservationOutput: id === batchAction.submit ? projectProviderBatchSubmitObservation : projectProviderObservation,
     approvalPresentation: { referenceForField: providerApprovalReference, summary: () => summary,
       projectInput: input => projectProviderApprovalInput(id, input), retainInputOnSettlement: true,
       // The question names the found Provider; these ids only correlate it.

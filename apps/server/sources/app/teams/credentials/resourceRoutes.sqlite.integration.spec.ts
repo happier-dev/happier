@@ -345,7 +345,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         })).toMatchObject({ status: 'written' });
         const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: owner.id } });
         const source = { v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: credential.id };
-        const resourceId = `access-only-${owner.id}`;
+        const resourceId = `A${'群"\\'.repeat(85)}`;
         const draft = { teamId: team.id, resourceId, displayName: plainPrivateLabel('Imported source'), source,
             deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] }, sessionUsePolicy: 'personal_allowed',
             brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: null,
@@ -373,6 +373,18 @@ describe("Team credential resource routes (SQLite integration)", () => {
             expectedRevision: resource.json().revision, deliveryPolicy: draft.deliveryPolicy });
         expect(widened.statusCode, widened.body).toBe(400);
         expect(widened.json()).toEqual({ error: directExportFailure.code, message });
+
+        const nextResourceId = 'Z-next';
+        const secondResource = await post('/v1/teams/credential-resources/create', owner.id,
+            { ...draft, resourceId: nextResourceId, deliveryPolicy: { preferredAllowedModes: ['brokered'] } });
+        expect(secondResource.statusCode, secondResource.body).toBe(200);
+        const firstPage = await post('/v1/teams/credential-resources/list', owner.id, { teamId: team.id, limit: 1 });
+        expect(firstPage.statusCode, firstPage.body).toBe(200);
+        expect(firstPage.json()).toMatchObject({ resources: [{ id: resourceId }], nextCursor: expect.any(String) });
+        const nextPage = await post('/v1/teams/credential-resources/list', owner.id,
+            { teamId: team.id, limit: 1, cursor: firstPage.json().nextCursor });
+        expect(nextPage.statusCode, nextPage.body).toBe(200);
+        expect(nextPage.json()).toMatchObject({ resources: [{ id: nextResourceId }], nextCursor: null });
     });
 
     it('lets only the sharer withdraw quota visibility while its broker is unavailable', async () => {

@@ -1,5 +1,4 @@
 import {
-    decodeTeamKeysetCursorV1,
     TeamDirectoryGroupPageV1Schema,
     TeamDirectoryGroupsListInputV1Schema,
 } from "@happier-dev/protocol/teams";
@@ -277,14 +276,8 @@ describe("Team directory routes", () => {
         const cursor = secondPage.nextCursor!;
         expect(cursor).toBeTypeOf("string");
         const next = await read(cursor);
-        const decoded = decodeTeamKeysetCursorV1(cursor, `directory-groups:${team.id}:${source.id}:`);
-        if (decoded.status === "ok") {
-            expect(next.statusCode).toBe(200);
-            expect(next.json()).toMatchObject({ items: [{ displayName: names[2] }], nextCursor: null });
-        } else {
-            expect(next.statusCode).toBe(400);
-            expect(next.json()).toEqual({ error: "invalid_team_cursor" });
-        }
+        expect(next.statusCode).toBe(200);
+        expect(next.json()).toMatchObject({ items: [{ displayName: names[2] }], nextCursor: null });
         expect(TeamDirectoryGroupsListInputV1Schema.parse({ v: 1, teamId: team.id, sourceId: source.id, cursor }).cursor).toBe(cursor);
         const replay = await read(cursor);
         expect(replay.statusCode).toBe(next.statusCode);

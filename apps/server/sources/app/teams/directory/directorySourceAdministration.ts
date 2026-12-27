@@ -19,6 +19,7 @@ import type {
 import { resolveStoredGitHubDirectoryReadinessBatch } from "@/app/integrations/github/githubManagedDirectory";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
 import {
+    TEAM_DIRECTORY_GROUP_CURSOR_MAX_LENGTH_V1,
     decodeTeamKeysetCursorV1,
     encodeTeamKeysetCursorV1,
     readTeamKeysetIdV1,
@@ -686,7 +687,7 @@ export async function listDirectoryGroupsForActor(
         const queryKey = `directory-groups:${input.teamId}:${input.sourceId}:${query}`;
         let cursor: Readonly<{ displayName: string; id: string }> | null = null;
         if (input.cursor) {
-            const decoded = decodeTeamKeysetCursorV1(input.cursor, queryKey);
+            const decoded = decodeTeamKeysetCursorV1(input.cursor, queryKey, TEAM_DIRECTORY_GROUP_CURSOR_MAX_LENGTH_V1);
             const displayName = decoded.status === "ok" ? readTeamKeysetTextV1(decoded.parts[0]) : null;
             const id = decoded.status === "ok" ? readTeamKeysetIdV1(decoded.parts[1]) : null;
             if (displayName === null || id === null) return { ok: false, error: "invalid_team_cursor" };

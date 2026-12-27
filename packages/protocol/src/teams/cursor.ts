@@ -34,8 +34,8 @@ export function encodeTeamKeysetCursorV1(input: Readonly<{
   return encodeKeysetCursorV1(input);
 }
 
-export function decodeTeamKeysetCursorV1(value: string, queryKey: string): TeamKeysetCursorPartsDecodeV1 {
-  return decodeKeysetCursorV1(value, queryKey);
+export function decodeTeamKeysetCursorV1(value: string, queryKey: string, maxLength?: number): TeamKeysetCursorPartsDecodeV1 {
+  return decodeKeysetCursorV1(value, queryKey, maxLength);
 }
 
 /** A millisecond timestamp component of an ordering tuple. */
