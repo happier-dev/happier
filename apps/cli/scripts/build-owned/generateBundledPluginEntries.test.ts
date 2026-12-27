@@ -24,7 +24,7 @@ import { PLUGIN_MANIFEST as CUSTOM_ACP_MANIFEST } from '../../../../packages/plu
 import { collectBundledFirstPartyVoiceProjectionSources, collectBundledPluginUiTranslations, reconcileBundledPluginInstalledRuntime, readExternalSessionSourceDeclaration, renderRetainedCliBundledPluginImplementationEntriesTs, resolveGeneratorPackagedRuntimePreparation, selectCanonicalRuntimeWorkspacePackageRoots, publishBundledPluginEntries, publishBundledPluginSemanticProjection, readInheritedBundledPluginFailures } from './generateBundledPluginEntries.ts';
 import { renderBundledAgentDefinitionsTs } from './bundledPlugins/agentFacts.ts';
 import { renderBundledPluginTranslationKeysTs, renderBundledPluginTranslationsTs, renderUiBundledPluginEntriesTs } from './bundledPlugins/agentUi.ts';
-import { renderBundledVoiceEntriesTs, renderBundledVoiceRuntimeEntriesTs } from './bundledPlugins/voice.ts';
+import { renderBundledVoiceDirectSpeechTs, renderBundledVoiceEntriesTs, renderBundledVoiceRuntimeEntriesTs } from './bundledPlugins/voice.ts';
 import { readBundledAgentNativeHomeEnvironmentKeys } from '../../../stack/scripts/utils/env/scrub_env.mjs';
 import { readAgentNativeHomeEnvironmentKeys } from '../../src/plugins/authoring/agentNativeHomeEnvironmentKeys';
 import { renderGeneratedExternalSessionSourcesTs } from './bundledPlugins/protocol.ts';
@@ -2161,6 +2161,32 @@ describe('bundled Voice UI declaration projection', () => {
     expect(output).not.toMatch(/from ['"]@happier-dev\/plugins-/u);
     expect(output).toContain('speech.title');
     expect(output).toContain('createBundledVoiceProviderPresentations');
+  });
+  it('projects bundled speech and leaves out a package that cannot load', () => {
+    const ingestion = ingestPluginManifestV2({
+      schemaVersion: 2, id: 'happier.voice.google', version: '0.0.0', displayName: 'Google',
+      runtime: { apiVersion: 1 }, contributes: { voiceProviders: [{
+        id: 'gemini-stt', title: 'Speech', kind: 'speech', roles: ['dictation_stt'], platforms: ['web', 'ios'],
+        settings: { schemaVersion: 1, fields: [{ id: 'model', title: 'Model', default: 'speech-default',
+          schema: { type: 'string', minLength: 1, maxLength: 512 }, presentation: { control: 'text' } }] },
+      }] },
+    });
+    if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+    const sources = [{
+      pluginPackageId: 'google', packageName: '@happier-dev/plugins-google',
+      manifest: ingestion.manifest,
+    }] satisfies Parameters<typeof renderBundledVoiceDirectSpeechTs>[0];
+    const readSpeech = (...args: Parameters<typeof renderBundledVoiceDirectSpeechTs>) => {
+      const exports: { BUNDLED_FIRST_PARTY_VOICE_DIRECT_SPEECH?: unknown } = {};
+      const js = transpileModule(renderBundledVoiceDirectSpeechTs(...args), { compilerOptions: { module: ModuleKind.CommonJS } }).outputText;
+      runInNewContext(js, { exports, require: (id: string) => {
+        if (id === '@happier-dev/plugins-google/ui/voice') return { DIRECT_SPEECH: [{ providerId: 'happier.voice.google/gemini-stt' }] };
+        throw new Error(`Unexpected generated dependency: ${id}`);
+      } });
+      return JSON.parse(JSON.stringify(exports.BUNDLED_FIRST_PARTY_VOICE_DIRECT_SPEECH));
+    };
+    expect(readSpeech(sources)).toEqual([{ providerId: 'happier.voice.google/gemini-stt' }]);
+    expect(readSpeech(sources, new Set(['@happier-dev/plugins-google']))).toEqual([]);
   });
   it('shares runtime bytes for equal platform membership and distinguishes a platform subset', () => {
     const ingestion = ingestPluginManifestV2({

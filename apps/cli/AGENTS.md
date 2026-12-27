@@ -55,6 +55,7 @@ Details: [Agent catalog](../../docs/agents-catalog.md), [Providers](../../docs/p
 - `../ui/sources/text/bundledPluginTranslationKeys.generated.ts`
 - `../ui/sources/text/bundledPluginTranslations/<locale>.generated.ts`
 - `../ui/sources/voice/registry/generatedBundledVoiceEntries.ts`
+- `../ui/sources/voice/registry/generatedBundledVoiceDirectSpeech.ts`
 - `../ui/sources/voice/registry/generatedBundledVoiceRuntimeEntries.ts`
 
 Voice runtime `.ios.ts` / `.android.ts` siblings are emitted only when manifest-declared platform membership differs from the common file. Platform package exports select each plugin implementation; equal host projections share one file.

@@ -64,6 +64,9 @@ async function readPublishedVoiceRegistry(repoRoot: string, voicePath: string, o
     alias: { '@': uiRoot, '@happier-dev/protocol/voice/settings/generatedBundledVoiceSelectionOptions': optionsPath },
     plugins: [{ name: 'voice-fixture-projection', setup(builder) {
       builder.onResolve({ filter: /^\.\/generatedBundledVoiceEntries$/ }, () => ({ path: voicePath }));
+      builder.onResolve({ filter: /^\.\/generatedBundledVoiceDirectSpeech$/ }, () => ({
+        path: join(dirname(voicePath), 'generatedBundledVoiceDirectSpeech.ts'),
+      }));
       builder.onResolve({ filter: /^\.\/(bundledConversationRuntimeEntries|bundledVoiceManifestProjection|voiceProviderPresentation)$/ }, ({ path }) => ({
         path: join(uiRoot, 'voice/registry', path + '.ts'),
       }));

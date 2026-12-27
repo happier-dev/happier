@@ -17,6 +17,7 @@
  *   - apps/ui/sources/text/bundledPluginTranslationKeys.generated.ts
  *   - apps/ui/sources/text/bundledPluginTranslations/<locale>.generated.ts
  *   - apps/ui/sources/voice/registry/generatedBundledVoiceEntries.ts
+ *   - apps/ui/sources/voice/registry/generatedBundledVoiceDirectSpeech.ts
  *   - apps/ui/sources/voice/registry/generatedBundledVoiceRuntimeEntries.ts
  *     (platform siblings only when manifest-declared membership differs)
  *   - packages/agents/src/generated/** and packages/protocol/src/agents/generated/**
@@ -165,6 +166,7 @@ import {
 import { renderRetainedUiBundledPluginEntriesTs } from './bundledPlugins/retainedUi.ts';
 import { renderBundledBrandAssetsTs } from './bundledPlugins/brandAssets.ts';
 import {
+  renderBundledVoiceDirectSpeechTs,
   renderBundledVoiceEntriesTs,
   readPublishedBundledVoicePresentations,
   renderBundledVoiceSelectionOptionsTs,
@@ -3749,13 +3751,16 @@ function renderBundledVoiceRuntimeProjectionOutputs(
     out: renderBundledVoiceRuntimeEntriesTs(sources, platform, excludedPackageNames),
   }));
   const common = outputs[0]!.out;
-  return outputs.flatMap(({ platform, ...output }) => {
+  return [{
+    outPath: resolveGeneratorHostProjectionOutPaths(rootDir).uiVoiceDirectSpeechOutPath,
+    out: renderBundledVoiceDirectSpeechTs(sources, excludedPackageNames),
+  }, ...outputs.flatMap(({ platform, ...output }) => {
     if (platform !== 'web' && output.out === common) {
       removeRetiredGeneratedOutput(output.outPath, mode);
       return [];
     }
     return [output];
-  });
+  })];
 }
 
 function syncBundledVoiceUiPackageDependencies(params: Readonly<{
