@@ -46,7 +46,10 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
 
     afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
-    it('uses the session title and enriches switch notifications with profile labels and usage percentages', async () => {
+    it.each([
+        { name: 'included quota and credits', hasIncludedQuota: true, toUsagePercent: 20 },
+        { name: 'credits only', hasIncludedQuota: false, toUsagePercent: null },
+    ])('enriches the switch notification for a backup with $name', async ({ hasIncludedQuota, toUsagePercent }) => {
         const sendToAllDevicesAsync = vi.fn(async () => { return true; });
         const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
         runtimeQuotaSnapshots.recordSnapshot({
@@ -89,20 +92,36 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
                 staleAfterMs: 60_000,
                 planLabel: null,
                 accountLabel: null,
-                meters: [{
-                    meterId: 'weekly',
-                    label: 'Weekly',
-                    unit: 'unknown',
-                    remainingPct: 80,
-                    utilizationPct: 20,
-                    used: null,
-                    limit: null,
-                    resetAtMs: null,
-                    resetsAt: null,
-                    status: 'ok',
-                    confidence: 'exact',
-                    details: { limitCategory: 'usage_limit' },
-                }],
+                meters: [
+                    ...(hasIncludedQuota ? [{
+                        meterId: 'weekly',
+                        label: 'Weekly',
+                        unit: 'unknown',
+                        remainingPct: 80,
+                        utilizationPct: 20,
+                        used: null,
+                        limit: null,
+                        resetAtMs: null,
+                        resetsAt: null,
+                        status: 'ok' as const,
+                        confidence: 'exact' as const,
+                        details: { limitCategory: 'usage_limit' },
+                    }] : []),
+                    {
+                        meterId: 'credits',
+                        label: 'Paid credits',
+                        unit: 'credits',
+                        remainingPct: 0,
+                        utilizationPct: 100,
+                        used: 100,
+                        limit: 100,
+                        resetAtMs: null,
+                        resetsAt: null,
+                        status: 'ok',
+                        confidence: 'exact',
+                        details: {},
+                    },
+                ],
             },
         });
 
@@ -141,7 +160,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
                 fromProfileLabel: 'main@example.test',
                 toProfileLabel: 'backup@example.test',
                 fromUsagePercent: 100,
-                toUsagePercent: 20,
+                toUsagePercent,
             }),
             expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
         );

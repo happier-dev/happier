@@ -1,6 +1,7 @@
 import type {
   AccountSettings,
 } from '@happier-dev/protocol';
+import { isConnectedServiceQuotaCreditMeter } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 
 import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
 import type { ActivityNotificationEvent } from '@/notifications/activity/activityNotificationEvent';
@@ -50,6 +51,7 @@ function resolveUsagePercent(input: Readonly<{
   let maxUtilization = -Infinity;
   let minRemaining = Infinity;
   for (const meter of snapshot.meters) {
+    if (isConnectedServiceQuotaCreditMeter(meter)) continue;
     const util = meter.utilizationPct;
     if (typeof util === 'number' && Number.isFinite(util) && util > maxUtilization) {
       maxUtilization = util;
