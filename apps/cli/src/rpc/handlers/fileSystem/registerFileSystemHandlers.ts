@@ -114,8 +114,7 @@ export function registerFileSystemHandlers(
     resolveMutationActionExecutor: opts?.resolveMutationActionExecutor,
     mutationMachineId: opts?.mutationMachineId,
   });
-  const transferSessionStore = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs,
-    ...(opts?.prepareNativeTransfer ? { expiryTrigger: 'self' as const } : {}) });
+  const transferSessionStore = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
 
   // Retain the installed handlers, including native custody and filesystem admission,
   // when the prepared carrier later shares these public phase method ids.

@@ -194,6 +194,7 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
 }>): DirectTransferImportSessionManager {
   const store = new TransferSessionStore({
     ttlMs: params?.ttlMs ?? configuration.filesTransferSessionTtlMs,
+    expiryTrigger: 'owner',
   });
   const resolveTransferUploadInitTarget = createTransferUploadInitTargetResolver();
   const lifecycle = createTransferSessionLifecycle({
