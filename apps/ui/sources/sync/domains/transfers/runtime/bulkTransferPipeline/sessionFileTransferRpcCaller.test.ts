@@ -281,6 +281,7 @@ describe('sessionFileTransferRpcCaller', () => {
                 sizeBytes: 12,
                 uploadLocation: 'workspace',
             },
+            expectedAccountScope: null,
             onIssued: expect.any(Function),
         });
         expect(sessionRpcWithServerScopeMock).toHaveBeenNthCalledWith(2, {
@@ -293,6 +294,7 @@ describe('sessionFileTransferRpcCaller', () => {
                 asZip: false,
                 recipientPublicKeyBase64: 'pk',
             },
+            expectedAccountScope: null,
             onIssued: expect.any(Function),
         });
     });
@@ -510,6 +512,7 @@ describe('sessionFileTransferRpcCaller', () => {
             serverId: 'server-owned',
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
             payload: { uploadId: 'upload-pinned', index: 0, payloadBase64: 'Zm9v' },
+            expectedAccountScope: null,
             onIssued: expect.any(Function),
         });
 
@@ -581,6 +584,7 @@ describe('sessionFileTransferRpcCaller', () => {
             serverId: getActiveServerSnapshot().serverId,
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
             payload: { uploadId: 'upload-fallback', index: 0, payloadBase64: 'Zm9v' },
+            expectedAccountScope: null,
             onIssued: expect.any(Function),
         });
     });

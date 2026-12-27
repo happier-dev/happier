@@ -199,6 +199,38 @@ describe('daemonSessionFiles session fallback (boundary-only)', () => {
         expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 
+    it('continues a scoped Machine transfer with the account that issued init', async () => {
+        const sessionId = 'scoped-machine-transfer-account';
+        const machineId = 'scoped-machine-download-owner';
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'original-account' };
+        seedSessionAndMachine({ sessionId, machineId, machineActive: true });
+        machineRPCMock.mockRejectedValue(Object.assign(new Error('Machine RPC context unavailable'), {
+            rpcErrorCode: 'machine_rpc_context_unavailable',
+        }));
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method, onIssued, accountId }) => {
+            switch (method) {
+                case RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT:
+                    onIssued(scope);
+                    return { success: true, downloadId: 'download-1', sizeBytes: 0, chunkSizeBytes: 4, name: 'file.zip' };
+                case RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_CHUNK:
+                    expect(accountId).toBe(scope.accountId);
+                    return { success: true, isLast: true };
+                case RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_FINALIZE:
+                    expect(accountId).toBe(scope.accountId);
+                    return { success: true };
+                default:
+                    throw new Error(`Unexpected method ${method}`);
+            }
+        });
+
+        await expect(downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: { writeBytes: vi.fn(), close: vi.fn() },
+        })).resolves.toEqual({ ok: true, name: 'file.zip', sizeBytes: 0 });
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
     it('does not start a second transfer if the Machine already received a request with an uncertain outcome', async () => {
         const sessionId = 'session-with-unacknowledged-init';
         seedSessionAndMachine({ sessionId, machineId: 'uncertain-machine', machineActive: true });
@@ -433,6 +465,37 @@ describe('daemonSessionFiles session fallback (boundary-only)', () => {
 
         expect(result).toEqual({ ok: false, error: 'Lost init reply' });
         expect(sessionRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('continues a Session transfer with the account that issued init', async () => {
+        const sessionId = 'session-transfer-account';
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'original-account' };
+        storage.setState({
+            sessions: { [sessionId]: createSessionFixture({ id: sessionId, active: true }) },
+            profileScope: scope,
+        });
+        sessionRpcWithServerScopeMock.mockImplementation(async ({ method, onIssued, expectedAccountScope }) => {
+            switch (method) {
+                case RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT:
+                    onIssued(scope);
+                    storage.setState({ profileScope: { ...scope, accountId: 'replacement-account' } });
+                    return { success: true, downloadId: 'download-1', name: 'sample.txt', sizeBytes: 0, chunkSizeBytes: 4 };
+                case RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_CHUNK:
+                    expect(expectedAccountScope).toEqual(scope);
+                    return { success: true, isLast: true };
+                case RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_FINALIZE:
+                    expect(expectedAccountScope).toEqual(scope);
+                    return { success: true };
+                default:
+                    throw new Error(`Unexpected method ${method}`);
+            }
+        });
+
+        await expect(downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: 'sample.txt', asZip: true },
+            destination: { writeBytes: vi.fn(), close: vi.fn() },
+        })).resolves.toEqual({ ok: true, name: 'sample.txt', sizeBytes: 0 });
     });
 
     it('completes destination and base64 downloads via session RPC when no machine target is active', async () => {

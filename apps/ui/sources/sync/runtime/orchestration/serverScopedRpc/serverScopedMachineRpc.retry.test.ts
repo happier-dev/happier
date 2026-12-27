@@ -139,8 +139,9 @@ describe('machineRpcWithServerScope (retry)', () => {
     });
   });
 
-  it('does not retry a scoped exact machine RPC after its socket emission was attempted', async () => {
-    getCredentialsSpy.mockResolvedValue({ token: 'token-a', secret: 'secret-a' });
+  it('reports the scoped Machine account and does not retry after emission was attempted', async () => {
+    const token = `e30.${btoa(JSON.stringify({ sub: 'account-a' }))}.signature`;
+    getCredentialsSpy.mockResolvedValue({ token, secret: 'secret-a' });
 
     const machineEncryption = {
       encodeRpcPayload: vi.fn(async () => 'encrypted-payload'),
@@ -173,7 +174,7 @@ describe('machineRpcWithServerScope (retry)', () => {
     });
     await expect(rpcPromise).rejects.toThrow('RPC method not available');
 
-    expect(onIssued).toHaveBeenCalledTimes(1);
+    expect(onIssued).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-a', accountId: 'account-a' });
     expect(createEphemeralSocketSpy).toHaveBeenCalledTimes(1);
     expect(emitWithAckSpy).toHaveBeenCalledTimes(1);
   });

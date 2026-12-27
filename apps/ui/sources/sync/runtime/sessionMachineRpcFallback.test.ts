@@ -549,6 +549,7 @@ describe('sessionMachineRpcFallback', () => {
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
             payload: { t: 'session_attachment_upload_v1', fileName: 'photo.png', uploadLocation: 'workspace' },
             timeoutMs: 2500,
+            expectedAccountScope: null,
             onIssued: expect.any(Function),
         });
 
@@ -570,6 +571,7 @@ describe('sessionMachineRpcFallback', () => {
             serverId: 'server-owned',
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
             payload: { uploadId: 'upload-1', index: 0, payloadBase64: 'Zm9v' },
+            expectedAccountScope: null,
             onIssued: expect.any(Function),
         });
     });
@@ -671,6 +673,7 @@ describe('sessionMachineRpcFallback', () => {
             serverId: 'server-owned',
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
             payload: { t: 'session_file_upload_v1', path: 'hello.txt', sizeBytes: 3 },
+            expectedAccountScope: null,
             onIssued: expect.any(Function),
         });
 
@@ -688,6 +691,7 @@ describe('sessionMachineRpcFallback', () => {
             serverId: 'server-owned',
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
             payload: { uploadId: 'upload-2', index: 0, payloadBase64: 'Zm9v' },
+            expectedAccountScope: null,
             onIssued: expect.any(Function),
         });
     });

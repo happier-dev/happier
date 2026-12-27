@@ -2,6 +2,7 @@ import { log } from '@/log';
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { assertRpcResponseWithSuccess } from '@/sync/runtime/assertRpcResponseWithSuccess';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
@@ -55,12 +56,8 @@ type SessionMachineRpcSessionRoute = Readonly<{
     serverId: string | undefined;
 }>;
 
-type SessionMachineRpcEndpoint = Readonly<{ serverId: string | undefined }> & (
-    | Readonly<{
-        kind: 'machine_rpc_direct' | 'machine_rpc_scoped';
-        machineTarget: SessionMachineRpcTarget;
-        accountId?: string;
-    }>
+type SessionMachineRpcEndpoint = Readonly<{ serverId: string | undefined; accountScope?: ServerAccountScope }> & (
+    | Readonly<{ kind: 'machine_rpc_direct' | 'machine_rpc_scoped'; machineTarget: SessionMachineRpcTarget }>
     | Readonly<{ kind: 'session_rpc' }>
 );
 
@@ -174,16 +171,16 @@ function machineTargetUnavailable(): RpcError {
     return new RpcError(SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR, SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE);
 }
 
-function isActiveMachineEndpoint(endpoint: Readonly<{ serverId: string | undefined; accountId?: string }>): boolean {
+function isActiveMachineEndpoint(endpoint: SessionMachineRpcEndpoint): boolean {
     return endpoint.serverId === getActiveServerSnapshot().serverId
-        && (!endpoint.accountId || endpoint.accountId === getActiveServerAccountScope()?.accountId);
+        && (!endpoint.accountScope || endpoint.accountScope.accountId === getActiveServerAccountScope()?.accountId);
 }
 
 async function callRpcEndpoint<TResponse extends Readonly<{ success: boolean }>, TRequest>(
     sessionId: string,
     endpoint: SessionMachineRpcEndpoint,
     callParams: SessionMachineRpcCallParams<TRequest>,
-    onIssued?: () => void,
+    onIssued?: (scope?: ServerAccountScope | null) => void,
 ): Promise<TResponse> {
     if (endpoint.kind === 'session_rpc') {
         const response = await sessionRpcWithServerScope<TResponse, TRequest>({
@@ -192,7 +189,7 @@ async function callRpcEndpoint<TResponse extends Readonly<{ success: boolean }>,
             method: callParams.sessionMethod,
             payload: callParams.request,
             timeoutMs: callParams.timeoutMs,
-            ...(onIssued ? { onIssued } : {}),
+            ...(onIssued ? { onIssued, expectedAccountScope: endpoint.accountScope ?? null } : {}),
         });
         return assertRpcResponseWithSuccess<TResponse>(response);
     }
@@ -224,7 +221,7 @@ async function callRpcEndpoint<TResponse extends Readonly<{ success: boolean }>,
     const response = await machineRpcWithServerScope<TResponse, TRequest>({
         machineId: endpoint.machineTarget.machineId,
         serverId: endpoint.serverId,
-        ...(endpoint.accountId ? { accountId: endpoint.accountId } : {}),
+        ...(endpoint.accountScope ? { accountId: endpoint.accountScope.accountId } : {}),
         method: callParams.machineMethod,
         payload: machineRequest,
         preferScoped: true,
@@ -283,15 +280,23 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                 ? params.routeState !== undefined || params.reuseResolvedRoute === true
                 : !isBulk && !params.routeState && params.reuseResolvedRoute === true;
             let issued = false;
-            const onIssued = isBulk ? () => { issued = true; } : undefined;
             const canFallback = (error: unknown) => shouldFallbackToSessionRpc(params.sessionId, error)
                 // An old Home may return METHOD_NOT_AVAILABLE even after forwarding.
                 && (!issued || readRpcErrorCode(error) === RPC_ERROR_CODES.METHOD_NOT_FOUND);
 
             const invoke = async (endpoint: SessionMachineRpcEndpoint): Promise<TResponse> => {
                 issued = false;
+                let issuedScope: ServerAccountScope | null | undefined;
+                const onIssued = isBulk ? (scope?: ServerAccountScope | null) => {
+                    issued = true;
+                    issuedScope = scope;
+                } : undefined;
                 const response = await callRpcEndpoint<TResponse, TRequest>(params.sessionId, endpoint, callParams, onIssued);
-                if (shouldPin && response.success) routeState.endpoint = endpoint;
+                if (shouldPin && response.success) {
+                    routeState.endpoint = issuedScope
+                        ? { ...endpoint, serverId: issuedScope.serverId, accountScope: issuedScope }
+                        : endpoint;
+                }
                 if (endpoint.kind === 'machine_rpc_direct') params.onDirectRouteViable?.(endpoint.machineTarget);
                 return response;
             };
@@ -307,7 +312,7 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                             return await invoke(pinned);
                         } catch (error) {
                             if (!isBulk || issued || pinned.kind !== 'machine_rpc_direct'
-                                || !pinned.accountId || isActiveMachineEndpoint(pinned)) throw error;
+                                || !pinned.accountScope || isActiveMachineEndpoint(pinned)) throw error;
                             if (!isCleanup) {
                                 const relay = await params.resolveFallbackRoute();
                                 if (relay.kind === 'unavailable' && relay.response.error !== INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR) {
@@ -328,7 +333,7 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
 
                 const machineTarget = readMachineControlTargetForSession(params.sessionId);
                 const activeServerId = getActiveServerSnapshot().serverId;
-                const accountId = isInit ? getActiveServerAccountScope()?.accountId : undefined;
+                const accountScope = isInit ? getActiveServerAccountScope() ?? undefined : undefined;
                 const transferServerId = isBulk || params.routeState ? activeServerId : undefined;
                 if (machineTarget && (params.shouldAttemptDirectRoute?.(machineTarget) ?? true)
                     && (!guardDirect || await resolveTransferPolicyAllowsMachineRpcDirect(params.sessionId, transferServerId))) {
@@ -337,7 +342,7 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                             kind: 'machine_rpc_direct',
                             machineTarget,
                             serverId: activeServerId,
-                            accountId,
+                            accountScope,
                         });
                     } catch (error) {
                         if (!canFallback(error)) throw error;
