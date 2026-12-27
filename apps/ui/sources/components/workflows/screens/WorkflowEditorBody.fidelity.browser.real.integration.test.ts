@@ -3,9 +3,11 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEFAULT_UI_CONTENT_WIDTH_MODE, resolveContentMaxWidthForMode } from '@/components/ui/layout/contentWidthMode';
 import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
 import { buildWorkspaceHistoryBrowser } from '@/dev/testkit/render/buildWorkspaceHistoryBrowser.mjs';
 import { createWorkspaceBrowserServer } from '@/dev/testkit/render/workspaceBrowserServer';
+import { workflowBrowserNodeBoundaryModules } from '@/dev/testkit/render/workflowRouteStartupBrowserOptions';
 
 /**
  * EDITOR-FIDELITY: the owner's two workflows (a habit with an Agent step and a quiet Notify me, and the
@@ -15,7 +17,7 @@ let script: string;
 let origin: string;
 const server = createWorkspaceBrowserServer(() => script);
 beforeAll(async () => {
-    script = await buildWorkspaceHistoryBrowser({ entryFile: 'sources/dev/testkit/render/workflowEditorDesignBrowserApp.tsx' });
+    script = await buildWorkspaceHistoryBrowser({ entryFile: 'sources/dev/testkit/render/workflowEditorDesignBrowserApp.tsx', lazy: false, boundaryModules: workflowBrowserNodeBoundaryModules });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Editor browser harness did not bind');
@@ -59,7 +61,7 @@ async function measure(page: Page) {
         return {
             viewport: { width: window.innerWidth },
             steps: byId('workflow-editor-steps-presentation') ?? byId('workflow-builtin-steps-presentation'),
-            chips: byId('workflow-editor-chips') ?? byId('workflow-builtin-chips'),
+            placement: byId('workflow-editor-how-where') ?? byId('workflow-builtin-how-where'),
             header: byId('workflow-editor-header') ?? byId('workflow-builtin-header'),
             anchors: all(/-(ordinal|ordinal-mark|label|card|prompt|returns|only-when|gap-.*|run-when)$/u),
         };
@@ -72,14 +74,20 @@ describe('the editor page frame in a browser', () => {
         try {
             const wide = await browser.newPage({ viewport: { width: 1920, height: 1200 } });
             await open(wide, false, 'light', 'habit');
-            const frame = await wide.evaluate(() => {
-                const rect = (id: string) => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect();
-                return { steps: rect('workflow-editor-steps-presentation'), chips: rect('workflow-editor-chips'), card: rect('workflow-editor-action-notify-card') };
-            });
-            // Lab editor-E1: a ~640 px card column, left-aligned under the header, never the whole pane.
-            expect(frame.steps.width).toBeLessThanOrEqual(704);
-            expect(Math.abs(frame.steps.left - frame.chips.left)).toBeLessThanOrEqual(1);
-            expect(frame.card.width).toBeLessThanOrEqual(660);
+            const [steps, header, card, placement] = await Promise.all([
+                wide.getByTestId('workflow-editor-steps-presentation').boundingBox(),
+                wide.getByTestId('workflow-editor-header').boundingBox(),
+                wide.getByTestId('workflow-editor-action-notify-card').boundingBox(),
+                wide.getByTestId('workflow-editor-how-where').boundingBox(),
+            ]);
+            // The tool band spans the pane. The settings and step cards share the centered reading column.
+            expect(steps!.width).toBe(resolveContentMaxWidthForMode(DEFAULT_UI_CONTENT_WIDTH_MODE));
+            expect(header!.width).toBeGreaterThan(steps!.width);
+            expect(Math.abs(steps!.y - (header!.y + header!.height))).toBeLessThanOrEqual(1);
+            expect(Math.abs((steps!.x + steps!.width / 2) - (header!.x + header!.width / 2))).toBeLessThanOrEqual(1);
+            expect(card!.width).toBeLessThan(steps!.width);
+            expect(Math.abs(card!.x - placement!.x)).toBeLessThanOrEqual(1);
+            expect(Math.abs(card!.width - placement!.width)).toBeLessThanOrEqual(1);
             await wide.close();
             for (const state of ['habit', 'keep-going', 'release'] as const) {
                 const phone = await browser.newPage({ viewport: { width: 390, height: 2400 } });
