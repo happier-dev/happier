@@ -309,24 +309,28 @@ export async function clearManagedServerEnrollmentsInTx(tx: Tx, accountId: strin
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: managedServerEnrollmentPrefix(accountId) } } });
 }
 
-function managedServerEnrollmentRows(accountId: string) {
+function managedServerEnrollmentRows(accountScope: Prisma.Sql, accountId: Prisma.Sql) {
     const { sql, identifier: id, mysql } = storageSql();
-    const prefix = managedServerEnrollmentPrefix(accountId);
-    const enrollmentKey = mysql ? sql.sql`CONCAT(${prefix}, machine.${id('id')})`
-        : sql.sql`${prefix} || machine.${id('id')}`;
+    const enrollmentKey = mysql
+        ? sql.sql`CONCAT(${MANAGED_SERVER_ENROLLMENT_PREFIX}, ${accountId}, ':', machine.${id('id')})`
+        : sql.sql`${MANAGED_SERVER_ENROLLMENT_PREFIX} || ${accountId} || ':' || machine.${id('id')}`;
     const enrolled = sql.sql`enrollment.${id('key')} IS NOT NULL`;
     const scope = sql.sql`
         FROM ${id('Machine')} machine
         LEFT JOIN ${id('SimpleCache')} enrollment ON enrollment.${id('key')} = (${enrollmentKey})
-        WHERE machine.${id('accountId')} = ${accountId}
-          AND machine.${id('kind')} = 'persistent'
+        WHERE ${accountScope} AND machine.${id('kind')} = 'persistent'
           AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
     `;
-    return { sql, id, scope, enrolled };
+    return { scope, enrolled };
+}
+
+function accountManagedServerEnrollmentRows(accountId: string) {
+    const { sql, identifier: id } = storageSql();
+    return { sql, id, ...managedServerEnrollmentRows(sql.sql`machine.${id('accountId')} = ${accountId}`, sql.sql`${accountId}`) };
 }
 
 export async function readAccountManagedServerEnrollmentsInTx(tx: Tx, accountId: string) {
-    const { sql, id, scope, enrolled } = managedServerEnrollmentRows(accountId);
+    const { sql, id, scope, enrolled } = accountManagedServerEnrollmentRows(accountId);
     const rows = await tx.$queryRaw<{ machineId: string }[]>(sql.sql`
         SELECT machine.${id('id')} AS ${id('machineId')}
         ${scope} AND ${enrolled} ORDER BY machine.${id('id')}
@@ -342,7 +346,7 @@ export function countAccountManagedServersInTx(tx: Tx, accountId: string): Promi
 export function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds: readonly string[]):
     Promise<{ current: number; projected: number }>;
 export async function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds?: readonly string[]) {
-    const { sql, id, scope, enrolled } = managedServerEnrollmentRows(accountId);
+    const { sql, id, scope, enrolled } = accountManagedServerEnrollmentRows(accountId);
     const uniqueEnrolling = enrollingMachineIds ? [...new Set(enrollingMachineIds)] : undefined;
     const enrollingChunks = uniqueEnrolling && uniqueEnrolling.length > 0
         ? portableQueryChunks({ values: uniqueEnrolling, bindingsPerValue: 1, fixedBindings: 6 })
@@ -378,21 +382,15 @@ export async function countAccountManagedServersInTx(tx: Tx, accountId: string, 
 export async function countAccountsManagedServersInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
     const uniqueAccountIds = [...new Set(accountIds)];
     if (uniqueAccountIds.length === 0) return new Map();
-    const { sql, identifier: id, mysql } = storageSql();
-    const prefix = mysql ? sql.sql`CONCAT(${MANAGED_SERVER_ENROLLMENT_PREFIX}, machine.${id('accountId')}, ':')`
-        : sql.sql`${MANAGED_SERVER_ENROLLMENT_PREFIX} || machine.${id('accountId')} || ':'`;
-    const enrollmentKey = mysql ? sql.sql`CONCAT(${prefix}, machine.${id('id')})`
-        : sql.sql`${prefix} || machine.${id('id')}`;
+    const { sql, identifier: id } = storageSql();
+    const accountId = sql.sql`machine.${id('accountId')}`;
     const counts = new Map<string, number>();
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const { scope, enrolled } = managedServerEnrollmentRows(sql.sql`${accountId} IN (${sql.join([...chunk])})`, accountId);
         const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
-            SELECT machine.${id('accountId')} AS ${id('accountId')}, COUNT(DISTINCT machine.${id('id')}) AS ${id('current')}
-            FROM ${id('Machine')} machine
-            JOIN ${id('SimpleCache')} enrollment ON enrollment.${id('key')} = (${enrollmentKey})
-            WHERE machine.${id('accountId')} IN (${sql.join([...chunk])})
-              AND machine.${id('kind')} = 'persistent'
-              AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
-            GROUP BY machine.${id('accountId')}`);
+            SELECT ${accountId} AS ${id('accountId')}, COUNT(DISTINCT machine.${id('id')}) AS ${id('current')}
+            ${scope} AND ${enrolled}
+            GROUP BY ${accountId}`);
         for (const row of rows) counts.set(row.accountId, Number(row.current));
     }
     return counts;
@@ -402,21 +400,70 @@ export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string):
     return (await countAccountsServerMonitorsInTx(tx, [accountId])).get(accountId) ?? 0;
 }
 
-/** Count Home monitors in storage for the Account and Plans impact views. */
+/** Only a daemon target or a saved Machine service subject can draw on that Machine's enrollment. */
+function includedHomeMonitorSql(accountId: Prisma.Sql, envelope: Prisma.Sql) {
+    const { sql, identifier: id, dialect } = storageSql();
+    const field = (...path: string[]) => {
+        if (dialect === 'postgres') {
+            return sql.sql`(CASE WHEN ${envelope} IS JSON OBJECT THEN CAST(${envelope} AS jsonb) END #>> ${`{${path.join(',')}}`}::text[])`;
+        }
+        const jsonPath = `$.${path.join('.')}`;
+        return dialect === 'mysql'
+            ? sql.sql`CASE WHEN JSON_VALID(${envelope}) THEN JSON_UNQUOTE(JSON_EXTRACT(${envelope}, ${jsonPath})) END`
+            : sql.sql`CASE WHEN json_valid(${envelope}) THEN json_extract(${envelope}, ${jsonPath}) END`;
+    };
+    const { scope, enrolled } = managedServerEnrollmentRows(sql.sql`machine.${id('accountId')} = ${accountId}`, accountId);
+    return sql.sql`EXISTS (
+        SELECT 1 ${scope} AND ${enrolled} AND machine.${id('id')} IN (
+            CASE WHEN ${field('definition', 'kind')} = 'daemon_offline' THEN ${field('definition', 'target', 'machineId')} END,
+            CASE WHEN ${field('subject', 'kind')} = 'machineService' THEN ${field('subject', 'machineId')} END
+        )
+    )`;
+}
+
+function standaloneHomeMonitorPredicate() {
+    const { sql, identifier: id } = storageSql();
+    return sql.sql`automation.${id('deletedAt')} IS NULL AND ${configuredHomeMonitorSqlPredicate()}
+        AND NOT ${includedHomeMonitorSql(sql.sql`automation.${id('accountId')}`, sql.sql`trigger_row.${id('definitionEnvelope')}`)}`;
+}
+
+function homeMonitorRowsSql() {
+    const { sql, identifier: id } = storageSql();
+    return sql.sql`FROM ${id('AutomationTrigger')} trigger_row
+        JOIN ${id('Automation')} automation ON automation.${id('id')} = trigger_row.${id('automationId')}`;
+}
+
+/** Read the standalone usage only when the proposed placement adds a standalone check. */
+export async function readHomeMonitorPlacementUsageInTx(tx: Tx, accountId: string, nextEnvelope: string,
+    currentStandaloneCandidate: { envelope: string | null } | null): Promise<number | null> {
+    const { sql, identifier: id, dialect } = storageSql();
+    const envelopeParam = (raw: string | null) => dialect === 'postgres' ? sql.sql`${raw}::text` : sql.sql`${raw}`;
+    const account = sql.sql`${accountId}`;
+    const alreadyCounts = currentStandaloneCandidate
+        ? sql.sql`OR NOT ${includedHomeMonitorSql(account, envelopeParam(currentStandaloneCandidate.envelope))}`
+        : sql.empty;
+    const rows = await tx.$queryRaw<{ current: bigint | number | null }[]>(sql.sql`
+        SELECT CASE WHEN ${includedHomeMonitorSql(account, envelopeParam(nextEnvelope))} ${alreadyCounts} THEN NULL
+            ELSE (SELECT COUNT(*) ${homeMonitorRowsSql()}
+                WHERE automation.${id('accountId')} = ${accountId} AND ${standaloneHomeMonitorPredicate()})
+        END AS ${id('current')}`);
+    const current = rows[0]?.current;
+    return current == null ? null : Number(current);
+}
+
+/** Count standalone Home monitors for the Account and Plans impact views. */
 export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
     const uniqueAccountIds = [...new Set(accountIds)];
     const counts = new Map<string, number>();
     if (uniqueAccountIds.length === 0) return counts;
     const { sql, identifier: id } = storageSql();
-    const monitor = configuredHomeMonitorSqlPredicate();
+    const monitor = standaloneHomeMonitorPredicate();
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1,
         fixedBindings: monitor.values.length })) {
         const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
             SELECT automation.${id('accountId')} AS ${id('accountId')}, COUNT(*) AS ${id('current')}
-            FROM ${id('AutomationTrigger')} trigger_row
-            JOIN ${id('Automation')} automation ON automation.${id('id')} = trigger_row.${id('automationId')}
-            WHERE automation.${id('accountId')} IN (${sql.join([...chunk])}) AND automation.${id('deletedAt')} IS NULL
-              AND ${monitor}
+            ${homeMonitorRowsSql()}
+            WHERE automation.${id('accountId')} IN (${sql.join([...chunk])}) AND ${monitor}
             GROUP BY automation.${id('accountId')}`);
         for (const row of rows) counts.set(row.accountId, Number(row.current));
     }

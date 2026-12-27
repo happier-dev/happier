@@ -11,6 +11,7 @@ import {
     type HomeMonitorPlacementSetInputV1,
     HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
+import type { HealthCheckSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, BillingCheckoutOpenResultV1Schema, resolveAccountPlanStandingV1, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { resolveCloudCheckUsage, resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
@@ -67,6 +68,11 @@ function refused(failure: Pick<HomeDomainFailure<string>, 'code'> | null): Alway
 /** Whether this Home already looks after the Machine, from the plan's own enrollment list. */
 export function isMachineLookedAfterByHome(offer: AlwaysOnOffer, machineId: string): boolean {
     return offer.kind !== 'unavailable' && (offer.enrolledMachines ?? []).some(entry => entry.machineId === machineId);
+}
+
+export function needsHomeCheckPack(offer: AlwaysOnOffer, subject?: HealthCheckSubjectV1): boolean {
+    return resolveCloudCheckUsage(offer)?.full === true
+        && !(subject?.kind === 'machineService' && isMachineLookedAfterByHome(offer, subject.machineId));
 }
 
 function alwaysOnPlanDefinition(offer: AlwaysOnOffer) {
@@ -306,7 +312,7 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
     if (!input) return HOME_UNSUPPORTED;
     try {
         // Every cloud check in use: one more pack first, as the press named it.
-        if (seed.placement === 'new' && resolveCloudCheckUsage(offer)?.full) {
+        if (seed.placement === 'new' && needsHomeCheckPack(offer, seed.subject)) {
             const added = await buyServerMonitorPack({ scope, offer });
             if (added.kind !== 'done') return added;
         }

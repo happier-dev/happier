@@ -5904,6 +5904,13 @@ The Account authoring owner enrolls observation-only health checks on the existi
 health-status Event so the same Notice receives failure and recovery. Explicit
 workflow Actions retain their selected failed, recovered or status Event.
 
+Moving a Machine service check to the Home preserves its saved service subject.
+Matching 0.3 App and Home builds support that subject in the placement request and
+stored definition. Existing checks keep their saved subject, if any. For hosted
+Always-On capacity, the Home excludes a check whose daemon target or saved
+Machine service subject has an active Managed Server enrollment on the Account.
+Ending enrollment changes the usage count without pausing checks.
+
 Opening setup again carries the plugin's canonical source identity. The existing
 Account Automation inventory and private-definition reader resolve that exact
 Event source before Configure, retaining its checks and selected monitoring

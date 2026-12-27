@@ -56,7 +56,7 @@ type Keyed<T> = Readonly<{ key: string; value: T }>;
  * one placement choice every Always-On surface uses. The Machine row keeps the check's own Machine setting inside it.
  * A Home without Always-On, or a check whose placement this Account cannot read, keeps the Machine setting alone.
  * A change applies on its own press and says its typed outcome in place; a moved check opens where it is saved now. With Always-On active the Home row
- * says how many cloud checks are in use; moving one more check there when they are all in use opens the check pack in
+ * says how many cloud checks are in use; moving one more standalone check there when they are all in use opens the check pack in
  * the row and the press buys it first. A purchase this app cannot make here (App Store 3.1.1(a)) shows no priced press.
  */
 export function ServiceCheckPlacement(props: Readonly<{
@@ -84,7 +84,8 @@ export function ServiceCheckPlacement(props: Readonly<{
   const saved: AlwaysOnPlacement = seed.placement === 'home' ? 'alwaysOn' : 'machine';
   const value = choice?.key === key ? choice.value : saved;
   const home = offer.homeName;
-  const room = value === 'alwaysOn' ? describeHomeCheckRoom(offer) : null;
+  const subject = seed.placement === 'machine' ? seed.source.config.subject : seed.subject;
+  const room = value === 'alwaysOn' ? describeHomeCheckRoom(offer, subject) : null;
   const check = seed.placement === 'machine' ? seed.source.config.checks.find(candidate => candidate.checkId === checkId) : undefined;
   const halfMoved = seed.placement === 'machine' && findHomeCopy(seed, checkId) !== undefined;
   // Only a check that moves to the Home needs room there; one already on it keeps its place.

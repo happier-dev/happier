@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { connect as connectTls } from 'node:tls';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { buildConnector } from 'undici/index.js';
-import { AutomationDefinitionCreateRequestSchema, HomeMonitorPlacementSetInputV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionCreateRequestSchema, HomeMonitorPlacementSetFailureV1Schema, HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -13,6 +13,7 @@ import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/w
 import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerHomeMonitorRoutes } from '@/app/api/routes/automations/registerHomeMonitorRoutes';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { createAutomation, listAutomationDefinitionsPage, updateAutomationTrigger } from '@/app/automations/automationCrudService';
 import { db } from '@/storage/db';
@@ -256,7 +257,10 @@ it('admits the enrolled Machine check at capacity and parks and resumes monitors
     try {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan } });
         const machineId = randomUUID();
+        const otherMachineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: account.id, installationId: randomUUID(), metadata: '{}', active: true } });
+        await db.machine.create({ data: { id: otherMachineId, accountId: account.id, installationId: randomUUID(), metadata: '{}', active: true } });
+        await expect(inTx(tx => setManagedServerEnrollmentInTx(tx, account.id, { machineIds: [machineId], enabled: true }))).resolves.toBeNull();
         const automation = await createAutomation({ accountId: account.id, input: AutomationDefinitionCreateRequestSchema.parse({
             automationId, name: 'Monitor capacity', enabled: true,
             executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
@@ -267,13 +271,35 @@ it('admits the enrolled Machine check at capacity and parks and resumes monitors
         const timing = { intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 };
         const health = { ...timing, kind: 'http' as const, target: { endpoint: 'https://example.com/health', expectStatus: 200 } };
         const daemonId = AutomationTriggerIdSchema.parse(randomUUID());
-        const place = (definition: typeof health | (typeof timing & { kind: 'daemon_offline'; target: { machineId: string } }),
-            triggerId = AutomationTriggerIdSchema.parse(randomUUID())) =>
-            setHomeMonitor({ accountId: account.id, now, input: { placement: 'server', automationId: automation.id,
-                triggerId, expectedRevision: null, definition } });
-        for (let index = 0; index < 24; index++) expect(await place(health)).toMatchObject({ ok: true });
-        expect(await place({ ...timing, kind: 'daemon_offline', target: { machineId } }, daemonId)).toMatchObject({ ok: true });
-        expect(await place(health)).toMatchObject({ ok: false, error: 'server_monitor_limit', current: 25 });
+        const serviceId = AutomationTriggerIdSchema.parse(randomUUID());
+        const daemonCheck = { ...timing, kind: 'daemon_offline' as const, target: { machineId } };
+        const service = { kind: 'machineService', machineId, serviceId: 'web' } as const;
+        await withAuthenticatedTestApp(app => {
+            registerHomeMonitorRoutes(app);
+            registerAccountPlanRoute(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const place = async (definition: typeof health | typeof daemonCheck,
+                triggerId = AutomationTriggerIdSchema.parse(randomUUID()), expectedRevision: number | null = null,
+                subject?: typeof service) => {
+                const response = await app.inject({ method: 'POST', url: '/v1/automations/home-monitor/placement', headers,
+                    payload: { placement: 'server', automationId: automation.id, triggerId, expectedRevision, definition,
+                        ...(subject && { subject }) } });
+                return response.statusCode === 200 ? HomeMonitorPlacementSetResultV1Schema.parse(response.json())
+                    : HomeMonitorPlacementSetFailureV1Schema.parse(response.json());
+            };
+            for (let index = 0; index < 25; index++) expect(await place(health)).toMatchObject({ ok: true });
+            expect(await place(health)).toMatchObject({ ok: false, error: 'server_monitor_limit', current: 25 });
+            expect(await place(daemonCheck, daemonId)).toMatchObject({ ok: true });
+            expect(await place(health, serviceId, null, service)).toMatchObject({ ok: true });
+            expect(await place({ ...daemonCheck, target: { machineId: otherMachineId } }, daemonId, 0))
+                .toMatchObject({ ok: false, error: 'server_monitor_limit', current: 25 });
+            const planResponse = await app.inject({ method: 'GET', url: '/v1/account/plan', headers });
+            expect(planResponse.statusCode).toBe(200);
+            expect(planResponse.json()).toMatchObject({ usage: { serverMonitors: 25 }, offers: { alwaysOn: {
+                managedServers: { active: 1, enrolledMachines: [{ machineId }] }, serverMonitors: { active: 25 },
+            } } });
+        });
         const daemon = () => db.automationTrigger.findUniqueOrThrow({ where: { id: daemonId }, select: { scheduledAt: true, enabled: true } });
         await worker.settled();
         expect(await inTx(tx => countAccountServerMonitorsInTx(tx, account.id))).toBe(25);
@@ -281,14 +307,21 @@ it('admits the enrolled Machine check at capacity and parks and resumes monitors
         await expect(probe()).resolves.toMatchObject({ ok: true });
         await inTx(tx => writeAccountPlanStateInTx(tx, account.id, { planEndsAt: new Date(clock - 1) }));
         await expect(probe()).resolves.toMatchObject({ ok: false, error: 'server_monitor_probe_limit', limit: 0 });
+        // Placement HTTP requests use wall time, so their due times can differ.
+        const latestDue = await db.automationTrigger.aggregate({ where: { automationId }, _max: { scheduledAt: true } });
+        clock = Math.max(clock, latestDue._max.scheduledAt?.getTime() ?? clock);
         await poll();
         expect(timers.size).toBe(0);
         expect(await daemon()).toEqual({ scheduledAt: null, enabled: true });
         const probesBeforeRenewal = http.mock.calls.length;
         await inTx(tx => writeAccountPlanStateInTx(tx, account.id, { planEndsAt: null }));
         await worker.settled();
-        expect(http.mock.calls.length - probesBeforeRenewal).toBe(24);
+        if (http.mock.calls.length === probesBeforeRenewal) await poll();
+        expect(http.mock.calls.length - probesBeforeRenewal).toBe(26);
         expect((await daemon()).scheduledAt).toBeInstanceOf(Date);
+        await expect(inTx(tx => setManagedServerEnrollmentInTx(tx, account.id, { machineIds: [machineId], enabled: false }))).resolves.toBeNull();
+        await expect(inTx(tx => countAccountServerMonitorsInTx(tx, account.id))).resolves.toBe(27);
+        await expect(db.automationTrigger.count({ where: { id: { in: [daemonId, serviceId] }, enabled: true } })).resolves.toBe(2);
         await expect(db.machine.findUnique({ where: { id: machineId }, select: { active: true } })).resolves.toEqual({ active: true });
     } finally {
         await worker.stop();

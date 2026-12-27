@@ -28,7 +28,7 @@ import { warn } from '@/utils/logging/log';
 
 import { homeMonitorAddress, publishHomeMonitorNotice, removeHomeMonitorNotice } from './homeMonitorNotices';
 import type { probeHomeMonitor } from './homeMonitorProbe';
-import { configuredHomeMonitorWhere, homeMonitorPresenceMachineWhere, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
+import { configuredHomeMonitorWhere, homeMonitorEnvironmentId, homeMonitorPresenceMachineWhere, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
 import { subscribeHomeMonitorWake } from './homeMonitorWake';
 
 class SupersededMonitorClaim extends Error {}
@@ -184,7 +184,7 @@ export function startHomeMonitorWorker(options: Readonly<{
         const saveChanged = async (tx: Tx, next: StoredHomeMonitor) => {
             const saved = await tx.automationTrigger.updateMany({ where: claimed, data: { definitionEnvelope: JSON.stringify(next) } });
             if (saved.count > 0) await markAutomationChangedTx(tx, { accountId, automationId: trigger.automationId,
-                savedCheckEnvironmentId: next.subject?.environmentId ?? null });
+                savedCheckEnvironmentId: homeMonitorEnvironmentId(next) });
             return saved.count > 0;
         };
         const alert = async (status: NonNullable<StoredHomeMonitor['pending']>['status'], failures: number, cause: StoredHomeMonitor['cause']) => {
@@ -227,7 +227,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                     // Placement and deletion read the current trigger after taking the Account fence.
                     await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive', includeSingleAccount: true });
                     // Only a check of a production Environment the person can read asks for them now. Any other is an update.
-                    const environmentId = state.subject?.environmentId;
+                    const environmentId = homeMonitorEnvironmentId(state);
                     const serverId = environmentId ? await readCurrentServerIdentityId(process.env, tx) : null;
                     const environment = environmentId && serverId
                         ? await loadDeploymentEnvironmentInTx(tx, accountId, serverId, environmentId) : null;

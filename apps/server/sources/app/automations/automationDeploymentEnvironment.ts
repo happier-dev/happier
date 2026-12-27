@@ -12,7 +12,7 @@ import { markAccountProjectionChanges, type AccountChangePublication } from '@/a
 import { admitDeploymentMachineInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { homeMonitorEnvironmentWhere, isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { homeMonitorEnvironmentId, homeMonitorEnvironmentWhere, isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { AutomationValidationError } from './automationValidation';
 import { incrementAutomationEventCatalogRevisionsTx } from './automationEnabledTransition';
@@ -135,7 +135,7 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
         const disable = raw.enabled && selected.linkedIds.has(job.id);
         const homeTriggers = selected.homeCheckAccountIds.has(job.accountId)
             ? new Set(raw.triggers.filter(trigger => isHomeMonitorTrigger(trigger)
-                && readStoredHomeMonitor(trigger.definitionEnvelope)?.subject?.environmentId === environmentId).map(trigger => trigger.id))
+                && homeMonitorEnvironmentId(readStoredHomeMonitor(trigger.definitionEnvelope)) === environmentId).map(trigger => trigger.id))
             : new Set<string>();
         return disable || homeTriggers.size ? [{ ...job, raw, disable, homeTriggers }] : [];
     });

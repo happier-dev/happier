@@ -41,6 +41,10 @@ export function homeMonitorEnvironmentWhere(environmentId: string) {
     } as const;
 }
 
+export function homeMonitorEnvironmentId(state: StoredHomeMonitor | null): string | null {
+    return state?.subject?.kind === 'environment' ? state.subject.environmentId : null;
+}
+
 export function homeMonitorPresenceMachineWhere(accountId: string, machineId: string) {
     return { id: machineId, accountId, kind: 'persistent', revokedAt: null, replacedByMachineId: null } as const;
 }

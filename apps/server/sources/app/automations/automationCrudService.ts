@@ -107,7 +107,7 @@ import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelect
 import { ManagedRefusalCodeV1Schema } from "@happier-dev/protocol/machines/managed/managedRefusalCodeV1";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
-import { homeMonitorEnvironmentWhere, isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { homeMonitorEnvironmentId, homeMonitorEnvironmentWhere, isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { HostedGrowthPlacementPlanError, requireHostedGrowthPlacementPlanInTx } from '@/app/plans/accountPlanEntitlement';
 import { readCloudGrowthLearningTemplate } from '@/app/growth/verifiedCloudGrowthJobs';
 import { readCloudWorkflowTemplateRecipientInTx } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
@@ -4627,7 +4627,7 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
 export function readSavedCheckEnvironment({ previous, current }: AutomationMutationPublication): string | null | undefined {
     const own = (current ?? previous)?.deploymentEnvironmentId;
     const environments = new Set([own ?? null, ...[previous, current].flatMap(item => (item?.triggers ?? []).filter(isHomeMonitorTrigger)
-        .map(trigger => readStoredHomeMonitor(trigger.definitionEnvelope)?.subject?.environmentId ?? null))].filter(id => id !== null));
+        .map(trigger => homeMonitorEnvironmentId(readStoredHomeMonitor(trigger.definitionEnvelope))))].filter(id => id !== null));
     return own === undefined || environments.size > 1 ? undefined : [...environments][0] ?? null;
 }
 

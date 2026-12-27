@@ -4,7 +4,7 @@ import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifie
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckCauseV1Schema, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
-import { EnvironmentHealthCheckSubjectV1Schema } from '../deployments/healthCheckSubjectV1.js';
+import { HealthCheckSubjectV1Schema } from '../deployments/healthCheckSubjectV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -1914,8 +1914,8 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
     previousStatus: z.optional(z.enum(['down', 'degraded'])),
     /** A new check with no Workflow: the Home saves it under `automationId`, and a failure only tells the person. */
     startsNothing: z.optional(z.literal(true)),
-    /** The Environment a new check is about. An edit keeps the one it was added with. */
-    subject: z.optional(EnvironmentHealthCheckSubjectV1Schema),
+    /** The Environment or Machine service a new check is about. An edit keeps that subject. */
+    subject: z.optional(HealthCheckSubjectV1Schema),
   }),
   z.strictObject({
     placement: z.literal('disabled'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,

@@ -17,7 +17,7 @@ import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from '@/app/fe
 import { lockAlwaysOnCapacityInTx } from '@/app/plans/accountPlanAddOns';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import {
-    alwaysOnLimitFailure, countAccountServerMonitorsInTx, readAccountAlwaysOnCapacityInTx,
+    alwaysOnLimitFailure, readAccountAlwaysOnCapacityInTx, readHomeMonitorPlacementUsageInTx,
 } from '@/app/plans/accountPlanEntitlement';
 import { queuedArmedWorkflowRunsWhere } from '@/app/automations/automationArmingGrant';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
@@ -66,7 +66,7 @@ export async function setHomeMonitor(params: Readonly<{
         if (!owner && !startsNothing) return { ok: false, error: 'not_found' };
         const current = await tx.automationTrigger.findUnique({ where: { id: input.triggerId },
             select: { automationId: true, kind: true, eventPluginId: true, eventLocalId: true, deletedAt: true, enabled: true,
-                revision: true, definitionEnvelope: true },
+                revision: true, definitionEnvelope: true, watcherMachineId: true },
         });
         if (current && (current.automationId !== owner?.id || current.deletedAt || !isHomeMonitorTrigger(current))) {
             return { ok: false, error: 'not_found' };
@@ -87,9 +87,14 @@ export async function setHomeMonitor(params: Readonly<{
             if (!capacity.selfHosted && input.definition.intervalSeconds < 60) {
                 return { ok: false, error: 'monitor_interval_too_short' };
             }
-            if (!current?.enabled && capacity.serverMonitors.effective !== null) {
-                const active = await countAccountServerMonitorsInTx(tx, accountId);
-                if (active >= capacity.serverMonitors.effective) return alwaysOnLimitFailure(capacity, 'serverMonitors', active);
+            const subject = current ? readStoredHomeMonitor(current.definitionEnvelope)?.subject : input.subject;
+            if (capacity.serverMonitors.effective !== null) {
+                const active = await readHomeMonitorPlacementUsageInTx(tx, accountId,
+                    JSON.stringify({ definition: input.definition, subject }),
+                    current?.enabled && current.watcherMachineId === null ? { envelope: current.definitionEnvelope } : null);
+                if (active !== null && active >= capacity.serverMonitors.effective) {
+                    return alwaysOnLimitFailure(capacity, 'serverMonitors', active);
+                }
             }
             let definition: HomeMonitorDefinitionV1;
             if (input.definition.kind === 'heartbeat') {
@@ -103,7 +108,6 @@ export async function setHomeMonitor(params: Readonly<{
             if (input.definition.kind === 'daemon_offline' && !await tx.machine.findFirst({
                 where: homeMonitorPresenceMachineWhere(accountId, input.definition.target.machineId), select: { id: true },
             })) return { ok: false, error: 'machine_monitor_unavailable' };
-            const subject = current ? readStoredHomeMonitor(current.definitionEnvelope)?.subject : input.subject;
             const state: StoredHomeMonitor = { v: 1, definition, ...(subject && { subject }), consecutiveFailures: 0,
                 ...(!current && input.previousStatus && { previousStatus: input.previousStatus }) };
             const value = { definitionEnvelope: JSON.stringify(state), enabled: true, scheduledAt: now, revision, updatedAt: now,

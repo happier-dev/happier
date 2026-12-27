@@ -89,11 +89,13 @@ const PRO = {
   prices: [{ interval: 'month' as const, amountMinor: 1900, currency: 'USD', checkoutUrl: CHECKOUT_URL }],
 };
 
-type HomeState = 'free' | 'yearly' | 'pro' | 'proChecksFull' | 'selfHosted';
+type HomeState = 'free' | 'yearly' | 'pro' | 'proChecksFull' | 'proChecksFullEnrolled' | 'selfHosted';
 
 function plan(state: HomeState): AccountPlanResponseV1 {
-  const active = state === 'pro' || state === 'proChecksFull';
-  const checksUsed = state === 'proChecksFull' ? 25 : 8;
+  const full = state === 'proChecksFull' || state === 'proChecksFullEnrolled';
+  const active = state === 'pro' || full;
+  const checksUsed = full ? 25 : 8;
+  const enrolledMachines = state === 'proChecksFullEnrolled' ? [{ machineId: observer.id, canControlPower: false }] : [];
   return {
     plan: state === 'yearly' ? { id: 'alternate', name: 'Alternate', via: 'account', source: 'polar', interval: 'year',
       endsAt: null, renews: true, graceEndsAt: null, overdue: false } : active ? { id: 'always-on', name: 'Pro', via: 'account', source: 'polar', endsAt: null, renews: true,
@@ -109,7 +111,7 @@ function plan(state: HomeState): AccountPlanResponseV1 {
       ...(state === 'selfHosted' ? {} : { billingReference: 'account' as const, alwaysOn: {
         homeKind: 'cloud' as const, homeName: HOME,
         alwaysOn: { status: active ? 'active' as const : 'available' as const, monthlyPriceCents: 1900, currency: 'USD', planId: PRO.id },
-        managedServers: { active: 0, included: 3, addOnUnits: 0, unitPriceCents: 400, enrolledMachines: [] },
+        managedServers: { active: enrolledMachines.length, included: 3, addOnUnits: 0, unitPriceCents: 400, enrolledMachines },
         serverMonitors: { active: checksUsed, included: 25, addOnPackSize: 25 as const, addOnUnits: 0, packPriceCents: 500 },
       } }),
     },
@@ -349,7 +351,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       await view.save();
       await vi.waitFor(() => expect(view.source()?.enabled, view.notice()).toBe(false));
       expect(view.placements).toEqual([{ placement: 'server', automationId: id, triggerId: expect.any(String), expectedRevision: null,
-        definition: HOME_DEFINITION, sourceSelectorId }]);
+        definition: HOME_DEFINITION, sourceSelectorId, subject: service }]);
       expect(view.events).toEqual(['placement:server', 'source']);
       const [moved] = view.homeChecks();
       await vi.waitFor(() => expect(routerMock.module.router.replace).toHaveBeenLastCalledWith(
@@ -768,6 +770,22 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       await view.choose('alwaysOn');
       expect(view.text('services.check.settings.placement.usage')).toBe(t('alwaysOnLookAfter.cloudChecksUsed', { count: 8, capacity: 25 }));
       expect(view.has('cloud-check-pack')).toBe(false);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('moves an enrolled Machine service check to a full Home without offering or buying a pack', async () => {
+    Platform.OS = 'web';
+    const view = await mount('proChecksFullEnrolled');
+    try {
+      await view.choose('alwaysOn');
+      expect(view.text('services.check.settings.placement.usage')).toBe(t('alwaysOnLookAfter.cloudChecksUsed', { count: 25, capacity: 25 }));
+      expect(view.has('cloud-check-pack')).toBe(false);
+      expect(view.apply()?.props.title).toBe(t('common.save'));
+      await act(async () => view.apply()!.props.onPress());
+      await vi.waitFor(() => expect(view.events).toEqual(['placement:server', 'source']));
+      expect(view.placements).toEqual([expect.objectContaining({ subject: service })]);
     } finally {
       await view.screen.unmount();
     }

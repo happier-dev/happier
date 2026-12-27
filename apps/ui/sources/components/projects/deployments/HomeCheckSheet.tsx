@@ -156,7 +156,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
     : withDefaultWords(then, title, address, heartbeat), [address, heartbeat, ownWords, then, title]);
   const channels = useNotifyMeChannelOptions(then.kind === 'notifyMe', lifetime);
   const target = React.useMemo(() => buildTriggerTarget(onFailure, 'account'), [onFailure]);
-  const room = offer.kind === 'unavailable' ? null : describeHomeCheckRoom(offer);
+  const room = offer.kind === 'unavailable' ? null : describeHomeCheckRoom(offer, props.subject);
 
   const changeFields = React.useCallback((next: FieldCheck) => {
     setStatus(null);
