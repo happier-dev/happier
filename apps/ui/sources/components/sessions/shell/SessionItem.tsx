@@ -777,8 +777,8 @@ const SessionItemContent = React.memo(
         const [isRowHovered, setIsRowHovered] = React.useState(false);
         const [isActionsHovered, setIsActionsHovered] = React.useState(false);
         const [keyboardFocusWithin, setKeyboardFocusWithin] = React.useState(false);
-        const [tagMenuOpen, setTagMenuOpen] = React.useState(false);
-        const [tagMenuEverOpened, setTagMenuEverOpened] = React.useState(false);
+        const [tagMenuAnchor, setTagMenuAnchor] = React.useState<'action' | 'row' | null>(null);
+        const tagMenuOpen = tagMenuAnchor !== null;
         const [snoozeOpen, setSnoozeOpen] = React.useState(false);
         const copyFeedback = useHappierCopyFeedback();
         const [rowWidth, setRowWidth] = React.useState<number | null>(null);
@@ -1223,10 +1223,7 @@ const SessionItemContent = React.memo(
             onEnterSelectionMode: handleEnterSelectionMode,
             touchPrimaryPointer,
             setContextMenuOpen,
-            openTagsMenuFromContext: () => {
-                setTagMenuEverOpened(true);
-                setTagMenuOpen(true);
-            },
+            openTagsMenuFromContext: () => setTagMenuAnchor('row'),
             reminder,
         });
 
@@ -1621,68 +1618,50 @@ const SessionItemContent = React.memo(
         // the row is engaged on the web, where they replace the status (owner 2026-11-11).
         const rowActionButtons = showRowActions ? (<>
             {showTagAction ? (
-                tagMenuEverOpened || Platform.OS === 'web' ? (
-                    <DropdownMenu
-                        open={tagMenuOpen}
-                        onOpenChange={(next) => {
-                            setTagMenuOpen(next);
-                            if (next) setTagMenuEverOpened(true);
-                        }}
-                        items={tagMenuItems}
-                        onSelect={handleTagMenuSelect}
-                        onCreateItem={handleTagMenuCreate}
-                        createItemDisplay={(query) => ({
-                            title: `${t('dropdown.createItem.prefix')} ${query}`,
-                            leftGap: 8,
-                            rowContainerStyle: { paddingVertical: theme.space.s6 },
-                            titleStyle: { fontSize: 14, lineHeight: 20 },
-                            titleNode: (
-                                <>
-                                    {t('dropdown.createItem.prefix')}
-                                    <RNText style={styles.tagChipInlineText} numberOfLines={1}>
-                                        {query}
-                                    </RNText>
-                                </>
-                            ),
-                            icon: <Icon name="plus" size={16} color={rowActionIconColor} />,
-                        })}
-                        placement="bottom"
-                        popoverAnchorAlign="end"
-                        variant="slim"
-                        search={true}
-                        searchPlaceholder={t('sessionTags.searchOrAddPlaceholder')}
-                        emptyLabel={null}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={false}
-                        maxWidthCap={220}
-                        popoverPortalWebTarget="body"
-                        trigger={({ toggle }) => (
-                            <IconButton
-                                testID="session-item-tag-action"
-                                {...rowActionButtonProps}
-                                onPress={(e) => {
-                                    stopRowPressPropagation(e);
-                                    setTagMenuEverOpened(true);
-                                    toggle();
-                                }}
-                                accessibilityLabel={t('sessionTags.editTagsLabel')}
-                                icon={<TagIcon size={14} color={rowActionIconColor} />}
-                            />
-                        )}
-                    />
-                ) : (
-                    <IconButton
-                        testID="session-item-tag-action"
-                        {...rowActionButtonProps}
-                        onPress={(e) => {
-                            stopRowPressPropagation(e);
-                            setTagMenuEverOpened(true);
-                            setTagMenuOpen(true);
-                        }}
-                        accessibilityLabel={t('sessionTags.editTagsLabel')}
-                        icon={<TagIcon size={14} color={rowActionIconColor} />}
-                    />
-                )
+                <DropdownMenu
+                    open={tagMenuAnchor === 'action'}
+                    onOpenChange={(open) => setTagMenuAnchor(open ? 'action' : null)}
+                    items={tagMenuItems}
+                    onSelect={handleTagMenuSelect}
+                    onCreateItem={handleTagMenuCreate}
+                    createItemDisplay={(query) => ({
+                        title: `${t('dropdown.createItem.prefix')} ${query}`,
+                        leftGap: 8,
+                        rowContainerStyle: { paddingVertical: theme.space.s6 },
+                        titleStyle: { fontSize: 14, lineHeight: 20 },
+                        titleNode: (
+                            <>
+                                {t('dropdown.createItem.prefix')}
+                                <RNText style={styles.tagChipInlineText} numberOfLines={1}>
+                                    {query}
+                                </RNText>
+                            </>
+                        ),
+                        icon: <Icon name="plus" size={16} color={rowActionIconColor} />,
+                    })}
+                    placement="bottom"
+                    popoverAnchorAlign="end"
+                    variant="slim"
+                    search={true}
+                    searchPlaceholder={t('sessionTags.searchOrAddPlaceholder')}
+                    emptyLabel={null}
+                    showCategoryTitles={false}
+                    matchTriggerWidth={false}
+                    maxWidthCap={220}
+                    popoverPortalWebTarget="body"
+                    trigger={({ toggle }) => (
+                        <IconButton
+                            testID="session-item-tag-action"
+                            {...rowActionButtonProps}
+                            onPress={(e) => {
+                                stopRowPressPropagation(e);
+                                toggle();
+                            }}
+                            accessibilityLabel={t('sessionTags.editTagsLabel')}
+                            icon={<TagIcon size={14} color={rowActionIconColor} />}
+                        />
+                    )}
+                />
             ) : null}
             {talkActionVisible ? (
                 <IconButton
@@ -2112,13 +2091,10 @@ const SessionItemContent = React.memo(
                         showCategoryTitles={false}
                     />
                 ) : null}
-                {supportsTag && tagMenuOpen ? (
+                {supportsTag && tagMenuAnchor === 'row' ? (
                     <ContextMenu
-                        open={tagMenuOpen}
-                        onOpenChange={(next) => {
-                            setTagMenuOpen(next);
-                            if (next) setTagMenuEverOpened(true);
-                        }}
+                        open
+                        onOpenChange={(open) => setTagMenuAnchor(open ? 'row' : null)}
                         anchorRef={contextMenuAnchorRef}
                         items={tagMenuItems}
                         onSelect={handleTagMenuSelect}

@@ -138,6 +138,7 @@ describe('SessionItem real web touch responder', () => {
     async function renderRow(options: {
         layout?: React.ComponentProps<typeof ModelBackedSessionItem>['rowLayout'];
         withMark?: boolean;
+        onSetTags?: (tags: string[]) => void;
         onOpen?: (open: boolean) => void;
     } = {}) {
         const session = createSessionFixture({ id: 'touch_row', metadata: null, presence: 1 });
@@ -145,6 +146,7 @@ describe('SessionItem real web touch responder', () => {
             const [open, setOpen] = React.useState(false);
             return <ModelBackedSessionItem session={session} serverId={serverId} onTogglePinned={vi.fn()}
                 rowLayout={options.layout}
+                tagsEnabled={options.onSetTags !== undefined} tags={['A', 'B']} onSetTags={options.onSetTags}
                 rowViewModelOverrides={options.withMark ? { rowContext: {
                     leadingMark: 'none', leadingMarkShowsProject: false, projectPlacement: 'none',
                     project: null, projectFaviconSource: null, checkout: null, machine: null,
@@ -271,6 +273,26 @@ describe('SessionItem real web touch responder', () => {
         await act(async () => { document.body.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })); });
         expect(actions()).toBeNull();
         rings.mockRestore();
+    });
+
+    it.each([false, true])('opens one tag field from the row action (touch primary pointer: %s)', async (coarse) => {
+        media.setCoarse(coarse);
+        const row = await renderRow({ onSetTags: vi.fn(), layout: resolveSessionRowLayout({ preset: 'detailed' }) });
+        await act(async () => {
+            row.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+        });
+        const tagAction = container.querySelector<HTMLElement>('[data-testid="session-item-tag-action"]');
+        if (!tagAction) throw new Error('Expected the Edit tags row action');
+        await act(async () => {
+            tagAction.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, buttons: 1 }));
+            tagAction.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, buttons: 1 }));
+            tagAction.focus();
+            tagAction.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }));
+            tagAction.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+            tagAction.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+        });
+        await vi.waitFor(() => expect(document.querySelectorAll('input')).toHaveLength(1));
+        expect(navigate).not.toHaveBeenCalled();
     });
 
     it('updates a mounted fine-pointer row when the primary pointer becomes coarse', async () => {
