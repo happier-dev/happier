@@ -364,6 +364,7 @@ import { NON_BYPASSING_SESSION_PERMISSION_MODES } from "@happier-dev/protocol/ru
 import { RawIngressStructuredInputV1Schema, hasRawStructuredInputSemanticContentV1 } from "@happier-dev/protocol/runtime/input/structuredInputV1";
 import { SessionUpdatePostOutputV1Schema } from "@happier-dev/protocol/sessions/relations/workerUpdateV1";
 import { captureSessionComposerMessageAttachments, readSessionComposerMessageIntent, readSessionComposerMessagingOutcome, submitSessionComposerMessagingAction } from "@/components/sessions/composer/sessionComposerMessaging";
+import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from "@happier-dev/protocol/runtime/input/structuredInputV1";
 import { sanitizeSessionUserMessageSendMeta } from "@happier-dev/protocol/sessions/userMessageRpc";
 import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
@@ -8491,7 +8492,7 @@ export function useSessionComposerController({
                                             trackMessageSent();
                                             requestMountedTranscriptFollow();
                                             return { status: 'accepted' };
-                                            } finally { await captured?.releaseSnapshots(); }
+                                            } finally { await observeComposerSubmissionCleanup(captured?.releaseSnapshots); }
                                         },
                                     },
                                     clearAcceptedSnapshot: (acceptedSnapshot) => {

@@ -21,6 +21,7 @@ import { captureSessionDraftCurrentness, clearSessionMessagingDraftMutationAttem
 import { resolveAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import { sendableAttachmentDrafts } from '@/components/sessions/attachments/attachmentDraftModel';
 import { captureSessionComposerMessageAttachments } from './sessionComposerMessaging';
+import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { readSessionComposerMessageAdmission, type AdmittedSessionComposerMessageResult } from './readSessionComposerMessageAdmission';
 
 export type SessionDraftSubmitResult = ActionExecuteFailure | Readonly<{ ok: true; result: AdmittedSessionComposerMessageResult }>;
@@ -146,6 +147,6 @@ async function submitRetainedSessionDraft(input: Parameters<typeof submitSession
                 clearSessionMessagingDraftMutationAttempt({ scope: sessionTarget, sessionId: sessionTarget.sessionId, localId: attempt.localId });
             }
             return result;
-        } finally { await captured.releaseSnapshots(); }
+        } finally { await observeComposerSubmissionCleanup(captured.releaseSnapshots); }
     } finally { account.dispose(); }
 }

@@ -16,6 +16,7 @@ import type { TransferFileReader } from '@/sync/domains/transfers/runtime/transf
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
+import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 
 export async function prepareTargetComposerAttachments(input: Readonly<{
     attachments: readonly ComposerAttachmentDraftV1[];
@@ -168,9 +169,7 @@ export async function prepareTargetComposerAttachments(input: Readonly<{
         }
         return { attachments, releaseOnRejection };
     } catch {
-        try { await releaseOnRejection(); } catch (error) {
-            if (!input.signal?.aborted) throw error;
-        }
+        await observeComposerSubmissionCleanup(releaseOnRejection);
         return null;
     }
 }

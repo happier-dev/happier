@@ -1,3 +1,4 @@
+import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { MENTION_KIND_V1, parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { SessionDraftSessionMessagingValueV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
@@ -194,9 +195,7 @@ export async function captureSessionComposerMessageAttachments(input: Readonly<{
         }
         return { structuredInput: { ...input.structuredInput, composerAttachments: attachments }, releaseSnapshots };
     } catch {
-        try { await releaseSnapshots(); } catch (error) {
-            if (!input.signal?.aborted) throw error;
-        }
+        await observeComposerSubmissionCleanup(releaseSnapshots);
         return null;
     }
 }

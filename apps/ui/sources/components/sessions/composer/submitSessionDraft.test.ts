@@ -30,6 +30,7 @@ import { publishMachineActivity } from '@/sync/domains/machines/machineActivity'
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -50,6 +51,7 @@ const { submitSessionDraft } = await import('./submitSessionDraft');
 const originalState = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let serverId = '';
+let registerReplyMachine: () => void;
 const sessionId = 'capture-destination';
 const target = () => ({ serverId, accountId: 'alice', sessionId });
 
@@ -77,6 +79,16 @@ beforeEach(async () => {
         operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
     homes.answer(serverId, '/v1/machines/machine_1', { body: { machine } });
+    registerReplyMachine = () => {
+        const replyMachine = { ...machine, operationProtocolCapabilities: {
+            ...machine.operationProtocolCapabilities, sessionMessageReply: { protocolVersions: [1] },
+        } };
+        homes.answer(serverId, '/v1/machines', { body: [replyMachine] });
+        homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: replyMachine } });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { body: {
+            results: [{ machineId: machine.id, status: 'found', machine: replyMachine }],
+        } });
+    };
     // This Session uses an ordinary enrolled machine, with no managed wake to admit.
     homes.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
@@ -100,6 +112,7 @@ afterEach(async () => {
     connection = undefined;
     await homes.reset();
     resetSessionDraftRepositoryForTests();
+    retirePresentationNotice('composer-submission-cleanup');
     writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target()), []);
     storage.setState(originalState, true);
 });
@@ -775,5 +788,80 @@ describe('submitSessionDraft', () => {
         expect(projected.text).toBe('Existing words\n\n[Image #1] first note\n\n[Image #2] second note');
         expect(owner.read().document.text).toBe('');
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope))).toEqual([]);
+    });
+
+    it.each([
+        { status: 'alreadyAccepted', failedStage: 'source-snapshot' },
+        { status: 'replied', failedStage: 'target-snapshot' },
+        { status: 'rejected', failedStage: 'target-snapshot' },
+    ] as const)('preserves $status when $failedStage cleanup fails', async ({ status, failedStage }) => {
+        const { ComposerAttachmentDraftV1Schema } = await import('@happier-dev/protocol/runtime/input/composerAttachmentV1');
+        const { ComposerContentClaimRequestV1Schema } = await import('@happier-dev/protocol/runtime/input/composerContentV1');
+        const scope = target();
+        const ref = { kind: 'session', sessionId } as const;
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
+        const text = 'Review the attached picture';
+        const kind = { pluginId: 'com.example.media', localId: 'image' };
+        const attachment = ComposerAttachmentDraftV1Schema.parse({
+            v: 1, instanceId: 'picture', attachment: kind, key: 'photo', value: {},
+            presentation: { label: 'Picture', typeLabel: 'Image' },
+            content: { kind: 'stagedMedia', handle: {
+                v: 1, id: 'draft-stage', executionTarget: { serverId, machineId: 'machine_1' },
+                owner: kind, mediaKind: 'image', mimeType: 'image/png', name: 'picture.png', sizeBytes: 4, sha256: 'a'.repeat(64),
+            } },
+        });
+        owner.replaceDocument({ text, composerAttachments: [attachment], structuredInputMentions: [] });
+        const releases: string[] = [];
+        daemonAnswer = request => {
+            if (request.method.endsWith(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CLAIM)) {
+                const { handle } = ComposerContentClaimRequestV1Schema.parse(request.params);
+                return { success: true, newlyAcquired: true,
+                    handle: { ...handle, id: handle.id === 'draft-stage' ? 'source-snapshot' : 'target-snapshot' } };
+            }
+            if (request.method.endsWith(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_RELEASE)) {
+                const id = (request.params as { handle: { id: string } }).handle.id;
+                releases.push(id);
+                return id === failedStage ? { success: false, error: 'Machine unavailable' } : { success: true };
+            }
+            throw new Error('Unexpected daemon request');
+        };
+        const code = 'session_input_target_unavailable';
+        homes.answer(serverId, '/v1/actions/session.message.send', { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(envelope).toMatchObject({ input: { structuredInput: { composerAttachments: [
+                { content: { handle: { id: 'target-snapshot' } } },
+            ] } } });
+            const localId = 'input' in envelope && isJsonObject(envelope.input) ? envelope.input.localId : undefined;
+            const result = SessionMessageSendResultV1Schema.parse(status === 'rejected' ? { status, code }
+                : status === 'replied' ? { status, localId, outcome: { kind: 'pass' } } : { status, localId });
+            return { body: { v: 1, actionId: 'session.message.send', requestId: envelope.requestId, execution: { ok: true, result } } };
+        } });
+        if (status === 'replied') {
+            registerReplyMachine();
+            const { createSessionDraftMessageExecute } = await import('./submitSessionDraft');
+            const { resolveAttachmentsUploadConfig } = await import('@/components/sessions/attachments/useAttachmentsUploadConfig');
+            const { captureSessionComposerMessageAttachments } = await import('./sessionComposerMessaging');
+            const localId = 'picture-request';
+            const snapshot = await captureSessionComposerMessageAttachments({
+                structuredInput: { v: 1, composerAttachments: [attachment] },
+                sourceComposerRef: ref, messageLocalId: localId, isCurrent: () => true,
+            });
+            expect(snapshot).not.toBeNull();
+            try {
+                const execute = createSessionDraftMessageExecute({ sessionTarget: scope, sourceComposerRef: ref, drafts: [],
+                    config: resolveAttachmentsUploadConfig(storage.getState().settings), originalMessage: text, isCurrent: () => true });
+                const result = await execute('session.message.send', {
+                    sessionId, message: text, localId, requestedAction: { v: 1, kind: 'send_now' }, reply: 'wait', timeoutSeconds: 30,
+                    structuredInput: snapshot?.structuredInput,
+                }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'alice' });
+                expect(result).toMatchObject({ ok: true, result: { status, localId, outcome: { kind: 'pass' } } });
+            } finally { await snapshot?.releaseSnapshots(); }
+        } else {
+            const result = await submitSessionDraft({ sessionTarget: scope });
+            expect(result).toMatchObject(status === 'rejected' ? { ok: false, errorCode: code } : { ok: true, result: { status } });
+            expect(owner.read().document.text).toBe(status === 'rejected' ? text : '');
+        }
+        expect(releases).toContain(failedStage);
+        expect(readPresentationNotice()).toMatchObject({ key: 'composer-submission-cleanup', severity: 'warning' });
     });
 });

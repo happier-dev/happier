@@ -22,6 +22,7 @@ import { isSessionMachineNotSharedV1, refuseSessionMachineNotSharedV1 } from '@h
 import { isMachineAwayUntilOwnDeviceStartsIt, isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
 import { storage } from '@/sync/domains/state/storage';
+import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
 import { resolveSessionMessageMachineId, type readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -415,12 +416,12 @@ export function createSessionMessageDelivery(params: Readonly<{
           ...input.structuredInput, composerAttachments: preparedAttachments.attachments,
         }) };
         if (!composerSubmission.isCurrent() || !account.accountLifetime.isCurrent() || signal?.aborted) {
-          await preparedAttachments.releaseOnRejection();
+          await observeComposerSubmissionCleanup(preparedAttachments.releaseOnRejection);
           return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired' };
         }
       }
       if (input !== authoredTargetInput && advertisedInputSchema && !supportsSessionMessageInputJsonSchema(advertisedInputSchema, input)) {
-        await preparedAttachments?.releaseOnRejection();
+        await observeComposerSubmissionCleanup(preparedAttachments?.releaseOnRejection);
         return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
       }
       if (args.reply === 'wait') params.onReplyAwaited?.(signal);
@@ -451,14 +452,14 @@ export function createSessionMessageDelivery(params: Readonly<{
       if (failure.success && failure.data.errorCode === STALE_SESSION_ATTACHMENTS
         && composerSubmission?.legacyAttachments && localId && 'message' in input) {
         forgetStaleFiles(machineId, input.structuredInput?.sessionAttachments ?? []);
-        await preparedAttachments?.releaseOnRejection();
+        await observeComposerSubmissionCleanup(preparedAttachments?.releaseOnRejection);
         return result;
       }
       const { SessionMessageSendResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
       const receipt = SessionMessageSendResultV1Schema.safeParse(result);
       if (preparedAttachments && receipt.success && (receipt.data.status === 'rejected'
         || receipt.data.status === 'alreadyAccepted' || receipt.data.status === 'replied')) {
-        await preparedAttachments.releaseOnRejection();
+        await observeComposerSubmissionCleanup(preparedAttachments.releaseOnRejection);
       }
       return result;
     } finally {
