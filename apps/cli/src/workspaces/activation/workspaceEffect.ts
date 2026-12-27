@@ -15,7 +15,7 @@ import { activateScmRuntimeContributionsOnDemand } from '@/scm/scmBackendCatalog
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { materializeProjectCheckout, type MaterializedProjectCheckout } from './materializeProjectCheckout';
 import { readProjectCloneSource } from './readProjectCloneSource';
-import { privateProjectCheckoutRefusal, resolvePrivateProjectCheckoutRoot } from './privateProjectCheckout';
+import { isPrivateProjectCheckoutRoot, privateProjectCheckoutRefusal, resolvePrivateProjectCheckoutRoot } from './privateProjectCheckout';
 import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 
 export type WorkspaceCheckoutEffect = Readonly<{
@@ -137,7 +137,10 @@ export async function createWorkspaceEffectScmRegistry(input: AdmittedScmEffect,
 export async function executeWorkspaceCheckoutEffect(input: WorkspaceCheckoutEffect,
   context: WorkspaceCheckoutEffectContext): Promise<MaterializedProjectCheckout> {
   const request = OpenProjectInputV1Schema.parse(input.request);
-  const expectedRoot = resolvePrivateProjectCheckoutRoot(input.workspaceRoot, input.workspaceRefId);
+  const attachmentRoot = request.source.kind === 'workspace' && request.materialization.kind === 'attach'
+    && input.existingRootPath !== undefined
+    && isPrivateProjectCheckoutRoot(input.workspaceRoot, input.existingRootPath) ? input.existingRootPath : undefined;
+  const expectedRoot = attachmentRoot ?? resolvePrivateProjectCheckoutRoot(input.workspaceRoot, input.workspaceRefId);
   // Physical readback belongs to the member that owns the private checkout.
   // The daemon receives this result only through its captured admitted child.
   const verified = async (checkout: MaterializedProjectCheckout): Promise<MaterializedProjectCheckout> => {
@@ -149,19 +152,17 @@ export async function executeWorkspaceCheckoutEffect(input: WorkspaceCheckoutEff
   const clone = request.source.kind === 'repository' && request.materialization.kind === 'clone'
     && request.materialization.destinationDirectoryName === input.workspaceRefId
     && request.materialization.destinationParentPath === input.workspaceRoot;
-  const attach = request.source.kind === 'workspace' && request.materialization.kind === 'attach'
-    && input.existingRootPath === expectedRoot;
   const worktree = request.source.kind === 'workspace' && request.materialization.kind === 'worktree'
     && request.materialization.targetPath === expectedRoot
-    && input.existingRootPath === resolvePrivateProjectCheckoutRoot(input.workspaceRoot, request.source.workspaceId);
-  if (!clone && !attach && !worktree) {
+    && input.existingRootPath !== undefined && isPrivateProjectCheckoutRoot(input.workspaceRoot, input.existingRootPath);
+  if (!clone && !attachmentRoot && !worktree) {
     throw privateProjectCheckoutRefusal('workspace_private_checkout_review_required');
   }
   context.signal.throwIfAborted();
   let scm: Awaited<ReturnType<typeof createWorkspaceEffectScmRegistry>> | undefined;
   const registry = async () => scm ??= await createWorkspaceEffectScmRegistry(input, context);
   try {
-    if (attach || worktree) {
+    if (attachmentRoot || worktree) {
       const sourceRoot = input.existingRootPath!;
       if (await realpath(sourceRoot) !== sourceRoot) throw privateProjectCheckoutRefusal();
       const gitPath = join(sourceRoot, '.git');
@@ -184,7 +185,7 @@ export async function executeWorkspaceCheckoutEffect(input: WorkspaceCheckoutEff
           throw privateProjectCheckoutRefusal('workspace_git_metadata_shared');
       }
     }
-    if (attach) {
+    if (attachmentRoot) {
       const checkout = await verified(await materializeProjectCheckout({ materialization: { kind: 'attach' }, sourceDirectory: expectedRoot,
         sourceRootPath: expectedRoot, subdir: request.subdir, signal: context.signal }));
       if (!request.cloneSource) return checkout;

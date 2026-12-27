@@ -1176,7 +1176,7 @@ describe('Project Open RPC', () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const material = mode === 'e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } : null;
     const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material, randomBytes: n => new Uint8Array(n) });
-    const key = { kind: 'workspace-ref' as const, serverId: homeId, id: 'bob-checkout' };
+    const key = { kind: 'workspace-ref' as const, serverId: homeId, id: action === 'copy_once' ? 'app' : 'bob-checkout' };
     const workspace = { id: key.id, serverId: homeId,
       machineId: fault === 'remote_source_ack' || fault === 'remote_source_refusal' || remoteNonemptyTarget ? 'remote-source' : 'machine', rootPath: root, createdAtMs: 1 };
     const rows: ProjectAccountRowV1[] = fault === 'folder_attach' ? [] : [{ key, revision: 0, content: cipher.seal({ key, value: workspace }) }];
@@ -1300,7 +1300,7 @@ describe('Project Open RPC', () => {
     let runtime: ProjectOpenRuntime = { serverId: homeId, serverHttpBaseUrl: installed.serverHttpBaseUrl, machineId: 'machine', accountId: 'requester',
       privateCheckout: { prepareNativeOperation: input => installed.machine.prepareNativeOperation(input) },
       readCredentials: async () => { throw new Error('Bob must not use custodian credentials'); } };
-    const targetRoot = syncing ? join(member.workspaceRoot, 'bob-sync') : root;
+    const targetRoot = syncing ? join(member.workspaceRoot, action === 'copy_once' ? 'app' : 'bob-sync') : root;
     nativeBoundary.privateRoot = syncing || cloneSource ? targetRoot : '';
     nativeBoundary.privateRoots = syncing ? [root] : [];
     nativeSyncFiles.source = syncing ? root : '';
@@ -1380,10 +1380,10 @@ describe('Project Open RPC', () => {
           selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
         expect(sourcePublication.workspaceRefs).toEqual(expect.arrayContaining([
           expect.objectContaining({ id: key.id, machineId: 'remote-source', rootPath: root }),
-          expect.objectContaining({ id: 'bob-sync', machineId: 'machine', rootPath: targetRoot }),
+          expect.objectContaining({ id: prepare.targetWorkspaceRefId, machineId: 'machine', rootPath: targetRoot }),
         ]));
         expect(sourcePublication.relationships).toEqual([expect.objectContaining({
-          enabled: false, controllerMachineId: 'remote-source', alphaWorkspaceRefId: key.id, betaWorkspaceRefId: 'bob-sync',
+          enabled: false, controllerMachineId: 'remote-source', alphaWorkspaceRefId: key.id, betaWorkspaceRefId: prepare.targetWorkspaceRefId,
         })]);
         const handler = targetHandlers.get(call.method);
         if (!handler) throw new Error('TARGET prepare was not registered');
@@ -1624,7 +1624,9 @@ describe('Project Open RPC', () => {
         expect(retained.phase).toBe('relationship');
         await expect(access(relationshipCredentialPath)).resolves.toBeUndefined();
         // A retry of an unconfirmed Open names the same private root, so it adopts this row.
-        expect(retained.input.targetWorkspaceRefId).toBe('bob-sync');
+        const published = await readProjectAccountRows({ credentials: { token, encryption: null }, serverId: installed.serverId,
+          selection: { kinds: ['workspace-ref'] } });
+        expect(retained.input.targetWorkspaceRefId).toBe(published.workspaceRefs.find(ref => ref.rootPath === targetRoot)?.id);
         return;
       }
       if (fault === 'endpoint_write_failure') {
@@ -1660,6 +1662,16 @@ describe('Project Open RPC', () => {
         const captured = productionSync?.handoffAdapter.listPrivateExecutions?.();
         if (fault !== 'enabled_graph_ack') expect(captured?.length ?? 0).toBe(action === 'create_relationship' ? 1 : 0);
         expect(rows.filter(row => row.key.kind === 'workspace-ref')).toHaveLength(2);
+        if (action === 'copy_once') {
+          expect(opened).toMatchObject({ workspace: { workspaceId: expect.not.stringMatching(/^app$/u) } });
+          const graph = rows.find(row => row.key.kind === 'relationship-graph');
+          if (graph?.content) expect(cipher.open(graph.key, graph.content).value).toMatchObject({ relationships: [] });
+          const result = OpenProjectResultV1Schema.parse(opened);
+          if (result.kind !== 'opened') throw new Error('Copy once did not open the target');
+          expect(await register(RPC_METHODS.PROJECTS_OPEN, runtime)({
+            ...input, source: { kind: 'workspace', workspaceId: result.workspace.workspaceId }, materialization: { kind: 'attach' },
+          }, context)).toMatchObject({ kind: 'opened', workspace: result.workspace, directory: targetRoot });
+        }
         expect(nativeBoundary.runAsUsers).toContain('mutagen-member-source');
         expect(nativeBoundary.runAsUsers).toContain('mutagen-member-target');
         if (action === 'create_relationship') {

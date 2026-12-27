@@ -486,14 +486,17 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const observedRefs = requester.rows.authorization?.requesterAccountProjection?.projectRequestRows?.sent.workspaceRefs;
         const privateRefs = deviceSnapshot ? snapshot.workspaceRefs.filter(ref => ref.id === sourceWorkspaceRefId
           || observedRefs?.some(observed => observed.id === ref.id)) : snapshot.workspaceRefs;
+        const syncTarget = input.materialization.kind === 'sync' ? { serverId: runtime.serverId,
+          machineId: runtime.machineId, rootPath: input.materialization.targetPath } : undefined;
+        const existingWorkspaceRefId = syncTarget ? resolveWorkspaceRefForMachineRoot(privateRefs, syncTarget)?.id : sourceWorkspaceRefId;
+        const stagedWorkspaceRefId = syncTarget && deviceSnapshot && existingWorkspaceRefId === undefined
+          ? resolveWorkspaceRefForMachineRoot(deviceSnapshot.workspaceRefs, syncTarget)?.id : undefined;
         privateCheckout = await preparePrivateProjectOpenCheckout({ runtime: runtime.privateCheckout!,
           ingress: context,
           admittedActionInput: input,
           requesterAccount, ...(retainedRequesterCustody ? { retainedRequesterCustody } : {}),
           request: privateRequest, requesterIdentity: executionIdentity, workspaceRefs: privateRefs,
-          existingWorkspaceRefId: input.materialization.kind === 'sync'
-            ? resolveWorkspaceRefForMachineRoot(privateRefs, { serverId: runtime.serverId,
-              machineId: runtime.machineId, rootPath: input.materialization.targetPath })?.id : sourceWorkspaceRefId,
+          existingWorkspaceRefId, stagedWorkspaceRefId,
           materializationKey, signal: context.signal,
           ...(agentCheckoutIdentity && input.materialization.kind === 'clone'
             ? { agentCheckoutName: basename(input.materialization.destinationParentPath),

@@ -1,6 +1,7 @@
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { isDeepStrictEqual } from 'node:util';
 import { basename } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
@@ -59,6 +60,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
   requesterIdentity: HostRequesterExecutionIdentity;
   workspaceRefs: readonly WorkspaceRefV1[];
   existingWorkspaceRefId?: string;
+  stagedWorkspaceRefId?: string;
   /** Actual existing Action/native invocation key; no new identity is minted. */
   materializationKey: string;
   /** The folder reserved for an Agent's clone. Its place is the person's own folder, wherever it was reserved. */
@@ -111,8 +113,10 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
       workspaceRefId: input.existingWorkspaceRefId ?? refuse(), createId: refuse }) : undefined;
   const prepared = preparePrivateProjectCheckout({ requesterIdentity: selected, memberRoot,
     workspaceRefs: input.workspaceRefs, ...(existing ? { workspaceRefId: input.existingWorkspaceRefId } : {}),
-    createId: () => materialization.kind === 'clone' ? materialization.destinationDirectoryName
-      : materialization.kind === 'sync' || materialization.kind === 'worktree' ? basename(materialization.targetPath ?? refuse())
+    ...(materialization.kind === 'sync' ? { destinationDirectoryName: basename(materialization.targetPath) } : {}),
+    createId: () => materialization.kind === 'sync' ? (input.stagedWorkspaceRefId ?? randomUUID())
+      : materialization.kind === 'clone' ? materialization.destinationDirectoryName
+        : materialization.kind === 'worktree' ? basename(materialization.targetPath ?? refuse())
         : attach && input.request.source.kind === 'folder' ? basename(input.request.source.path) : refuse() });
   if (!attach) admitPrivateProjectCheckoutDestination({ prepared, materialization,
     reviewIdentity: { accountId: selected.requester.accountId, serverId: snapshot.memberIdentity.homeServerIdentityId!,
@@ -177,6 +181,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     },
     validateCurrentRows(workspaceRefs: readonly WorkspaceRefV1[]) {
       preparePrivateProjectCheckout({ requesterIdentity: selected, memberRoot, workspaceRefs,
+        destinationDirectoryName: prepared.destinationDirectoryName,
         ...(existing ? { workspaceRefId: prepared.workspaceRefId } : {}), createId: () => prepared.workspaceRefId });
     },
     async materialize() {

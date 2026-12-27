@@ -11,7 +11,7 @@ import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSy
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { MaterializedProjectCheckout } from './materializeProjectCheckout';
 import type { createWorkspaceEffectScmRegistry, WorkspaceCheckoutEffect, WorkspaceCheckoutEffectContext } from './workspaceEffect';
-import { privateProjectCheckoutRefusal, resolvePrivateProjectCheckoutRoot } from './privateProjectCheckout';
+import { isPrivateProjectCheckoutRoot, privateProjectCheckoutRefusal } from './privateProjectCheckout';
 import type { WorkspaceSyncSourceRootLoan } from '@/workspaces/sync/workspaceSyncTypes';
 import type { WorkspaceSyncNativeCopyOwner } from '@/workspaces/sync/workspaceSyncFinalReadyFact';
 import type { ScmWorkspaceIntegrationWorkspaceTransferMetadata } from '@/scm/workspace/workspaceTransfer';
@@ -152,11 +152,13 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     })).agentPath;
   const managedTarget = configuration.localManagedTarget && configuration.snapshot.workspaceRefs.find(ref => ref.id === checkout.workspaceRefId
     && isWorkspaceSyncLocalNamespace(ref, configuration.serverId, configuration.machineId, configuration.localManagedTarget));
-  const targetRoot = configuration.localManagedTarget ? managedTarget?.rootPath : join(checkout.workspaceRoot, checkout.workspaceRefId);
-  if (!targetRoot || configuration.localManagedTarget && (dirname(targetRoot) !== checkout.workspaceRoot || checkout.existingRootPath !== targetRoot)) {
-    throw privateProjectCheckoutRefusal();
-  }
-  if (checkout.request.materialization.kind !== 'sync' || checkout.request.materialization.targetPath !== targetRoot) {
+  const materialization = checkout.request.materialization;
+  if (materialization.kind !== 'sync') throw privateProjectCheckoutRefusal();
+  const targetRoot = materialization.targetPath;
+  const validTarget = configuration.localManagedTarget
+    ? managedTarget?.rootPath === targetRoot && dirname(targetRoot) === checkout.workspaceRoot && checkout.existingRootPath === targetRoot
+    : isPrivateProjectCheckoutRoot(checkout.workspaceRoot, targetRoot);
+  if (!validTarget) {
     throw privateProjectCheckoutRefusal();
   }
   let snapshot: ActiveProjectAccountRowsSnapshot | null = configuration.snapshot;
@@ -165,7 +167,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     ? snapshot.workspaceRefs.find(ref => ref.id === sourceDescriptor.workspaceId && ref.serverId === configuration.serverId) : undefined;
   const isLocalWorkspace = (ref: import('@happier-dev/protocol').WorkspaceRefV1) => isWorkspaceSyncLocalNamespace(ref, configuration.serverId, configuration.machineId, configuration.localManagedTarget);
   const localSource = source && isLocalWorkspace(source) ? source : undefined;
-  if (localSource && !configuration.localManagedTarget && localSource.rootPath !== resolvePrivateProjectCheckoutRoot(checkout.workspaceRoot, localSource.id)) throw privateProjectCheckoutRefusal();
+  if (localSource && !configuration.localManagedTarget && !isPrivateProjectCheckoutRoot(checkout.workspaceRoot, localSource.rootPath)) throw privateProjectCheckoutRefusal();
   const localRoots = new Map<string, { rootPath: string; ownership?: WorkspaceRootOwnershipHandle }>([
     [checkout.workspaceRefId, { rootPath: targetRoot }], ...(localSource ? [[localSource.id, { rootPath: localSource.rootPath }] as const] : []),
   ]);
