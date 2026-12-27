@@ -26,7 +26,6 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { createCliMcpServerStore } from '@/settings/mcp/mcpServerStore';
 import { readSkillLibraryItems } from '@/prompts/skills/library/readSkillLibraryItems';
 import { readAccountPluginSkills } from '@/prompts/skills/library/readAccountPluginSkills';
-import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import type { UnavailableAgentPlugin } from '@/plugins/projection/registry/types';
 
 import type { SessionCreateSpawnRequest } from './parseSessionCreateSpawnOptions';
@@ -109,12 +108,10 @@ function defaultNormalizerDeps(): SessionCreateSpawnRequestNormalizerDeps {
     readCapabilityCatalogs: async (kinds) => {
       const credentials = await readStoredCredentials();
       if (!credentials) throw Object.assign(new Error('Capability catalogs unavailable'), { code: 'catalog_unavailable' });
-      const settings = await resolveAvailableAccountSettings({ credentials });
-      if (!settings) throw Object.assign(new Error('Capability catalogs unavailable'), { code: 'catalog_unavailable' });
       const [mcp, skills] = await Promise.all([
         kinds.mcp ? createCliMcpServerStore({ credentials }).readCatalog() : null,
         kinds.skills ? readSkillLibraryItems({ ...createCredentialedAccountArtifactStore(credentials),
-          readPluginSkills: (signal, skillIds) => readAccountPluginSkills({ credentials, settings, signal, skillIds, availableOnly: true }) }) : [],
+          readPluginSkills: (signal, skillIds) => readAccountPluginSkills({ credentials, signal, skillIds, availableOnly: true }) }) : [],
       ]);
       if (mcp && mcp.status !== 'ready') throw Object.assign(new Error('MCP catalog unavailable'), { code: 'catalog_unavailable' });
       return { mcp: mcp?.catalog.servers ?? [], skills };
