@@ -4,7 +4,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
 import { MachineAgentExecutionStateV1Schema } from '../capabilities/machineAgentInventory.js';
-import type { ReviewStartInput, ReviewReviewerSelectionV1 } from './reviewStart.js';
+import { readReviewEngineOptionsV1, type ReviewStartInput, type ReviewReviewerSelectionV1 } from './reviewStart.js';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '../plugins/runtime/sourceCustody.js';
 import { ExecutionRunProfileDescriptorSchema } from '../plugins/contributions/executionRunProfiles.js';
 import { PluginAgentRunnerV1Schema, PluginAgentRunnerSelectionV1Schema } from '../plugins/contributions/agentContributionV2.js';
@@ -145,7 +145,8 @@ export function refreshReviewNewRoundCostConsentV1(input: ReviewStartInput,
     if (!item?.costConsent) return candidate;
     refreshItem(item, candidate.engineId);
     // Preserve the reviewer's admitted JSON intersection; a spread widens opaque native option fields.
-    return Object.assign({}, candidate, { options: { ...candidate.options, [item.costConsent.optionKey]: costConsent === true } });
+    // Its own options replace the saved ones of its engine, so those must be carried in.
+    return Object.assign({}, candidate, { options: { ...readReviewEngineOptionsV1({ reviewers: [candidate], engines: input.engines }), [item.costConsent.optionKey]: costConsent === true } });
   };
   const reviewers = input.reviewers.map(refresh);
   const steps = input.steps?.map(step => ({ ...step, reviewers: step.reviewers.map(refresh) }));

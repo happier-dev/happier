@@ -758,7 +758,7 @@ describe('canonical review Run comments', () => {
     expect(await installedRecords.read(reviewRound.reviewId)).toBeNull();
   }));
 
-  it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed', 'paid-account-default', 'paid-account-override', 'paid-account-bounded'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
+  it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-shared-options', 'paid-alias-unconfirmed', 'paid-account-default', 'paid-account-override', 'paid-account-bounded'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });
     repositories.push(fixture.rootPath);
     const comparisonScope = mode === 'saved-work' ? {} : { sessionId: 'session-1' };
@@ -807,7 +807,7 @@ describe('canonical review Run comments', () => {
       intentInput: settledIntentInput,
     };
     const paid = mode.startsWith('paid-');
-    const explicitCostConsent = mode === 'paid-consented' ? true : mode === 'paid-account-override' ? false : undefined;
+    const explicitCostConsent = mode === 'paid-consented' || mode === 'paid-shared-options' ? true : mode === 'paid-account-override' ? false : undefined;
     const paidAutomaticWork = mode === 'paid-account-default' || mode === 'paid-account-override'
       ? { mode: 'unlimited' } as const
       : mode === 'paid-account-bounded' ? { mode: 'bounded', perRunUsd: 2 } as const : { mode: 'manual' } as const;
@@ -823,7 +823,9 @@ describe('canonical review Run comments', () => {
     const initial: ExecutionRunState = paid ? { ...settled, profileId: 'paid-review',
       intentInput: { ...settledIntentInput, acceptCharge: true,
         engines: { claude: { acceptCharge: true, effort: 'high' }, [reviewerEngineId]: { acceptCharge: true, effort: 'high' } },
-        reviewers: [{ kind: 'engine', engineId: reviewerEngineId, options: { acceptCharge: true, effort: 'high' } }] } } : settled;
+        reviewers: [{ kind: 'engine', engineId: reviewerEngineId,
+          // This reviewer's thinking level is saved for its engine, not on the reviewer itself.
+          ...(mode === 'paid-shared-options' ? {} : { options: { acceptCharge: true, effort: 'high' } }) }] } } : settled;
     const started: ExecutionRunManagerStartParams[] = [];
     const result = await runWithScmAccountScope('different-live-account', () => applyExecutionRunAction({ runId: initial.runId,
       params: { actionId: 'review.new_round', input: mode === 'fresh' ? { fresh: true } : explicitCostConsent === undefined ? {} : { costConsent: explicitCostConsent } },
