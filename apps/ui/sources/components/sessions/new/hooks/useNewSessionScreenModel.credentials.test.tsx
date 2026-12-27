@@ -10,6 +10,7 @@ import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
@@ -46,7 +47,7 @@ import { readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCata
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { getSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
@@ -1017,6 +1018,7 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedIn' as const, connected: false, selected: 'required-catalog-unavailable', acpReady: true, ready: false },
         { native: 'signedOut' as const, connected: false, selected: 'account-provider', acpReady: true, ready: true },
         { native: 'signedIn' as const, connected: false, selected: 'account-provider-picked', acpReady: true, ready: true },
+        { native: 'signedIn' as const, connected: false, selected: 'account-provider-favorite', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native-with-provider', acpReady: true, ready: false },
         // Uncertain Provider facts never hold Start: the Machine's own start answers with the exact reason.
         { native: 'signedOut' as const, connected: false, selected: 'provider-unconfirmed', acpReady: true, ready: true },
@@ -1026,13 +1028,14 @@ describe('New Session selected credential launch gate', () => {
         const bridge = await loadSyncSingletonForTests();
         const accountId = `credential-launcher-${scenario.native}-${scenario.connected}-${scenario.selected}-${scenario.acpReady}`;
         const signInRecovery = scenario.selected.startsWith('sign-in-');
+        const savedAccountFavorite = scenario.selected === 'account-provider-favorite';
         const connectedAccounts = signInRecovery ? [{ id: 'work', name: 'Work' }, { id: 'studio', name: 'Studio' }]
             : [{ id: 'work', name: 'Work' }];
         const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: scenario.connected ? connectedAccounts.map(account => ({
             ref: { service, accountId: account.id }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
             status: 'connected', kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
             displayName: account.name, providerIdentity: {}, expiresAt: null,
-        })) : scenario.selected === 'account-provider-picked' ? ['vercel-named', 'vercel-first', 'vercel-work'].map(id => ({
+        })) : scenario.selected === 'account-provider-picked' || savedAccountFavorite ? ['vercel-named', 'vercel-first', 'vercel-work'].map(id => ({
             ref: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: id },
             revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
             status: 'connected', kind: 'token', authenticationModeId: 'token', configurationReady: true, configurationRevision: null,
@@ -1045,6 +1048,16 @@ describe('New Session selected credential launch gate', () => {
         features.features.providers.enabled = true;
         features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
         const consumer = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const accountModel = {
+            source: 'connected_account', agentTargetKey, modelId: 'anthropic/claude-sonnet-4.6',
+            purpose: { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' },
+            endpointTemplateId: 'vercel-anthropic',
+        } as const;
+        const accountBinding = { purpose: accountModel.purpose, target: { kind: 'account', account: {
+            service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'vercel-work',
+        } } } as const;
+        const favoriteModel = { selection: { v: 2, updatedAt: 1, ref: accountModel }, connectedAccountBinding: accountBinding };
         const purposeValue = { v: 1 as const, bindings: signInRecovery ? [{
             purpose: { consumer, purpose: declaration.purpose },
             target: { kind: 'account' as const, account: { service, accountId: 'work' } },
@@ -1078,6 +1091,8 @@ describe('New Session selected credential launch gate', () => {
                 if (path === '/v1/features' || path === '/v1/features/authenticated') return Promise.resolve(Response.json(features));
                 if (path === '/v1/machines/read-batch' && init?.method === 'POST') return Promise.resolve(createMachineReadBatchResponseFixture(
                     init.body, id => id === machineRow.id ? machineRow : null));
+                if (savedAccountFavorite && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
+                    content: { t: 'plain', v: { lastUsedAgent: 'claude', favoriteModelSelectionsV1: [favoriteModel] } } }));
                 if (nativePicker && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
                     content: { t: 'plain', v: { useEnhancedSessionWizard: true, lastUsedAgent: 'claude' } } }));
                 if (lateDraft && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
@@ -1111,8 +1126,10 @@ describe('New Session selected credential launch gate', () => {
         const scope = { serverId: connection.home.id, accountId };
         mountedConnection = connection;
         rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: null });
-        storage.setState({ profileScope: scope, settingsScope: scope, settings: { ...settingsDefaults, lastUsedAgent: 'claude', useEnhancedSessionWizard: nativePicker },
-            profile });
+        storage.setState({ profileScope: scope, settingsScope: scope, settings: settingsParse({
+            lastUsedAgent: 'claude', useEnhancedSessionWizard: nativePicker,
+            ...(savedAccountFavorite ? { favoriteModelSelectionsV1: [favoriteModel] } : {}),
+        }), profile });
         const machine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
         storage.getState().applyMachines([machine], false, { sourceServerId: connection.home.id });
         if (!catalogFailed) {
@@ -1134,7 +1151,6 @@ describe('New Session selected credential launch gate', () => {
             id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, isBuiltIn: true, title: 'Codex',
             capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
-        const agentTargetKey = 'agent:happier.agent.claude/claude';
         const agentRequirements = readAccountAgentProviderRequirements(agentTargetKey, { kind: 'account' });
         if (!agentRequirements) throw new Error('Expected real first-party Claude Provider requirements');
         const lmstudio = ProviderContributionV1Schema.parse(LMSTUDIO_PROVIDER_CONTRIBUTION);
@@ -1154,14 +1170,6 @@ describe('New Session selected credential launch gate', () => {
                 endpointHealth: 'available', catalog: { stale: false }, loadState: 'loaded', visibility: 'visible' }],
         });
         const providerProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: [providerGroup] });
-        const accountModel = {
-            source: 'connected_account', agentTargetKey, modelId: 'anthropic/claude-sonnet-4.6',
-            purpose: { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' },
-            endpointTemplateId: 'vercel-anthropic',
-        } as const;
-        const accountBinding = { purpose: accountModel.purpose, target: { kind: 'account', account: {
-            service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'vercel-work',
-        } } } as const;
         const accountProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: [createProviderModelProjectionGroupFixture({
             ...providerGroup, connectionId: 'connected-source:vercel-work', providerName: 'Vercel AI Gateway', connectionName: 'Vercel work',
             connectedAccountTarget: accountBinding.target, connectionRole: 'named', connectionDisplayNameMode: 'custom',
@@ -1185,6 +1193,15 @@ describe('New Session selected credential launch gate', () => {
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: Record<string, unknown> }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
             if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
+                if (savedAccountFavorite && payload?.includeSavedConnections === true) {
+                    const requested = payload.favoriteConnectedAccountModels as readonly { binding: unknown; ref: unknown }[] | undefined;
+                    const requestedAccount = requested?.some(({ binding, ref }) => sameStrictJsonValue(binding, accountBinding)
+                        && sameStrictJsonValue(ref, accountModel));
+                    const groups = requestedAccount ? accountProjection.groups : [];
+                    return { ...accountProjection, groups, combinedProjection: {
+                        savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' },
+                    } };
+                }
                 if (scenario.selected === 'account-provider-picked') {
                     const connectedServices = payload?.connectedServices as { bindingsByServiceId: Record<string, unknown> } | undefined;
                     if (connectedServices?.bindingsByServiceId['happier.machine.vercel/vercel-account']) await accountRead.promise;
@@ -1366,7 +1383,7 @@ describe('New Session selected credential launch gate', () => {
             } finally { await screen.unmount(); }
             return;
         }
-        if (scenario.selected === 'account-provider-picked') {
+        if (scenario.selected === 'account-provider-picked' || savedAccountFavorite) {
             writeNewSessionDraftToRepository({ scope, draftId, draft: { ...connectedDraft,
                 agentTarget: { kind: 'agent', identity: consumer }, backendNewSessionOptionStateByTargetKey: {} } });
             const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
@@ -1389,12 +1406,35 @@ describe('New Session selected credential launch gate', () => {
             const screen = await renderScreen(<Picker />);
             try {
                 await act(async () => { current.onAgentPickerVisibilityChange?.(true); });
-                const row = `model-picker-overlay-option:${sessionModelSelectionKey(accountModel)}`;
-                await vi.waitFor(() => expect(screen.findByTestId(row)).toBeTruthy());
+                if (savedAccountFavorite) {
+                    await vi.waitFor(() => expect(rpc.mock.calls.map(([request]) => request.payload)).toContainEqual(expect.objectContaining({
+                        includeSavedConnections: true,
+                        favoriteConnectedAccountModels: [{ ref: accountModel, binding: accountBinding }],
+                    })));
+                }
+                const key = sessionModelSelectionKey(accountModel);
+                const row = await vi.waitFor(() => {
+                    const option = screen.findAll(node => typeof node.props.testID === 'string'
+                        && node.props.testID.startsWith('model-picker-overlay-option:')
+                        && (node.props.testID.includes(key) || node.props.testID.includes(accountModel.modelId)))[0];
+                    expect(option, screen.getTextContent()).toBeTruthy();
+                    return option!.props.testID;
+                });
                 await screen.pressByTestIdAsync(row);
                 await vi.waitFor(() => expect(current.modelPickerPresentation?.selected).toEqual(accountModel));
                 await vi.waitFor(() => expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
                     && JSON.stringify(request.payload?.connectedServices ?? {}).includes('vercel-work'))).toBe(true));
+                if (savedAccountFavorite) {
+                    await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                        modelSelection: { ref: accountModel },
+                        backendNewSessionOptionStateByTargetKey: { [agentTargetKey]: {
+                            connectedServicesBindingsByServiceId: { 'happier.machine.vercel/vercel-account': {
+                                source: 'connected', selection: 'profile', profileId: 'vercel-work',
+                            } },
+                        } },
+                    }));
+                    return;
+                }
                 // The account's own list has not answered: the row, the model's name and the account's name stay.
                 const chosen = async () => {
                     expect(screen.findByTestId(row)).toBeTruthy();

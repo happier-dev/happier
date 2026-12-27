@@ -83,7 +83,7 @@ export function resolveAgentSignInChoices(agent: MachineAgent, handlers: AgentSe
         return model.rootStep.sections.flatMap(section => section.kind === 'static'
             ? section.options.map(option => ({ kind: 'service' as const, serviceId: service.serviceId, serviceTitle: service.title, option })) : []);
     });
-    return offersMachineAgentNativeSignIn(agent, canManage) ? [...services, { kind: 'native' }] : services;
+    return offersMachineAgentNativeSignIn(agent, canManage) ? [{ kind: 'native' }, ...services] : services;
 }
 
 /** An account already connected to the Account is the way to sign in; otherwise the Agent's own login, then Connect. */

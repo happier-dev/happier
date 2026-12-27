@@ -24,7 +24,7 @@ import type { NewSessionCapabilityProbeContext } from '@/components/sessions/new
 import { resolveNewSessionOperationalBackendTarget, withNewSessionConfigOptionOverrides } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { sanitizeNewSessionConfigOverridesForModelSelection } from '@/components/sessions/new/modules/newSessionConfigOptionOverrideSanitization';
 import { computeAcpConfigOptionControlsForProvider } from '@/sync/domains/sessionControl/configOptionsControl';
-import { getV1FavoriteModelRefs, type FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
+import { getConnectedAccountFavoriteModels, getV1FavoriteModelRefs, type FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
 import { projectFavoriteModelEntries } from '@/components/sessions/modelPicker/favoriteModelEntries';
 import { buildFavoriteBackendIdentity } from '@/sync/domains/models/favoriteModelBackendIdentity';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -432,6 +432,8 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     // Models of a signed-in account are read on a computer; without one the Account's saved Providers answer.
     const combinedPickerConnectedServices = readsAccountCatalog ? undefined : pickerConnectedServices
         ?? (props.includeProviderConnectedAccounts ? EMPTY_CONNECTED_SERVICES : undefined);
+    const connectedFavoriteModels = React.useMemo(() => getConnectedAccountFavoriteModels(props.favoriteModelSelections ?? [], agentTargetKey),
+        [props.favoriteModelSelections, agentTargetKey]);
     const localProviderProjection = useProviderModelProjection({
         enabled: !props.providerProjection && providersFeatureEnabled && (props.selectedMachineId !== null || readsAccountCatalog),
         machineId: props.selectedMachineId,
@@ -444,6 +446,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         } : {}),
         favoriteSelections: getV1FavoriteModelRefs(props.favoriteModelSelections ?? [])
             .filter(ref => ref.agentTargetKey === agentTargetKey),
+        favoriteConnectedAccountModels: connectedFavoriteModels,
         ...(selectedPickerValue ? { currentSelection: selectedPickerValue } : {}),
     });
     const providerProjection = props.providerProjection ?? localProviderProjection;

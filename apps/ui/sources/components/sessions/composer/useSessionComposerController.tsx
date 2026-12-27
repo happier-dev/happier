@@ -157,7 +157,8 @@ import { admitTeamCredentialSelection } from "@/components/sessions/teamCredenti
 import { resourceHasAvailableTeamCredentialProviderModel } from "@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness";
 import { useScmSessionAutoRefresh } from "@/scm/refresh/useScmSessionAutoRefresh";
 import { storage, useStorage, useLocalSetting, useMachine, useServerScopedMachine, useSetting, useSocketStatus, useWorkspaceReviewCommentsDrafts } from "@/sync/domains/state/storage";
-import { useSettingsValues } from "@/sync/store/settingsReadHooks";
+import { useAccountSettingsScope, useScopedAccountSetting, useSettingsValues } from "@/sync/store/settingsReadHooks";
+import { getConnectedAccountFavoriteModels } from "@/sync/domains/models/favoriteModelSelections";
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from "@happier-dev/protocol/providers/catalog/reasoningEffort";
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix } from "@/sync/domains/scope/serverAccountScope";
 import type { SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
@@ -376,7 +377,7 @@ import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY, withSessionMessageModelSel
 import { useProviderSettings } from "@/providers/hooks/useProviderSettings";
 import { useProviderBindingStatus } from "@/providers/hooks/useProviderBindingStatus";
 import { presentSessionProviderBinding } from "@/providers/session/presentation";
-import { useProviderModelProjection } from "@/providers/hooks/useProviderModelProjection";
+import { EMPTY_PICKER_CONNECTED_SERVICES, useProviderModelProjection } from "@/providers/hooks/useProviderModelProjection";
 import { ExistingSessionModelPicker } from "@/components/sessions/modelPicker/ExistingSessionModelPicker";
 import { SessionModelRoutingHint } from '@/components/sessions/modelPicker/SessionModelRoutingHint';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
@@ -1042,6 +1043,14 @@ export function useSessionComposerController({
     const boundConnectedServices = React.useMemo(() => agentId
         ? readSessionConnectedServiceBindings({ metadata: ownerMetadata, agentId })
         : null, [agentId, ownerMetadata]);
+    const favoriteSettingsScope = useAccountSettingsScope(providerModelPickerDemanded);
+    const pickerFavorites = useScopedAccountSetting(
+        providerModelPickerDemanded && providersFeatureEnabled && !embedded
+            && areServerAccountScopesEqual(favoriteSettingsScope, sessionAccountScope) ? favoriteSettingsScope : null,
+        'currentFavoriteModelSelectionsV1',
+    );
+    const connectedFavoriteModels = React.useMemo(() => getConnectedAccountFavoriteModels(pickerFavorites, providerAgentTargetKey),
+        [pickerFavorites, providerAgentTargetKey]);
     const providerModelProjection = useProviderModelProjection({
         enabled: providersFeatureEnabled && providerAgentTargetKey !== null,
         // Demand is the open picker; a hidden surface's picker closes, so focus adds nothing here.
@@ -1054,6 +1063,7 @@ export function useSessionComposerController({
             includeSavedConnections: true as const,
         } : {}),
         ...(providerModelSelection ? { currentSelection: providerModelSelection.ref } : {}),
+        favoriteConnectedAccountModels: connectedFavoriteModels,
     });
     const selectedProviderProjectionGroup = providersFeatureEnabled && providerModelSelection?.ref.providerConnectionId
         ? providerModelProjection.data?.groups.find(
@@ -4742,7 +4752,8 @@ export function useSessionComposerController({
     const existingSessionModelPicker = React.useMemo(() => {
         if (modelChoiceByOwner) return undefined;
         if (!agentId || !modelPickerAgentTargetKey) return embedded?.allowedModels ? null : undefined;
-        const includeProviderConnectedAccounts = providersFeatureEnabled && !embedded?.allowedModels && boundConnectedServices !== null;
+        const pickerConnectedServices = boundConnectedServices ?? (connectedFavoriteModels.length > 0 ? EMPTY_PICKER_CONNECTED_SERVICES : null);
+        const includeProviderConnectedAccounts = providersFeatureEnabled && !embedded?.allowedModels && pickerConnectedServices !== null;
         return <SessionModelDiscoveryDetail
             agentId={agentId}
             machineId={controlMachineTarget?.machineId ?? machineId ?? null}
@@ -4797,7 +4808,7 @@ export function useSessionComposerController({
                         fillAvailableSpace
                         multiColumn
                         agentTargetKey={modelPickerAgentTargetKey}
-                        connectedServices={includeProviderConnectedAccounts ? boundConnectedServices : connectedServices}
+                        connectedServices={includeProviderConnectedAccounts ? pickerConnectedServices : connectedServices}
                         includeProviderConnectedAccounts={includeProviderConnectedAccounts}
                         declarationContext={declarationContext}
                         nativeModels={existingSessionNativeModels}
@@ -4883,6 +4894,7 @@ export function useSessionComposerController({
     }, [
         agentId,
         boundConnectedServices,
+        connectedFavoriteModels.length,
         declarationContext,
         resolveSessionModelDiscoveryContext,
         existingSessionHiddenNativeModelKeys,

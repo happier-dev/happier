@@ -61,11 +61,7 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     refreshProbe?: OptionPickerProbeState | null;
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
     favoriteBackendTargetKeys?: ReadonlyArray<string>;
-    onSelectFavoriteModel?: (
-        entry: ResolvedBackendCatalogEntry,
-        modelSelection: SessionModelSelectionV1,
-        configOverrides?: Readonly<Record<string, string>>,
-    ) => void;
+    onSelectFavoriteModel?: Parameters<typeof buildNewSessionFavoriteModelsPickerOption>[0]['onSelectFavoriteModel'];
     onSelectFavoriteModelOptionValue?: (
         entry: ResolvedBackendCatalogEntry,
         modelSelection: SessionModelSelectionV1,

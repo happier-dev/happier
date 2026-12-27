@@ -59,13 +59,13 @@ import { foldUnavailableRows } from '@/components/sessions/pickers/foldUnavailab
 import type { ProviderModelSelectionPurpose } from '@/providers/models/presentProviderModelRow';
 import {
     buildSessionModelPickerSections,
+    findConnectedAccountModelPickerOption,
     findSessionModelProjectionRow,
     resolveSessionModelSourceDescriptor,
     isSessionModelGatewaySlotSection,
     oneEndpointPerConnectedAccountModel,
     sessionModelConnectionTitle,
     sessionModelGroupsOfSameAccount,
-    type ConnectedAccountTitle,
     withSessionModelSourceSuffixes,
     type SessionModelPickerOption,
     type SessionModelPickerSection,
@@ -73,7 +73,7 @@ import {
     type SessionModelProjectionGroup,
     type SessionNativeModelOption,
 } from './buildSessionModelPickerSections';
-import { useGatewaySlotTitle } from './useGatewaySlotTitle';
+import { useConnectedAccountModelSourceTitle, useGatewaySlotTitle } from './useGatewaySlotTitle';
 import { openAddProviderForPicker, useAddProviderTargetForPicker } from './openAddProviderForPicker';
 import { useObservedAgentNeedsSignIn } from '@/agents/machineAgents/useObservedAgentNeedsSignIn';
 import { useKeepShownModelPickerRows, useNativeModelsWhileCatalogAnswers } from './keepShownModelPickerRows';
@@ -713,13 +713,11 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const hostNativeSourceLabel = React.useContext(SessionModelNativeSourceLabelContext);
     const hostApplyTiming = React.useContext(SessionModelApplyTimingContext);
     const nativeSourceLabel = props.nativeSourceLabel ?? hostNativeSourceLabel;
-    const connectedAccountGroups = React.useMemo(() => {
-        const connected = props.providerGroups.filter(group => group.connectedAccountTarget !== undefined);
-        return connected.length > 0 ? connected : EMPTY_PROJECTION_GROUPS;
-    }, [props.providerGroups]);
-    const connectedAccountSlotTitle = useGatewaySlotTitle(connectedAccountGroups, props.sourceBrowse?.serverId ?? null);
-    const connectedAccountTitle = React.useCallback<ConnectedAccountTitle>(group => group.connectedAccountTarget
-        ? connectedAccountSlotTitle?.({ target: group.connectedAccountTarget }) ?? null : null, [connectedAccountSlotTitle]);
+    const favoriteTargets = React.useMemo(() => props.favoriteEntries?.flatMap(entry => entry.connectedAccountBinding
+        ? [entry.connectedAccountBinding.target] : []), [props.favoriteEntries]);
+    const { groupTitle: connectedAccountTitle, slotTitle: connectedAccountSlotTitle, unavailableReason: connectedAccountUnavailableReason } = useConnectedAccountModelSourceTitle(
+        props.providerGroups, props.sourceBrowse?.serverId ?? null, favoriteTargets,
+    );
     const listedGroups = React.useMemo(() => oneEndpointPerConnectedAccountModel(props.providerGroups, {
         providerProtocols: props.providerProtocols,
         keptKeys: new Set([
@@ -845,8 +843,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             const key = favoriteModelPickerKey(value);
             const binding = entry.connectedAccountBinding;
             const projected = binding
-                ? projectedOptions.find(option => option.connectedAccountGroup && favoriteModelPickerKey(option.value) === key
-                    && findSessionModelProjectionRow([option.connectedAccountGroup], sessionModelSelectionKey(value), binding))
+                ? findConnectedAccountModelPickerOption(projectedOptions, value, binding)
                 : optionByKey.get(key);
             // An unbound favorite cannot replace rows from different Accounts or Pools.
             if (projected === null || favoriteKeys.has(key)) return [];
@@ -861,7 +858,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 ...(projected.standaloneDescription ? { description: projected.standaloneDescription } : {}) }];
             const unavailableReason = 'source' in entry.ref && entry.ref.source === 'team_resource'
                 ? retainedTeamModelUnavailableReason(entry.ref, props)
-                : undefined;
+                : binding ? connectedAccountUnavailableReason(binding.target) : undefined;
+            const sourceLabel = binding ? connectedAccountSlotTitle?.({ target: binding.target }) : entry.sourceLabel;
             return [{
                 ...saved,
                 ...(effort ? { labelSuffix: effort } : {}),
@@ -872,7 +870,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 accessibilityLabel: joinHappierFacts(entry.accessibilityLabel ?? entry.label ?? entry.ref.modelId, unavailableReason),
                 disabled: true,
                 // Its saved source still tells same-model rows apart; the shared suffix owner says "via <source>".
-                ...(entry.sourceLabel ? { source: { label: entry.sourceLabel, native: false } } : {}),
+                ...(sourceLabel ? { source: { label: sourceLabel, native: false } } : {}),
             }];
         });
         return [
@@ -888,7 +886,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 return options.length > 0 ? [{ ...section, options }] : [];
             }),
         ];
-    }, [props.favoriteEntries, props.teamCredentialResources, props.teamCredentialResourceStatusByKey, props.teamCredentialCatalogCondition, reportedModelPresentation.sections]);
+    }, [connectedAccountSlotTitle, connectedAccountUnavailableReason, props.favoriteEntries, props.teamCredentialResources, props.teamCredentialResourceStatusByKey, props.teamCredentialCatalogCondition, reportedModelPresentation.sections]);
     // "Built-in" only tells the agent's own models apart from provider and team groups; over the
     // only group it is noise (0.2 had none). A selected account/pool is identity and stays visible.
     // Browsing one source, the scope bar already names it, so

@@ -7,7 +7,7 @@ import { NewSessionPresetEdits } from '../components/NewSessionPresetEdits';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
-import { getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
+import { getConnectedAccountFavoriteModels, getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { useMachineFavorites } from '@/sync/store/settingsWriters';
@@ -2173,6 +2173,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         : null;
     const favoriteSelectionRefs = React.useMemo(() => getV1FavoriteModelRefs(favoriteModelSelections)
         .filter(ref => ref.agentTargetKey === selectedBackendTargetKey), [favoriteModelSelections, selectedBackendTargetKey]);
+    const connectedFavoriteModels = React.useMemo(() => getConnectedAccountFavoriteModels(favoriteModelSelections, selectedBackendTargetKey),
+        [favoriteModelSelections, selectedBackendTargetKey]);
     const selectedProviderSourceProjection = useProviderModelProjection({
         // Route/default resolution needs only an explicit saved source, never the full catalog.
         enabled: providersFeatureEnabled && (modelMachineId !== null || readsAccountModelCatalog) && hostDemanded && selectedProviderConnectionId !== null,
@@ -2518,6 +2520,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ...(readsAccountModelCatalog ? { observeSavedCatalogs: true as const }
             : { connectedServices: modelCatalogConnectedServices, includeSavedConnections: true as const }),
         favoriteSelections: favoriteSelectionRefs,
+        favoriteConnectedAccountModels: connectedFavoriteModels,
         ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
     });
     const applyDraftConnectedAccountBinding = (ref: SessionModelSelection['ref'] | null, binding: QualifiedConnectedAccountPurposeBindingV1 | undefined) => {

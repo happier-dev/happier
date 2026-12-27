@@ -187,16 +187,15 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         settingsScope,
     ]);
 
-    const handleSelectFavoriteModel = React.useCallback((
-        entry: ResolvedBackendCatalogEntry,
-        modelSelection: SessionModelSelectionV1,
-        configOverrides?: Readonly<Record<string, string>>,
+    const handleSelectFavoriteModel = React.useCallback<NonNullable<Parameters<typeof buildNewSessionAgentPickerOptions>[0]['onSelectFavoriteModel']>>((
+        entry, modelSelection, configOverrides, connectedAccountBinding,
     ) => {
         params.teamModels?.onSelectOtherModel();
         const nextSelection = {
             ...getEngineSelectionForTargetKey(entry.backendTargetKey),
             modelId: modelSelection.ref.modelId,
             modelSelection,
+            ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
             ...(configOverrides ? { configOverrides } : {}),
         };
         selectEngineSelection(entry, nextSelection);

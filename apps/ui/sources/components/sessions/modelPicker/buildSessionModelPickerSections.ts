@@ -119,6 +119,16 @@ export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOpti
      */
     standaloneDescription?: string;
 }>;
+export function findConnectedAccountModelPickerOption(
+    options: readonly SessionModelPickerOption[],
+    value: SessionModelPickerOptionValue,
+    binding: QualifiedConnectedAccountPurposeBindingV1,
+): SessionModelPickerOption | undefined {
+    const key = sessionModelSelectionKey(value);
+    return options.find(option => option.connectedAccountGroup && sessionModelSelectionKey(option.value) === key
+        && findSessionModelProjectionRow([option.connectedAccountGroup], key, binding));
+}
+
 export type SessionModelPickerSection = Omit<OptionPickerSection<SessionModelPickerOptionValue>, 'options'> & Readonly<{
     options: ReadonlyArray<SessionModelPickerOption>;
 }>;

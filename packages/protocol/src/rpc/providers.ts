@@ -44,14 +44,14 @@ import {
 } from '../providers/compatibility/v1.js';
 import { ModelVisibilityRefV1Schema, ProviderBoundModelRefSchema, serializeModelVisibilityRefV1 } from '../providers/selection/v1.js';
 import { SessionModelSelectionV1Schema } from '../providers/selection/v1.js';
-import { PersonalSessionModelRefSchema } from '../providers/selection/schemas.js';
+import { ConnectedAccountSessionModelRefV2Schema, PersonalSessionModelRefSchema } from '../providers/selection/schemas.js';
 import { SessionProviderBindingMetadataV1Schema } from '../providers/sessions/bindingMetadataV1.js';
 import {
   PROVIDER_WIRE_PROTOCOL_LIMITS_V1,
   ProviderWireProtocolSchema,
 } from '../providers/capabilities/v1.js';
 import { ProviderCatalogProbeModelsV1Schema } from '../providers/catalog/merge.js';
-import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../connect/connectedAccountPurposeBindings.js';
+import { qualifiedPurposeKey, QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { ProviderManualModelInputV1Schema } from '../providers/settings/v1.js';
@@ -839,6 +839,10 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   /** Presentation scope; selecting a source alone never mutates session intent. */
   sourceConnectionId: z.optional(ProviderConnectionIdSchema),
   favoriteSelections: z.optional(z.array(ProviderBoundModelRefSchema)),
+  favoriteConnectedAccountModels: z.optional(z.array(z.strictObject({
+    ref: ConnectedAccountSessionModelRefV2Schema,
+    binding: QualifiedConnectedAccountPurposeBindingV1Schema,
+  }))),
   /** Internal current-observation read used by bounded Pool fanout. It must not
    * schedule Provider refresh/materialization on every candidate Machine. */
   refreshPolicy: z.optional(z.literal('current_only')),
@@ -874,6 +878,15 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   value.favoriteSelections?.forEach((ref, index) => {
     if (ref.agentTargetKey !== value.agentTargetKey) ctx.addIssue({ code: 'custom',
       path: ['favoriteSelections', index, 'agentTargetKey'], message: 'Favorite belongs to another agent target' });
+  });
+  if (value.favoriteConnectedAccountModels && (!value.connectedServices || value.connectedAccountSourcePurpose
+    || (value.mode !== undefined && value.mode !== 'picker'))) {
+    ctx.addIssue({ code: 'custom', path: ['favoriteConnectedAccountModels'], message: 'Connected Account favorites require a Session picker projection' });
+  }
+  value.favoriteConnectedAccountModels?.forEach(({ ref, binding }, index) => {
+    if (ref.agentTargetKey !== value.agentTargetKey || qualifiedPurposeKey(ref.purpose) !== qualifiedPurposeKey(binding.purpose)) {
+      ctx.addIssue({ code: 'custom', path: ['favoriteConnectedAccountModels', index], message: 'Favorite must match its Agent and Connected Account purpose' });
+    }
   });
   if (value.application && value.application.agentTargetKey !== value.agentTargetKey) {
     ctx.addIssue({ code: 'custom', path: ['application', 'agentTargetKey'], message: 'Application belongs to another agent target' });

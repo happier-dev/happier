@@ -5,7 +5,8 @@ import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
+import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -28,6 +29,7 @@ import {
 type ProjectionError = Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }>['error'];
 type ProjectionSuccess = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
 
+export const EMPTY_PICKER_CONNECTED_SERVICES: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {} };
 const EMPTY_REFRESH_FAILURES: Readonly<NonNullable<ProjectionSuccess['refreshFailures']>> = Object.freeze([]);
 const selectCatalogContent = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
 
@@ -92,13 +94,20 @@ export function useProviderModelProjection(query: Readonly<{
     observeSavedCatalogs?: true;
     connectedAccountSourcePurpose?: QualifiedConnectedAccountPurposeV1;
     favoriteSelections?: readonly ProviderBoundModelRef[];
+    favoriteConnectedAccountModels?: Readonly<NonNullable<DaemonProviderModelProjectionRequestV1['favoriteConnectedAccountModels']>>;
     /** One gathered Home catalog; only the exact execution Machine resolves delivery. */
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
 }>) {
     const sharedMachine = useProviderPickerMachineIsShared(query.serverId, query.enabled ? query.machineId : null, true);
+    const connectedFavorites = !sharedMachine && query.machineId && !query.sourceConnectionId
+        && !query.connectedAccountSourcePurpose && !query.teamCredentialResources && query.mode !== 'management'
+        && query.favoriteConnectedAccountModels?.length ? query.favoriteConnectedAccountModels : undefined;
     // The person's accounts stay off a Restricted shared computer: a whole picker there reads only the chosen Provider.
     const input = sharedMachine && query.includeSavedConnections
-        ? { ...query, connectedServices: undefined, includeSavedConnections: undefined } : query;
+        ? { ...query, connectedServices: undefined, includeSavedConnections: undefined }
+        : connectedFavorites && !query.connectedServices
+            ? { ...query, connectedServices: EMPTY_PICKER_CONNECTED_SERVICES, includeSavedConnections: true as const }
+            : query;
     const combinedProjectionRequested = input.includeSavedConnections === true;
     const observeSavedCatalogs = input.observeSavedCatalogs === true;
     // Provider projection accepts Account/native refs. A Team source is already
@@ -142,7 +151,10 @@ export function useProviderModelProjection(query: Readonly<{
     const activeRef = React.useRef(active);
     activeRef.current = active;
     const selectionKey = requestedSelection ? sessionModelSelectionKey(requestedSelection) : '';
-    const favoriteKeys = requestedFavorites?.map(sessionModelSelectionKey) ?? [];
+    const favoriteKeys = [
+        ...(requestedFavorites?.map(sessionModelSelectionKey) ?? []),
+        ...(connectedFavorites?.map(({ ref, binding }) => stableJsonStringify([sessionModelSelectionKey(ref), binding])) ?? []),
+    ];
     const accountScopeKey = resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : input.serverId;
     const credentialKey = binding?.credentialKey ?? null;
     const baseScopeKey = modelProjectionScopeKey({ ...input, sourceConnectionId, selectionKey: '', favoriteKeys, accountScopeKey, credentialKey });
@@ -242,6 +254,7 @@ export function useProviderModelProjection(query: Readonly<{
                 ...(observeSavedCatalogs ? { observeSavedCatalogs: true as const } : {}),
                 ...(input.connectedAccountSourcePurpose ? { connectedAccountSourcePurpose: input.connectedAccountSourcePurpose } : {}),
                 ...(requestedFavorites ? { favoriteSelections: [...requestedFavorites] } : {}),
+                ...(connectedFavorites ? { favoriteConnectedAccountModels: [...connectedFavorites] } : {}),
                 ...(input.teamCredentialResources ? { teamCredentialResources: [...input.teamCredentialResources] } : {}),
             }, { signal: controller.signal });
             if (requestGeneration !== generation.current || !requestStillCurrent()) return null;

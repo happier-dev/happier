@@ -1104,6 +1104,7 @@ describe('runtime provider model-management composition', () => {
       resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
       readPoolTeamModels: async ({ target: pool, applications }) => {
         reads.push(pool);
+        if (pool.groupId === 'removed-pool') return null;
         return applications.flatMap(application => [['shared-model', 'available'], ['refused-model', 'policy_denied']] .map(([id, availability]) =>
           TeamCredentialProviderModelCatalogEntryV1Schema.parse({
             selection: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 1,
@@ -1122,6 +1123,23 @@ describe('runtime provider model-management composition', () => {
         gatewaySlots: [{ purpose: { consumer, purpose: 'upstream' }, target }], confidence: 'probe', compatibility: { confirmed: true },
       }] }] });
       expect(reads).toEqual([target]);
+
+      const favoritePool = { ...target, groupId: 'favorite-pool' };
+      const removedPool = { ...target, groupId: 'removed-pool' };
+      const favoriteRef = { source: 'connected_account' as const, agentTargetKey: fixture.agentTargetKey,
+        modelId: 'shared-model', endpointTemplateId: 'api', purpose: { consumer, purpose: 'upstream' } };
+      const withFavorites = { ...request, favoriteConnectedAccountModels: [target, favoritePool, removedPool].map(pool => ({
+        ref: favoriteRef, binding: { purpose: favoriteRef.purpose, target: pool },
+      })) };
+      reads.length = 0;
+      const favorites = await services.projectModels(withFavorites);
+      expect(favorites).toMatchObject({ status: 'success', groups: [
+        { connectedAccountTarget: target },
+        { connectedAccountTarget: favoritePool, rows: [{ ref: favoriteRef, gatewaySlots: [{ target: favoritePool }] }] },
+      ] });
+      expect(reads).toHaveLength(3);
+      expect(reads).toEqual(expect.arrayContaining([target, favoritePool, removedPool]));
+
       // A Run inside a Session asks the same list which of its Accounts the choice means.
       await expect(services.projectModels({ ...request, connectedAccountSourcePurpose: { consumer, purpose: 'upstream' } }))
         .resolves.toMatchObject({ status: 'success', groups: [{ connectedAccountTarget: target }] });

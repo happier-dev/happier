@@ -63,11 +63,7 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
     projectionCurrent: boolean;
     selectedPath: string | null;
     refreshProbe?: OptionPickerProbeState | null;
-    onSelectFavoriteModel: (
-        entry: ResolvedBackendCatalogEntry,
-        modelSelection: SessionModelSelectionV1,
-        configOverrides?: Readonly<Record<string, string>>,
-    ) => void;
+    onSelectFavoriteModel: NewSessionFavoriteModelsDetailProps['onSelectFavoriteModel'];
     onSelectFavoriteModelOptionValue?: (
         entry: ResolvedBackendCatalogEntry,
         modelSelection: SessionModelSelectionV1,
@@ -132,8 +128,8 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
                 projectionCurrent={params.projectionCurrent}
                 cwd={params.selectedPath}
                 refreshProbe={params.refreshProbe ?? null}
-                onSelectFavoriteModel={(entry, modelSelection, configOverrides) => {
-                    params.onSelectFavoriteModel(entry, modelSelection, configOverrides);
+                onSelectFavoriteModel={(...args) => {
+                    params.onSelectFavoriteModel(...args);
                     deferAgentInputPopoverClose(onRequestClose);
                 }}
                 onSelectFavoriteModelOptionValue={params.onSelectFavoriteModelOptionValue}

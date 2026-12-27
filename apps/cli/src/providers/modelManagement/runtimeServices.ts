@@ -113,6 +113,9 @@ import {
 import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { connectedAccountSessionModelRefKey } from '@happier-dev/protocol/providers/selection/v2';
 import { projectConnectedAccountCatalog, projectCurrentConnectedAccountSourceCatalogs, readConnectedAccountModelCatalog, readConnectedAccountCatalogSources, readProviderConnectedAccountSessionBindings, type ResolveManagedProviderPurposeBindingIntentSelection } from './connectedAccountCatalog';
 import { qualifySessionTeamCredentialProviderModels, selectSessionTeamCredentialProviderModel } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { readProviderConnectionSourceCatalog, projectProviderConnectionSourceCatalog, projectCurrentProviderConnectionBrokerCatalogs } from './providerConnectionSourceCatalog';
@@ -790,6 +793,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             provider?: Parameters<typeof projectConnectedAccountCatalog>[0]['provider'];
             sessionPurpose?: Parameters<typeof projectConnectedAccountCatalog>[0]['sessionPurpose'];
             catalogPurpose?: string;
+            favoriteModelKeys?: Set<string>;
           }[] = [];
           if (request.connectedServices) {
             const purpose = request.connectedAccountSourcePurpose;
@@ -860,6 +864,19 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             if (purpose && !provider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
             sources.push({ target: request.connectedAccountTarget, provider: provider ?? undefined, catalogPurpose: purpose?.purpose });
           }
+          if (adapter) for (const { ref, binding } of request.favoriteConnectedAccountModels ?? []) {
+            const purposeKey = qualifiedPurposeKey(binding.purpose);
+            const existing = sources.find(source => source.sessionPurpose
+              && qualifiedPurposeKey(source.sessionPurpose) === purposeKey
+              && sameStrictJsonValue(source.target, binding.target));
+            if (existing) {
+              existing.favoriteModelKeys?.add(connectedAccountSessionModelRefKey(ref));
+              continue;
+            }
+            const provider = getProviderContribution(registry, buildQualifiedPluginContributionKey(binding.purpose.consumer));
+            if (provider) sources.push({ target: binding.target, provider, sessionPurpose: binding.purpose,
+              favoriteModelKeys: new Set([connectedAccountSessionModelRefKey(ref)]) });
+          }
           const share = request.connectedPoolShare;
           const shareTarget = request.connectedAccountTarget;
           const shareAdmission = input.teamCredentialShareAdmission;
@@ -881,7 +898,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             invoke: invokeNative, observe, resolveContributedCatalogParsers: leasedCatalogParserResolver(lease) }) : undefined;
           const projections = await awaitWithinProviderOperation(Promise.allSettled(sources.map(async source => {
             const projection = await projectConnectedAccountCatalog({
-              request: { ...sourceRequest, connectedAccountTarget: source.target }, registry,
+              request: { ...sourceRequest, connectedAccountTarget: source.target,
+                ...(source.favoriteModelKeys ? { currentSelection: undefined } : {}) }, registry,
               agentPurpose: source.agentPurpose, provider: source.provider,
               sessionPurpose: source.sessionPurpose, purpose: source.catalogPurpose ?? source.sessionPurpose?.purpose,
               ...(adapter ? { support: adapter.support, adapterVersion: adapter.adapter.adapterVersion } : {}),
@@ -896,7 +914,18 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             });
             return { projection, current: !projection.error && projection.groups.length > 0 && await projection.isCurrent() };
           })), operationLifetime);
-          for (const result of projections) {
+          for (const [index, result] of projections.entries()) {
+            const favoriteModelKeys = sources[index]!.favoriteModelKeys;
+            if (favoriteModelKeys) {
+              if (result.status === 'fulfilled' && result.value.current) {
+                for (const group of result.value.projection.groups) {
+                  const rows = group.rows.filter(({ ref }) => 'source' in ref && ref.source === 'connected_account'
+                    && favoriteModelKeys.has(connectedAccountSessionModelRefKey(ref)));
+                  if (rows.length) groups.push({ ...group, rows });
+                }
+              }
+              continue;
+            }
             if (result.status === 'rejected') throw result.reason;
             const { projection, current } = result.value;
             if (projection.error) return { status: 'error', error: projection.error,
