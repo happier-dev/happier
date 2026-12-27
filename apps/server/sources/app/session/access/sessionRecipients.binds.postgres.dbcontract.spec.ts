@@ -87,7 +87,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             });
             await drainQueryEvents();
             publicationReads.push(queries.filter(event => /^SELECT\b/.test(event.query.trimStart())
-                && /FROM\s+"public"\."Session"(?:\s|$)/.test(event.query)
+                && /FROM\s+(?:"public"\.)?"Session"(?:\s|$)/.test(event.query)
                 && event.query.includes('"currentStorageState"')).length);
         };
         await publish(1);

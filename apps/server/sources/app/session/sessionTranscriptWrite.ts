@@ -432,7 +432,7 @@ type PostgresAllocatedHostedSessionRow = Readonly<{
 }>;
 
 const POSTGRES_INSERT_HOSTED_MESSAGE_CTE = `inserted_message AS (
-    INSERT INTO "public"."SessionMessage" (
+    INSERT INTO "SessionMessage" (
         "id",
         "sessionId",
         "seq",
@@ -478,7 +478,7 @@ const POSTGRES_INSERT_HOSTED_MESSAGE_CTE = `inserted_message AS (
 )`;
 
 const POSTGRES_ALLOCATE_INSERT_HOSTED_AND_STAMP_UNREAD_SQL = `WITH allocated AS (
-    UPDATE "public"."Session"
+    UPDATE "Session"
     SET "seq" = "seq" + 1,
         "meaningfulActivityAt" = COALESCE(CAST($3 AS timestamp), "meaningfulActivityAt"),
         "updatedAt" = CAST($4 AS timestamp)
@@ -520,7 +520,7 @@ FROM (SELECT 1) AS _probe
 LEFT JOIN allocated AS a ON TRUE`;
 
 const POSTGRES_ALLOCATE_INSERT_HOSTED_AND_ADVANCE_CAUGHT_UP_SQL = `WITH allocated AS (
-    UPDATE "public"."Session"
+    UPDATE "Session"
     SET "seq" = "seq" + 1,
         "meaningfulActivityAt" = COALESCE(CAST($3 AS timestamp), "meaningfulActivityAt"),
         "updatedAt" = CAST($4 AS timestamp)

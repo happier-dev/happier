@@ -90,7 +90,7 @@ export async function observePostgresSessionRows(databaseUrl: string) {
                 const result = executing.shift();
                 if (result?.kind !== 'query') throw new Error('Unattributed PostgreSQL completion');
                 completedStatements.push({ query: result.query, rows: result.rows });
-                if (/^SELECT\b/.test(result.query) && /FROM "public"\."Session"(?:\s|$)/.test(result.query)) {
+                if (/^SELECT\b/.test(result.query) && /FROM (?:"public"\.)?"Session"(?:\s|$)/.test(result.query)) {
                     if (stringAt(body).value !== `SELECT ${result.rows}`) {
                         throw new Error('PostgreSQL returned-row count disagrees with completion');
                     }

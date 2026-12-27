@@ -593,7 +593,7 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
     pm_agg."pending_run_ids",
     pm_agg."pending_from_others",
     st_agg."all_turns"
-FROM "public"."Session" s
+FROM "Session" s
 INNER JOIN "Account" owner_acc ON owner_acc."id" = s."accountId"
 LEFT JOIN "Account" viewer_acc ON viewer_acc."id" = $2
 LEFT JOIN "Account" resp_acc ON resp_acc."id" = s."responsibleAccountId"

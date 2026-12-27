@@ -674,7 +674,7 @@ export function getPostgresSessionCursorAudienceAndFencesSql(
                  'notifyOnce', f."notifyOnce",
                  'hasPersistentFollow', f."hasPersistentFollow"
                ))
-               FROM "public"."AccountSessionFollow" f
+               FROM "AccountSessionFollow" f
                WHERE f."sessionId" = ls."id"
                  AND ((f."following" = true AND f."hasPersistentFollow" = true)
                    OR f."notifyOnce" IS NOT NULL

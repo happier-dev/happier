@@ -79,8 +79,8 @@ const POSTGRES_RECIPIENT_SESSIONS_AND_GRANTS_SQL = `SELECT
   s."publishedThroughServerSeq",
   CAST(owner_acc."status" AS TEXT) AS "accountStatus",
   CASE WHEN ($3::boolean OR s."currentStorageState" IN ('hosted', 'snapshot_complete')) THEN COALESCE(grant_agg."grants", '[]'::jsonb) ELSE '[]'::jsonb END AS "grants"
-FROM "public"."Session" s
-INNER JOIN "public"."Account" owner_acc ON owner_acc."id" = s."accountId"
+FROM "Session" s
+INNER JOIN "Account" owner_acc ON owner_acc."id" = s."accountId"
 LEFT JOIN LATERAL (
   SELECT jsonb_agg(jsonb_build_object(
     'principalKind', g."principalKind",
@@ -89,11 +89,11 @@ LEFT JOIN LATERAL (
     'teamGroupId', g."teamGroupId",
     'effectiveAt', to_char(g."effectiveAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
   )) AS "grants"
-  FROM "public"."SessionShare" g
-  LEFT JOIN "public"."Account" ga ON g."principalKind" = 'account' AND ga."id" = g."sharedWithUserId"
-  LEFT JOIN "public"."Team" t ON g."principalKind" = 'team' AND t."id" = g."teamId"
-  LEFT JOIN "public"."TeamGroup" tg ON g."principalKind" = 'group' AND tg."id" = g."teamGroupId"
-  LEFT JOIN "public"."Team" tgt ON g."principalKind" = 'group' AND tgt."id" = tg."teamId"
+  FROM "SessionShare" g
+  LEFT JOIN "Account" ga ON g."principalKind" = 'account' AND ga."id" = g."sharedWithUserId"
+  LEFT JOIN "Team" t ON g."principalKind" = 'team' AND t."id" = g."teamId"
+  LEFT JOIN "TeamGroup" tg ON g."principalKind" = 'group' AND tg."id" = g."teamGroupId"
+  LEFT JOIN "Team" tgt ON g."principalKind" = 'group' AND tgt."id" = tg."teamId"
   WHERE g."sessionId" = s."id"
     AND (
       (g."principalKind" = 'account' AND ($2::boolean OR ga."status" = 'active'))

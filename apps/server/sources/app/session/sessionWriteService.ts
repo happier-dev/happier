@@ -1051,8 +1051,8 @@ const POSTGRES_SESSION_MUTATION_CONTEXT_SQL = `SELECT
     owner_acc."avatar" AS "ownerAccountAvatar",
     grant_agg."grants" AS "grants",
     follow_agg."followCandidates" AS "followCandidates"
-FROM "public"."Session" s
-INNER JOIN "public"."Account" owner_acc ON owner_acc."id" = s."accountId"
+FROM "Session" s
+INNER JOIN "Account" owner_acc ON owner_acc."id" = s."accountId"
 LEFT JOIN LATERAL (
     SELECT COALESCE(jsonb_agg(grant_row), '[]'::jsonb) AS "grants"
     FROM (
@@ -1071,8 +1071,8 @@ LEFT JOIN LATERAL (
                 'team', NULL,
                 'teamGroup', NULL
             ) AS grant_row
-        FROM "public"."SessionShare" g
-        INNER JOIN "public"."Account" ga ON ga."id" = g."sharedWithUserId" AND ga."status" = 'active'
+        FROM "SessionShare" g
+        INNER JOIN "Account" ga ON ga."id" = g."sharedWithUserId" AND ga."status" = 'active'
         WHERE g."sessionId" = s."id"
           AND g."principalKind" = 'account'
 
@@ -1096,16 +1096,16 @@ LEFT JOIN LATERAL (
                 ),
                 'teamGroup', NULL
             ) AS grant_row
-        FROM "public"."SessionShare" g
-        INNER JOIN "public"."Team" t ON t."id" = g."teamId" AND t."archivedAt" IS NULL
+        FROM "SessionShare" g
+        INNER JOIN "Team" t ON t."id" = g."teamId" AND t."archivedAt" IS NULL
         LEFT JOIN LATERAL (
             SELECT jsonb_agg(jsonb_build_object(
                 'accountId', tm."accountId",
                 'role', CAST(tm."role" AS TEXT),
                 'sessionAccessStartsAt', to_char(tm."sessionAccessStartsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
             )) AS "memberships"
-            FROM "public"."TeamMembership" tm
-            INNER JOIN "public"."Account" tma ON tma."id" = tm."accountId" AND tma."status" = 'active'
+            FROM "TeamMembership" tm
+            INNER JOIN "Account" tma ON tma."id" = tm."accountId" AND tma."status" = 'active'
             WHERE tm."teamId" = t."id"
               AND tm."status" = 'active'
               AND CAST(tm."role" AS TEXT) = ANY($4::text[])
@@ -1140,17 +1140,17 @@ LEFT JOIN LATERAL (
                     'memberships', COALESCE(tgm_agg."memberships", '[]'::jsonb)
                 )
             ) AS grant_row
-        FROM "public"."SessionShare" g
-        INNER JOIN "public"."TeamGroup" tg ON tg."id" = g."teamGroupId" AND tg."archivedAt" IS NULL
-        INNER JOIN "public"."Team" t ON t."id" = tg."teamId" AND t."archivedAt" IS NULL
+        FROM "SessionShare" g
+        INNER JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId" AND tg."archivedAt" IS NULL
+        INNER JOIN "Team" t ON t."id" = tg."teamId" AND t."archivedAt" IS NULL
         LEFT JOIN LATERAL (
             SELECT jsonb_agg(jsonb_build_object(
                 'sessionAccessStartsAt', to_char(tgm."sessionAccessStartsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                 'teamMembership', jsonb_build_object('accountId', tm."accountId", 'role', CAST(tm."role" AS TEXT))
             )) AS "memberships"
-            FROM "public"."TeamGroupMembership" tgm
-            INNER JOIN "public"."TeamMembership" tm ON tm."id" = tgm."teamMembershipId" AND tm."teamId" = tgm."teamId"
-            INNER JOIN "public"."Account" tma ON tma."id" = tm."accountId" AND tma."status" = 'active'
+            FROM "TeamGroupMembership" tgm
+            INNER JOIN "TeamMembership" tm ON tm."id" = tgm."teamMembershipId" AND tm."teamId" = tgm."teamId"
+            INNER JOIN "Account" tma ON tma."id" = tm."accountId" AND tma."status" = 'active'
             WHERE tgm."teamGroupId" = tg."id"
               AND tgm."teamId" = tg."teamId"
               AND tm."status" = 'active'
@@ -1169,7 +1169,7 @@ LEFT JOIN LATERAL (
         'notifyOnce', f."notifyOnce",
         'hasPersistentFollow', f."hasPersistentFollow"
     )), '[]'::jsonb) AS "followCandidates"
-    FROM "public"."AccountSessionFollow" f
+    FROM "AccountSessionFollow" f
     WHERE f."sessionId" = s."id"
       AND ((f."following" = true AND f."hasPersistentFollow" = true)
         OR f."notifyOnce" IS NOT NULL

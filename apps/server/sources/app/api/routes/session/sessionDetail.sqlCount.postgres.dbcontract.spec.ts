@@ -181,7 +181,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                     } else expect(response.json()).toMatchObject(expected);
                     const captured = statements.filter(event => event.query !== 'SELECT 1 /* detail-count-barrier */');
                     const sessionReads = captured.filter(({ query }) => /^SELECT\b/.test(query)
-                        && /FROM "public"\."Session"(?:\s|$)/.test(query));
+                        && /FROM (?:"public"\.)?"Session"(?:\s|$)/.test(query));
                     // Count the original DB result's DataRows, including ORM
                     // relation SELECTs, without replay or display-string parsing.
                     physicalSql!.assertHealthy();

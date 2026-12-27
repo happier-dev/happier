@@ -27,7 +27,7 @@ type PostgresPendingSessionStateRow = Readonly<{
     pendingVersion: number | string;
 }>;
 
-const POSTGRES_APPLY_PENDING_STATE_SQL = `UPDATE "public"."Session" AS s
+const POSTGRES_APPLY_PENDING_STATE_SQL = `UPDATE "Session" AS s
 SET
     "pendingVersion" = s."pendingVersion" + 1,
     "pendingCount" = GREATEST(0, s."pendingCount" + $2::integer),
@@ -51,7 +51,7 @@ FROM (
         "pendingUserActionRequestCount",
         "active",
         "archivedAt"
-    FROM "public"."Session"
+    FROM "Session"
     WHERE "id" = $1
 ) AS prev
 WHERE s."id" = prev."id"

@@ -111,12 +111,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
                     const shapes: Record<string, number> = {};
                     for (const { query } of statements) {
                         const shape = query === 'SELECT 1' ? 'SELECT 1'
-                            : `${query.split(/\s/, 1)[0]} ${query.match(/(?:FROM|UPDATE|INTO) "public"\."(\w+)"/)?.[1] ?? ''}`.trim();
+                            : `${query.split(/\s/, 1)[0]} ${query.match(/(?:FROM|UPDATE|INTO) (?:"public"\.)?"(\w+)"/)?.[1] ?? ''}`.trim();
                         shapes[shape] = (shapes[shape] ?? 0) + 1;
                     }
                     counts.push({ operation, status: response.statusCode, sql: statements.length,
-                        sessionWrites: statements.filter(({ query }) => /^(UPDATE|INSERT INTO) "public"\."Session"(?:\s|$)/.test(query)).length,
-                        sessionRows: statements.filter(({ query }) => /^SELECT\b/.test(query) && /FROM "public"\."Session"(?:\s|$)/.test(query))
+                        sessionWrites: statements.filter(({ query }) => /^(UPDATE|INSERT INTO) (?:"public"\.)?"Session"(?:\s|$)/.test(query)).length,
+                        sessionRows: statements.filter(({ query }) => /^SELECT\b/.test(query) && /FROM (?:"public"\.)?"Session"(?:\s|$)/.test(query))
                             .reduce((total, statement) => total + statement.rows, 0), shapes,
                         facePublications: publications.mock.calls.slice(published).filter(([event]) => event.payload.body.t === 'update-session').length });
                     return response;
