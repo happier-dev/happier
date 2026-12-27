@@ -2233,8 +2233,6 @@ it.each(['applied', 'refused', 'conflict'] as const)('settles the saved Team sel
         await act(async () => { reportPopoverContentLayout(screen.tree, { width: 400, height: 140 }); });
         await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:option:team_fixture')).not.toBeNull());
         await screen.pressByTestIdAsync('connect-sheet:saved-team:option:team_fixture');
-        await vi.waitFor(() => expect(screen.findHostByTestId('actions.confirmation-review.decision-approve'), screen.getTextContent()).not.toBeNull(), { timeout: 10_000 });
-        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
         if (outcome === 'refused') {
             await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:reconnect'), screen.getTextContent()).not.toBeNull(), { timeout: 10_000 });
             expect(writes).toBe(0);

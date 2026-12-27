@@ -687,7 +687,7 @@ describe('connected-service configuration Action owner', () => {
         }
     });
 
-    it.each([true, false])('retains live configuration records across native confirmation (approve=%s)', async approve => {
+    it.each([true, false])('retains live configuration records across a chosen Ask first (approve=%s)', async approve => {
         const account = { service, accountId: 'configured-account' };
         const input = { target: { kind: 'account' as const, account }, expectedRevision: 'before',
             values: { origin: 'https://after.test' }, secretValues: {} };
@@ -713,6 +713,8 @@ describe('connected-service configuration Action owner', () => {
         };
         const executor = createActionExecutor({
             presentUserActionConfirmation: async review => { reviews.push(review); return approve; },
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+                actions: { 'connectedServices.configuration.replace': { approvalRequiredSurfaces: ['ui'] } } }),
             connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
             observeActionExecution: async observation => { observations.push(observation); },
         });
