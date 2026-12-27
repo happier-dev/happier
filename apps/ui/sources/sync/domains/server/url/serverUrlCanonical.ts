@@ -116,7 +116,10 @@ export function createServerUrlComparableKey(raw: string): string {
     if (!canonical) return '';
     let next: string;
     try {
-        next = writeBoundedCache(comparableServerUrlCache, key, createProtocolServerUrlComparableKey(canonical));
+        // A gateway can serve independent Homes under one TLS origin.
+        const origin = createProtocolServerUrlComparableKey(canonical);
+        const { pathname } = new URL(canonical);
+        next = writeBoundedCache(comparableServerUrlCache, key, origin + (pathname === '/' ? '' : pathname));
     } catch {
         next = writeBoundedCache(comparableServerUrlCache, key, '');
     }
@@ -125,12 +128,8 @@ export function createServerUrlComparableKey(raw: string): string {
     return next;
 }
 
-/** Diagnostics compare endpoints, including their paths, rather than credential scopes alone. */
 export function createDiagnosticServerUrlKey(raw: string): string {
     const sanitized = sanitizeBugReportUrl(raw) ?? raw;
-    const canonical = canonicalizeServerUrl(sanitized);
     // A malformed nonempty URL is not evidence that two endpoints are equivalent.
-    if (!canonical) return sanitized.replace(/\/+$/, '');
-    const path = new URL(canonical).pathname;
-    return `${createServerUrlComparableKey(canonical)}${path === '/' ? '' : path}`;
+    return createServerUrlComparableKey(sanitized) || sanitized.replace(/\/+$/, '');
 }

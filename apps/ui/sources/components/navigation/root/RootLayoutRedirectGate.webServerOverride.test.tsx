@@ -158,6 +158,60 @@ describe('supplied Home admission before shell mount', () => {
         }
     });
 
+    it('opens the supplied path on a shared gateway in its own tab and retains the signed-in Home', async () => {
+        await import('@/sync/syncEngine');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { WebServerOverrideGate } = await import('./RootLayoutRedirectGate');
+        profiles.clearTabActiveServerId();
+        const retainedAddress = new URL('/a', window.location.href).href;
+        const suppliedAddress = new URL('/b', window.location.href).href;
+        const retained = await profiles.adoptHomeProfile({ descriptor: {
+            canonicalServerUrl: retainedAddress, homeServerIdentityId: 'srv_gateway_a',
+        }, source: 'manual' });
+        await profiles.setActiveServerId(retained.id, { scope: 'device' });
+        const credentials = { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig' };
+        expect(await TokenStorage.setCredentialsForServerUrl(retainedAddress, { serverId: retained.id }, credentials)).toBe(true);
+        runtimeFetch.mockImplementation(async (rawUrl) => {
+            const url = String(rawUrl);
+            if (url === `${suppliedAddress}/health`) return Response.json({ status: 'ok' });
+            if (url === `${suppliedAddress}/v1/features`) return Response.json(createSignInServiceFeaturesResponse(suppliedAddress));
+            return new Response(null, { status: 503 });
+        });
+
+        const previousHref = window.location.href;
+        const previousState = window.history.state;
+        window.history.replaceState(null, '', `/?server=${encodeURIComponent(suppliedAddress)}`);
+        function ShellProbe() {
+            return profiles.getActiveServerSnapshot().serverUrl;
+        }
+        try {
+            const initialCredentials = await resolveBootCredentials('web');
+            const screen = await renderScreen(<InjectedAuthProvider credentials={initialCredentials}>
+                <WebServerOverrideGate><ShellProbe /></WebServerOverrideGate>
+            </InjectedAuthProvider>);
+            try {
+                await act(async () => {
+                    await vi.waitFor(() => expect(profiles.getActiveServerSnapshot().serverUrl).toBe(suppliedAddress));
+                });
+                expect(screen.getTextContent()).toContain(suppliedAddress);
+                expect(initialCredentials).toBeNull();
+                expect(profiles.resolveUniqueServerProfileByUrl(suppliedAddress)).toMatchObject({
+                    canonicalServerUrl: suppliedAddress, serverIdentityId: 'srv_accounts_entry',
+                });
+                expect(profiles.getDeviceDefaultServerId()).toBe(retained.id);
+            } finally { await screen.unmount(); }
+        } finally {
+            window.history.replaceState(previousState, '', previousHref);
+            // Return to the original tab's device selection using the same persisted Home and Account data.
+            profiles.clearTabActiveServerId();
+            profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+        }
+        await expect(resolveBootCredentials('web')).resolves.toEqual(credentials);
+    });
+
     it('reveals Loading before a hidden desktop main window can verify its supplied Home', async () => {
         const address = 'https://desktop-home.example.test:3041';
         const mounted = vi.fn();

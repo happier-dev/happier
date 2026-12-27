@@ -103,11 +103,12 @@ describe('serverUrlCanonical', () => {
         expect(httpA).toBe(httpB);
     });
 
-    it('strips path/query/hash from comparable identity keys to match the shared protocol helper', () => {
+    it('keeps the Home path and strips query and fragment from comparable keys', () => {
         const rawUrl = 'https://Example.com:443/relay/path?x=1#fragment';
 
-        expect(createServerUrlComparableKey(rawUrl)).toBe('https://example.com');
-        expect(createServerUrlComparableKey(rawUrl)).toBe(createProtocolServerUrlComparableKey(rawUrl));
+        expect(createServerUrlComparableKey(rawUrl)).toBe('https://example.com/relay/path');
+        expect(createServerUrlComparableKey(rawUrl)).not.toBe(createServerUrlComparableKey('https://example.com/relay/other'));
+        expect(createServerUrlComparableKey('https://example.com')).toBe(createProtocolServerUrlComparableKey(rawUrl));
     });
 });
 

@@ -290,6 +290,48 @@ describe('connectHomeAtAddress', () => {
         }
     });
 
+    it.each([
+        ['same gateway', 'https://gateway.example.test/b'],
+        ['different origins', 'https://other.example.test/b'],
+    ])('adds an independent Home on %s and keeps Home A signed in after reload', async (_placement, addressB) => {
+        vi.resetModules();
+        const location = new URL('https://client.example.test/');
+        vi.stubGlobal('window', { ...windowEvents, location });
+        vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+        vi.stubGlobal('location', location);
+        const { operation, profiles } = await owner();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const addressA = 'https://gateway.example.test/a';
+        const identityA = 'srv_gateway_a';
+        const identityB = 'srv_gateway_b';
+        const homeA = await profiles.adoptHomeProfile({ descriptor: {
+            canonicalServerUrl: addressA, homeServerIdentityId: identityA,
+        }, source: 'manual' });
+        await profiles.setActiveServerId(homeA.id, { scope: 'device' });
+        const credentials = { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig' };
+        expect(await TokenStorage.setCredentialsForServerUrl(addressA, { serverId: homeA.id }, credentials)).toBe(true);
+        advertisedFeatures = createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: addressB },
+            serverIdentity: { serverIdentityId: identityB },
+        } });
+
+        await expect(TokenStorage.getCredentials()).resolves.toEqual(credentials);
+        const outcome = await operation.connectHomeAtAddress(input({ serverUrl: addressB })).catch((error: unknown) => error);
+        expect.soft(outcome).toMatchObject({
+            kind: 'connected', profile: { canonicalServerUrl: addressB, serverIdentityId: identityB },
+        });
+        expect.soft(profiles.getActiveServerSnapshot().serverUrl).toBe(addressA);
+        await expect.soft(TokenStorage.getCredentialsForServerUrl(addressB, { serverId: identityB })).resolves.toBeNull();
+
+        vi.resetModules();
+        const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
+        const reloaded = await owner();
+        const { TokenStorage: reloadedStorage } = await import('@/auth/storage/tokenStorage');
+        expect.soft(reloaded.profiles.getActiveServerSnapshot().serverUrl).toBe(addressA);
+        await expect.soft(reloadedStorage.getCredentialsForServerUrl(addressA, { serverId: homeA.id })).resolves.toEqual(credentials);
+        await expect(resolveBootCredentials('web')).resolves.toEqual(credentials);
+    });
+
     it('rejects an invalid address without probing or saving', async () => {
         const { operation, before, profileFacts } = await owner();
         expect(await operation.connectHomeAtAddress(input({ serverUrl: 'ftp://home.example.test' })))
