@@ -1031,6 +1031,39 @@ describe('private preset preparation operation', () => {
     expect(fixture.opened().prepared).toMatchObject({ operationId: 'operation-newer', status: 'cancelled' });
   });
 
+  it('reconciles an admitted build when its pending preset read rejects during Stop', async () => {
+    const fixture = storageFixture();
+    const stop = new AbortController();
+    let markReadStarted!: () => void;
+    const readStarted = new Promise<void>(resolve => { markReadStarted = resolve; });
+    let disconnect!: (error: Error) => void;
+    const readResponse = new Promise<never>((_, reject) => { disconnect = reject; });
+    let heldRead = false;
+    const destroyed: unknown[] = [];
+    const settling = settleManagedMachinePresetPreparationOperationV1({ ...identity, operationId: 'operation-one',
+      signal: stop.signal, custody: { mode: 'plain' }, composeBuild: async () => ({ input: buildInput }),
+      storage: { ...fixture.storage, read: async () => {
+        if (!heldRead && fixture.opened().prepared?.nativeOperationRef) {
+          heldRead = true;
+          markReadStarted();
+          return await readResponse;
+        }
+        return await fixture.storage.read();
+      } },
+      native: nativeFixture({
+        build: async () => ({ kind: 'pending', nativeOperationRef }),
+        destroy: async input => { destroyed.push(input); return { kind: 'confirmed' }; },
+      }),
+    });
+    const observed = settling.then(result => result, error => error);
+    await readStarted;
+    stop.abort();
+    disconnect(new Error('Home read disconnected'));
+    expect(await observed).toMatchObject({ kind: 'cancelled', prepared: { status: 'cancelled', operationId: 'operation-one' } });
+    expect(destroyed).toEqual([expect.objectContaining({ nativeOperation: nativeOperationRef })]);
+    expect(fixture.opened().prepared?.nativeOperationRef).toBeUndefined();
+  });
+
   it('Stop during replacement cleanup confirms old absence and prevents new composition', async () => {
     vi.useFakeTimers();
     try {

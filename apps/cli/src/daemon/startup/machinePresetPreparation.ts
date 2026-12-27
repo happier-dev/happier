@@ -65,20 +65,19 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
     if (!requester.accountSettingsContext) throw createRequesterSettingsUnavailableError('requester_account_settings');
     const actionsSettings = context.actionsSettings
         ?? normalizeActionsSettingsV1(requester.accountSettingsContext.settings.actionsSettingsV1);
-    const post = async (verb: 'get' | 'update', body: unknown) => {
+    const post = async (verb: 'get' | 'update', body: unknown, requestSignal?: AbortSignal) => {
         const path = `/v1/machines/presets/${verb}`;
-        const requestSignal = signal?.aborted ? undefined : signal;
         const admittedHeaders = await headers({ method: 'POST', path, body, ...(requestSignal ? { signal: requestSignal } : {}) });
         if (!admittedHeaders) throw new ManagedMachineControllerError('admission_unavailable');
         return (await axios.post<unknown>(`${host.serverBaseUrl.replace(/\/+$/, '')}${path}`, body,
             { headers: admittedHeaders, ...(requestSignal ? { signal: requestSignal } : {}), validateStatus: () => true })).data;
     };
-    const read = async () => {
-        const result = ManagedMachinePresetGetResultV1Schema.parse(await post('get', { homeId: input.homeId, id: input.id }));
+    const read = async (requestSignal?: AbortSignal) => {
+        const result = ManagedMachinePresetGetResultV1Schema.parse(await post('get', { homeId: input.homeId, id: input.id }, requestSignal));
         if (result.kind !== 'found') throw new ManagedMachineControllerError(result.code);
         return result.preset;
     };
-    const preset = await read();
+    const preset = await read(signal?.aborted ? undefined : signal);
     const hydrator = createManagedPresetHydrator({ credentials: requester.credentials, serverUrl: host.serverBaseUrl });
     const qualify = (launch: ManagedMachinePresetPreparationRootV1['launch']) => {
         const contribution = resolveRetainedMachineProvisioner(host.registry.contributes.machineProvisioners, launch);
@@ -206,7 +205,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
                 compareAndSwap: async update => PresetMutationResultV1Schema.parse(await post('update', {
                     homeId: input.homeId, id: input.id, expectedRevision: update.expectedRevision,
                     patch: { content: update.content, recipients: update.recipients },
-                })) },
+                }, signal?.aborted ? undefined : signal)) },
             composeBuild: async capturedContent => {
                 if (!capturedContent.launch) throw new ManagedMachineControllerError('invalid_request');
                 const launch = capturedContent.launch;

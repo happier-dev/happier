@@ -368,10 +368,16 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
     expectedRevision?: number, capturedContent?: ManagedMachinePresetContentV1): Promise<OperationResult> => {
     let first = true;
     for (;;) {
-      if (!first) {
-        const next = await readPreset(request);
-        if ('kind' in next) return next;
-        current = next;
+      try {
+        if (!first) {
+          const next = await readPreset(request);
+          if ('kind' in next) return next;
+          current = next;
+        }
+      } catch (error) {
+        if (cancelling || !input.signal?.aborted) throw error;
+        cancelling = true;
+        continue;
       }
       first = false;
       if (input.signal?.aborted) cancelling = true;

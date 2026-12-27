@@ -304,9 +304,11 @@ describe('daemon managed Machine Action factory', () => {
         }
     });
 
-    it.each(['ready', 'ready-cloud', 'inspected', 'cancelled', 'replaced', 'interrupted-adopt', 'interrupted-replace', 'interrupted-reconnected', 'trust-approved', 'trust-declined', 'native-failed', 'native-failed-code-only', 'ask-first', 'custody-granted', 'custody-denied'] as const)('prepares a private preset beneath its original public Action (%s)', async outcome => {
+    it.each(['ready', 'ready-cloud', 'inspected', 'cancelled', 'stop-during-preset-read', 'replaced', 'interrupted-adopt', 'interrupted-replace', 'interrupted-reconnected', 'trust-approved', 'trust-declined', 'native-failed', 'native-failed-code-only', 'ask-first', 'custody-granted', 'custody-denied'] as const)('prepares a private preset beneath its original public Action (%s)', async outcome => {
         const actionId = MACHINE_PRESET_PREPARE_ACTION_ID_V1;
         const cloud = outcome === 'ready-cloud';
+        const stopDuringRead = outcome === 'stop-during-preset-read';
+        const cancelled = outcome === 'cancelled' || stopDuringRead;
         const distinctRequester = outcome === 'custody-granted' || outcome === 'custody-denied';
         const accountId = distinctRequester ? 'requester' : 'account';
         const custodianAccountId = distinctRequester ? 'installed' : accountId;
@@ -458,6 +460,10 @@ describe('daemon managed Machine Action factory', () => {
         let admittedInput = input;
         let markBuildStarted = () => {};
         const buildStarted = new Promise<void>(resolve => { markBuildStarted = resolve; });
+        const heldReadStarted = Promise.withResolvers<void>();
+        const releaseHeldRead = Promise.withResolvers<void>();
+        onTestFinished(() => releaseHeldRead.resolve());
+        let heldRead = false;
         const native = nativeFixture({ fixtureManifest: manifest, credentialPurposes: [],
             createServices: createPluginInvocationServicesFactory({ loggerSink: { write() {} } }),
             actionHandlers: new Map(manifest.contributes.actions.map(action => [action.id, async (body, pluginContext) => {
@@ -537,7 +543,7 @@ describe('daemon managed Machine Action factory', () => {
             }
             throw new Error(`Unexpected preparation GET ${path}`);
         });
-        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => approvalArtifacts.get(id) ?? null);
             if (reconnected && path === '/v1/plugins/availability/intents/list') {
@@ -567,7 +573,19 @@ describe('daemon managed Machine Action factory', () => {
                 approvalArtifacts.set(record.id, artifact);
                 return { status: 200, data: artifact };
             }
-            if (path.endsWith('/presets/get')) return { status: 200, data: { kind: 'found', preset } };
+            if (path.endsWith('/presets/get')) {
+                if (stopDuringRead && builds > 0 && !heldRead) {
+                    heldRead = true;
+                    const signal = config?.signal;
+                    const abort = Promise.withResolvers<never>();
+                    const onAbort = () => abort.reject(new axios.CanceledError());
+                    signal?.addEventListener?.('abort', onAbort);
+                    heldReadStarted.resolve();
+                    try { await Promise.race([releaseHeldRead.promise, abort.promise]); }
+                    finally { signal?.removeEventListener?.('abort', onAbort); }
+                }
+                return { status: 200, data: { kind: 'found', preset } };
+            }
             if (path.endsWith('/presets/update')) {
                 const mutation = ManagedMachinePresetUpdateInputV1Schema.parse(body);
                 if (mutation.expectedRevision !== preset.revision) return { status: 409,
@@ -666,9 +684,11 @@ describe('daemon managed Machine Action factory', () => {
             await getLiveSystemTasksRunnerAdapter().respond({ taskId: question.operation.domainRef.id,
                 expectedPromptKind: 'ssh.trustHost', answer: { trusted: outcome === 'trust-approved' } });
         }
-        if (outcome === 'cancelled') {
-            await buildStarted;
-            expect(await operations.handlers.cancel({ operationId: 'prepare-operation' })).toMatchObject({ kind: 'requested' });
+        if (cancelled) {
+            await (stopDuringRead ? heldReadStarted.promise : buildStarted);
+            try {
+                expect(await operations.handlers.cancel({ operationId: 'prepare-operation' })).toMatchObject({ kind: 'requested' });
+            } finally { releaseHeldRead.resolve(); }
         }
         const terminal = await operations.handlers.getV2({ operationId: 'prepare-operation', waitForTerminal: true });
         if (outcome === 'native-failed') {
@@ -698,7 +718,7 @@ describe('daemon managed Machine Action factory', () => {
             return;
         }
         expect(terminal.kind === 'found' && terminal.operation.state === 'failed' ? terminal.operation.error : undefined).toBeUndefined();
-        expect(terminal).toMatchObject({ kind: 'found', operation: { state: outcome === 'cancelled' ? 'cancelled' : 'succeeded' } });
+        expect(terminal).toMatchObject({ kind: 'found', operation: { state: cancelled ? 'cancelled' : 'succeeded' } });
         const prepared = (await openPreset())?.prepared;
         expect(roots).toEqual([bindExternalActionExecutionAuthorizationHttpPathV1(actionId)]);
         if (interrupted) {
@@ -712,7 +732,7 @@ describe('daemon managed Machine Action factory', () => {
                 : ['options', 'prepare-inspect', 'prepare-destroy', 'prepare-build']);
             return;
         }
-        if (outcome !== 'cancelled') {
+        if (!cancelled) {
             expect(prepared).toMatchObject({ status: 'ready', artifact: outcome === 'replaced' ? replacementArtifact : artifact });
             expect(writes).toEqual(completesDuringBuild ? [1, 2] : outcome === 'replaced' ? [1, 2, 3, 4] : [1, 2, 3]);
             expect(nativeRoles).toEqual(completesDuringBuild ? ['options', 'prepare-build'] : outcome === 'replaced'
