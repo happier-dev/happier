@@ -191,7 +191,7 @@ describe('browser playback interrupted by daemon recognition', () => {
             expect(receivedChunks.mock.calls.length).toBeGreaterThan(count);
         };
         return { engine, turn, source, context, now, setTime, frame, finishedAt,
-            sharedStream: browser.micStream };
+            sharedStream: browser.micStream, micTrack: browser.micTrack };
     }
 
     it.each([
@@ -249,6 +249,27 @@ describe('browser playback interrupted by daemon recognition', () => {
         expect(reply.finishedAt).toEqual([]);
         expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
         afterMute.onended?.();
+        await reply.turn;
+    }, 60_000);
+
+    it.each(['End', 'microphone loss'] as const)('does not restart paused audio after %s', async (exit) => {
+        const reply = await startReply();
+        await reply.setTime(1000);
+        vad.options?.onSpeechStart?.();
+        expect(reply.source.stop).toHaveBeenCalledTimes(1);
+        const playbackStarts = () => reply.context.sources.flatMap(source => source.start.mock.calls);
+        const startsBeforeExit = playbackStarts().length;
+
+        if (exit === 'End') {
+            await reply.engine.stopLocalVoiceSession();
+            expect(reply.engine.getLocalVoiceState().status).toBe('idle');
+        } else {
+            reply.micTrack.dispatchEvent(new Event('ended'));
+            await vi.waitFor(() => expect(reply.engine.getLocalVoiceState().error).toBe('web_mic_track_ended'));
+        }
+
+        expect(reply.micTrack.readyState).toBe('ended');
+        expect(playbackStarts()).toHaveLength(startsBeforeExit);
         await reply.turn;
     }, 60_000);
 

@@ -120,6 +120,7 @@ export type LocalVoiceCaptureOwner = Readonly<{
 
 type LocalVoiceCaptureOwnerDeps = Readonly<{
     onCaptureStarted: (controlSessionId: string) => void;
+    onCaptureFailureRetiring?: (controlSessionId: string) => void;
     onCaptureError: (error: RuntimeCaptureError) => void;
     getSettings: () => any;
     onEndpointSignal?: (signal: TurnEndpointSignal) => boolean | void;
@@ -322,6 +323,8 @@ export function createLocalVoiceCaptureOwner(
         activeCaptureSettings = null;
         const failedCaptureAbortController = activeAbortController;
         activeAbortController = null;
+        // Abort can synchronously tear down the detector and report a false alarm.
+        deps.onCaptureFailureRetiring?.(activeSessionId);
         failedCaptureAbortController?.abort();
         if (activeProvider !== 'recorded_audio') {
             runtimeTurnPolicyController.clearHandsFreeCaptureSession({

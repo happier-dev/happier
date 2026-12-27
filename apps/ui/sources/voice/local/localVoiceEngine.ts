@@ -161,6 +161,10 @@ type EndpointDrivenCaptureProvider = Extract<LocalVoiceCaptureProvider, 'device'
 const playbackController = createVoicePlaybackController();
 const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
   onCaptureStarted: (controlSessionId) => confirmVoiceCaptureStarted(controlSessionId),
+  onCaptureFailureRetiring: (controlSessionId) => {
+    stopLocalVoicePlayback();
+    abortCaptureAdmission(controlSessionId);
+  },
   onCaptureError: (error) => {
     releaseCaptureAdmission(error.controlSessionId);
     surfaceRecoverableVoiceCaptureError(error);
@@ -525,6 +529,11 @@ function noteTtsStopped(): void {
   activeAssistantPlaybackEntryId = null;
   ttsPlaybackClock.reset();
   bargeInController.onTtsStopped();
+}
+
+function stopLocalVoicePlayback(): void {
+  playbackController.interrupt();
+  noteTtsStopped();
 }
 
 function resolveBargeInSpeakingElapsedMs(detectedAt: number): number {
@@ -2152,6 +2161,8 @@ export async function stopLocalVoiceSession(reason?: 'continued_elsewhere', sign
 
   const activeSessionId = current.sessionId;
   const endingOperation = inFlight;
+  // Capture cancellation can synchronously resolve a VAD pause as a false alarm.
+  stopLocalVoicePlayback();
   // The UI-context subscription carries the admitting Account's authority.
   // Revoke it synchronously; native capture cleanup may yield while the next
   // Account is already publishing through the shared current-UI port.
@@ -2161,8 +2172,6 @@ export async function stopLocalVoiceSession(reason?: 'continued_elsewhere', sign
   // owner until capture cleanup releases the lease.
   abortCaptureAdmission(activeSessionId);
   await settleEndingTransition(activeSessionId, async () => {
-    playbackController.interrupt();
-    noteTtsStopped();
     let captureCleanupError: unknown = null;
     // Capture the admitted run before native cleanup yields across a Home/Account switch.
     let agentCleanupError: unknown = null;
