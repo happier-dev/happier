@@ -1645,6 +1645,7 @@ async function consumeWorkspacePackageBuildInputs({
   env,
   force,
   requestedBuildAt,
+  requestedAtMs,
   timeoutMs,
   onPackageBuildStart,
   onPackageBuildDone,
@@ -1694,6 +1695,15 @@ async function consumeWorkspacePackageBuildInputs({
       built: false,
       reason: waited || forcedBuildCompleted ? 'concurrent_build_already_completed' : 'already-built',
     };
+  }
+
+  // The sources changed again, but a build that read them after this demand asked is new enough for it.
+  // Without this, each demand in a long line builds the package anew while people edit it.
+  if (!force && state.invalidation === 'inputs-changed' && publicationMode === 'live') {
+    const record = await readJson(join(distDir, BUILD_INPUT_RECORD)).catch(() => null);
+    if (record?.sourcesReadAtMs > requestedAtMs && (await inspectWorkspacePackageOutput(packageDir, initialPackageJson, {
+      env, inputFingerprint: record.fingerprint, builtDependencies, publicationMode,
+    })).complete) return { built: false, reason: 'concurrent_build_already_completed' };
   }
 
   if (sharedOutput && sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies, buildMode }) === sharedOutput) {
@@ -1756,6 +1766,7 @@ async function consumeWorkspacePackageBuildInputs({
   });
   // Every compiler consumes one private input view, including strict builds.
   // Later authored edits invalidate the next demand, never this publication.
+  const sourcesReadAtMs = Date.now();
   const capture = await captureWorkspacePackage({
     monorepoRoot, packageDir, dependencyDirs, includePriorOwnDist: refreshOnly || checkOnly, env,
   });
@@ -1862,6 +1873,7 @@ async function consumeWorkspacePackageBuildInputs({
       // A runtime-only refresh cannot upgrade emit-only compiler evidence.
       buildMode: refreshOnly ? priorRecord.buildMode ?? 'strict' : buildMode === 'source-dev' ? 'qa-runtime' : buildMode,
       builtAt: refreshOnly ? priorRecord.builtAt : new Date().toISOString(),
+      sourcesReadAtMs,
       fingerprint: inputFingerprint,
       inputParts: capture.inputParts,
       dependencies: builtDependencies,
@@ -1978,6 +1990,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   startsAtOnce,
 }) {
   signal?.throwIfAborted();
+  const requestedAtMs = Date.now();
   const packageJsonPath = join(packageDir, 'package.json');
   const packageJson = await readJson(packageJsonPath);
   const manifestIdentity = workspacePackageManifestIdentity(plannedManifest);
@@ -2008,7 +2021,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
     ...(sharedOutput ? [`${sharedOutput}.lock`] : [])];
   const resources = { locks: locks.map(path => ({ path })), env, signal };
   const publish = (env, { waited }, cacheOnly = false) => ensureWorkspacePackageBuiltUnderLock({
-    monorepoRoot, packageDir, packageJsonPath, manifestIdentity, quiet, env, force, requestedBuildAt, timeoutMs,
+    monorepoRoot, packageDir, packageJsonPath, manifestIdentity, quiet, env, force, requestedBuildAt, requestedAtMs, timeoutMs,
     onPackageBuildStart, onPackageBuildDone, waited, heldLockValue: env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD,
     workspaceBuildBoundary, publicationMode, buildMode, dependencyDirs, sharedOutput, cacheOnly,
   });
@@ -2026,7 +2039,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   if (workspaceBuildBoundary.workerModule) {
     const { root: resultDir, cleanup: cleanupResultDir } = createWorkspaceBuildResultDirectory('happier-workspace-build-result-');
     const resultPath = join(resultDir, 'result.json');
-    const request = { monorepoRoot, packageDir, packageJsonPath, manifestIdentity, quiet, force, requestedBuildAt, timeoutMs,
+    const request = { monorepoRoot, packageDir, packageJsonPath, manifestIdentity, quiet, force, requestedBuildAt, requestedAtMs, timeoutMs,
       publicationMode, buildMode, dependencyDirs, resultPath,
       boundaryModule: workspaceBuildBoundary.workerModule,
       boundaryExport: workspaceBuildBoundary.workerExport,

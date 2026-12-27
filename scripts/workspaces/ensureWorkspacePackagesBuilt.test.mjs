@@ -4326,10 +4326,11 @@ test('concurrent workspace package waiter builds its changed source inputs', asy
   const firstStarted = new Promise(resolve => { started = resolve; });
   const firstRelease = new Promise(resolve => { release = resolve; });
   const secondRequested = new Promise(resolve => { waiterRequested = resolve; });
-  let builds = 0, requests = 0;
+  let builds = 0, requests = 0, onRequest, duringBuild;
   const workspaceBuildBoundary = {
     async prepareEnv(_dir, env) {
       if (++requests === 2) waiterRequested();
+      onRequest?.();
       return { ...env };
     },
     // Substitute only the compiler process; the graph, capture, fingerprints,
@@ -4337,6 +4338,7 @@ test('concurrent workspace package waiter builds its changed source inputs', asy
     async runPackageBuild(dir, { env }) {
       const input = readFileSync(join(dir, 'src', 'actions', 'scmGitActionSpecs.ts'), 'utf8');
       if (++builds === 1) { started(); await firstRelease; }
+      await duringBuild?.();
       writeFileSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), input);
       writeFileSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.d.ts'), input);
     },
@@ -4361,6 +4363,29 @@ test('concurrent workspace package waiter builds its changed source inputs', asy
   assert.equal(isWorkspacePackageOutputCurrent(packageDir), true);
   await prepare();
   assert.equal(builds, 2, 'current output is reused without another compile');
+
+  // Edits go on while three demands wait: the first build that reads the sources after they asked serves them all.
+  results.length = 0;
+  writeFileSync(source, 'export const edit = 3;\n');
+  const allRequested = new Promise(resolve => {
+    onRequest = () => { if (requests === 6) resolve(); };
+  });
+  let queued;
+  duringBuild = async () => {
+    if (builds === 3) {
+      queued = [prepare(), prepare(), prepare()];
+      await allRequested;
+    }
+    writeFileSync(source, `export const edit = ${builds + 1};\n`);
+  };
+  await prepare();
+  await Promise.all(queued);
+  assert.equal(builds, 4, 'one build for all demands that waited, although the sources changed during it');
+  assert.equal(results.filter(result => result.reason === 'concurrent_build_already_completed').length, 2);
+  duringBuild = undefined;
+  await prepare();
+  assert.equal(builds, 5, 'a demand after the edit builds it');
+  assert.equal(readFileSync(join(packageDir, 'dist', 'index.d.ts'), 'utf8'), readFileSync(source, 'utf8'));
 });
 
 test('workspace build reuses an inherited bundle publication lease', async (t) => {
