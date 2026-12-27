@@ -1,7 +1,10 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { PublicProfileOwnerReadV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
@@ -15,6 +18,7 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 
 installSettingsViewCommonModuleMocks({ storage: 'real',
   text: async () => vi.importActual<typeof import('@/text')>('@/text'),
+  modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
 });
 // Adapt Metro's deferred import boundary; mounted execution and feature decisions stay real.
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
@@ -44,7 +48,15 @@ const unpublishedRecord = {
   layout: null, appearance: null, updatedAtMs: 1_700_000_000_000, publishedAtMs: null, restriction,
 };
 
-async function renderOwnerPage(restricted: boolean) {
+const publishedRecord = {
+  ...unpublishedRecord, state: 'published', restriction: null, policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, metadata: {},
+  query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 } }),
+  snapshot: { v: 1, computedAtMs: 2000, period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+    coverage: { status: 'unknown', method: 'unknown' }, fieldCoverage: {}, facts: {} },
+  layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, publishedAtMs: 1_700_000_000_000,
+};
+
+async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean; record?: unknown } = {}) {
   const serverUrl = 'https://profile-restriction.test';
   const serverId = await harness.addHome({ name: 'Profile restriction', serverUrl,
     accountId: 'account-a', currentAccount: true });
@@ -58,7 +70,7 @@ async function renderOwnerPage(restricted: boolean) {
   }
   harness.answer(serverId, '/v1/machines?includeRevoked=true', { body: [] });
   // Connecting reads what the Home offers, so it answers before the connection opens.
-  const features = createRootLayoutFeaturesResponse({ features: { account: { publicProfiles: { enabled: true } } } });
+  const features = createRootLayoutFeaturesResponse({ features: { account: { publicProfiles: { enabled: options.enabled ?? true } } } });
   harness.answer(serverId, '/v1/features', { body: features });
   harness.answer(serverId, '/v1/features/authenticated', { body: features });
   const home = harness.findByServerUrl(serverUrl);
@@ -66,8 +78,9 @@ async function renderOwnerPage(restricted: boolean) {
   connection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a',
     credentials: { token: home.token }, request: harness.request });
   const ownerRead = PublicProfileOwnerReadV1Schema.parse({ kind: 'ready', context,
-    record: { ...unpublishedRecord, restriction: restricted ? restriction : null } });
+    record: options.record ?? { ...unpublishedRecord, restriction: restricted ? restriction : null } });
   harness.answer(serverId, 'GET /v1/account/public-profile', { body: ownerRead });
+  harness.answer(serverId, 'DELETE /v1/account/public-profile', { body: { kind: 'updated', record: null } });
   primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
   const screen = await renderScreen(<PublicProfileSettingsScreen />);
   await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-loading')).toBeNull());
@@ -88,5 +101,17 @@ describe('PublicProfileSettingsScreen', () => {
     const screen = await renderOwnerPage(false);
 
     expect(screen.findByTestId('settings-public-profile-restricted')).toBeNull();
+  });
+
+  it('lets the owner remove a page that is still published after the Home turned public profiles off', async () => {
+    const screen = await renderOwnerPage(false, { enabled: false, record: publishedRecord });
+
+    await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-unpublish')?.props.disabled).toBe(false));
+    await act(async () => { screen.pressByTestId('settings-public-profile-unpublish'); });
+
+    await vi.waitFor(() => expect(harness.requestsFor('/v1/account/public-profile').filter(request => request.method === 'DELETE')).toHaveLength(1));
+    // Nothing is left to withdraw, and publishing again is not offered.
+    await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-unavailable')).toBeTruthy());
+    expect(screen.findByTestId('settings-public-profile-preview')).toBeNull();
   });
 });
