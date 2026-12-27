@@ -15,9 +15,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createRequire, SourceMap } from 'node:module';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { integrationSetups, noneRan, testScriptSetups } from './namedTests.mjs';
 import { writeOwnLine } from './ownLine.mjs';
 import { isIntegrationTestFile } from '../../apps/stack/scripts/utils/test/test_paths.mjs';
@@ -236,6 +237,38 @@ function revisionOf(sha) {
   return revision = { sha, packages, text, since };
 }
 
+const ASCII = 'not ASCII ';
+/** The setup package and the installer refuse code with a regular expression that is not ASCII, and that showed only when
+ *  somebody built them. This asks their own check about the changed files that can get into them. */
+async function asciiRules({ entry, sha, tell, text }) {
+  const from = entry.ascii ?? sha;
+  if (from === sha) { entry.ascii = sha; return; }
+  const refused = Object.entries(entry.failures).filter(([key]) => key.startsWith(ASCII)).map(([, { file }]) => file);
+  const files = [...new Set([...refused, ...lines(git('diff', '--no-renames', '--diff-filter=d', '--name-only', from, sha, '--', 'apps/cli/src', 'packages'))])]
+    .filter(file => SOURCE.test(file) && !inTests({ file }) && !/\.d\.[cm]?ts$|^packages\/(?:tests|plugin-ui|plugins\/[^/]+\/src\/ui)\//u.test(file));
+  const codes = files.map(file => [file, spawnSync('git', ['show', `${sha}:${file}`], { cwd: root, encoding: 'utf8', maxBuffer: 2 ** 30 }).stdout]).filter(([, code]) => /[^\0-\x7f]/u.test(code));
+  const failures = new Map();
+  if (codes.length) {
+    const checker = join(root, 'packages/cli-common/sourceRuntimeEntries.mjs');
+    const { SOURCE_RUNTIME_OUTPUT_OPTIONS, describeNonAsciiCode } = await import(pathToFileURL(checker));
+    const { transformSync } = createRequire(checker)('esbuild');
+    for (const [file, source] of codes) {
+      let made;
+      try { made = transformSync(source, { ...SOURCE_RUNTIME_OUTPUT_OPTIONS, legalComments: 'none', loader: file.endsWith('x') ? 'tsx' : /ts$/u.test(file) ? 'ts' : 'js', sourcemap: 'external', logLevel: 'silent' }); }
+      catch { continue; } // a syntax error: the type check names it
+      const why = describeNonAsciiCode(Buffer.from(made.code));
+      if (!why) continue;
+      const before = made.code.slice(0, made.code.search(/[^\0-\x7f]/u)).split('\n');
+      const { originalLine = 0 } = new SourceMap(JSON.parse(made.map)).findEntry(before.length - 1, before.at(-1).length);
+      failures.set(`${ASCII}${file}`, { file, from, text: `${file}(${originalLine + 1}): a regular expression with a character that is not ASCII; the setup package and the installer refuse it, write it as \\u....: ${why}` });
+    }
+  }
+  const events = compare(entry, { failures, keep: (failure, key) => !key.startsWith(ASCII) }, sha, 'types', text);
+  entry.ascii = sha;
+  tellLanes([...failures.keys()].map(key => entry.failures[key]).filter(({ since }) => since === sha));
+  tell({ events });
+}
+
 /** Reads the types of one group of large packages (`large`), each as a run on whichever worker has room, or of all others in
  *  one run. The launcher brings the packages and the database clients. */
 export async function types({ entry, sha, tell, large }) {
@@ -244,8 +277,9 @@ export async function types({ entry, sha, tell, large }) {
   delete entry.notRun;
   const known = entry.packages ?? {};
   entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(({ folder }) => [folder, { ...known[folder] }]));
-  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => entry.packages[folder]));
+  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([key, { folder }]) => key.startsWith(ASCII) || entry.packages[folder]));
   entry.sha = sha;
+  await asciiRules({ entry, sha, tell, text });
   // Each package was read at its own revision. What no change since then can reach is as good as read at this one.
   let due = [];
   // Of those never read, the ones somebody works on come first.

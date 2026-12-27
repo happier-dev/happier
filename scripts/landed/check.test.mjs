@@ -223,6 +223,32 @@ test('CLI has a turn independent of Server and App, which still go oldest first'
   assert.deepEqual((await types()).checked, ['apps/ui', 'apps/server', 'apps/cli']);
 });
 
+test('names a regular expression that the setup package refuses, with file, line and Lane, until it is escaped', async t => {
+  const { repo, write, commit, start, types } = repository(t);
+  // The own check of the package build, and the esbuild it runs behind.
+  for (const name of ['sourceRuntimeEntries', 'sourceRuntimeDependencies', 'cliRuntimeSidecars']) cpSync(join(tooling, `packages/cli-common/${name}.mjs`), join(repo, `packages/cli-common/${name}.mjs`));
+  mkdirSync(join(repo, 'node_modules'));
+  symlinkSync(realpathSync(createRequire(join(tooling, 'packages/cli-common/package.json')).resolve('esbuild/package.json').replace(/\/package\.json$/u, '')), join(repo, 'node_modules/esbuild'));
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'true' } }));
+  write('packages/a/src/one.ts', 'export const one: string = "\u00e9"; // \u00e9\n');
+  start();
+  await types();
+  const rule = "// \u03c2\nexport const word = '\u03c2';\nexport const rule: RegExp = /\u03c2/gu;\n";
+  write('packages/a/src/one.ts', rule);
+  write('packages/a/src/one.test.ts', rule);
+  write('packages/plugins/b/src/ui/page.ts', rule);
+  commit('feat: a rule', 'TWO');
+  const red = await types();
+  assert.deepEqual(Object.values(red.failures).map(({ text, by }) => [text.replace(/: byte.*/u, ''), by.lane]), [['packages/a/src/one.ts(3): a regular expression with a character that is not ASCII; the setup package and the installer refuse it, write it as \\u....', 'TWO']]);
+  assert.match(red.events.join('\n'), /NEW types packages\/a\/src\/one\.ts\(3\)/u);
+  write('packages/a/notes.md', 'a note\n');
+  commit('docs: add a note', 'THREE');
+  assert.equal(Object.keys((await types()).failures).length, 1);
+  write('packages/a/src/one.ts', "export const rule: RegExp = /\\u03c2/gu;\n");
+  commit('fix: escape it', 'TWO');
+  assert.deepEqual((await types()).failures, {});
+});
+
 test('reads first what was never read and changed lately', async t => {
   const { write, commit, start, types } = repository(t);
   const add = folder => { write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } })); write(`${folder}/src/own.ts`, "import 'node:fs';\n"); };
