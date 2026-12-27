@@ -107,7 +107,8 @@ it.each([
     if (!runtime.ok) throw new Error(runtime.errorCode);
     const contextCapture = runtime.contextCapture;
     const subscribeViewLifecycle = contextCapture?.subscribeViewLifecycle;
-    if (!contextCapture || !subscribeViewLifecycle) throw new Error('Browser fixture unavailable');
+    const getNavigationState = contextCapture?.getNavigationState;
+    if (!contextCapture || !subscribeViewLifecycle || !getNavigationState) throw new Error('Browser fixture unavailable');
     const broker = createBrowserDaemonControlBroker();
     broker.registerAdapter(runtime.adapter);
     const context = createBrowserContextRoutes({ ownerAccountId: 'owner',
@@ -125,6 +126,7 @@ it.each([
         transport: contextCapture.transport,
         resolvePageHandle: contextCapture.resolvePageHandle,
         subscribeViewLifecycle,
+        getNavigationState,
         ...(contextCapture.subscribeCdpEvents ? { subscribeCdpEvents: contextCapture.subscribeCdpEvents } : {}),
     } });
     const discarded: string[] = [];

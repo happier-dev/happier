@@ -67,6 +67,7 @@ function createHarness(options: {
   const contextCapture: BrowserDiagnosticsInteractionContextCapture = {
     transport: { dispatchPageCommand },
     resolvePageHandle,
+    getNavigationState: () => ({ navigationGeneration: 0 }),
     subscribeViewLifecycle: (listener) => {
       lifecycleListener = listener;
       return () => {
@@ -261,6 +262,41 @@ describe('browser diagnostics interaction transport (DIAG-INTERACTION)', () => {
       enable.resolve({});
       expect(harness.dispatchPageCommand.mock.calls.some(([command]) => command.method === 'Runtime.evaluate')).toBe(false);
     } finally { enable.resolve({}); await pending; await transport.dispose(); }
+  });
+
+  it('evaluates only on the navigation for which the expression was requested', async () => {
+    const harness = createHarness();
+    const enable = deferred<unknown>();
+    const enabling = deferred<void>();
+    let generation = 0;
+    harness.dispatchPageCommand.mockImplementation(async ({ method }) => {
+      if (method === 'Runtime.enable') {
+        enabling.resolve();
+        return enable.promise;
+      }
+      return { result: { type: 'number', value: 2 } };
+    });
+    const contextCapture = {
+      ...harness.contextCapture,
+      getNavigationState: () => ({ navigationGeneration: generation }),
+    };
+    const transport = createBrowserDiagnosticsInteractionTransport({ contextCapture });
+    harness.bindView();
+    const pending = transport.dispatch('browser.diagnostics.eval', evalRequest(), BROWSER_SESSION_ID);
+    try {
+      await enabling.promise;
+      generation = 1;
+      enable.resolve({});
+      await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'navigation_stale' });
+      expect(harness.dispatchPageCommand.mock.calls.some(([command]) => command.method === 'Runtime.evaluate')).toBe(false);
+      await expect(transport.dispatch('browser.diagnostics.eval',
+        evalRequest({ evalRequestId: 'eval_current', navigationGeneration: generation }), BROWSER_SESSION_ID,
+      )).resolves.toMatchObject({ status: 'completed', result: { value: 2 } });
+    } finally {
+      enable.resolve({});
+      await pending;
+      await transport.dispose();
+    }
   });
 
   it('aborts the real CDP transport await when a pending evaluation is cancelled', async () => {

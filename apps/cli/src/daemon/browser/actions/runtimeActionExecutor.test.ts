@@ -1015,6 +1015,7 @@ describe('daemon browser runtime action executor', () => {
         transport: { dispatchPageCommand },
         resolvePageHandle: (view) =>
           view.viewId === 'view_1' && view.browserSessionId === 'browser_session_1' ? PICKER_HANDLE : null,
+        getNavigationState: () => ({ navigationGeneration: 0 }),
         subscribeViewLifecycle: (listener) => {
           lifecycle.current = listener;
           return () => undefined;

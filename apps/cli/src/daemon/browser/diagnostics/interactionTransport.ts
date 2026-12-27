@@ -66,6 +66,7 @@ export type BrowserDiagnosticsInteractionContextCapture = Readonly<{
   resolvePageHandle(
     view: Readonly<{ browserSessionId: string; viewId: string }>,
   ): BrowserSidecarCdpPageHandle | null;
+  getNavigationState(view: DiagnosticView): Readonly<{ navigationGeneration: number }> | null;
   /** Session-scoped view ⇄ CDP page-handle binding lifecycle. */
   subscribeViewLifecycle(listener: BrowserSidecarViewLifecycleSubscriber): () => void;
   /** Live CDP event stream — required for the interactive element picker selection await. */
@@ -458,6 +459,9 @@ export function createBrowserDiagnosticsInteractionTransport(
       const enabled = await Promise.race([tryPageCommand(handle, 'Runtime.enable', undefined, controller.signal).then(() => ({ cancelled: false as const })), cancelled]);
       if (enabled.cancelled) return evalResult(request, 'cancelled');
       if (control?.isObservationHeld()) return evalResult(request, 'failed', { errorCode: 'collector_unavailable' });
+      if (contextCapture.getNavigationState(request)?.navigationGeneration !== request.navigationGeneration) {
+        return evalResult(request, 'failed', { errorCode: 'navigation_stale' });
+      }
       trackObjectGroup(request, handle);
       evaluationIssued = true;
       const outcome = await Promise.race([pageCommand(handle, 'Runtime.evaluate', {

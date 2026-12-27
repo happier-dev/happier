@@ -878,9 +878,11 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         browserDiagnosticsEnabled &&
         !browserDiagnosticsInteractionTransport &&
         getActiveContextCaptureSurfaces().length > 0 &&
-        compositeContextCapture.subscribeViewLifecycle
+        compositeContextCapture.subscribeViewLifecycle &&
+        compositeContextCapture.getNavigationState
       ) {
         const subscribeViewLifecycle = compositeContextCapture.subscribeViewLifecycle;
+        const getNavigationState = compositeContextCapture.getNavigationState;
         browserDiagnosticsInteractionTransport =
           createBrowserDiagnosticsInteractionTransport({
             resolveInputControl: resolveBrowserInputControl,
@@ -889,6 +891,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
               resolvePageHandle: (view) =>
                 compositeContextCapture.resolvePageHandle(view),
               subscribeViewLifecycle,
+              getNavigationState,
               ...(compositeContextCapture.subscribeCdpEvents
                 ? {
                     subscribeCdpEvents:

@@ -55,6 +55,7 @@ describe('browser diagnostics action routes (DEV-5)', () => {
     const interaction = createBrowserDiagnosticsInteractionTransport({ contextCapture: {
       subscribeViewLifecycle: listener => { lifecycle = listener; return () => { lifecycle = undefined; }; },
       resolvePageHandle: target => ({ targetId: target.browserSessionId }),
+      getNavigationState: () => ({ navigationGeneration: 0 }),
       transport: { dispatchPageCommand: async command => {
         if (command.method === 'Runtime.releaseObjectGroup') releasedTargets.push(command.targetId);
         return command.method === 'Runtime.evaluate'
