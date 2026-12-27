@@ -6,7 +6,7 @@ import { createPluginUiProjectPolicyEvaluationContext } from './projectContext';
 
 it('adds canonical Project policy facts while preserving other host-owned facts', () => {
     const context = createPluginUiProjectPolicyEvaluationContext({ platform: 'web', data: { plugin: { enabled: true }, project: { id: 'stale' } } },
-        { kind: 'project', projectKey: 'logical-project', repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' } });
+        { projectKey: 'logical-project', repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' } });
     expect(evaluatePluginUiPolicy({ availability: { when: { all: [
         { fact: 'plugin.enabled', operator: 'equals', value: true },
         { fact: 'project.id', operator: 'equals', value: 'logical-project' },

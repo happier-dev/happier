@@ -1911,7 +1911,7 @@ describe('Plugin Account Availability reader', () => {
         expect(reader.readAccountUiProjection()?.surfacePlacementsById[`surfacePlacement:${manifest.id}:fixture-page`])
             .toMatchObject({ availability: { state: 'available' }, renderer: { kind: 'reactNative' } });
         const projectPolicy = createPluginUiProjectPolicyEvaluationContext({ platform: 'web' }, {
-            kind: 'project', projectKey: 'project-a',
+            projectKey: 'project-a',
             repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/project' },
         });
         const projectWidgets = selectWidgetCandidates(reader.readAccountUiProjection(), projectPolicy, {})
@@ -1922,7 +1922,7 @@ describe('Plugin Account Availability reader', () => {
             .toMatchObject({ binding: { kind: 'inline', role: 'widget', targetKind: 'project', surfaceContextPlacement: 'projectSurface' },
                 availability: { when: { fact: 'project.repository.kind', operator: 'equals', value: 'github' } } });
         expect(selectWidgetCandidates(reader.readAccountUiProjection(),
-            createPluginUiProjectPolicyEvaluationContext({ platform: 'web' }, { kind: 'project', projectKey: 'project-a' }), {})
+            createPluginUiProjectPolicyEvaluationContext({ platform: 'web' }, { projectKey: 'project-a' }), {})
             .some(candidate => candidate.surface?.pluginId === manifest.id)).toBe(false);
         expect(reader.readAccountUiProjection()?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:fixture`])
             .toMatchObject({ artifactGraph: artifact, runtime: { decision: { state: 'load' } } });
