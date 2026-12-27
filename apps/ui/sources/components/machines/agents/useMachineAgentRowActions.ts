@@ -9,6 +9,7 @@ import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOp
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { canPerformMachineAgentAction, type MachineAgentRowAction } from './machineAgentPresentation';
 import { showAgentSignInTerminalSheet } from './AgentSignInTerminalSheet';
@@ -32,6 +33,7 @@ export function useMachineAgentRowActions(input: Readonly<{
     const scopedCanManage = useServerScopedMachine(serverId, machineId, canManageMachine);
     const canManage = input.canManage ?? scopedCanManage;
     const { binding, execute, isCurrent } = useMountedActionExecution(serverId);
+    const { push } = useRouter();
     const refreshMachine = useRefreshMachineAgents(serverId);
     return React.useCallback((agent, action) => {
         const target = { serverId, machineId, agentId: agent.agentId, definitionId: agent.definitionId };
@@ -50,7 +52,7 @@ export function useMachineAgentRowActions(input: Readonly<{
                 fireAndForget(withAgentInstallJobFailureFeedback(execute(intent === 'uninstall' ? 'machines.agents.uninstall' : 'machines.agents.install', {
                     machineId, agentId: agent.agentId, ...(agent.definitionId === undefined ? {} : { definitionId: agent.definitionId }),
                     ...(intent === 'uninstall' ? {} : { intent }),
-                }), isCurrent), { tag: 'machineAgentRowAction.install' });
+                }), isCurrent, push), { tag: 'machineAgentRowAction.install' });
                 onOpenForm(agent);
                 return;
             }
@@ -59,11 +61,11 @@ export function useMachineAgentRowActions(input: Readonly<{
                 if (!binding?.isCurrent()) return;
                 fireAndForget(withAgentInstallJobFailureFeedback(execute('machines.agents.uninstall', {
                     machineId, agentId: agent.agentId, ...(agent.definitionId === undefined ? {} : { definitionId: agent.definitionId }),
-                }), isCurrent), { tag: 'machineAgentRowAction.remove' });
+                }), isCurrent, push), { tag: 'machineAgentRowAction.remove' });
                 return;
             case 'cancel':
                 if (!binding?.isCurrent() || !agent.job || agent.job.outcome) return;
-                fireAndForget(withAgentInstallJobFailureFeedback(execute('machines.agents.install.cancel', { machineId, jobId: agent.job.jobId }), isCurrent), { tag: 'machineAgentRowAction.cancel' });
+                fireAndForget(withAgentInstallJobFailureFeedback(execute('machines.agents.install.cancel', { machineId, jobId: agent.job.jobId }), isCurrent, push), { tag: 'machineAgentRowAction.cancel' });
                 return;
             case 'signIn':
                 onOpenForm(agent);
@@ -81,5 +83,5 @@ export function useMachineAgentRowActions(input: Readonly<{
                 fireAndForget(refreshMachine(machineId), { tag: 'machineAgentRowAction.checkAgain' });
                 return;
         }
-    }, [binding, canManage, execute, isCurrent, machineId, machineName, onOpenForm, refreshMachine, serverId, terminalHost]);
+    }, [binding, canManage, execute, isCurrent, machineId, machineName, onOpenForm, push, refreshMachine, serverId, terminalHost]);
 }

@@ -13,6 +13,7 @@ import type { AgentLaunchOperationMaterialization } from '@/daemon/agentIsolatio
 import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { runMemberAgentEffect } from '@/daemon/agentIsolation/runMemberNativeOperation';
 import { prepareAgentIsolationMemberForIntent } from '@/daemon/agentIsolation/prepareNativeOperation';
+import { logger } from '@/ui/logger';
 import { buildMemberAgentInstallEnvironment } from './memberInstallEnvironment';
 import type { MemberAgentInstallExecutor } from './agentInstallJobOwner';
 
@@ -27,6 +28,12 @@ const RecordSchema = z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('outcome'), outcome: AgentInstallJobOutcomeSchema, cleanupError: z.literal(true).optional() }),
 ]);
 
+function memberInstallUnavailable(reason: 'native_runtime_unavailable' | 'home_identity_unavailable' | 'requester_binding_unavailable'
+  | 'member_preparation_unavailable'): null {
+  logger.warnLocalFile('[Agent Install] Member execution unavailable', { reason });
+  return null;
+}
+
 /** Agent placement owns scope, including the custodian on a separate-users Machine.
  * undefined retains machine execution; null refuses unavailable member execution.
  * Deliberate install admission prepares the requester through the native owner. */
@@ -36,16 +43,17 @@ export async function readMemberAgentInstallExecutor(context: RpcHandlerContext,
     policy: deps.agentIsolation?.read() ?? { enabled: false }, platform: deps.platform ?? process.platform,
   });
   if (placement !== 'member') return undefined;
-  if ((deps.platform ?? process.platform) !== 'linux' || !deps.agentIsolation?.readMember || !deps.nativeOperationRuntime) return null;
+  if ((deps.platform ?? process.platform) !== 'linux' || !deps.nativeOperationRuntime) return memberInstallUnavailable('native_runtime_unavailable');
+  if (!deps.agentIsolation?.readMember) return memberInstallUnavailable('member_preparation_unavailable');
   const homeServerIdentityId = deps.resolveHostHomeServerIdentityId
     ? await deps.resolveHostHomeServerIdentityId() : context.callerInputAuthorization?.binding.serverIdentityId;
-  if (!homeServerIdentityId) return null;
+  if (!homeServerIdentityId) return memberInstallUnavailable('home_identity_unavailable');
   const selected = resolveHostRequesterAgentExecutionIdentity(selectHostRequesterExecutionIdentity({
     rpcContext: context, hostHomeServerIdentityId: homeServerIdentityId,
   }));
   const snapshot = deps.agentIsolation.read();
   if (selected.kind !== 'isolated' || resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot,
-    platform: deps.platform }) !== 'member') return null;
+    platform: deps.platform }) !== 'member') return memberInstallUnavailable('requester_binding_unavailable');
   const requesterIdentity = { ...selected, homeServerIdentityId };
   const observed = await prepareAgentIsolationMemberForIntent(deps.agentIsolation,
     { requesterIdentity, rpcContext: context, signal: context.signal });

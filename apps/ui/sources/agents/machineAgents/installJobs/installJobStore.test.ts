@@ -26,8 +26,12 @@ import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributi
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
+import { Modal } from '@/modal';
+import { presentAgentInstallJobRpcFailure } from './presentAgentInstallJobFailure';
 
-const boundary = vi.hoisted(() => ({ rpc: vi.fn(), credentialListeners: new Set<(event: { serverId: string; kind: 'credentials_removed'; serverUrl: string }) => void>() }));
+const boundary = vi.hoisted(() => ({ rpc: vi.fn(), navigate: vi.fn(), credentialListeners: new Set<(event: { serverId: string; kind: 'credentials_removed'; serverUrl: string }) => void>() }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: boundary.navigate } }).module);
 vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
     const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
     return createTokenStorageModuleMock({ importOriginal, tokenStorage: {
@@ -105,6 +109,37 @@ afterEach(() => {
 });
 
 describe('agent install job owner', () => {
+    it('presents the direct install refusal using the Security target the daemon returned', async () => {
+        const server = await addJobHome({ serverUrl: 'https://member-install-direct.test' });
+        const target = { serverId: server.id, accountId: 'store-account', machineId: 'member-machine', agentId: 'codex' };
+        const securityTarget = { serverId: 'review-home', machineId: 'review-machine' };
+        boundary.rpc.mockResolvedValueOnce({ ok: false, errorCode: 'member_install_unavailable', error: 'Member install unavailable',
+            details: { agentIsolationRefusal: { phase: 'native_execution_preparation', reason: 'member_setup_required',
+                remedy: { kind: 'open_machine_security', target: securityTarget } } } });
+        const failure = await startAgentInstallJob(target, 'install', { consent: { vendorRecipe: false } }).then(() => null, presentAgentInstallJobRpcFailure);
+        expect(failure).toMatchObject({ code: 'member_install_unavailable', body: t('errors.agentIsolationMemberSetupOpenSecurity'), securityTarget });
+    });
+
+    it('opens the machine Security named by the install Action refusal', async () => {
+        const server = await addJobHome({ serverUrl: 'https://member-install-action.test' });
+        const target = { serverId: server.id, machineId: 'install-machine', agentId: 'codex' };
+        const securityTarget = { serverId: 'review-home', machineId: 'review-machine' };
+        boundary.rpc.mockImplementation(async ({ method }) => method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START ? {
+            ok: false, errorCode: 'member_install_unavailable', error: 'Member install unavailable',
+            details: { agentIsolationRefusal: { phase: 'native_execution_preparation', reason: 'member_setup_required',
+                remedy: { kind: 'open_machine_security', target: securityTarget } } },
+        } : { ok: true, jobs: [] });
+        const hook = await renderHook(() => useAgentInstallJob(target));
+        await act(async () => {
+            await expect(hook.getCurrent().start('install')).resolves.toMatchObject({ ok: false, errorCode: 'member_install_unavailable' });
+        });
+        const alert = vi.mocked(Modal.alert).mock.calls.at(-1);
+        expect(alert?.[1]).toBe(t('errors.agentIsolationMemberSetupOpenSecurity'));
+        alert?.[2]?.find(button => button.text === t('machineDetailPage.subPages.security'))?.onPress?.();
+        expect(boundary.navigate).toHaveBeenCalledWith('/machines/review-machine?serverId=review-home&tab=security');
+        await hook.unmount();
+    });
+
     it('recovers the admitted update job after an observation refusal without another installer start', async () => {
         const server = await addJobHome({ serverUrl: 'https://refused-update-observation.example.test' });
         const target = { serverId: server.id, accountId: 'store-account', machineId: 'refused-update-observation', agentId: 'codex' };

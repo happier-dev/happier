@@ -5,6 +5,7 @@ import type { RpcHandlerRegistrar, RpcHandlerContext } from '../rpc/types';
 import { readCurrentMachineAcpCatalog } from './readMachineAcpCatalog';
 import { readMemberAgentInstallExecutor, type MemberAgentInstallExecutionDeps } from '@/capabilities/installJobs/memberInstallExecution';
 import { projectAgentIsolationLaunchRefusal } from '@/daemon/agentIsolation/agentIsolationLaunchRefusal';
+import { logger } from '@/ui/logger';
 
 export function registerMachineAgentInstallJobRpcHandlers(params: { rpcHandlerManager: RpcHandlerRegistrar; owner?: AgentInstallJobOwner;
   deps?: MemberAgentInstallExecutionDeps }): void {
@@ -35,8 +36,13 @@ export function registerMachineAgentInstallJobRpcHandlers(params: { rpcHandlerMa
       context!.signal.throwIfAborted();
       const refusal = projectAgentIsolationLaunchRefusal(error);
       if (!refusal) throw error;
-      return refusal.agentIsolationRefusal
-        ? { ...memberUnavailable, details: { agentIsolationRefusal: refusal.agentIsolationRefusal } } : memberUnavailable;
+      const cause = refusal.agentIsolationRefusal;
+      logger.warnLocalFile('[Agent Install] Member execution unavailable', {
+        reason: cause?.reason ?? refusal.code, phase: cause?.phase, readinessCode: cause?.readinessCode,
+        reasonCode: cause?.reasonCode, operationErrorCode: cause?.operationErrorCode,
+        nativeFailure: cause?.nativeFailure, probeCheck: cause?.probeFailure?.check,
+      });
+      return cause ? { ...memberUnavailable, details: { agentIsolationRefusal: cause } } : memberUnavailable;
     }
     if (executeMember === null) return memberUnavailable;
     const account = accountId ? { accountId, ...(executeMember ? { executeMember } : {}) } : undefined;

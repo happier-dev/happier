@@ -30,6 +30,7 @@ import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protoco
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { registerManagedActivityRpcHandlers } from './rpcHandlers.managedActivity';
+import { logger } from '@/ui/logger';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -121,13 +122,14 @@ it.each(['plain', 'e2ee'] as const)('follows one admitted member install and pus
   } finally { controller.abort(); rpc.onSocketDisconnect(); await owner.shutdown(); }
 });
 
-it('carries a closed member isolation cause through the install RPC and Action failure', async () => {
+it.each([true, false])('logs the missing member install prerequisite (Home known: %s)', async homeKnown => {
+  const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
   const handlers = new Map<string, RpcHandler>();
   const owner = createAgentInstallJobOwner({ accountId: 'custodian', readTrackedSessions: () => [] });
   const context: RpcHandlerContext = { signal: new AbortController().signal, verifyMachineAdmissionCurrent: async () => true,
     machineAdmission: { actorAccountId: 'custodian', custodianAccountId: 'custodian', machineId: 'machine',
       installationId: 'installation', role: 'manage', encryptionMode: 'plain' } };
-  registerMachineAgentInstallJobRpcHandlers({ owner, deps: { platform: 'linux', resolveHostHomeServerIdentityId: async () => 'home',
+  registerMachineAgentInstallJobRpcHandlers({ owner, deps: { platform: 'linux', resolveHostHomeServerIdentityId: async () => homeKnown ? 'home' : null,
     nativeOperationRuntime: { async prepareNativeOperation() { throw new Error('Unavailable members cannot start an install'); } },
     agentIsolation: {
       read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'unavailable', code: 'payload_not_accessible' }, workspaceRoots: [] }),
@@ -142,8 +144,12 @@ it('carries a closed member isolation cause through the install RPC and Action f
       agentId: 'fixture', intent: 'install', consent: { vendorRecipe: true },
     }, context));
     expect(readActionFailureEnvelope(reply)).toMatchObject({ ok: false, errorCode: 'member_install_unavailable',
-      details: { agentIsolationRefusal: { reason: 'member_setup_required', phase: 'native_execution_preparation',
-        readinessCode: 'payload_not_accessible', remedy: { kind: 'ask_machine_manager' } } } });
+      ...(homeKnown ? { details: { agentIsolationRefusal: { reason: 'member_setup_required', phase: 'native_execution_preparation',
+        readinessCode: 'payload_not_accessible', remedy: { kind: 'ask_machine_manager' } } } } : {}) });
+    expect(warn).toHaveBeenCalledWith('[Agent Install] Member execution unavailable', expect.objectContaining(homeKnown
+      ? { reason: 'member_setup_required', phase: 'native_execution_preparation', readinessCode: 'payload_not_accessible' }
+      : { reason: 'home_identity_unavailable' }));
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/Private setup detail|PRIVATE_MARKER/u);
     expect(JSON.stringify(reply)).not.toMatch(/Private setup detail|PRIVATE_MARKER/u);
     expect(owner.list('custodian')).toMatchObject({ ok: true, jobs: [] });
   } finally { await owner.shutdown(); }

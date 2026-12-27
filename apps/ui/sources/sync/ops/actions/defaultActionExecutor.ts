@@ -385,6 +385,7 @@ import { executeAppUpdateAction } from '@/updates/appUpdateActionRuntime';
 import { createUpdatesAction, readCurrentMachineUpdateItem } from '@/updates/updatesActionRuntime';
 import { startMachineAgentItemUpdate } from '@/updates/machineUpdateRuns';
 import { observeMachineAgentInstallJobCancellation, startAgentInstallJob } from '@/agents/machineAgents/installJobs/installJobStore';
+import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import { executeExternalSessionBrowseAction, readExternalSessionMaterializeMachine, type ExternalSessionBrowseActionOptions } from './externalSessionBrowseAction';
 import { ExternalSessionMaterializeActionInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { createUiConnectedServiceAction } from './connectedServiceActionDeps';
@@ -5593,10 +5594,16 @@ function deferActionPort<T>(create: () => T): () => T {
         ? readCurrentMachineUpdateItem(scope, machineId, { kind: 'agent-cli', agentId: request.agentId }) : null;
       const options = { consent: request.consent, ...(request.force === undefined ? {} : { force: request.force }),
         ...(request.expectedDefinitionVersion === undefined ? {} : { expectedDefinitionVersion: request.expectedDefinitionVersion }) };
-      const job = item?.action.kind === 'run' ? await startMachineAgentItemUpdate(item, scope, options)
-        : await startAgentInstallJob({ ...scope, machineId, agentId: request.agentId,
-            ...(request.definitionId === undefined ? {} : { definitionId: request.definitionId }) }, request.intent, options);
-      return { ok: true, jobId: job.jobId };
+      try {
+        const job = item?.action.kind === 'run' ? await startMachineAgentItemUpdate(item, scope, options)
+          : await startAgentInstallJob({ ...scope, machineId, agentId: request.agentId,
+              ...(request.definitionId === undefined ? {} : { definitionId: request.definitionId }) }, request.intent, options);
+        return { ok: true, jobId: job.jobId };
+      } catch (error) {
+        if (!(error instanceof AgentInstallJobRpcError) || !error.agentIsolationRefusal) throw error;
+        return { ok: false, errorCode: 'member_install_unavailable', error: error.message,
+          details: { agentIsolationRefusal: error.agentIsolationRefusal } };
+      }
     },
     machineAgentInstallRead: async ({ machineId, jobId, cursor, waitForTerminal, context }) => {
       if (!context) throw new Error('not_authenticated');

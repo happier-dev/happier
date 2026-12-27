@@ -1,10 +1,16 @@
 import { t } from '@/text';
+import type { MachineTargetV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MachineAgentJob } from '../machineAgentTypes';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { AgentInstallJobRpcError } from './api';
 
 /** Transport and lookup failures do not establish an installer outcome. */
-export function presentAgentInstallJobRpcFailure(error: unknown): Readonly<{ code: string; title: string; body: string }> {
+export function presentAgentInstallJobRpcFailure(error: unknown): Readonly<{
+    code: string;
+    title: string;
+    body: string;
+    securityTarget?: MachineTargetV1;
+}> {
     const code = error instanceof AgentInstallJobRpcError ? error.code : 'unknown';
     if (code === 'unavailable') {
         return { code, title: t('agentInstallJob.jobUnavailable'), body: t('agentInstallJob.jobUnavailableBody') };
@@ -15,8 +21,14 @@ export function presentAgentInstallJobRpcFailure(error: unknown): Readonly<{ cod
     if (code === 'job_not_found') {
         return { code, title: t('agentInstallJob.jobMissing'), body: t('agentInstallJob.jobMissingBody') };
     }
-    if (code === 'member_install_unavailable') {
-        return { code, title: t('agentInstallJob.jobUnavailable'), body: t('errors.agentIsolationMemberSetupAskManager') };
+    if (error instanceof AgentInstallJobRpcError && code === 'member_install_unavailable') {
+        const title = t('agentInstallJob.jobUnavailable');
+        const remedy = error.agentIsolationRefusal?.remedy;
+        if (remedy?.kind === 'open_machine_security') {
+            return { code, title, body: t('errors.agentIsolationMemberSetupOpenSecurity'), securityTarget: remedy.target };
+        }
+        return { code, title, body: t(remedy?.kind === 'ask_machine_manager'
+            ? 'errors.agentIsolationMemberSetupAskManager' : 'agentInstallJob.jobMissingBody') };
     }
     if (code === 'in_use') {
         return { code, title: t('agentInstallJob.inUse'), body: t('agentInstallJob.inUseBody') };

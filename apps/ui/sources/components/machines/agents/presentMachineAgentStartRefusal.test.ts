@@ -42,7 +42,7 @@ describe('presentMachineAgentStartRefusal', () => {
         expect(line).toContain(t('agentInstallJob.daemonStoppingBody'));
         expect(line).not.toContain('daemon_stopping');
         expect(describeInlineMachineAgentStartRefusal({ ...refusal, installFailureCode: 'member_install_unavailable' }))
-            .toContain(t('errors.agentIsolationMemberSetupAskManager'));
+            .toContain(t('agentInstallJob.jobMissingBody'));
     });
 
     it("opens the Machine's Agents, where the Agent can sign in", () => {

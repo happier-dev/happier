@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError, isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { SessionAgentIsolationRefusalV1Schema, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import type { SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -24,10 +25,18 @@ export type AgentInstallJobRpcTarget = Readonly<{
 }>;
 
 export class AgentInstallJobRpcError extends RpcError {
-    constructor(public readonly code: string, message = code, public readonly reason?: AgentInstallUnavailableReason) {
+    constructor(public readonly code: string, message = code, public readonly reason?: AgentInstallUnavailableReason,
+        public readonly agentIsolationRefusal?: SessionSpawnLaunchErrorV1['agentIsolationRefusal']) {
         // Preserve the RPC owner's typed refusal through the shared Action executor.
         super(message, code);
         this.name = 'AgentInstallJobRpcError';
+    }
+
+    static fromFailure(failure: Readonly<{ errorCode: string; error: string | null; reason?: AgentInstallUnavailableReason; details?: unknown }>) {
+        const { errorCode, error, reason, details } = failure;
+        const refusal = errorCode === 'member_install_unavailable' && details && typeof details === 'object'
+            ? SessionAgentIsolationRefusalV1Schema.safeParse(Reflect.get(details, 'agentIsolationRefusal')) : undefined;
+        return new AgentInstallJobRpcError(errorCode, error ?? errorCode, reason, refusal?.success ? refusal.data : undefined);
     }
 }
 

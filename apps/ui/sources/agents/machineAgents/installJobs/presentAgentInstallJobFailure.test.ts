@@ -29,7 +29,7 @@ describe('agent install failure presentation', () => {
             ['in_use', 'agentInstallJob.inUseBody'],
             ['not_managed', 'agentInstallJob.notManagedBody'],
             ['definition_version_changed', 'agentInstallJob.definitionChangedBody'],
-            ['member_install_unavailable', 'errors.agentIsolationMemberSetupAskManager'],
+            ['member_install_unavailable', 'agentInstallJob.jobMissingBody'],
         ]) {
             expect(presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError(code)).body).toBe(body);
         }
@@ -43,6 +43,14 @@ describe('agent install failure presentation', () => {
         for (const code of ['install_unavailable', 'RPC_FORBIDDEN']) {
             expect(presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError(code)).body).toContain(code);
         }
+    });
+
+    it('asks a manager only when the daemon returns that remedy', () => {
+        const error = AgentInstallJobRpcError.fromFailure({ errorCode: 'member_install_unavailable', error: 'Member install unavailable',
+            details: { agentIsolationRefusal: { phase: 'native_execution_preparation', reason: 'member_setup_required',
+                remedy: { kind: 'ask_machine_manager' } } } });
+        expect(presentAgentInstallJobRpcFailure(error)).toMatchObject({ body: 'errors.agentIsolationMemberSetupAskManager' });
+        expect(presentAgentInstallJobRpcFailure(error)).not.toHaveProperty('securityTarget');
     });
 
     it('says why the computer started no install', () => {

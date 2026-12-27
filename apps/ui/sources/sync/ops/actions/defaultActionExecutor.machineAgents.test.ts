@@ -531,6 +531,19 @@ describe('UI machine Agent inventory Action transport', () => {
             definitionId: 'registry-definition' })?.jobId).toBe('registry-job');
     });
 
+    it('carries a member install remedy from the daemon through the UI install Action', async () => {
+        const serverId = await addHome({ name: 'Member Setup Home', serverUrl: 'https://member-setup.test', accountId: 'alice' });
+        await harness.setActionPolicy(serverId, 'machines.agents.install', 'ui', 'allowed');
+        const refusal = { ok: false as const, errorCode: 'member_install_unavailable', error: 'Member install unavailable',
+            details: { agentIsolationRefusal: { reason: 'member_setup_required', phase: 'native_execution_preparation',
+                remedy: { kind: 'open_machine_security', target: { machineId: 'review-machine', serverId } } } } };
+        rpc.machine.mockImplementation(async ({ method }) => method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START
+            ? DaemonAgentInstallStartResponseSchema.parse(refusal) : { error: 'Unsupported fixture RPC' });
+        await expect(createDefaultActionExecutor().execute('machines.agents.install', {
+            machineId: 'machine-1', agentId: 'custom-acp', definitionId: 'registry-definition', intent: 'install',
+        }, { surface: 'ui', authority: 'present_user', serverId })).resolves.toMatchObject(refusal);
+    });
+
     it('retains a finite catalog install failure through the exact Home Action receiver', async () => {
         const serverId = await addHome({ name: 'Finite Install Home', serverUrl: 'https://finite-install.test', accountId: 'alice',
             serverIdentityId: 'srv_finite_install', currentAccount: true });
