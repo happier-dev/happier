@@ -42,21 +42,28 @@ import { configuration } from '@/configuration';
 import { createTerminalAttachmentId, readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { createDefaultPreparedTerminalHostOwner } from '@/plugins/runtime/context/terminalHost';
 import * as tmux from '@/integrations/tmux';
+import { runSessionLoopLifecycle } from '../loop/lifecycle';
+import { createLifecycleParams, resolveEmptyLifecyclePromptPlan } from '../loop/lifecycle.testkit';
+import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 
 // The real launcher runs as its own Node process, and a source checkout may have no built packages for it.
 let launcher: Awaited<ReturnType<typeof createBundledTerminalLauncher>> | undefined;
 beforeAll(async () => { launcher = await createBundledTerminalLauncher(); });
 afterAll(async () => { await launcher?.dispose(); });
 
-it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', 'concurrent', 'concurrent-detach', 'unbound', 'project-outage', 'attach-refused',
-    ...(process.platform === 'linux' ? ['isolated-tmux' as const] : []), 'missing-tmux'] as const)('keeps one private native presentation owner through real Session attach and Detach (restored preparation: %s)', async (restoredPreparation, { task }) => {
+it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', 'concurrent', 'concurrent-detach', 'unbound', 'project-outage', 'attach-refused', 'exit-without-launch',
+    ...(process.platform === 'linux' ? ['isolated-tmux' as const] : []), 'missing-tmux', 'detach-control', 'detach-write-refused'] as const)('keeps one private native presentation owner through real Session attach and Detach (restored preparation: %s)', async (restoredPreparation, { task }) => {
   await withHerdrApi(async api => {
     const root = await mkdtemp(join(tmpdir(), 'native-attach-mode-'));
     const previousHome = configuration.happyHomeDir;
     Object.assign(configuration, { happyHomeDir: root });
     const marker = join(root, 'native.json');
+    const runPromptAfterDetach = restoredPreparation === 'detach-control' || restoredPreparation === 'detach-write-refused';
+    let detachedWrites = 0;
+    let refusedDetachedWrites = 0;
+    let detachRequested = false;
     let sessionFixture = createPlainSessionFixture({ id: 'native-presentation-session' });
-    const hasExternalClient = restoredPreparation === 'client' || restoredPreparation === 'command' || restoredPreparation === 'concurrent' || restoredPreparation === 'concurrent-detach' || restoredPreparation === 'unbound';
+    const hasExternalClient = restoredPreparation === 'client' || restoredPreparation === 'command' || restoredPreparation === 'concurrent' || restoredPreparation === 'concurrent-detach' || restoredPreparation === 'unbound' || restoredPreparation === 'exit-without-launch';
     if (hasExternalClient) {
         sessionFixture = { ...sessionFixture, metadata: { ...sessionFixture.metadata, terminal: { mode: 'herdr',
             herdr: { sessionName: 'work', socketPath: api.socketPath, terminalId: 'terminal_before_restart', paneId: 'managed' },
@@ -108,6 +115,13 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
         const patch = SessionMetadataTuplePatchV1Schema.parse(body);
         if (patch.mode === 'shared_editor') throw new Error('Unexpected shared-editor mutation');
         const target = patch.mode === 'owner_migration' ? patch.target : patch;
+        if (detachRequested && target.agentState.ciphertext && JSON.parse(target.agentState.ciphertext).localControl?.attached === false) {
+            detachedWrites++;
+            if (restoredPreparation === 'detach-write-refused' && detachedWrites === 1) {
+                refusedDetachedWrites++;
+                return { status: 400, data: { error: 'Invalid parameters' } };
+            }
+        }
         serverRow = { ...serverRow, metadataLayoutVersion: 1,
             metadata: target.sharedMetadata.ciphertext, metadataVersion: serverRow.metadataVersion + 1,
             ownerMetadata: target.ownerMetadata, agentState: target.agentState.ciphertext,
@@ -122,9 +136,12 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
     let externalAttach: Promise<Awaited<ReturnType<HostProviderCliAttachSurface['attachManaged']>>> | undefined;
     const externalAbort = new AbortController();
     let externalNativePid: number | undefined;
+    let launchAvailable = true;
     let admittedClient: ReturnType<typeof SessionProviderCliAttachPrepareRequestV1Schema.parse>['terminalClient'];
     let runnerLock: Awaited<ReturnType<typeof acquireSessionRunnerLock>> | undefined;
     let restoreExitBoundary: (() => void) | undefined;
+    let runningSession: Promise<'ended' | { error: unknown }> | undefined;
+    let sendAfterDetach: (() => Promise<'prompt received' | 'ended' | { error: unknown }>) | undefined;
     try {
         session = createTestApiSessionClient(ApiSessionClient, 'fixture-token', sessionFixture, {
             metadataAuthority: { kind: 'owner', credentials: { token: 'fixture-token', encryption: null } },
@@ -132,9 +149,13 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
         // This synthetic third-party Agent boundary supplies native identity and
         // presentation only. Any accidental turn submission fails, not a model call.
         const noTurn = () => { throw new Error('Unexpected turn in zero-turn presentation'); };
+        let receivePrompt!: (prompt: string) => void;
+        const receivedPrompt = new Promise<string>(resolve => { receivePrompt = resolve; });
         const runtime: RuntimeTurnOperations = {
-            beginTurnLifecycle: noTurn, sendTurnPrompt: async () => noTurn(),
-            steerInFlightTurn: async () => noTurn(), waitForTurnCompletion: async () => noTurn(),
+            beginTurnLifecycle: runPromptAfterDetach ? () => {} : noTurn,
+            sendTurnPrompt: async (prompt) => { if (!runPromptAfterDetach) noTurn(); receivePrompt(prompt); },
+            steerInFlightTurn: async () => noTurn(),
+            waitForTurnCompletion: async () => { if (!runPromptAfterDetach) noTurn(); },
             subscribeRuntimeEvents: () => () => {}, cancelTurn: async () => {},
             readSessionIdentity: () => ({ sessionId: 'native-one' }),
             updateSessionRuntimeConfig: async () => {}, resetOrDisposeRuntime: async () => {},
@@ -147,7 +168,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             createArgs: target => [target.nativeId],
             spawnProcess: (command, args, options) => spawn(command, [launcher!.path, ...args.slice(1)], options),
             resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: process.execPath, command: process.execPath,
-                args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,args:process.argv.slice(1)}));setInterval(()=>{},1000)`] }),
+                args: ['-e', `process.on('SIGUSR2',()=>process.exit(37));require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,args:process.argv.slice(1)}));setInterval(()=>{},1000)`] }),
         });
         const tmuxPresentation = restoredPreparation === 'isolated-tmux' || restoredPreparation === 'missing-tmux';
         const requesterIdentity = { kind: 'isolated' as const, separationRequired: restoredPreparation === 'isolated-tmux',
@@ -169,7 +190,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                 read: () => ({ enabled: true, status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [] }),
             } } : {}),
         });
-        const readNativeAttachLaunchAuthority = () => captureAgentNativeLaunchAuthorityForHost(exec, 'attach');
+        const readNativeAttachLaunchAuthority = () => launchAvailable ? captureAgentNativeLaunchAuthorityForHost(exec, 'attach') : null;
         binding = createNativeAgentProviderAttachModeBinding({ runtime, attach, session, readNativeAttachLaunchAuthority,
             agentId: 'opencode', topology: 'shared', remoteWritable: true, startingMode: 'remote',
             ...(owner ? { hostPresentation: {
@@ -218,6 +239,23 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             })).resolves.toMatchObject({ ok: false });
             await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
             expect(session.getAgentStateSnapshot()?.localControl?.attached).not.toBe(true);
+        }
+        if (runPromptAfterDetach) {
+            const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+            runningSession = runSessionLoopLifecycle({ ...base, session, runtime: binding.runtime, hookRuntime: runtime,
+                runtimeDirectory: root, terminalRemoteModeLoop: binding.terminalRemoteModeLoop,
+                resolveFreshSessionSystemPrompt: resolveEmptyLifecyclePromptPlan,
+            }).then(() => 'ended' as const, error => ({ error }));
+            sendAfterDetach = async () => {
+                const prompt = 'Continue in the same Session';
+                base.permissionModeState.messageQueue.push({ text: prompt }, { permissionMode: 'default' });
+                return await Promise.race([
+                    receivedPrompt.then(text => { expect(text).toBe(prompt); return 'prompt received' as const; }),
+                    runningSession!,
+                ]);
+            };
+            await vi.waitFor(() => expect(session!.getAgentStateSnapshot()?.localControl?.attached).toBe(false));
+            await expect(session.rpcHandlerManager.invokeLocal('switch', { to: 'local' })).resolves.toBe(true);
         }
         if (hasExternalClient) {
             // This native process already occupies the restored foreground. The
@@ -355,7 +393,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                 return;
             }
             await expect(Promise.race([observed, externalAttach.then(() => false)])).resolves.toBe(true);
-        } else terminal = binding.terminalRemoteModeLoop.runTerminal({ entry: 'initial' });
+        } else if (!runPromptAfterDetach) terminal = binding.terminalRemoteModeLoop.runTerminal({ entry: 'initial' });
         if (tmuxPresentation) {
             const result = await terminal;
             expect(result).toMatchObject({ type: 'switch', followerNotice: restoredPreparation === 'isolated-tmux'
@@ -382,7 +420,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             child = JSON.parse(await readFile(marker, 'utf8'));
             expect(session!.getAgentStateSnapshot()?.localControl).toMatchObject({ attached: true, canDetach: true, remoteWritable: true });
         }, { timeout: task.timeout }).then(() => 'attached');
-        await expect(Promise.race([observeAttach, terminal])).resolves.toBe('attached');
+        await expect(Promise.race([observeAttach, terminal ?? runningSession!])).resolves.toBe('attached');
         expect(child.args).toEqual(['native-one']);
         if (hasExternalClient) {
             expect(externalNativePid).toBe(child.pid);
@@ -391,7 +429,36 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                 handle: { terminalId: 'terminal_1', paneId: 'managed' },
             });
         }
+        if (restoredPreparation === 'exit-without-launch') {
+            if (!admittedClient) throw new Error('Expected the observed client to be admitted');
+            const descriptor = { happyHomeDir: root, sessionId: session.sessionId };
+            const incumbent = await readTerminalHostAttachmentInfo(descriptor);
+            launchAvailable = false;
+            await expect(session.rpcHandlerManager.invokeLocal('session.providerCliAttach.prepare.v1', {
+                providerSessionId: 'native-one',
+            })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+            const staleRelease = await session.rpcHandlerManager.invokeLocal('session.providerCliAttach.prepare.v1', {
+                providerSessionId: 'native-one',
+                terminalClient: { ...admittedClient, attached: false, launcher: { ...admittedClient.launcher, pid: process.pid } },
+            }).then(result => ({ result }), error => ({ error }));
+            expect(await readTerminalHostAttachmentInfo(descriptor)).toEqual(incumbent);
+            process.kill(child.pid, 'SIGUSR2');
+            await expect(externalAttach).resolves.toEqual({ ok: true, value: { exitCode: 37 } });
+            expect(staleRelease).toEqual({ result: { ok: false, errorCode: 'stale_release' } });
+            await expect(terminal).resolves.toEqual({ type: 'switch' });
+            expect(await readTerminalHostAttachmentInfo(descriptor)).toBeNull();
+            expect(api.panes.has('managed')).toBe(true);
+            return;
+        }
+        detachRequested = true;
         expect(await session.rpcHandlerManager.invokeLocal('switch', { to: 'remote' })).toBe(true);
+        if (sendAfterDetach) {
+            await vi.waitFor(() => expect(detachedWrites).toBeGreaterThanOrEqual(1));
+            expect(refusedDetachedWrites).toBe(restoredPreparation === 'detach-control' ? 0 : 1);
+            await expect(sendAfterDetach()).resolves.toBe('prompt received');
+            expect(() => process.kill(child.pid, 0)).toThrow();
+            return;
+        }
         await expect(terminal).resolves.toMatchObject({ type: 'switch' });
         if (externalAttach) await expect(externalAttach).resolves.toMatchObject({ ok: true });
         // Detach ends the client itself, so the client's own exit report can arrive after everything is released.
@@ -410,7 +477,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
     } finally {
         await binding?.runtime.resetOrDisposeRuntime();
         externalAbort.abort();
-        await Promise.allSettled([externalAttach, terminal]);
+        await Promise.allSettled([externalAttach, terminal, runningSession]);
         await session?.close();
         if (runnerLock?.ok) await runnerLock.release();
         if (restoredPreparation === 'command') await pluginReloadController.shutdown();

@@ -141,17 +141,27 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 : params.session.getMetadataSnapshot()?.terminal?.controlServiceabilityV1?.attachmentId;
             if (currentAttachmentId !== expectedAttachmentId) return;
         }
-        await params.session.updateAgentState((current) => ({
-            ...current,
-            controlledByUser: false,
-            localControl: createAgentRuntimeSwitchState({
-                attached,
-                topology: params.topology,
-                canAttach: true,
-                canDetach: attached,
-                remoteWritable: params.remoteWritable,
-            }),
-        }));
+        try {
+            await params.session.updateAgentState((current) => ({
+                ...current,
+                controlledByUser: false,
+                localControl: createAgentRuntimeSwitchState({
+                    attached,
+                    topology: params.topology,
+                    canAttach: true,
+                    canDetach: attached,
+                    remoteWritable: params.remoteWritable,
+                }),
+            }));
+        } catch (error) {
+            if (attached) throw error;
+            try {
+                const { providerErrorCode: causeCode } = readNativeStartupFailureDetail(error);
+                logger.infoFile('[native-agent] Failed to publish detached terminal state', {
+                    sessionId: params.session.sessionId, causeCode,
+                });
+            } catch { /* Diagnostics cannot replace the terminal outcome. */ }
+        }
     };
     type Observation = NonNullable<SessionProviderCliAttachPrepareRequestV1['terminalClient']>;
     type ExternalClient = Readonly<{ observation: Observation; attachmentInfo: BorrowedTerminalHostAttachmentInfo;
@@ -204,10 +214,17 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
         && left.herdr.paneId === right.herdr.paneId && left.herdr.terminalId === right.herdr.terminalId
         && left.launcher.pid === right.launcher.pid
         && left.launcher.processInstanceFingerprint === right.launcher.processInstanceFingerprint;
+    const prepareNativeAttachLaunch = async (providerSessionId: string) => {
+        const authority = requireAgentNativeLaunchAuthorityForHost(params.readNativeAttachLaunchAuthority?.());
+        await authority.admit(lifecycleSignal);
+        const presentation = await prepareTerminalPresentation();
+        if (lifecycleSignal.aborted || presentation.kind !== 'provider_attach'
+            || params.runtime.readSessionIdentity().sessionId !== providerSessionId) return null;
+        await authority.admit(lifecycleSignal);
+        return { authority, presentation };
+    };
     const admitTerminalClient = async (request: SessionProviderCliAttachPrepareRequestV1,
-        presentation: Extract<Awaited<ReturnType<typeof prepareTerminalPresentation>>, { kind: 'provider_attach' }>,
-        authority: HostAgentNativeLaunchAuthority): Promise<SessionProviderCliAttachPrepareResultV1> => {
-        const observation = request.terminalClient!;
+        observation: Observation): Promise<SessionProviderCliAttachPrepareResultV1> => {
         const reject = (phase: string): SessionProviderCliAttachPrepareResultV1 => {
             logger.infoFile('[native-agent] Restored native client admission refused', {
                 error: 'terminal_native_client_admission_refused', phase, sessionId: params.session.sessionId,
@@ -223,6 +240,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             await retireExternalClient();
             return { ok: true, providerSessionId: request.providerSessionId };
         }
+        const launch = await prepareNativeAttachLaunch(request.providerSessionId);
+        if (!launch) return { ok: false, errorCode: 'native_session_changed' };
+        const { authority, presentation } = launch;
         if (externalClient) return sameObservation(externalClient.observation, observation)
             ? { ok: true, providerSessionId: request.providerSessionId } : reject('borrowed_client_replacement');
         if (activeAttach) return reject('native_presentation_active');
@@ -317,17 +337,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             if (lifecycleSignal.aborted || params.runtime.readSessionIdentity().sessionId !== request.providerSessionId) {
                 return { ok: false, errorCode: 'native_session_changed' };
             }
-            const authority = requireAgentNativeLaunchAuthorityForHost(params.readNativeAttachLaunchAuthority?.());
-            await authority.admit(lifecycleSignal);
-            const presentation = await prepareTerminalPresentation();
-            if (lifecycleSignal.aborted || presentation.kind !== 'provider_attach'
-                || params.runtime.readSessionIdentity().sessionId !== request.providerSessionId) {
-                return { ok: false, errorCode: 'native_session_changed' };
-            }
-            await authority.admit(lifecycleSignal);
             if (request.terminalClient) {
                 if (clientAdmission) return { ok: false, errorCode: 'terminal_client_admission_in_progress' };
-                const admission = admitTerminalClient(request, presentation, authority);
+                const admission = admitTerminalClient(request, request.terminalClient);
                 clientAdmission = admission;
                 let result: SessionProviderCliAttachPrepareResultV1;
                 try { result = await admission; }
@@ -343,6 +355,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                     return { ok: false, errorCode: 'native_mode_unavailable' };
                 }
                 return result;
+            }
+            if (!await prepareNativeAttachLaunch(request.providerSessionId)) {
+                return { ok: false, errorCode: 'native_session_changed' };
             }
             return { ok: true, providerSessionId: request.providerSessionId };
         });
