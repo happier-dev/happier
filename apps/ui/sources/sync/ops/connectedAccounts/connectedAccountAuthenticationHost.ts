@@ -107,11 +107,12 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
         const browser = modes.length > 0 && await readRuntimeFetchHost(account.endpointUrl) === 'browser';
         return readConnectedAccountModePlacement(modes, browser, operation);
     };
-    const readAccountAuthenticationModes = async (service: Service): Promise<UiConnectedAccountAuthenticationModes> => {
+    const readAccountAuthenticationModes = async (service: Service, machineId?: string): Promise<UiConnectedAccountAuthenticationModes> => {
         try {
-            if (!declaration(service) && projectedDeclaration(service)?.definition.authentication.account) {
+            if (!declaration(service) && authenticationDeclaration(service, machineId)?.account) {
                 const admitted = await readPluginAccountAvailability(account.accountLifetime.scope).ensureCurrentAccountExecution(service.pluginId);
                 if (admitted.kind === 'unavailable') return { status: 'unavailable', code: admitted.code };
+                if (!declaration(service)) return { status: 'unavailable', code: 'connected_account_app_service_unavailable' };
             }
             return await modePlacement(authenticationDeclaration(service));
         } catch (error) { return { status: 'unavailable', code: unavailableFrom(error).code }; }
@@ -129,7 +130,7 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
         description: ConnectedAccountDaemonControlResponse | null;
         accountAuthenticationModes: UiConnectedAccountAuthenticationModes;
     }>> => {
-        const accountAuthenticationModes = await readAccountAuthenticationModes(service);
+        const accountAuthenticationModes = await readAccountAuthenticationModes(service, machineId);
         const known = declaration(service);
         const nativeDeclaration = authenticationDeclaration(service);
         // Only a declared native draft may wait for its Machine. Unknown or
