@@ -268,6 +268,7 @@ export class RpcHandlerManager {
     private readonly authorizeRequest: RpcHandlerConfig['authorizeRequest'];
     private readonly resolveSessionDecisionContext: RpcHandlerConfig['resolveSessionDecisionContext'];
     private readonly resolveSessionBrowserContent: RpcHandlerConfig['resolveSessionBrowserContent'];
+    private readonly resolveProjectOpenCopyTarget: RpcHandlerConfig['resolveProjectOpenCopyTarget'];
     private readonly prepareRequesterAccountContext: RpcHandlerConfig['prepareRequesterAccountContext'];
     private readonly protectedSessionRequester: RpcHandlerConfig['protectedSessionRequester'];
     private readonly resolveExternalActionEncryption: RpcHandlerConfig['resolveExternalActionEncryption'];
@@ -324,6 +325,7 @@ export class RpcHandlerManager {
         } : undefined;
         this.resolveSessionDecisionContext = config.resolveSessionDecisionContext;
         this.resolveSessionBrowserContent = config.resolveSessionBrowserContent;
+        this.resolveProjectOpenCopyTarget = config.resolveProjectOpenCopyTarget;
         this.prepareRequesterAccountContext = config.prepareRequesterAccountContext;
         this.protectedSessionRequester = config.protectedSessionRequester;
         this.resolveExternalActionEncryption = config.resolveExternalActionEncryption;
@@ -1531,7 +1533,11 @@ export class RpcHandlerManager {
                 && request.authorization.sessionId === this.scopePrefix
                 && typeof request.actingAccountId === 'string' && request.actingAccountId.length > 0
                 ? request.actingAccountId : undefined;
+            const projectOpenCopyTarget = projectWriterTarget && writerTargetInputAuthorizationMatchesRequest && callerInputAuthorization
+                && !admittedTargetRouting && (admittedWriterTarget?.target.phase === 'preflight' || admittedWriterTarget?.target.phase === 'prepare')
+                ? this.resolveProjectOpenCopyTarget?.(callerInputAuthorization) : undefined;
             const handlerContext: RpcHandlerContext = Object.freeze({
+                ...(projectOpenCopyTarget ? { projectOpenCopyTarget } : {}),
                 ...(actingAccountId ? { actingAccountId } : {}),
                 ...(source === 'local_session_channel' ? { verifiedLocalPeer: true as const } : {}),
                 ...(source === 'authenticated_home_socket' && isRawSessionSpawnRpcMethodV1(targetMethod)

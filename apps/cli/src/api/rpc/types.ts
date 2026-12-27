@@ -104,6 +104,8 @@ export type RpcHandlerContext = Readonly<{
     ownerShareUnlisted?: true;
     /** Exact host capture returned by Machine admission; never parsed from a request. */
     workspaceSyncPrivateExecution?: import('@/workspaces/sync/workspaceSyncHandoffAdapter').RetainedWorkspaceSyncPrivateExecution;
+    /** This installation's accepted row for the active scoped Project copy. */
+    projectOpenCopyTarget?: import('@happier-dev/protocol/workspaces/workspaceRefV1').MachineWorkspaceRefV1;
     /** Content codec admitted for this exact call (its reply uses it); absent when no material was admitted. */
     contentMode?: 'plain' | 'e2ee';
     /** Established only by the authenticated loopback RPC ingress. */
@@ -297,6 +299,7 @@ type RpcHandlerCommonConfig = {
         callerInputAuthorization?: ExternalActionExecutionAuthorizationV1;
         signal?: AbortSignal;
     }>, source?: 'authenticated_home_socket') => RpcAuthorizationResult | Promise<RpcAuthorizationResult>;
+    resolveProjectOpenCopyTarget?: (authorization: ExternalActionExecutionAuthorizationV1) => RpcHandlerContext['projectOpenCopyTarget'];
     /** Installation-private custody, opened only after the Home transport admission above. */
     prepareRequesterAccountContext?: import('@/daemon/externalActions/executeExternalAction').PrepareExternalActionRequesterAccountContext;
     /** The protected Session launch whose Account facts are served by its daemon. */

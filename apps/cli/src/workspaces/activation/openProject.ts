@@ -100,7 +100,7 @@ export type ProjectOpenRuntime = Readonly<{
   /** The chosen installed child forwards only its admitted original Project SOURCE purpose. */
   callWorkspaceSource?: (input: Readonly<{ machineId: string; operationId: string;
     sourceWorkspace: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceRefV1;
-    request: OpenProjectInputV1; context: RpcHandlerContext }>) => Promise<unknown>;
+    request: OpenProjectInputV1; context: RpcHandlerContext; copyTarget?: MachineWorkspaceRefV1 }>) => Promise<unknown>;
 }>;
 
 function privateExecutionDiagnostic(error: unknown, code?: string): Readonly<{ reason: string; phase: string }> | undefined {
@@ -647,12 +647,17 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           { serverId: runtime.serverId, machineId: runtime.machineId, rootPath });
         let acceptedId: string | undefined;
         let created = false;
-        // Once submitted, row transport ambiguity or cancellation cannot be described as no effect.
-        effectsIssued = true;
         const accepted = await mutateProjectRows(async current => {
           context.signal.throwIfAborted();
           privateCheckout?.validateCurrentRows(current.workspaceRefs);
-          const materialized = materializeWorkspaceRefForMachineRoot(current.workspaceRefs, {
+          // The scoped copy supplies its parent for Project identity. The
+          // receiving row writer owns only the accepted destination.
+          const parent = deviceSnapshot && parentWorkspace && requester.rows.authorization?.requesterAccountProjection?.projectRequestRows
+            && resolveWorkspaceRefV1(current.workspaceRefs, parentWorkspace).kind === 'missing'
+            ? resolveWorkspaceRefV1(deviceSnapshot.workspaceRefs, parentWorkspace) : null;
+          const scopedParent = parent?.kind === 'resolved' ? parent.ref : undefined;
+          const workspaceRefs = scopedParent ? [...current.workspaceRefs, scopedParent] : current.workspaceRefs;
+          const materialized = materializeWorkspaceRefForMachineRoot(workspaceRefs, {
             serverId: runtime.serverId, machineId: runtime.machineId, rootPath,
             ...facts, ...(parentWorkspace ? { parentWorkspace } : {}), ...(parentRootPath ? { parentRootPath } : {}),
             nowMs: Date.now(), createId: prepared ? () => prepared.workspaceRefId : staged ? () => staged.id : randomUUID,
@@ -662,7 +667,9 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               details: { reason: 'workspace_private_checkout_required', phase: 'native_execution_admission' } });
           acceptedId = materialized.workspaceRef.id;
           created = materialized.created;
-          return { ...current, workspaceRefs: materialized.workspaceRefs };
+          effectsIssued = true;
+          return { ...current, workspaceRefs: scopedParent
+            ? materialized.workspaceRefs.filter(ref => ref.id !== scopedParent.id) : materialized.workspaceRefs };
         }, context.signal, listProject ? {
           ensureProjectListed: next => {
             const row = acceptedId ? resolveWorkspaceRefV1(next.workspaceRefs, {
@@ -727,6 +734,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const sourceMaterialization = await (requester.rows.authorization
           ? runtime.callWorkspaceSource!({ machineId: remoteSyncSource, operationId: sync!.request.operationId,
             sourceWorkspace: admittedSyncSource!, request: input,
+            ...(copy && deviceSnapshot && requester.rows.authorization.requesterAccountProjection?.projectRequestRows
+              ? { copyTarget: publishedPreDispatch } : {}),
             context: { ...context, callerInputAuthorization: requester.rows.authorization } })
           : callExactMachineRpc({
           credentials: credentials!, serverUrl: runtime.serverHttpBaseUrl, machineId: remoteSyncSource,

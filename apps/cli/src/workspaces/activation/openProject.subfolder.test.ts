@@ -18,6 +18,9 @@ import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/project
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { prepareWorkspaceSyncRequestV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { access, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -125,7 +128,7 @@ describe('openProject with a subfolder the repository lacks', () => {
   });
 
 
-  it.each(['copied', 'wrong Machine at preflight', 'wrong Machine at prepare', 'refused with failing cleanup', 'source offline'] as const)(
+  it.each(['copied', 'wrong Machine at preflight', 'wrong Machine at prepare', 'refused with failing cleanup', 'source offline', 'encrypted requester on a friend’s receiving Machine'] as const)(
     'settles an admitted plain-folder Copy to a fresh path (%s)', async outcome => {
       const fixture = await realpath(await mkdtemp(join(tmpdir(), 'happier-remote-open-copy-')));
       temporaryRoots.push(fixture);
@@ -136,6 +139,11 @@ describe('openProject with a subfolder the repository lacks', () => {
       await writeFile(join(sourceRoot, 'secrets', 'ignored.txt'), 'ignored fixture');
       const serverId = 'srv_test_home';
       const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`, encryption: null };
+      const guestCopy = outcome === 'encrypted requester on a friend’s receiving Machine';
+      const targetAccountId = guestCopy ? 'friend' : 'account';
+      const targetCredentials = guestCopy
+        ? { token: `header.${Buffer.from(JSON.stringify({ sub: targetAccountId })).toString('base64url')}.signature`, encryption: null }
+        : credentials;
       const rows: ProjectAccountRowV1[] = [];
       const http = createProjectAccountRowsHttpBoundary(rows);
       vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
@@ -149,12 +157,13 @@ describe('openProject with a subfolder the repository lacks', () => {
       const registry = createScmBackendRegistry([]);
       const accountRows = { credentials, serverId };
       const rootOwnershipManager = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') });
-      const machineAdmission = (machineId: string) => ({
-        machineId, installationId: 'installation', actorAccountId: 'account', custodianAccountId: 'account',
-        role: 'manage' as const, encryptionMode: 'plain' as const,
+      const machineAdmission = (machineId: string, encrypted = guestCopy) => ({
+        machineId, installationId: 'installation', actorAccountId: 'account',
+        custodianAccountId: machineId === 'target' ? targetAccountId : 'account',
+        role: 'manage' as const, encryptionMode: encrypted ? 'e2ee' as const : 'plain' as const,
       });
       const context = { signal: new AbortController().signal, callerAuthority: 'present_user' as const,
-        machineAdmission: machineAdmission('source'), verifyMachineAdmissionCurrent: async () => true };
+        machineAdmission: machineAdmission('source', false), verifyMachineAdmissionCurrent: async () => true };
       const runtime = { serverId, machineId: 'source', serverHttpBaseUrl: 'https://home.example',
         accountId: 'account', registry, readCredentials: async () => credentials };
       const attached = await openProject({ serverId, machineId: 'source', source: { kind: 'folder', path: sourceRoot },
@@ -170,15 +179,17 @@ describe('openProject with a subfolder the repository lacks', () => {
       const envelope = { v: 1 as const, requestId: operationId,
         target: { kind: 'machine' as const, machineId: 'target' }, input: StrictJsonValueSchema.parse(request) };
       const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-test-root', binding: {
-        accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+        accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: guestCopy ? 'e2ee' : 'plain',
         serverIdentityId: serverId, actionId: 'projects.open', machineId: 'target', installationId: 'installation',
-        custodianAccountId: 'account', requestId: operationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        custodianAccountId: targetAccountId, requestId: operationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         target: envelope.target, workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(operationId),
           sourceWorkspaceRefId: checkout.workspaceId, source: machineAdmission('source') },
       } });
       const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: size => new Uint8Array(size) });
+      const projectedRows: { sent: { workspaceRefs: [] }; current: WorkspaceRefV1[] } = { sent: { workspaceRefs: [] }, current: [] };
       Object.defineProperty(admitted, 'requesterAccountProjection', { value: {
-        accountId: 'account', serverId, accountEncryptionMode: 'plain', projectAccountRowCipher: cipher,
+        accountId: 'account', serverId, accountEncryptionMode: guestCopy ? 'e2ee' : 'plain', projectAccountRowCipher: cipher,
+        ...(guestCopy ? { projectRequestRows: projectedRows } : {}),
         resolveMachineContentEncryptionContext: () => ({ encryptionMode: 'plain' }), isCurrent: async () => true,
       } });
       const keyPair = tweetnacl.sign.keyPair();
@@ -186,9 +197,15 @@ describe('openProject with a subfolder the repository lacks', () => {
         serverIdentityId: serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, target: envelope.target,
         installationId: 'installation', privateKey: keyPair.secretKey, rootAdmitted: true, isCurrent: async () => true });
       if (!authorization) throw new Error('The admitted Copy HTTP projection was unavailable');
+      if (guestCopy) {
+        const prepared = await prepareWorkspaceSyncRequestV1({ actionId: 'projects.open', actionInput: request, requestId: operationId,
+          device: { read: async () => ({ workspaceRefs: (await readProjectAccountRows({ ...accountRows, selection: { kinds: ['workspace-ref'] } })).workspaceRefs, relationships: [] }),
+            write: async () => { throw new Error('Finite Copy settles through Project Open'); }, createId: () => 'target', nowMs: () => 1 } });
+        retainRequesterWorkspaceSyncRows(authorization, prepared.rows);
+      }
       const sourceRouting = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId, accountServerId: serverId,
         sourceMachineId: 'source', sourceRootPath: sourceRoot, originalActionEnvelope: envelope,
-        sourceContext: { machineAdmission: context.machineAdmission, callerAuthority: 'present_user', workspaceWrites: 'allow' } });
+        sourceContext: { machineAdmission: machineAdmission('source'), callerAuthority: 'present_user', workspaceWrites: 'allow' } });
       const method = `source:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
       const sourceExecution = WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'admitted-source-call', params: request,
         externalActionExecution: createExternalActionMachineRpcExecution({ context: { externalActionExecutionAuthorization: admitted,
@@ -208,11 +225,11 @@ describe('openProject with a subfolder the repository lacks', () => {
         ...(outcome === 'wrong Machine at prepare' ? [existingTarget] : [])]);
       const wrongMachine = { id: 'other-checkout', serverId, machineId: 'other', rootPath: targetRoot, createdAtMs: 1 };
       const misplacedRefs = initial.workspaceRefs.filter(ref => ref.id !== existingTarget.id).concat(wrongMachine);
-      let installed = initial;
+      let installed = guestCopy ? { ...initial, workspaceRefs: [] } : initial;
       const failingCleanup = outcome === 'refused with failing cleanup';
       let wrongPlacement = outcome === 'wrong Machine at preflight' || failingCleanup;
       const target = createWorkspaceSyncTargetAuthority({
-        localServerId: serverId, localMachineId: 'target', localAccountId: 'account',
+        localServerId: serverId, localMachineId: 'target', localAccountId: targetAccountId,
         getProjectSnapshot: () => installed,
         refreshProjectSnapshot: async () => {
           const snapshot = await readRows();
@@ -231,23 +248,26 @@ describe('openProject with a subfolder the repository lacks', () => {
       onTestFinished(() => sync.shutdown());
       let qualifiedId: string | undefined;
       let publishedBeforeDispatch = false;
+      const adapter = createWorkspaceSyncHandoffAdapter({ sync, bootstrap: async () => {
+        throw new Error('Remote Project Open must bootstrap on the Source route');
+      } });
       const opened = await openProject(request, { ...runtime, machineId: 'target',
-        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync, bootstrap: async () => {
-          throw new Error('Remote Project Open must bootstrap on the Source route');
-        } }),
-        callWorkspaceSource: async ({ machineId, operationId: sentOperation, request: sentRequest }) => {
+        accountId: targetAccountId, readCredentials: async () => targetCredentials, readAgentIsolation: () => ({ enabled: false }),
+        workspaceSyncAdapter: adapter,
+        callWorkspaceSource: async ({ machineId, operationId: sentOperation, request: sentRequest, copyTarget }) => {
           expect(machineId).toBe('source');
           expect(sentOperation).toBe(operationId);
-          publishedBeforeDispatch = (await readRows()).workspaceRefs.some(ref =>
+          publishedBeforeDispatch = (guestCopy ? projectedRows.current : (await readRows()).workspaceRefs).some(ref =>
             ref.machineId === 'target' && ref.rootPath === targetRoot);
           if (outcome === 'source offline') {
             throw createRpcCallError({ error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
               machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
           }
+          const callbackContext = { ...targetContext, ...(copyTarget ? { projectOpenCopyTarget: copyTarget } : {}) };
           try {
             const preflight = await target.preflightHandoffTargetReplacementHere({ v: 1, serverId,
               machineId: 'target', operationId, targetPath: targetRoot, destinationIntent: 'materialize_from_source_workspace',
-            }, context.signal, { ...targetContext, workspaceSyncSourceWriterTargetRouting: routingFor('preflight') });
+            }, context.signal, { ...callbackContext, workspaceSyncSourceWriterTargetRouting: routingFor('preflight') });
             qualifiedId = preflight.targetWorkspace?.id;
             if (!qualifiedId) throw new Error('The target preflight did not qualify a row');
             if (outcome === 'wrong Machine at prepare') {
@@ -259,7 +279,7 @@ describe('openProject with a subfolder the repository lacks', () => {
               targetBootstrap: 'materialize_from_source_workspace',
               owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: 'source',
                 alphaWorkspaceRefId: checkout.workspaceId, betaWorkspaceRefId: qualifiedId, contentPolicy } },
-            }, context.signal, { ...targetContext, workspaceSyncSourceWriterTargetRouting: routingFor('prepare') });
+            }, context.signal, { ...callbackContext, workspaceSyncSourceWriterTargetRouting: routingFor('prepare') });
             // The Source's external transfer process is the boundary in this
             // fixture. Use production plain-folder selection and write the
             // selected bytes into the bootstrapped root without replacing it.
@@ -288,7 +308,14 @@ describe('openProject with a subfolder the repository lacks', () => {
       }, targetContext);
       homeRefuses = false;
       const final = await readRows();
-      if (outcome === 'copied') {
+      if (guestCopy) {
+        expect(opened).toMatchObject({ kind: 'opened', workspace: { workspaceId: qualifiedId, machineId: 'target', rootPath: targetRoot },
+          accountRows: [{ id: qualifiedId, machineId: 'target', projectKey: checkout.workspaceId }] });
+        expect(await readFile(join(targetRoot, 'payload.txt'), 'utf8')).toBe('visible bytes');
+        expect(final.workspaceRefs).toEqual(initial.workspaceRefs);
+        // The receiving side saves its own folder and never the requester's parent Project.
+        expect(projectedRows.current.map(ref => ref.id)).toEqual([qualifiedId]);
+      } else if (outcome === 'copied') {
         expect(opened).toMatchObject({ kind: 'opened', workspace: { workspaceId: qualifiedId, machineId: 'target', rootPath: targetRoot } });
         expect(await readFile(join(targetRoot, 'payload.txt'), 'utf8')).toBe('visible bytes');
         await expect(access(join(targetRoot, 'secrets', 'ignored.txt'))).rejects.toMatchObject({ code: 'ENOENT' });

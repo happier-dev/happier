@@ -572,12 +572,18 @@ describe('ApiMachineClient cross-Account E2EE projects.open writer-target callba
       await setupCrossAccountProjectOpenFixture(scenario, async (ctx) => {
         let preflightHits = 0;
         let prepareHits = 0;
-        ctx.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, () => {
+        const copyTarget = scenario.workspaceActionKind === 'copy_once' ? {
+          id: 'ws-target-1', serverId: ctx.homeId, machineId: ctx.targetMachineId, rootPath: '/srv/target-repo',
+          projectKey: 'accepted-target-private-project-key', updatedAtMs: 1, createdAtMs: 1,
+        } : undefined;
+        ctx.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, (_request, admitted) => {
           preflightHits += 1;
+          expect(admitted?.projectOpenCopyTarget).toEqual(copyTarget);
           return { type: 'not_required' };
         });
-        ctx.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE, () => {
+        ctx.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE, (_request, admitted) => {
           prepareHits += 1;
+          expect(admitted?.projectOpenCopyTarget).toEqual(copyTarget);
           return { ok: true };
         });
 
@@ -596,6 +602,7 @@ describe('ApiMachineClient cross-Account E2EE projects.open writer-target callba
             externalActionExecution: { authorization: Record<string, unknown> };
           };
           expect(packet.method).toBe(`${ctx.sourceMachineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`);
+          expect(JSON.stringify(packet)).not.toContain('accepted-target-private-project-key');
           // P1 must never receive requester keys or requesterAccountContext/requesterAccountProjection.
           expect(packet.externalActionExecution.authorization).not.toHaveProperty('requesterAccountContext');
           expect(Object.keys(packet.externalActionExecution.authorization)).not.toContain('requesterAccountProjection');
@@ -624,6 +631,7 @@ describe('ApiMachineClient cross-Account E2EE projects.open writer-target callba
           sourceWorkspace: ctx.sourceWorkspace,
           credentials: ctx.custodianCredentials,
           request: ctx.openInput,
+          ...(copyTarget ? { copyTarget } : {}),
           context: {
             signal: new AbortController().signal,
             callerAuthority: 'present_user',

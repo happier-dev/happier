@@ -3324,7 +3324,7 @@ export function createWorkspaceSyncTargetAuthority(
         let qualified = target.endpoint;
         if (!jointRouting) {
           const address = { serverId: localServerId, machineId: localMachineId, rootPath: target.rootPath };
-          let own = resolveWorkspaceRefV1(getSnapshot().workspaceRefs, address);
+          let own = resolveWorkspaceRefV1(context.projectOpenCopyTarget ? [context.projectOpenCopyTarget] : getSnapshot().workspaceRefs, address);
           // A signed Open's Home write can return before the installed Account
           // receives its row update. Read from that same Account on a miss.
           if (own.kind === 'missing' && binding.accountId === dependencies.localAccountId && dependencies.refreshProjectSnapshot) {
@@ -3727,7 +3727,7 @@ export function createWorkspaceSyncTargetAuthority(
         if (!child && !sourceInvocation && ownTargetInstallationId !== undefined && !context?.workspaceSyncTargetRouting
           && targetRouting.targetMachineId === localMachineId
           && targetRouting.targetContext.machineAdmission.installationId === ownTargetInstallationId) {
-          const own = resolveWorkspaceRefV1(getSnapshot().workspaceRefs, {
+          const own = resolveWorkspaceRefV1(context?.projectOpenCopyTarget ? [context.projectOpenCopyTarget] : getSnapshot().workspaceRefs, {
             serverId: localServerId, machineId: localMachineId, rootPath: targetRouting.targetRootPath,
           });
           if (own.kind !== 'resolved') {
@@ -3737,7 +3737,7 @@ export function createWorkspaceSyncTargetAuthority(
           const binding = admittedTarget;
           admittedTarget = { ...binding, workspace: own.ref, endpoint: own.ref, assertCurrent: async () => {
             await binding.assertCurrent();
-            const current = resolveWorkspaceRefV1(getSnapshot().workspaceRefs, {
+            const current = resolveWorkspaceRefV1(context?.projectOpenCopyTarget ? [context.projectOpenCopyTarget] : getSnapshot().workspaceRefs, {
               serverId: localServerId, machineId: localMachineId, rootPath: targetRouting.targetRootPath,
             });
             if (current.kind !== 'resolved' || !isDeepStrictEqual(current.ref, own.ref)) {

@@ -767,9 +767,10 @@ type AccountChangesSyncDemand = {
     pushedPages?: QueuedPushedChangesPage[];
 };
 
-type ActiveProjectSourceRequesterEncryption = {
+type ActiveProjectSourceRequest = {
     binding: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1['binding'];
-    resolveEncryption: import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption;
+    resolveEncryption?: import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption;
+    copyTarget?: RpcHandlerContext['projectOpenCopyTarget'];
     refCount: number;
 };
 
@@ -791,7 +792,7 @@ type AutomationWorkInvalidation =
 type WorkspaceSyncProjectSourceCall = Readonly<{ machineId: string; operationId: string;
     sourceWorkspace: WorkspaceRefV1; context: RpcHandlerContext;
     credentials: import('@/persistence').StoredCredentials }>;
-type WorkspaceSyncMaterializeForOpenCall = Readonly<{ method?: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN; request: OpenProjectInputV1 }>;
+type WorkspaceSyncMaterializeForOpenCall = Readonly<{ method?: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN; request: OpenProjectInputV1; copyTarget?: RpcHandlerContext['projectOpenCopyTarget'] }>;
 type WorkspaceSyncPrepareBetweenCall = Readonly<{ method: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN; request: WorkspaceSyncPrepareBetweenRequestV1 }>;
 
 export class ApiMachineClient {
@@ -867,7 +868,7 @@ export class ApiMachineClient {
     private readonly machineRpcWorkingDirectory: string;
     private readonly filesystemAccessPolicy: FilesystemAccessPolicy;
     private externalActionIngressOwner: ExternalActionIngressOwner | null = null;
-    private readonly activeProjectSourceRequesterEncryptions = new Map<string, ActiveProjectSourceRequesterEncryption>();
+    private readonly activeProjectSourceRequests = new Map<string, ActiveProjectSourceRequest>();
     private machineGuardLocalAction: ActionExecutorDeps['machineGuardAction'] | null = null;
     private additionalAllowedReadDirs: string[] = [];
     private additionalAllowedWriteDirs: string[] = [];
@@ -2217,6 +2218,10 @@ export class ApiMachineClient {
                 } finally {
                     if (requester) await requesterOwner!.release(requester);
                 }
+            },
+            resolveProjectOpenCopyTarget: authorization => {
+                const active = this.activeProjectSourceRequests.get(authorization.token);
+                return active && sameStrictJsonValue(active.binding, authorization.binding) ? active.copyTarget : undefined;
             },
             prepareRequesterAccountContext: (input) => this.externalActionIngressOwner?.prepareRequesterAccountContext?.(input)
                 ?? Promise.resolve(null),
@@ -5317,20 +5322,16 @@ export class ApiMachineClient {
             && authorization.binding.target.kind === 'machine'
             ? readRequesterAccountActionTransportContext(authorization)?.resolveEncryption
             : undefined;
-        let registeredRequesterEncryption: Readonly<{ token: string; entry: ActiveProjectSourceRequesterEncryption }> | null = null;
-        if (requesterResolveEncryption) {
-            const existing = this.activeProjectSourceRequesterEncryptions.get(authorization.token);
+        const copyTarget = !preparation && syncAction?.kind === 'copy_once' && 'copyTarget' in input ? input.copyTarget : undefined;
+        let activeRequest: ActiveProjectSourceRequest | undefined;
+        if (requesterResolveEncryption || copyTarget) {
+            const existing = this.activeProjectSourceRequests.get(authorization.token);
             if (existing && sameStrictJsonValue(existing.binding, authorization.binding)) {
                 existing.refCount += 1;
-                registeredRequesterEncryption = { token: authorization.token, entry: existing };
+                activeRequest = existing;
             } else if (!existing) {
-                const entry: ActiveProjectSourceRequesterEncryption = {
-                    binding: authorization.binding,
-                    resolveEncryption: requesterResolveEncryption,
-                    refCount: 1,
-                };
-                this.activeProjectSourceRequesterEncryptions.set(authorization.token, entry);
-                registeredRequesterEncryption = { token: authorization.token, entry };
+                activeRequest = { binding: authorization.binding, resolveEncryption: requesterResolveEncryption, copyTarget, refCount: 1 };
+                this.activeProjectSourceRequests.set(authorization.token, activeRequest);
             }
         }
         try {
@@ -5343,13 +5344,7 @@ export class ApiMachineClient {
             });
             return preparation ? WorkspaceSyncPrepareBetweenResultV1Schema.parse(result) : ProjectOpenSyncMaterializationResultV1Schema.parse(result);
         } finally {
-            if (registeredRequesterEncryption) {
-                registeredRequesterEncryption.entry.refCount -= 1;
-                if (registeredRequesterEncryption.entry.refCount <= 0
-                    && this.activeProjectSourceRequesterEncryptions.get(registeredRequesterEncryption.token) === registeredRequesterEncryption.entry) {
-                    this.activeProjectSourceRequesterEncryptions.delete(registeredRequesterEncryption.token);
-                }
-            }
+            if (activeRequest && --activeRequest.refCount === 0) this.activeProjectSourceRequests.delete(authorization.token);
         }
     }
 
@@ -5492,8 +5487,8 @@ export class ApiMachineClient {
         : Promise<Awaited<ReturnType<import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption>>> {
         if (authorization && authorization.binding.accountId !== authorization.binding.custodianAccountId
             && authorization.binding.target.kind === 'machine') {
-            const active = this.activeProjectSourceRequesterEncryptions.get(authorization.token);
-            if (active) {
+            const active = this.activeProjectSourceRequests.get(authorization.token);
+            if (active?.resolveEncryption) {
                 return sameStrictJsonValue(active.binding, authorization.binding)
                     ? await active.resolveEncryption(signal, authorization)
                     : null;
