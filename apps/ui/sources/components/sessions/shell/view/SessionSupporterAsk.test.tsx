@@ -100,3 +100,64 @@ it('asks after each quiet turn while the star card may still come, and once afte
         await act(async () => { binding.dispose(); });
     }
 });
+
+it('stops reading a star closed on another device and still shows a second Account its star after five turns', async () => {
+    const serverId = 'star-home';
+    const sessionId = 'star-session';
+    primeServerFeaturesSnapshot({ serverId, snapshot: {
+        status: 'ready', features: createRootLayoutFeaturesResponse({ features: { supporter: { enabled: true } } }),
+    } });
+    const presence = createConstantSessionSurfacePresenceSignal({
+        focused: true, visible: true, routeAnchor: true, paneUrlSyncRouteActive: true, presented: true,
+    });
+    const renderAs = async (accountId: string) => {
+        const binding = await activateStorageAccountScope({ serverId, accountId });
+        getStorage().getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata: { machineId: null } })]);
+        const screen = await renderScreen(<SessionSupporterAsk sessionId={sessionId} serverId={serverId} presence={presence} />);
+        return { screen, dispose: async () => {
+            await screen.unmount();
+            await act(async () => { binding.dispose(); });
+        } };
+    };
+    const quietTurn = () => act(async () => {
+        publishSessionSupporterAskSignal(serverId, sessionId, 'task_complete');
+        await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    let reads = 0;
+    setRuntimeFetch(async () => {
+        reads += 1;
+        return Response.json({ due: null, starClosed: true });
+    });
+    const closed = await renderAs('star-closed-account');
+    try {
+        vi.useFakeTimers();
+        for (let turn = 0; turn < 5; turn += 1) await quietTurn();
+        expect(reads).toBe(1);
+        expect(closed.screen.findAllByTestId('session-supporter-ask')).toHaveLength(0);
+    } finally {
+        vi.useRealTimers();
+        await closed.dispose();
+    }
+
+    reads = 0;
+    setRuntimeFetch(async () => Response.json({ due: ++reads === 5 ? 'star' : null }));
+    const fetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+        String(input) === 'https://stats.happier.dev/github.json'
+            ? Promise.resolve(Response.json({ stars: 2304 }))
+            : fetch(input, init));
+    const eligible = await renderAs('star-new-account');
+    try {
+        vi.useFakeTimers();
+        for (let turn = 0; turn < 4; turn += 1) await quietTurn();
+        expect(eligible.screen.findAllByTestId('session-supporter-ask')).toHaveLength(0);
+        await quietTurn();
+        expect(reads).toBe(5);
+        expect(eligible.screen.findAllByTestId('session-supporter-ask').length).toBeGreaterThan(0);
+    } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+        await eligible.dispose();
+    }
+});

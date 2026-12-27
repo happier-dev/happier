@@ -163,7 +163,14 @@ describe("Cloud supporter perks on SQLite", () => {
             const beforeReplay = await db.supporterRecord.findUniqueOrThrow({ where: { accountId: id } });
             expect((await confirmGitHubClaim(app, pending, { headers })).statusCode).toBe(404);
             expect(await db.supporterRecord.findUniqueOrThrow({ where: { accountId: id } })).toEqual(beforeReplay);
-            expect((await readWall()).githubLabels).toEqual([]);
+            expect(await readWall()).toEqual({
+                total: 1,
+                entries: [{ number: record.number, name: "Sponsor One", since: record.grantedAt?.getUTCFullYear() }],
+                githubLabels: [],
+            });
+            expect((await app.inject({ url: "/v1/account/supporter", headers })).json().record).toMatchObject({
+                number: record.number, kind: "github_sponsor", publicName: "Sponsor One", publicLink: profile.publicLink, githubLogin: null,
+            });
 
             const purchaseAt = new Date();
             const reconcilePurchase = (refunded: boolean) => inTx(tx => applySupporterPurchaseFactsInTx(tx, {

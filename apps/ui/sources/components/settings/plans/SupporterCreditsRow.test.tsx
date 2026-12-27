@@ -45,10 +45,9 @@ describe('SupporterCreditsRow', () => {
         await vi.waitFor(() => expect(toggle().props.value).toBe(true));
 
         await act(async () => { toggle().props.onValueChange(false); });
-        await flush();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('planSurface.creditsOptInSaveFailed')));
         expect(publicName).toBe('Ada Lovelace');
         expect(toggle().props.value).toBe(true);
-        expect(screen.getTextContent()).toContain(t('planSurface.creditsOptInSaveFailed'));
 
         fail = false;
         await act(async () => { toggle().props.onValueChange(false); });
@@ -68,12 +67,14 @@ describe('SupporterCreditsRow', () => {
         const binding = await activateStorageAccountScope({ serverId, accountId: 'supporter-account' });
         // The supporter's own record carries the name they chose.
         let publicName: string | null = null;
+        let githubLogin: string | null = null;
         homes.answer(serverId, '/v1/account/supporter', { select: () => ({ body: {
-            record: { number: 1, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null, code: 'a'.repeat(32), publicName },
+            record: { number: 1, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null, code: 'a'.repeat(32), publicName, githubLogin },
         } }) });
         const patches: unknown[] = [];
         homes.answer(serverId, 'PATCH /v1/supporter/profile', { select: (input) => {
             patches.push(input);
+            if (input && typeof input === 'object' && 'githubLogin' in input && input.githubLogin === null) githubLogin = null;
             return { body: { ok: true } };
         } });
 
@@ -82,6 +83,7 @@ describe('SupporterCreditsRow', () => {
         const toggle = () => screen.root.find((node) => node.props.testID === 'plan-supporter-credits-switch' && typeof node.props.onValueChange === 'function');
         await vi.waitFor(() => expect(toggle().props.disabled).toBe(false));
         expect(toggle().props.value).toBe(false);
+        expect(screen.findAllByTestId('plan-supporter-github-label-switch')).toHaveLength(0);
         expect(screen.findAllByTestId('plan-supporter-credits-name')).toHaveLength(0);
 
         await act(async () => { toggle().props.onValueChange(true); });
@@ -97,8 +99,16 @@ describe('SupporterCreditsRow', () => {
 
         // Someone already on the wall opens the row with their name in place.
         publicName = 'Ada Lovelace';
+        githubLogin = 'ada';
         const again = await renderScreen(<SupporterCreditsRow />);
         await vi.waitFor(() => expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-switch' && typeof node.props.onValueChange === 'function').props.value).toBe(true));
+        expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-name' && typeof node.props.onChangeText === 'function').props.value).toBe('Ada Lovelace');
+        const labelSwitch = () => again.root.find((node) =>
+            node.props.testID === 'plan-supporter-github-label-switch' && typeof node.props.onValueChange === 'function');
+        expect(labelSwitch().props.value).toBe(true);
+        await act(async () => { labelSwitch().props.onValueChange(false); });
+        await vi.waitFor(() => expect(again.findAllByTestId('plan-supporter-github-label-switch')).toHaveLength(0));
+        expect(patches.at(-1)).toEqual({ githubLogin: null });
         expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-name' && typeof node.props.onChangeText === 'function').props.value).toBe('Ada Lovelace');
         await again.unmount();
         binding.dispose();

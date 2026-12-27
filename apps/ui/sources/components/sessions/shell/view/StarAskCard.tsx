@@ -120,7 +120,7 @@ export function StarAskCard(
     <Icon
       name={supporter ? 'heart' : 'star'}
       size={GLYPH_PX}
-      color={theme.colors.text.primary}
+      color={supporter ? theme.colors.text.primary : theme.colors.supporter.accent}
     />
   );
   const starLabel =

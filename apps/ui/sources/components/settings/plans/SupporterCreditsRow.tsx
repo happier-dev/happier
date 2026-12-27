@@ -11,9 +11,12 @@ import { t } from '@/text';
 
 /** The server's limit on a public name (`PATCH /v1/supporter/profile`). */
 const PUBLIC_NAME_MAX = 48;
-const ProfileSchema = z.object({ publicName: z.nullable(z.string()) });
+const ProfileSchema = z.object({
+  publicName: z.nullable(z.string()),
+  label: z.optional(z.boolean()),
+});
 
-type Status = 'idle' | 'saving' | 'saved' | 'nameInvalid' | 'failed' | 'withdrawFailed';
+type Status = 'idle' | 'saving' | 'saved' | 'nameInvalid' | 'failed' | 'withdrawFailed' | 'labelWithdrawFailed';
 
 /**
  * Whether this supporter appears in the credits and on the public supporters wall, and under what
@@ -41,10 +44,8 @@ export function SupporterCreditsRow({ settingsPage = false }: Readonly<{ setting
 
 function SupporterCreditsEditor({ settingsPage }: Readonly<{ settingsPage: boolean }>) {
   const actions = React.useMemo(() => createDefaultActionExecutor(), []);
-  // The name the wall shows now: undefined until read, null when not listed.
-  const [saved, setSaved] = React.useState<string | null | undefined>(
-    undefined,
-  );
+  const [saved, setSaved] = React.useState<z.infer<typeof ProfileSchema>>();
+  const savedName = saved?.publicName;
   const [loadFailed, setLoadFailed] = React.useState(false);
   const [enabled, setEnabled] = React.useState(false);
   const [name, setName] = React.useState('');
@@ -61,7 +62,7 @@ function SupporterCreditsEditor({ settingsPage }: Readonly<{ settingsPage: boole
             ? ProfileSchema.safeParse(result.result)
             : null;
           if (!profile?.success) return setLoadFailed(true);
-          setSaved(profile.data.publicName);
+          setSaved(profile.data);
           setEnabled(profile.data.publicName !== null);
           setName(profile.data.publicName ?? '');
         },
@@ -75,18 +76,24 @@ function SupporterCreditsEditor({ settingsPage }: Readonly<{ settingsPage: boole
   }, [actions]);
 
   const write = React.useCallback(
-    async (publicName: string | null) => {
+    async (change: { publicName: string | null } | { label: false }) => {
       setStatus('saving');
-      const failure = publicName === null ? 'withdrawFailed' : 'failed';
+      const failure = 'label' in change
+        ? 'labelWithdrawFailed'
+        : change.publicName === null ? 'withdrawFailed' : 'failed';
       try {
         const result = await actions.execute(
           'supporter.profile.update',
-          { publicName, publicLink: null },
+          'label' in change ? change : { ...change, publicLink: null },
           { surface: 'ui' },
         );
         if (!result.ok) return setStatus(failure);
-        setSaved(publicName);
-        if (publicName === null) {
+        setSaved((profile) => profile && { ...profile, ...change });
+        if ('label' in change) {
+          setStatus('idle');
+          return;
+        }
+        if (change.publicName === null) {
           setEnabled(false);
           setName('');
         }
@@ -100,25 +107,25 @@ function SupporterCreditsEditor({ settingsPage }: Readonly<{ settingsPage: boole
 
   const toggle = React.useCallback(
     (on: boolean) => {
-      if (!on && saved != null) {
-        void write(null);
+      if (!on && savedName != null) {
+        void write({ publicName: null });
         return;
       }
       setEnabled(on);
       setStatus('idle');
       if (!on) setName('');
     },
-    [saved, write],
+    [savedName, write],
   );
 
   // The name commits when the field is left or submitted, like the app's other draft fields.
   const commitName = React.useCallback(() => {
     const publicName = name.trim();
-    if (publicName === (saved ?? '')) return;
+    if (publicName === (savedName ?? '')) return;
     if (publicName.length < 1 || publicName.length > PUBLIC_NAME_MAX)
       return setStatus('nameInvalid');
-    void write(publicName);
-  }, [name, saved, write]);
+    void write({ publicName });
+  }, [name, savedName, write]);
 
   const error =
     status === 'nameInvalid'
@@ -182,6 +189,24 @@ function SupporterCreditsEditor({ settingsPage }: Readonly<{ settingsPage: boole
               maxLength={PUBLIC_NAME_MAX}
               autoCapitalize="words"
               editable={status !== 'saving'}
+            />
+          }
+        />
+      ) : null}
+      {saved?.label === true ? (
+        <Item
+          title={t('planSurface.publishGitHubLogin')}
+          titleLines={0}
+          subtitle={status === 'labelWithdrawFailed' ? t('planSurface.creditsOptInSaveFailed') : undefined}
+          subtitleLines={0}
+          showChevron={false}
+          rightElement={
+            <Switch
+              testID="plan-supporter-github-label-switch"
+              value={true}
+              disabled={status === 'saving'}
+              onValueChange={() => { void write({ label: false }); }}
+              accessibilityLabel={t('planSurface.publishGitHubLogin')}
             />
           }
         />

@@ -198,7 +198,7 @@ export function postTeamBillingPortal(teamId: string, signal: AbortSignal | unde
 export async function fetchSupporterAsk(signal: AbortSignal, request: ServerFetch = serverFetch) {
     const response = await request(SUPPORTER_ASKS_PATH_V1, { method: 'GET', signal });
     if (!response.ok) throw new PlanSurfaceRequestError(SUPPORTER_ASKS_PATH_V1, response.status, await readErrorCode(response));
-    return SupporterAskDueV1Schema.parse(await response.json()).due;
+    return SupporterAskDueV1Schema.parse(await response.json());
 }
 
 /** The session's own supporter record, including its code. Never an Action: the code is a bearer. */

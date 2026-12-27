@@ -53,10 +53,10 @@ describe("account asks on SQLite", () => {
         const launchEnv = { HAPPIER_FEATURE_SUPPORTER__ENABLED: "true", HAPPIER_PLANS__CONFIG: plansConfig };
         const headers = { "x-test-user-id": account.id };
         const askRequests = (app: FastifyInstance) => ({
-            expectDue: async (due: "star" | "supporter_prompt" | null) => {
+            expectDue: async (due: "star" | "supporter_prompt" | null, starClosed?: true) => {
                 const response = await app.inject({ url: "/v1/account/asks", headers });
                 expect(response.statusCode, response.body).toBe(200);
-                expect(SupporterAskDueV1Schema.parse(response.json())).toEqual({ due });
+                expect(SupporterAskDueV1Schema.parse(response.json())).toEqual({ due, ...(starClosed ? { starClosed } : {}) });
             },
             close: (ask: string) => app.inject({ method: "POST", url: "/v1/account/asks/close", headers, payload: { ask } }),
         });
@@ -87,9 +87,9 @@ describe("account asks on SQLite", () => {
             const starClose = await close("star");
             expect(starClose.statusCode).toBe(200);
             expect(starClose.json()).toEqual({ ok: true });
-            await expectDue(null);
+            await expectDue(null, true);
             await db.account.update({ where: { id: account.id }, data: { createdAt: new Date(Date.now() - 11 * dayMs) } });
-            await expectDue(null);
+            await expectDue(null, true);
         });
 
         const nextReleaseEnv = { ...launchEnv, HAPPIER_SUPPORTER_PAYMENT_PROMPT_ENABLED: "true" };
@@ -99,27 +99,27 @@ describe("account asks on SQLite", () => {
             const record = await db.supporterRecord.create({
                 data: { accountId: account.id, code: "a".repeat(32), number: 1, kind: "supporter_once" },
             });
-            await expectDue(null);
+            await expectDue(null, true);
             await db.supporterRecord.update({ where: { id: record.id }, data: { number: null, revokedAt: new Date() } });
-            await expectDue(null);
+            await expectDue(null, true);
             await db.supporterRecord.delete({ where: { id: record.id } });
             await db.account.update({ where: { id: account.id }, data: { plan: "plus", planSource: "manual" } });
-            await expectDue(null);
+            await expectDue(null, true);
             await db.account.update({ where: { id: account.id }, data: { plan: null, planSource: null } });
             const team = await db.team.create({ data: { name: "Paid Team", paidSeats: 2 } });
             await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
-            await expectDue(null);
+            await expectDue(null, true);
             await db.account.update({ where: { id: account.id }, data: { plan: "unrecognized-plan", planSource: "manual" } });
-            await expectDue(null);
+            await expectDue(null, true);
             await db.account.update({ where: { id: account.id }, data: { plan: null, planSource: null } });
             await db.team.update({ where: { id: team.id }, data: { planEndsAt: new Date(Date.now() - 31 * dayMs) } });
             await expectDue("supporter_prompt");
             expect((await close("supporter_prompt")).statusCode).toBe(200);
             expect((await close("supporter_prompt")).statusCode).toBe(200);
-            await expectDue(null);
+            await expectDue(null, true);
         });
         await withAuthenticatedTestApp(app => billingRoutes(app, { env: nextReleaseEnv }), async (app) => {
-            await askRequests(app).expectDue(null);
+            await askRequests(app).expectDue(null, true);
         });
 
         const rows = await db.userKVStore.findMany({ where: { accountId: account.id } });

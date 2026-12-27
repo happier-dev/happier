@@ -22,6 +22,7 @@ const closedSchema = z.array(SupporterAskKindV1Schema);
 const closeBodySchema = z.object(SupporterAskCloseInputV1Schema.shape);
 const supporterPromptMinimumAgeMs = 10 * 86_400_000;
 const requiredCompletedTurns = 5;
+const noAskAfterStar = { due: null, starClosed: true } as const;
 
 function readClosedAsks(row: { value: Uint8Array | null } | null): Ask[] {
     return row?.value ? closedSchema.parse(decodeAccountScopedKvJson(row.value)) : [];
@@ -35,22 +36,22 @@ function readAskRow(tx: Tx, accountId: string) {
 }
 
 /** Only a live quiet moment requests eligibility. Once the last ask closes, the row settles the read. */
-async function readDueAsk(accountId: string, now: Date, readEnv: () => Promise<NodeJS.ProcessEnv>): Promise<Ask | null> {
+async function readDueAsk(accountId: string, now: Date, readEnv: () => Promise<NodeJS.ProcessEnv>): Promise<z.infer<typeof SupporterAskDueV1Schema>> {
     const closed = readClosedAsks(await readAskRow(db, accountId));
-    if (closed.includes("supporter_prompt")) return null;
+    if (closed.includes("supporter_prompt")) return noAskAfterStar;
     if (!closed.includes("star")) {
         const completed = await db.sessionTurn.count({
             where: { status: "completed", initiator: "user", session: { accountId } },
             take: requiredCompletedTurns,
         });
-        return completed === requiredCompletedTurns ? "star" : null;
+        return { due: completed === requiredCompletedTurns ? "star" : null };
     }
 
     const env = await readEnv();
-    if (readServerConfig(env, BILLING_SERVER_CONFIG.HAPPIER_SUPPORTER_PAYMENT_PROMPT_ENABLED) !== true) return null;
+    if (readServerConfig(env, BILLING_SERVER_CONFIG.HAPPIER_SUPPORTER_PAYMENT_PROMPT_ENABLED) !== true) return noAskAfterStar;
 
     const table = resolveLimitTable(env);
-    if (!table.ok) return null;
+    if (!table.ok) return noAskAfterStar;
     const account = await db.account.findFirst({
         where: {
             ...accountTierWhere(null, table, now),
@@ -59,9 +60,9 @@ async function readDueAsk(accountId: string, now: Date, readEnv: () => Promise<N
         },
         select: { SupporterRecord: { select: { number: true, revokedAt: true } } },
     });
-    if (!account) return null;
+    if (!account) return noAskAfterStar;
     const record = account.SupporterRecord;
-    return record && (record.number !== null || record.revokedAt !== null) ? null : "supporter_prompt";
+    return record && (record.number !== null || record.revokedAt !== null) ? noAskAfterStar : { due: "supporter_prompt" };
 }
 
 /** A close advances the shared row once. The prompt close also settles the star ask. */
@@ -95,8 +96,8 @@ export function registerStarAskRoutes(app: Fastify, env: NodeJS.ProcessEnv = pro
         preHandler: app.authenticate,
         schema: { response: { 200: SupporterAskDueV1Schema } },
     }, async (request, reply) => {
-        const due = await readDueAsk(request.userId, new Date(), () => readHomeEffectiveEnv({ env, request }));
-        return reply.send({ due });
+        const answer = await readDueAsk(request.userId, new Date(), () => readHomeEffectiveEnv({ env, request }));
+        return reply.send(answer);
     });
     gated.post(SUPPORTER_ASK_CLOSE_PATH_V1, {
         preHandler: app.authenticate,
