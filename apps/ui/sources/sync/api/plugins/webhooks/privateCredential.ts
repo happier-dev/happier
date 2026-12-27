@@ -10,13 +10,40 @@ import {
 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createPersistentUiState } from '@/sync/domains/state/persistentUiState';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { signBrokerConsentWithInstalledAccount } from '@/sync/domains/workflows/hostedDataViewBroker';
 import { HappyError } from '@/utils/errors/errors';
 
 function refuse(code: string): never {
     throw new HappyError(code, false, { code });
+}
+
+const localEnrollments = createPersistentUiState('private-webhook-enrollment-v1', value => {
+    const parsed = PrivateWebhookEnrollmentPackageV1Schema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+}, { syncWebKeys: false });
+
+export function readPrivateWebhookEnrollment(lifetime: ServerAccountScopeLifetime, webhookEndpointId: string) {
+    return localEnrollments.read(serverAccountScopedResourceKey(lifetime.scope, webhookEndpointId));
+}
+
+export async function discardPrivateWebhookEnrollment(
+    lifetime: ServerAccountScopeLifetime,
+    webhookEndpointId: string,
+    usedEnrollment: NonNullable<ReturnType<typeof readPrivateWebhookEnrollment>>,
+) {
+    const key = serverAccountScopedResourceKey(lifetime.scope, webhookEndpointId);
+    if (localEnrollments.read(key) === usedEnrollment) localEnrollments.remove(key);
+}
+
+export async function retainPrivateWebhookEnrollment(lifetime: ServerAccountScopeLifetime,
+    attempt: Awaited<ReturnType<typeof prepareInstalledPrivateWebhookCredential>>) {
+    const { endpointId, operation } = attempt.signed.request;
+    const key = serverAccountScopedResourceKey(lifetime.scope, endpointId);
+    if (operation === 'webhook.withdraw') localEnrollments.remove(key);
+    else localEnrollments.set(key, attempt.enrollment);
 }
 
 /** The trusted installed client seals the reviewed provider secret and signs the exact endpoint. */
@@ -59,7 +86,7 @@ export async function prepareInstalledPrivateWebhookCredential(input: Readonly<{
             createPrivateWebhookSigningInputV1(request), signal);
         if (!signature) refuse('broker_signer_unavailable');
         account.assertCurrent();
-        return { request, signature };
+        return { enrollment: enrollment.data, signed: { request, signature } };
     } finally {
         account.dispose();
     }

@@ -1,14 +1,20 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     PluginWebhookAccountStatusResultV1Schema,
+    PluginWebhookAccountStatusRequestV1Schema,
     PluginWebhookDeliveryDiscardResultV1Schema,
     PluginWebhookDeliveryReplayResultV1Schema,
 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 import { PluginWebhookEndpointCredentialConfigureResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { SignedPrivateWebhookCredentialV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 
 import { createDeferred, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { PluginWebhookAdministrationHttpClient } from '@/sync/api/plugins/webhooks/endpointActions';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -133,6 +139,224 @@ function createClient(): PluginWebhookAdministrationHttpClient {
 }
 
 describe('PluginWebhookAdministrationScreen', () => {
+    it('reopens and reuses a webhook enrollment for rotation and withdrawal', async () => {
+        const { Modal } = await import('@/modal');
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { resolvePlainHostedDataViewBrokerPublicKey } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+        const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
+        const harness = createProviderSettingsAccountHarness();
+        const homes = harness.home;
+        const platform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        const homeId = 'srv_webhook_enrollment_reuse';
+        const accountId = 'webhook-enrollment-owner';
+        const client = createClient();
+        const initial = await client.readStatus(PluginWebhookAccountStatusRequestV1Schema.parse({}));
+        const endpoint = initial.endpoints[0]!;
+        let current = PluginWebhookAccountStatusResultV1Schema.parse({ ...initial, endpoints: [{
+            ...endpoint, privateCredential: { status: 'available' },
+        }] });
+        vi.mocked(client.readStatus).mockImplementation(async () => current);
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(19));
+        try {
+            const features = createRootLayoutFeaturesResponse({
+                features: { plugins: { enabled: true, webhooks: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId } },
+            });
+            const { serverId } = await harness.restore({ serverIdentityId: homeId, accountId, currentAccount: true, features });
+            const account = await captureLazyActionAccountContext(serverId);
+            const accountSigningPublicKey = await resolvePlainHostedDataViewBrokerPublicKey({ accountLifetime: account.accountLifetime })
+                .finally(() => account.dispose());
+            const enrollment = { v: 1, binding: { homeId, accountId, brokerId: 'broker', tenantId: 'tenant', projectId: 'project',
+                resourceId: 'broker:webhook', resourceRevision: 1 }, target: { provider: 'github-hmac', routeId: 'route',
+                endpointId: endpoint.webhookEndpointId, endpointRevision: endpoint.revision },
+            wrappingKey: { keyId: 'test-wrap', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+            accountSigningPublicKey, proofLifetimeMs: 60_000 };
+            const path = '/v1/plugins/webhooks/private-credential';
+            const requests: string[] = [];
+            homes.answer(serverId, `POST ${path}`, { select: payload => {
+                const { request } = SignedPrivateWebhookCredentialV1Schema.parse(payload);
+                expect(request.endpointId).toBe(endpoint.webhookEndpointId);
+                if (request.operation !== 'webhook.withdraw') expect(request.envelope).toBeDefined();
+                requests.push(request.operation);
+                const privateCredential = request.operation === 'webhook.withdraw' ? { status: 'withdrawn' }
+                    : { status: 'enrolled', resourceRevision: request.resourceRevision };
+                current = PluginWebhookAccountStatusResultV1Schema.parse({ ...initial, endpoints: [{ ...endpoint, privateCredential }] });
+                return { body: { ok: true } };
+            } });
+            const prompt = vi.mocked(Modal.prompt).mockReset();
+            prompt.mockResolvedValueOnce(JSON.stringify(enrollment)).mockResolvedValueOnce('original-signing-secret');
+            vi.mocked(Modal.confirm).mockResolvedValue(true);
+            vi.mocked(Modal.alertAsync).mockClear();
+            const control = (suffix: string) => `settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.${suffix}`;
+            const open = () => renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+            const enrollmentScreen = await open();
+            await waitForHomeGovernance(() => expect(enrollmentScreen.findByTestId(control('privateCredential'))).not.toBeNull());
+            await enrollmentScreen.pressByTestIdAsync(control('privateCredential'));
+            await waitForHomeGovernance(() => {
+                expect(vi.mocked(Modal.alertAsync).mock.calls).toEqual([]);
+                expect(prompt).toHaveBeenCalledTimes(2);
+                expect(vi.mocked(Modal.confirm)).toHaveBeenCalled();
+                expect(homes.requestsFor(path)).toHaveLength(1);
+                expect(requests).toEqual(['webhook.enroll']);
+            });
+            await act(async () => enrollmentScreen.unmount());
+
+            prompt.mockClear();
+            prompt.mockImplementation(async (_title, _body, options) => options?.inputType === 'secure-text' ? 'rotated-signing-secret' : null);
+            const reopened = await open();
+            await waitForHomeGovernance(() => expect(reopened.findByTestId(control('rotatePrivateCredential'))).not.toBeNull());
+            await reopened.pressByTestIdAsync(control('rotatePrivateCredential'));
+            expect(prompt.mock.calls.map(([, , options]) => options?.inputType)).toEqual(['secure-text']);
+            await waitForHomeGovernance(() => expect(requests).toEqual(['webhook.enroll', 'webhook.rotate']));
+            await waitForHomeGovernance(() => expect(reopened.findAllByTestId(control('withdrawPrivateCredential'))
+                .some(node => node.props.disabled === false && typeof node.props.onPress === 'function')).toBe(true));
+            await reopened.pressByTestIdAsync(control('withdrawPrivateCredential'));
+            await waitForHomeGovernance(() => expect(requests).toEqual(['webhook.enroll', 'webhook.rotate', 'webhook.withdraw']));
+            expect(prompt).toHaveBeenCalledTimes(1);
+            await waitForHomeGovernance(() => expect(reopened.findByTestId(control('withdrawPrivateCredential'))).toBeNull());
+        } finally {
+            recipient.secretKey.fill(0);
+            vi.mocked(Modal.prompt).mockReset();
+            vi.mocked(Modal.confirm).mockReset();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+            await harness.reset();
+        }
+    });
+
+    it.each([
+        { operation: 'webhook.rotate', failure: 'broker_operation_unavailable', replace: true },
+        { operation: 'webhook.withdraw', failure: 'broker_operation_unavailable', replace: true },
+        { operation: 'webhook.rotate', failure: 'broker_scope_mismatch', replace: true },
+        { operation: 'webhook.rotate', failure: 'approval_canceled', replace: false },
+        { operation: 'webhook.rotate', failure: 'broker_operation_outcome_uncertain', replace: false },
+    ] as const)('handles the saved enrollment on $operation retry after $failure', async ({ operation, failure, replace }) => {
+        const { Modal } = await import('@/modal');
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { resolvePlainHostedDataViewBrokerPublicKey } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+        const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
+        const { readPrivateWebhookEnrollment, retainPrivateWebhookEnrollment } = await import('@/sync/api/plugins/webhooks/privateCredential');
+        const harness = createProviderSettingsAccountHarness();
+        const homes = harness.home;
+        const platform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        const homeId = 'srv_webhook_enrollment_retry';
+        const accountId = 'webhook-enrollment-owner';
+        const client = createClient();
+        const initial = await client.readStatus(PluginWebhookAccountStatusRequestV1Schema.parse({}));
+        const endpoint = initial.endpoints[0]!;
+        let current = PluginWebhookAccountStatusResultV1Schema.parse({ ...initial, endpoints: [{
+            ...endpoint, privateCredential: { status: 'available' },
+        }] });
+        vi.mocked(client.readStatus).mockImplementation(async () => current);
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(19));
+        try {
+            const features = createRootLayoutFeaturesResponse({
+                features: { plugins: { enabled: true, webhooks: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId } },
+            });
+            const { serverId } = await harness.restore({ serverIdentityId: homeId, accountId, currentAccount: true, features });
+            const account = await captureLazyActionAccountContext(serverId);
+            const accountSigningPublicKey = await resolvePlainHostedDataViewBrokerPublicKey({ accountLifetime: account.accountLifetime })
+                .finally(() => account.dispose());
+            const enrollment = { v: 1 as const, binding: { homeId, accountId, brokerId: 'broker', tenantId: 'tenant', projectId: 'project',
+                resourceId: 'broker:webhook', resourceRevision: 1 }, target: { provider: 'github-hmac', routeId: 'route',
+                endpointId: endpoint.webhookEndpointId, endpointRevision: endpoint.revision } as const,
+            wrappingKey: { keyId: 'test-wrap', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+            accountSigningPublicKey, proofLifetimeMs: 60_000 };
+            const path = '/v1/plugins/webhooks/private-credential';
+            const requests: ReturnType<typeof SignedPrivateWebhookCredentialV1Schema.parse>[] = [];
+            const updatedRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(23));
+            const refreshedEnrollment = { ...enrollment, wrappingKey: {
+                keyId: 'updated-wrap', publicKey: encodeBase64(updatedRecipient.publicKey, 'base64url'),
+            } };
+            updatedRecipient.secretKey.fill(0);
+            homes.answer(serverId, `POST ${path}`, { select: payload => {
+                const signed = SignedPrivateWebhookCredentialV1Schema.parse(payload);
+                const { request } = signed;
+                expect(request.endpointId).toBe(endpoint.webhookEndpointId);
+                if (request.operation !== 'webhook.withdraw') expect(request.envelope).toBeDefined();
+                requests.push(signed);
+                if (request.operation === operation && (
+                    (failure === 'broker_operation_unavailable' && (requests.length === 2
+                        || (request.operation === 'webhook.rotate' && request.envelope.keyId === enrollment.wrappingKey.keyId)))
+                    || (failure === 'broker_operation_outcome_uncertain' && requests.length === 2)
+                )) {
+                    return { status: 409, body: { ok: false, errorCode: failure, error: failure } };
+                }
+                const privateCredential = request.operation === 'webhook.withdraw' ? { status: 'withdrawn' }
+                    : { status: 'enrolled', resourceRevision: request.resourceRevision };
+                current = PluginWebhookAccountStatusResultV1Schema.parse({ ...initial, endpoints: [{ ...endpoint, privateCredential }] });
+                return { body: { ok: true } };
+            } });
+            const prompt = vi.mocked(Modal.prompt).mockReset();
+            prompt.mockResolvedValueOnce(JSON.stringify(enrollment)).mockResolvedValueOnce('original-signing-secret');
+            vi.mocked(Modal.confirm).mockResolvedValue(true);
+            vi.mocked(Modal.alertAsync).mockClear();
+            const control = (suffix: string) => `settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.${suffix}`;
+            const command = control(operation === 'webhook.rotate' ? 'rotatePrivateCredential' : 'withdrawPrivateCredential');
+            const secretPrompts = operation === 'webhook.rotate' ? ['secure-text'] : [];
+            const open = () => renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+            const enrollmentScreen = await open();
+            await waitForHomeGovernance(() => expect(enrollmentScreen.findByTestId(control('privateCredential'))).not.toBeNull());
+            await enrollmentScreen.pressByTestIdAsync(control('privateCredential'));
+            await waitForHomeGovernance(() => {
+                expect(vi.mocked(Modal.alertAsync).mock.calls).toEqual([]);
+                expect(prompt).toHaveBeenCalledTimes(2);
+                expect(vi.mocked(Modal.confirm)).toHaveBeenCalled();
+                expect(homes.requestsFor(path)).toHaveLength(1);
+                expect(requests.map(({ request }) => request.operation)).toEqual(['webhook.enroll']);
+            });
+            await act(async () => enrollmentScreen.unmount());
+            if (failure === 'broker_scope_mismatch') {
+                // Simulate a persisted package from before the local binding was corrected.
+                await retainPrivateWebhookEnrollment(account.accountLifetime, {
+                    signed: requests[0]!, enrollment: { ...enrollment, binding: { ...enrollment.binding, homeId: 'previous-home' } },
+                });
+            }
+            if (failure === 'approval_canceled') vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+
+            prompt.mockClear();
+            prompt.mockImplementation(async (_title, _body, options) => options?.inputType === 'secure-text' ? 'rotated-signing-secret' : null);
+            const reopened = await open();
+            await waitForHomeGovernance(() => expect(reopened.findByTestId(command)).not.toBeNull());
+            await reopened.pressByTestIdAsync(command);
+            expect(prompt.mock.calls.map(([, , options]) => options?.inputType)).toEqual(secretPrompts);
+            const reachedBroker = failure !== 'approval_canceled' && failure !== 'broker_scope_mismatch';
+            await waitForHomeGovernance(() => {
+                expect(vi.mocked(Modal.alertAsync)).toHaveBeenCalledTimes(failure === 'approval_canceled' ? 0 : 1);
+                expect(requests.map(({ request }) => request.operation)).toEqual(reachedBroker ? ['webhook.enroll', operation] : ['webhook.enroll']);
+                expect(reopened.findAllByTestId(command)
+                    .some(node => node.props.disabled === false && typeof node.props.onPress === 'function')).toBe(true);
+            });
+            if (!replace) expect(readPrivateWebhookEnrollment(account.accountLifetime, endpoint.webhookEndpointId)?.wrappingKey.keyId).toBe('test-wrap');
+            prompt.mockClear();
+            prompt.mockImplementation(async (_title, _body, options) => options?.inputType === 'secure-text'
+                ? 'new-signing-secret' : JSON.stringify(refreshedEnrollment));
+            await reopened.pressByTestIdAsync(command);
+            const retryPrompts = failure === 'broker_operation_outcome_uncertain' ? [] : replace ? [undefined, ...secretPrompts] : secretPrompts;
+            expect(prompt.mock.calls.map(([, , options]) => options?.inputType)).toEqual(retryPrompts);
+            await waitForHomeGovernance(() => {
+                expect(homes.requestsFor(path)).toHaveLength(reachedBroker ? 3 : 2);
+                expect(current.endpoints[0]?.privateCredential).toEqual(operation === 'webhook.rotate'
+                    ? { status: 'enrolled', resourceRevision: 2 } : { status: 'withdrawn' });
+            });
+            if (failure === 'broker_operation_outcome_uncertain') {
+                expect(JSON.stringify(requests[1]) === JSON.stringify(requests[2])).toBe(true);
+            }
+            const saved = readPrivateWebhookEnrollment(account.accountLifetime, endpoint.webhookEndpointId);
+            expect(saved?.wrappingKey.keyId).toBe(operation === 'webhook.withdraw' ? undefined : replace ? 'updated-wrap' : 'test-wrap');
+        } finally {
+            recipient.secretKey.fill(0);
+            vi.mocked(Modal.prompt).mockReset();
+            vi.mocked(Modal.confirm).mockReset();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+            await harness.reset();
+        }
+    });
+
     it.each(['approval_rejected', 'approval_canceled', 'action_disabled'])('preserves a refused delivery and only reports true failures: %s', async code => {
         const client = createClient();
         vi.mocked(client.replayDelivery).mockRejectedValue(new HappyError(code, false, { code }));

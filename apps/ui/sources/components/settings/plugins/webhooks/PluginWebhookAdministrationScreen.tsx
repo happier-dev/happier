@@ -29,7 +29,12 @@ import {
 import { useActivePluginAccountAvailabilityReleaseClassifier } from '@/sync/domains/plugins/availability/projection';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
-import { prepareInstalledPrivateWebhookCredential } from '@/sync/api/plugins/webhooks/privateCredential';
+import {
+    discardPrivateWebhookEnrollment,
+    prepareInstalledPrivateWebhookCredential,
+    readPrivateWebhookEnrollment,
+    retainPrivateWebhookEnrollment,
+} from '@/sync/api/plugins/webhooks/privateCredential';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -118,7 +123,9 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     const [busyAction, setBusyAction] = React.useState<string | null>(null);
     const [sendersOpen, setSendersOpen] = React.useState(false);
     const { copied, copy } = useCopyWebhookUrl(props.scope, props.client.executeAction);
-    const [privateAttempt, setPrivateAttempt] = React.useState<Awaited<ReturnType<typeof prepareInstalledPrivateWebhookCredential>> | null>(null);
+    const [privateAttempt, setPrivateAttempt] = React.useState<(Awaited<ReturnType<typeof prepareInstalledPrivateWebhookCredential>> & {
+        savedEnrollment: ReturnType<typeof readPrivateWebhookEnrollment>;
+    }) | null>(null);
     const privateStatus = endpoint.privateCredential;
     const retired = endpoint.revokedAt !== undefined || endpoint.revocationAcknowledged === true;
     const ordinaryCredential = !privateStatus || (privateStatus.status === 'available' && !privateStatus.reEnrollment);
@@ -267,38 +274,52 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         if (!binding?.isCurrent()) return;
         const signal = getSignal();
         setBusyAction('privateCredential');
+        let attempt = privateAttempt;
+        let savedEnrollment = attempt?.savedEnrollment;
         try {
-            let signed = privateAttempt;
-            if (signed && (signed.request.expiresAt <= Date.now()
-                || (signed.request.operation !== 'webhook.withdraw' && retired)
-                || (signed.request.operation === 'webhook.enroll' && signed.request.endpointRevision !== endpoint.revision))) {
+            const pending = attempt?.signed.request;
+            if (pending && (pending.expiresAt <= Date.now()
+                || (pending.operation !== 'webhook.withdraw' && retired)
+                || (pending.operation === 'webhook.enroll' && pending.endpointRevision !== endpoint.revision))) {
                 setPrivateAttempt(null);
                 throw new HappyError('broker_operation_outcome_uncertain', false, { code: 'broker_operation_outcome_uncertain' });
             }
-            if (!signed) {
-                const serialized = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
-                    t('projects.deployments.platformLink.brokerPilot.packageBody'));
-                if (!serialized || signal.aborted) return;
+            if (!attempt) {
+                savedEnrollment = operation !== 'webhook.enroll'
+                    ? readPrivateWebhookEnrollment(binding, endpoint.webhookEndpointId) : undefined;
+                let enrollment: unknown = savedEnrollment;
+                if (!enrollment) {
+                    const serialized = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
+                        t('projects.deployments.platformLink.brokerPilot.packageBody'));
+                    if (!serialized || signal.aborted) return;
+                    try { enrollment = JSON.parse(serialized); } catch { enrollment = null; }
+                }
                 const providerSigningSecret = operation === 'webhook.withdraw' ? undefined
                     : await Modal.prompt(t('settingsPlugins.webhookAdministration.privateCredentialSecret'), undefined,
                         { inputType: 'secure-text' });
                 if (providerSigningSecret === null || signal.aborted) return;
-                let enrollment: unknown;
-                try { enrollment = JSON.parse(serialized); } catch { enrollment = null; }
                 const resourceRevision = privateStatus?.status === 'enrolled' ? privateStatus.resourceRevision : undefined;
-                signed = await prepareInstalledPrivateWebhookCredential({ lifetime: binding, enrollment, operation,
+                const prepared = await prepareInstalledPrivateWebhookCredential({ lifetime: binding, enrollment, operation,
                     webhookEndpointId: endpoint.webhookEndpointId, endpointRevision: endpoint.revision,
                     resourceRevision: resourceRevision === undefined || operation !== 'webhook.rotate' ? resourceRevision : resourceRevision + 1,
                     providerSigningSecret, signal });
+                attempt = { ...prepared, savedEnrollment };
             }
             if (signal.aborted) return;
-            setPrivateAttempt(signed);
-            await executeValue(PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1, signed, { retainInvocation: true, signal });
+            setPrivateAttempt(attempt);
+            await executeValue(PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1, attempt.signed, { retainInvocation: true, signal });
+            savedEnrollment = undefined;
             setPrivateAttempt(null);
+            fireAndForget(retainPrivateWebhookEnrollment(binding, attempt), { tag: 'webhook enrollment storage', logError: false });
             await props.refresh();
         } catch (error) {
-            if (!(error instanceof HappyError) || error.code !== 'broker_operation_outcome_uncertain') setPrivateAttempt(null);
-            if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
+            const code = error instanceof HappyError ? error.code : undefined;
+            if (code !== 'broker_operation_outcome_uncertain') setPrivateAttempt(null);
+            if (savedEnrollment && code === (attempt ? 'broker_operation_unavailable' : 'broker_scope_mismatch')) {
+                fireAndForget(discardPrivateWebhookEnrollment(binding, endpoint.webhookEndpointId, savedEnrollment),
+                    { tag: 'webhook enrollment storage', logError: false });
+            }
+            if (code && isActionApprovalDeclinedErrorCode(code)) return;
             await alertWebhookOperationFailure(error);
         } finally {
             setBusyAction(null);
@@ -534,7 +555,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                             testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.rotatePrivateCredential`}
                             title={t('settingsPlugins.webhookAdministration.rotatePrivateCredential')}
                             onPress={() => { void writePrivateCredential('webhook.rotate'); }}
-                            disabled={!props.statusCurrent || busyAction !== null || privateAttempt?.request.operation === 'webhook.withdraw'}
+                            disabled={!props.statusCurrent || busyAction !== null || privateAttempt?.signed.request.operation === 'webhook.withdraw'}
                             showChevron={false}
                         />
                     ) : null}
@@ -542,7 +563,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                         testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.withdrawPrivateCredential`}
                         title={t('settingsPlugins.webhookAdministration.withdrawPrivateCredential')}
                         onPress={() => { void writePrivateCredential('webhook.withdraw'); }}
-                        disabled={!props.statusCurrent || busyAction !== null || (!retired && privateAttempt?.request.operation === 'webhook.rotate')}
+                        disabled={!props.statusCurrent || busyAction !== null || (!retired && privateAttempt?.signed.request.operation === 'webhook.rotate')}
                         destructive
                         showChevron={false}
                     />

@@ -50,7 +50,7 @@ it('relays one exact sealed webhook credential only after native approval', asyn
         const enrollment = { v: 1, binding, target, wrappingKey, proofLifetimeMs: 60_000,
             accountSigningPublicKey: encodeBase64(signingKey, 'base64url') };
         const providerSigningSecret = 'synthetic-provider-webhook-secret';
-        const signed = await prepareInstalledPrivateWebhookCredential({
+        const { signed } = await prepareInstalledPrivateWebhookCredential({
             lifetime: account.accountLifetime, enrollment, operation: 'webhook.enroll',
             webhookEndpointId: target.endpointId, endpointRevision: target.endpointRevision, providerSigningSecret,
         });
@@ -90,11 +90,16 @@ it('relays one exact sealed webhook credential only after native approval', asyn
             endpointRevision: target.endpointRevision + 1 };
         await expect(prepareInstalledPrivateWebhookCredential({ ...moved, operation: 'webhook.enroll',
             providerSigningSecret })).rejects.toMatchObject({ code: 'broker_scope_mismatch' });
-        const rotation = await prepareInstalledPrivateWebhookCredential({ ...moved, operation: 'webhook.rotate',
+        await expect(prepareInstalledPrivateWebhookCredential({ ...moved, operation: 'webhook.rotate',
+            webhookEndpointId: 'different-endpoint', providerSigningSecret })).rejects.toMatchObject({ code: 'broker_scope_mismatch' });
+        await expect(prepareInstalledPrivateWebhookCredential({ ...moved, operation: 'webhook.withdraw',
+            enrollment: { ...enrollment, binding: { ...binding, accountId: 'different-account' } },
+        })).rejects.toMatchObject({ code: 'broker_scope_mismatch' });
+        const { signed: rotation } = await prepareInstalledPrivateWebhookCredential({ ...moved, operation: 'webhook.rotate',
             resourceRevision: binding.resourceRevision + 1, providerSigningSecret });
         expect(rotation.request).toMatchObject({ ...binding, ...target, resourceRevision: binding.resourceRevision + 1,
             operation: 'webhook.rotate' });
-        const withdrawal = await prepareInstalledPrivateWebhookCredential({ ...moved, operation: 'webhook.withdraw',
+        const { signed: withdrawal } = await prepareInstalledPrivateWebhookCredential({ ...moved, operation: 'webhook.withdraw',
             resourceRevision: rotation.request.resourceRevision });
         expect(withdrawal.request).toMatchObject({ ...binding, ...target, resourceRevision: rotation.request.resourceRevision,
             operation: 'webhook.withdraw' });
@@ -132,7 +137,7 @@ it('signs webhook consent with the enrolled Plain Account key', async () => {
             resourceId: 'broker:webhook', resourceRevision: 1 };
         const target = { provider: 'github-hmac', routeId: 'route', endpointId: 'webhook-endpoint', endpointRevision: 1 };
         const wrappingKey = { keyId: 'test-wrap', publicKey: encodeBase64(key.publicKey, 'base64url') };
-        const signed = await prepareInstalledPrivateWebhookCredential({
+        const { signed } = await prepareInstalledPrivateWebhookCredential({
             lifetime: account.accountLifetime,
             enrollment: { v: 1, binding, target, wrappingKey, accountSigningPublicKey, proofLifetimeMs: 60_000 },
             operation: 'webhook.enroll', webhookEndpointId: target.endpointId, endpointRevision: target.endpointRevision,
