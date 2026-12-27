@@ -551,5 +551,5 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     return reply.code(404).send({ error: 'not_found' });
   });
   origin = await app.listen({ port: 0, host: '127.0.0.1' });
-  return { origin, state, close: () => app.close() };
+  return { app, origin, state, close: () => app.close() };
 }

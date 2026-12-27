@@ -18,6 +18,7 @@ export async function updateSessionMetadataForTarget(params: Readonly<{
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown;
   }>) => Readonly<Record<string, string>> | null;
+  prepareOwnerCopyWithAccountSignIn?: true;
   idOrPrefix: string;
   /** Qualified callers require this exact identity, never a prefix/tag fallback. */
   expectedSessionId?: string;
@@ -34,6 +35,7 @@ export async function updateSessionMetadataForTarget(params: Readonly<{
     ...(params.resolveAuthorizationHeaders
       ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
       : {}),
+    prepareOwnerCopyWithAccountSignIn: params.prepareOwnerCopyWithAccountSignIn,
     idOrPrefix: params.idOrPrefix,
     ...(params.expectedSessionId !== undefined ? { exact: true } : {}),
     ...(params.currentness?.signal ? { signal: params.currentness.signal } : {}),

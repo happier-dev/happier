@@ -1,4 +1,5 @@
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG,
+    readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readAccountResourceRecipientAdmissionsInTx, readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
@@ -2300,7 +2301,12 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
     if (!contentBasis || (teamOwned && access.canManageGrants && row.provenanceDataEncryptionKey && !provenanceBasis)) {
         return { ok: false, error: 'artifact_content_unavailable' };
     }
-    const envelopeCommitError = validateResourceRecipientEnvelopeCommit({ ownerDataEncryptionKey: contentBasis, ...input });
+    // Only the personal owner can refresh an existing Account-authored copy.
+    const ownerSelfRefreshAccountId = !teamOwned && access.ownerAccountId === input.actorAccountId
+        && readEncryptedDataKeyEnvelopeV1Tag(contentBasis) === ENCRYPTED_DATA_KEY_SELF_TAG ? input.actorAccountId : undefined;
+    const envelopeCommitError = validateResourceRecipientEnvelopeCommit({
+        ...input, ownerDataEncryptionKey: contentBasis, ownerSelfRefreshAccountId,
+    });
     if (envelopeCommitError === 'data_key_changed') {
         return { ok: false, error: "artifact_data_key_changed" };
     }
@@ -2328,7 +2334,8 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
         return { ok: true, value: await applyArtifactRecipientKeyEnvelopesInTx(tx, input, undefined,
             new Set(resolveArtifactAudienceFromFacts(audienceFacts))) };
     }
-    return { ok: true, value: await applyArtifactRecipientKeyEnvelopesInTx(tx, input, artifactGrantFacts(audienceFacts)) };
+    return { ok: true, value: await applyArtifactRecipientKeyEnvelopesInTx(tx,
+        { ...input, ownerSelfRefreshAccountId }, artifactGrantFacts(audienceFacts)) };
 }
 
 /** Both fenced commits and Account transitions revalidate recipients through this owner. */
@@ -2337,6 +2344,7 @@ export async function applyArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Read
     recipientKeyEnvelopes: readonly ArtifactRecipientKeyEnvelopeInputV1[];
     /** Only the owner may replace their own copy; every other caller leaves it out. */
     actorAccountId?: string;
+    ownerSelfRefreshAccountId?: string;
 }>, admittedFacts?: ReturnType<typeof artifactGrantFacts>,
     teamAudience?: ReadonlySet<string>): Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1> {
     const newlyReadable = new Set<string>();
@@ -2356,8 +2364,7 @@ export async function applyArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Read
     if (teamAudience) return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, {
         resourceId: input.artifactId, recipientKeyEnvelopes: input.recipientKeyEnvelopes, admittedRecipientAccountIds: teamAudience,
     });
-    return applyResourceRecipientKeyEnvelopesInTx(tx, adapter,
-        { resourceId: input.artifactId, recipientKeyEnvelopes: input.recipientKeyEnvelopes, actorAccountId: input.actorAccountId });
+    return applyResourceRecipientKeyEnvelopesInTx(tx, adapter, { ...input, resourceId: input.artifactId });
 }
 
 /** The owner's copy lives on the Artifact itself. Resealing it changes no content, so the item keeps its last-changed time. */

@@ -537,6 +537,98 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
     });
   });
 
+  it('renames an older Session through the signed-in terminal metadata writer', async () => {
+    await withTempDir('rotated-session-title-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { setSessionTitle } = await import('./setSessionTitle');
+      const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
+      const { openSessionForRead } = await import('@/session/transport/encryption/sessionEncryptionContext');
+      const { readSessionTitleInMetadata } = await import('@happier-dev/protocol/sessions/metadata/sessionTitle');
+      const currentId = 'c111111111111111111111111';
+      const retainedId = 'c222222222222222222222222';
+      const signedId = 'c333333333333333333333333';
+      const writeTitle = (sessionId: string, title: string) => setSessionTitle({
+        credentials: f.credentials, idOrPrefix: sessionId, title,
+        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${f.credentials.token}` }),
+      });
+      const readTitle = async (sessionId: string) => {
+        const rawSession = await fetchSessionById({ reason: 'manual-recovery', token: f.credentials.token, sessionId });
+        const opened = await openSessionForRead({ credentials: f.credentials, accountEncryptionMode: 'e2ee', rawSession: rawSession! });
+        opened.crypto?.ctx?.encryptionKey.fill(0);
+        return readSessionTitleInMetadata(opened.metadata);
+      };
+      for (const [id, key, contentRoot] of [
+        [currentId, f.current, f.account.contentRoot],
+        [retainedId, f.appStarted, deriveAccountContentRootV2(f.account.original)],
+        [signedId, f.appStarted, deriveAccountContentRootV2(f.account.original)],
+      ] as const) {
+        const metadata = { path: '/work', host: 'computer', machineId: 'machine-1' };
+        const owner = createSessionOwnerMetadataV1({ metadata });
+        if (!owner.ok) throw new Error('Expected owner metadata');
+        const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: owner.ownerMetadata, randomBytes: getRandomBytes,
+          material: { type: 'contentRoot', contentRoot },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
+        f.home.state.sessions.set(id, createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture(id),
+          ...f.sharedRow(id, key, { v: 1, summary: { text: 'Original title', updatedAt: 1 } }), ownerMetadata, encryptionMode: 'e2ee' }));
+      }
+      expect(await readTitle(currentId)).toBe('Original title');
+      const currentWrite = await writeTitle(currentId, 'Current title');
+      expect(currentWrite).not.toHaveProperty('code');
+      expect(await readTitle(currentId)).toBe('Current title');
+      const before = f.home.state.sessions.get(retainedId)!;
+      const historyReads = f.home.state.historyReads;
+      const retainedWrite = await writeTitle(retainedId, 'Updated title');
+      expect(retainedWrite).not.toHaveProperty('code');
+      const after = f.home.state.sessions.get(retainedId)!;
+      expect(after.dataEncryptionKey).not.toBe(before.dataEncryptionKey);
+      expect(f.home.state.historyReads - historyReads).toBe(1);
+      expect(await readTitle(retainedId)).toBe('Updated title');
+      expect(await writeTitle(retainedId, 'Updated again')).toMatchObject({ ok: true });
+      expect(await readTitle(retainedId)).toBe('Updated again');
+      expect(f.home.state.historyReads - historyReads).toBe(1);
+
+      const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
+      const { default: axios } = await import('axios');
+      const { installAxiosFastifyAdapter } = await import('@/testkit/http/axiosAdapter');
+      onTestFinished(installAxiosFastifyAdapter({ app: f.home.app, origin: f.home.origin, restoreSignedRequests: true }));
+      const { default: tweetnacl } = await import('tweetnacl');
+      const { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } = await import('@happier-dev/protocol/actions/externalActionApi');
+      const { verifyExternalActionMachineRequestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+      const keys = tweetnacl.sign.keyPair();
+      const installationId = 'installation';
+      const requestId = 'signed-title-request';
+      const authorizationToken = 'terminal-action-proof';
+      const target = { kind: 'session' as const, sessionId: signedId };
+      const deps = createCliActionDeps({ credentials: f.credentials, token: f.credentials.token, sessionId: signedId,
+        mode: 'plain', ctx: null, serverIdentityId: homeId, externalActionMachineInstallationId: installationId,
+        externalActionMachineRequestPrivateKey: keys.secretKey });
+      const signedTitle = (requesterId: string) => deps.sessionStateFieldSet!({
+        sessionId: signedId, actionId: 'session.title.set', fieldId: 'display.title', value: 'Signed title',
+        context: { surface: 'cli', authority: 'account_automation', externalActionExecutionAuthorization: {
+          v: 1, token: authorizationToken, binding: { serverIdentityId: homeId, accountId: requesterId,
+            custodianAccountId: accountId, authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+            machineId: 'machine-1', actionId: 'session.title.set', requestId, requestEnvelopeDigest: 'A'.repeat(43),
+            target, installationId },
+        } },
+      });
+      const signedHistoryReads = f.home.state.historyReads;
+      expect(await signedTitle('another-requester')).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
+      expect(f.home.state.historyReads).toBe(signedHistoryReads);
+      expect(f.home.state.sessions.get(signedId)?.dataEncryptionKey).toBe(before.dataEncryptionKey);
+
+      const patches = vi.spyOn(axios, 'patch');
+      expect(await signedTitle(accountId)).toMatchObject({ ok: true, sessionId: signedId, title: 'Signed title' });
+      expect(f.home.state.historyReads - signedHistoryReads).toBe(1);
+      expect(f.home.state.sessionKeyRefreshes.at(-1)?.sessionId).toBe(signedId);
+      expect(await readTitle(signedId)).toBe('Signed title');
+      const [url, body, config] = patches.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/sessions/' + signedId).at(-1)!;
+      expect(config?.headers?.Authorization).toBeUndefined();
+      expect(verifyExternalActionMachineRequestV1({ authorizationToken, effectActionId: 'session.title.set', target,
+        installationId, requestId, method: 'PATCH', path: new URL(String(url)).pathname, body,
+        signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: keys.publicKey })).toBe(true);
+    });
+  });
+
   it('keeps who made a Session key when it reseals the key', async () => {
     await withTempDir('rotated-session-authorship-', async dir => {
       const f = await pairedTerminal(dir);

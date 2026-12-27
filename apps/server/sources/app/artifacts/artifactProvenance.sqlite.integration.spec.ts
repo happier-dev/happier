@@ -6,7 +6,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, sealSessionDataKeyBundleV0,
     sealEncryptedDataKeyEnvelopeV1, sealPublicShareDataKeyV1, openSessionDataKeyBundleV0, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -252,6 +254,63 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             expect(await readKey(accountId, retiredContent)).toEqual(contentKey);
             const refused = await create(accountId, crypto.randomUUID(), { dataEncryptionKey: sealLegacyArtifactKey(contentKey, content.publicKey) });
             expect(refused.statusCode, refused.body).toBe(400);
+        });
+    });
+
+    it('edits a Workflow after replacing the Account key that sealed its own Artifact copy', async () => {
+        const seed = 77;
+        const id = crypto.randomUUID();
+        const contentKey = tweetnacl.randomBytes(32);
+        const retainedRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(seed));
+        const sealOwn = (contentRoot: Uint8Array) => privacyKit.encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+            purpose: 'artifact', contentRoot, dataKey: contentKey, randomBytes: tweetnacl.randomBytes,
+        }));
+        const encode = async (value: unknown) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, contentKey)));
+        const headers = (accountId: string) => ({ 'x-test-user-id': accountId });
+        const oldCopy = sealOwn(retainedRoot);
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const owner = await createRotatedE2eeAccount({ seed, beforeRotation: async accountId => {
+                const recipient = await currentRecipientSealer(accountId);
+                const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(accountId), payload: {
+                    id, kind: deriveArtifactStoredKindV1({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 }),
+                    header: await encode({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, title: 'Before replacement' }),
+                    body: await encode({ steps: ['old'] }), dataEncryptionKey: oldCopy,
+                    expectedOwnerContentPublicKeyFingerprint: recipient.fingerprint,
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+            } });
+            const recipient = await currentRecipientSealer(owner.accountId);
+            const newCopy = sealOwn(owner.rotatedRoot);
+            const opened = await openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(oldCopy),
+                purpose: 'artifact', contentRoot: retainedRoot });
+            expect(opened).toEqual(contentKey);
+            expect(await openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(oldCopy),
+                purpose: 'artifact', contentRoot: owner.rotatedRoot })).toBeNull();
+
+            const refreshed = await app.inject({
+                method: 'POST', url: `/v1/artifacts/${id}/access/key-envelopes`, headers: headers(owner.accountId),
+                payload: { artifactId: id, expectedDataEncryptionKey: oldCopy, recipientKeyEnvelopes: [{
+                    recipientAccountId: owner.accountId, recipientContentPublicKeyFingerprint: recipient.fingerprint, encryptedDataKey: newCopy,
+                }] },
+            });
+            expect(refreshed.statusCode, refreshed.body).toBe(200);
+            expect(refreshed.json()).toMatchObject({ appliedRecipientAccountIds: [owner.accountId] });
+
+            const updated = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(owner.accountId), payload: {
+                expectedHeaderVersion: 1, expectedBodyVersion: 1, header: await encode({ title: 'After replacement' }),
+                body: await encode({ steps: ['new'] }),
+            } });
+            expect(updated.statusCode, updated.body).toBe(200);
+            const stored = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(owner.accountId) });
+            expect(stored.statusCode, stored.body).toBe(200);
+            expect(stored.json()).toMatchObject({ headerVersion: 2, bodyVersion: 2, dataEncryptionKey: newCopy });
+            const currentKey = await openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(stored.json().dataEncryptionKey),
+                purpose: 'artifact', contentRoot: owner.rotatedRoot });
+            expect(currentKey).toEqual(contentKey);
+            if (!currentKey) throw new Error('Expected the refreshed Workflow data key');
+            expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(stored.json().body), currentKey))
+                .toEqual({ status: 'authenticated', value: { steps: ['new'] } });
         });
     });
 

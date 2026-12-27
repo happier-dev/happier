@@ -84,6 +84,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown;
   }>) => Readonly<Record<string, string>> | null;
+  prepareOwnerCopyWithAccountSignIn?: true;
   idOrPrefix: string;
   fieldId: F;
   value: SessionStateFieldWriteValue<F>;
@@ -114,6 +115,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
             ...(params.resolveAuthorizationHeaders
               ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
               : {}),
+            prepareOwnerCopyWithAccountSignIn: params.prepareOwnerCopyWithAccountSignIn,
             idOrPrefix: sessionId,
             updater: (metadata, context) => {
               params.checkMetadata?.(metadata);

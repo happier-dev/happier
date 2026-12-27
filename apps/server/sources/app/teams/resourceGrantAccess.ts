@@ -728,22 +728,28 @@ export function projectResourceRecipientCensus<OwnerAccountId extends string | n
     } } as const;
 }
 
+function readResourceRecipientCommitTag(envelope: ResourceRecipientKeyEnvelopeInputV1, ownerSelfRefreshAccountId?: string) {
+    const tag = readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey);
+    return tag === ENCRYPTED_DATA_KEY_SELF_TAG && envelope.recipientAccountId !== ownerSelfRefreshAccountId ? null : tag;
+}
+
 /** Shared structural framing owner for both first-share and subsequent key commits. */
-export function validateResourceRecipientKeyEnvelopes(envelopes: readonly ResourceRecipientKeyEnvelopeInputV1[]): boolean {
-    return envelopes.every(envelope => {
-        const tag = readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey);
-        return tag === ENCRYPTED_DATA_KEY_LEGACY_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG;
-    });
+export function validateResourceRecipientKeyEnvelopes(
+    envelopes: readonly ResourceRecipientKeyEnvelopeInputV1[], ownerSelfRefreshAccountId?: string,
+): boolean {
+    return envelopes.every(envelope => readResourceRecipientCommitTag(envelope, ownerSelfRefreshAccountId) !== null);
 }
 
 /** Owner-key fence and structural envelope validation precede every resource commit. */
 export function validateResourceRecipientEnvelopeCommit(input: Readonly<{
     ownerDataEncryptionKey: Uint8Array;
+    ownerSelfRefreshAccountId?: string;
     expectedDataEncryptionKey: string;
     recipientKeyEnvelopes: readonly ResourceRecipientKeyEnvelopeInputV1[];
 }>): 'data_key_changed' | 'invalid_recipient_envelope' | null {
     if (!isDeepStrictEqual(new Uint8Array(input.ownerDataEncryptionKey), privacyKit.decodeBase64(input.expectedDataEncryptionKey))) return 'data_key_changed';
-    return validateResourceRecipientKeyEnvelopes(input.recipientKeyEnvelopes) ? null : 'invalid_recipient_envelope';
+    return validateResourceRecipientKeyEnvelopes(input.recipientKeyEnvelopes, input.ownerSelfRefreshAccountId)
+        ? null : 'invalid_recipient_envelope';
 }
 
 /** Account conversion prepares one complete target key set; the target owner's first-key proof supplies its binding. */
@@ -791,7 +797,8 @@ export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends Re
     tx: Tx, adapter: ResourceRecipientEnvelopeStorageAdapter<Envelope>,
     input: Readonly<{ resourceId: string; recipientKeyEnvelopes: readonly Envelope[];
         /** Only the owner may replace their own wrap; every other caller leaves it out. */
-        actorAccountId?: string }>,
+        actorAccountId?: string;
+        ownerSelfRefreshAccountId?: string }>,
 ): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
     const facts = input.recipientKeyEnvelopes.length ? await adapter.readAccessFactsInTx(tx, input.resourceId) : null;
     return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, {
@@ -807,25 +814,31 @@ export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends Re
 export async function applyAdmittedResourceRecipientKeyEnvelopesInTx<Envelope extends ResourceRecipientKeyEnvelopeInputV1>(
     tx: Tx, adapter: Pick<ResourceRecipientEnvelopeStorageAdapter<Envelope>, 'writeRecipientEnvelopeInTx'>
         & Partial<Pick<ResourceRecipientEnvelopeStorageAdapter<Envelope>, 'publishRecipientsChangedInTx'>>,
-    input: Readonly<{ resourceId: string; recipientKeyEnvelopes: readonly Envelope[]; admittedRecipientAccountIds: ReadonlySet<string> }>,
+    input: Readonly<{ resourceId: string; recipientKeyEnvelopes: readonly Envelope[];
+        admittedRecipientAccountIds: ReadonlySet<string>; ownerSelfRefreshAccountId?: string }>,
 ): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
     const appliedRecipientAccountIds: string[] = [];
     const skippedRecipientAccountIds: string[] = [];
-    // Check signed bindings only for the admitted recipients with structurally valid OTHER wraps.
+    // Check current bindings only for admitted recipient wraps and admitted owner-copy refreshes.
     const tags = new Map(input.recipientKeyEnvelopes.map(envelope => [
         envelope,
         input.admittedRecipientAccountIds.has(envelope.recipientAccountId)
-            ? readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey) : null,
+            ? readResourceRecipientCommitTag(envelope, input.ownerSelfRefreshAccountId) : null,
     ] as const));
     const current = await readCurrentAccountResourceRecipientsInTx(tx, input.recipientKeyEnvelopes
-        .filter(envelope => tags.get(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG)
+        .filter(envelope => {
+            const tag = tags.get(envelope);
+            return tag === ENCRYPTED_DATA_KEY_OTHER_TAG || tag === ENCRYPTED_DATA_KEY_SELF_TAG;
+        })
         .map(envelope => envelope.recipientAccountId));
     for (const envelope of input.recipientKeyEnvelopes) {
         const binding = current.get(envelope.recipientAccountId)?.recipient;
-        if (!binding || readResourceRecipientEnvelopeBindingRejectionV1({
-            encryptedDataKeyTag: tags.get(envelope) ?? null,
-            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
-        }, { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: binding.bindingFingerprint })) {
+        const tag = tags.get(envelope);
+        if (!binding || (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG && tag !== ENCRYPTED_DATA_KEY_SELF_TAG)
+            || readResourceRecipientEnvelopeBindingRejectionV1({
+                encryptedDataKeyTag: tag,
+                recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+            }, { tag, fingerprint: binding.bindingFingerprint })) {
             skippedRecipientAccountIds.push(envelope.recipientAccountId);
             continue;
         }

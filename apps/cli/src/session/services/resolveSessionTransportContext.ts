@@ -147,6 +147,8 @@ type SessionTransportContextRequest = Readonly<{
     exact?: true;
     /** A hosting Session can lend its own content material without lending Account custody. */
     exactSessionMaterial?: Readonly<{ sessionId: string; material: SessionTransportEncryptionMaterial; proof?: 'stored_metadata' }>;
+    /** The admitted requester is the installed terminal Account. */
+    prepareOwnerCopyWithAccountSignIn?: true;
     /** Host-only exact routing fact retained from Action admission, never authored input. */
     expectedSessionAddress?: ActionSessionAddressV1;
     resolveAuthorizationHeaders?: (request: Readonly<{
@@ -382,11 +384,14 @@ export async function resolveSessionTransportContext(
     const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun));
     // A read may open a Session written before a recovery-key replacement with the Account's signed
     // history, fetched at most once and only when current custody cannot open the key. The history owner
-    // decides eligibility against the currentness this resolution already admitted. A write uses it only to
-    // reseal the owner's own copy; a signed Action request keeps its refusal, since its proof covers one request.
-    const history = (readOnly || !params.resolveAuthorizationHeaders) && accountEncryptionCurrentness ? createRecoverySelectedResealHistoryReader(async () => readCliAccountPredecessorHistory({
+    // decides eligibility against the currentness this resolution already admitted.
+    // The owner-copy write spends its own sign-in; the Action proof remains on the requested effect.
+    const useOwnerSignIn = !currentnessAuthorizationHeaders
+        || readPlainBearerToken(currentnessAuthorizationHeaders) === params.credentials.token
+        || params.prepareOwnerCopyWithAccountSignIn === true;
+    const history = (readOnly || useOwnerSignIn) && accountEncryptionCurrentness ? createRecoverySelectedResealHistoryReader(async () => readCliAccountPredecessorHistory({
         credentials: params.credentials, admittedCurrentness: accountEncryptionCurrentness,
-        ...(currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
+        ...(readOnly && currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     }).catch(error => refuseHomeRead(error, 'session_transport.recovery_history', 'Account recovery history'))) : undefined;
     if (mode === 'plain') {

@@ -27,6 +27,8 @@ import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessio
 import type { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import type { fetchSessionById, setSessionManager } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 
 // The Action identity survives attempts. Socket request IDs still identify
@@ -277,6 +279,11 @@ export function createCliMetadataActionDeps(
         if (admitted.kind === 'unavailable') return { ok: false, errorCode: admitted.reason, error: admitted.reason };
       }
       const { updateSessionStateFieldForTarget } = await import("@/session/services/updateSessionStateFieldForTarget");
+      const binding = context.externalActionExecutionAuthorization?.binding;
+      const prepareOwnerCopyWithAccountSignIn = binding?.authentication?.kind === 'terminal'
+        && resolveReceivedSessionRequester({ ...context,
+          machineAdmission: context.machineAdmission ?? context.admittedHostWorkflowRequester }) === null
+        && readAccountIdFromToken(credentials.token) === binding.accountId;
       const mutate = () => updateSessionStateFieldForTarget({
         credentials,
         idOrPrefix: sessionId,
@@ -291,6 +298,7 @@ export function createCliMetadataActionDeps(
         botPausedAt: fieldId === 'display.bot' ? write.botPausedAt : undefined,
         currentness: { signal: context.signal },
         checkMetadata: createSessionAgentTitleWriteGuard(write, () => readAccountSettings?.()),
+        ...(prepareOwnerCopyWithAccountSignIn ? { prepareOwnerCopyWithAccountSignIn: true as const } : {}),
         resolveAuthorizationHeaders,
       });
       const res = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate())
