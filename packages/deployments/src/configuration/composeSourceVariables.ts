@@ -1,11 +1,6 @@
-/** Compose's escaped $$ is literal; default/required expressions still name an input. */
-export function* composeInterpolationReferences(value: string): Generator<Readonly<{ name: string; optional: boolean }>> {
-    for (const token of value.matchAll(/\$\$|\$(?:\{([_a-zA-Z][_a-zA-Z0-9]*)(:?[-+])?|([_a-zA-Z][_a-zA-Z0-9]*))/gu)) {
-        const name = token[1] ?? token[3];
-        // `${NAME:-default}` and `${NAME:+alternative}` say what happens without a value.
-        if (name) yield { name, optional: token[2] !== undefined };
-    }
-}
+import { composeInterpolationReferences } from '@happier-dev/protocol/deployments/composeInterpolationV1';
+
+export { composeInterpolationReferences };
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
     value !== null && typeof value === 'object' && !Array.isArray(value);

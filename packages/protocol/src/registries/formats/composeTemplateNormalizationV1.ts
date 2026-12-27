@@ -1,5 +1,6 @@
 import { parseDocument, stringify } from 'yaml';
 import { DeploymentTemplateV1Schema, type DeploymentTemplateV1 } from '../../plugins/contributions/deploymentTemplates.js';
+import { replaceComposeInterpolationV1 } from '../../deployments/composeInterpolationV1.js';
 import { WorkspaceManifestRelativePathSchema } from '../../workspaces/manifestSchema.js';
 
 export type TemplateDiagnosticV1 = Readonly<{ field: string; reason: string }>;
@@ -173,14 +174,12 @@ export function normalizeComposeTemplateV1(input: Readonly<{ document: string; t
     ensureVariable(declaration.key).valueFrom = { kind: 'domainHost', domainKey: declaration.key };
   }
   const scan = (value: unknown, service: string, path: string[]): unknown => {
-    if (typeof value === 'string') return value.replace(/(?<!\$)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+?])([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))/g,
-      (matched: string, braced: string | undefined, operator: string | undefined, _fallback: string | undefined, bare: string | undefined) => {
-        const key = braced ?? bare!;
-        const route = routeKey(key);
-        if (route && !routeOwners.has(route.alias)) issue(`services.${service}.${path.join('.')}`, 'unresolved_domain_reference');
-        ensureVariable(key, { service, path }, operator);
-        return bare ? '${' + key + '}' : matched;
-      });
+    if (typeof value === 'string') return replaceComposeInterpolationV1(value, ({ name: key, operator, bare }, text) => {
+      const route = routeKey(key);
+      if (route && !routeOwners.has(route.alias)) issue(`services.${service}.${path.join('.')}`, 'unresolved_domain_reference');
+      ensureVariable(key, { service, path }, operator);
+      return bare ? '${' + key + '}' : text;
+    });
     if (Array.isArray(value)) return value.map((entry, index) => scan(entry, service, [...path, String(index)]));
     const record = templateRecordV1(value);
     if (record) for (const [key, entry] of Object.entries(record)) record[key] = scan(entry, service, [...path, key]);

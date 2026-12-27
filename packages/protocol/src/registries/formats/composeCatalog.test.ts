@@ -398,6 +398,20 @@ describe('Compose catalog through the registered registry owner', () => {
     expect(required.app.variables).toEqual([expect.objectContaining({ key: 'X', required: true })]);
     expect(required.app.variables[0]).not.toHaveProperty('default');
   });
+  it('finds a variable inside another expression, and leaves an escaped dollar alone', async () => {
+    const { app } = await read([
+      'services:', '  app:', '    image: example/app:1', '    environment:',
+      '      DATABASE: "${DATABASE_OVERRIDE:-postgres://app:${SERVICE_PASSWORD_DB}@db/$DB_NAME}"',
+      '      LITERAL: "$$NOT_AN_INPUT $${NOR_THIS}"',
+      '      AFTER_LITERAL: "$$$REAL"', '',
+    ].join('\n'));
+    expect(Object.fromEntries(app.variables.map(({ key, required }: { key: string; required: boolean }) => [key, required]))).toEqual({
+      DATABASE_OVERRIDE: false, SERVICE_PASSWORD_DB: true, DB_NAME: true, REAL: true });
+    expect(app.generatedSecrets).toEqual([expect.objectContaining({ key: 'SERVICE_PASSWORD_DB' })]);
+    expect(parse(app.compose.document).services.app.environment).toEqual({
+      DATABASE: '${DATABASE_OVERRIDE:-postgres://app:${SERVICE_PASSWORD_DB}@db/${DB_NAME}}',
+      LITERAL: '$$NOT_AN_INPUT $${NOR_THIS}', AFTER_LITERAL: '$$${REAL}' });
+  });
   it('resolves supported mapping merges before finding inherited Domain and variable declarations', async () => {
     const { app, problem } = await read(`x-base: &base
   image: example/app:1
