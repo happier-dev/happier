@@ -209,10 +209,10 @@ function AddMachineCheck(props: Readonly<{
             placement="bottom"
             popoverAnchorAlign="end"
             popoverPhonePresentation="sheet"
-            popoverAccessibilityLabel={t('projects.deployments.settingsSections.addCheck')}
+            popoverAccessibilityLabel={t('projects.deployments.monitoring.addACheck')}
             trigger={({ toggle }) => (
                 <RoundButton testID="machine-detail.checks.add" size="small" display="secondary"
-                    title={t('projects.deployments.settingsSections.addCheck')}
+                    title={t('projects.deployments.monitoring.addACheck')}
                     leading={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
                     onPress={() => { if (only) choose(only); else toggle(); }} />
             )}
