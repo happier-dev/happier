@@ -51,6 +51,8 @@ const { resetServerFeaturesClientForTests } = await import("@/sync/api/capabilit
 const { TeamsDirectoryScreen } = await import('./TeamsDirectoryScreen');
 const { TeamSection } = await import('./TeamSection');
 const { TeamsSettingsLayout } = await import('./collection/TeamsSettingsLayout');
+// The first Teams read loads it, and that load can outlast a wait on a busy worker.
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const ELIGIBILITY_PATH = '/v1/home/governance/eligibility/get';
 const TEAMS_LIST_PATH = '/v1/teams/list';
