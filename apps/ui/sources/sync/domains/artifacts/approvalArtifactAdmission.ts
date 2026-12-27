@@ -1,4 +1,4 @@
-import { approvalArtifactBodyMatchesHeaderV1, readApprovalArtifactHeaderListFactsV1, readApprovalRequestArtifactSubjectKeyV1,
+import { readApprovalArtifactHeaderListFactsV1, readApprovalRequestArtifactSubjectKeyV1,
     readOpenWorkflowPublicationApprovalTargetV1, readWorkflowPublicationApprovalHeaderRunIdV1,
     readApprovalArtifactAdmissionV1, readApprovalAskingSessionIdV1, type ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequesterConfirmationV1, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -171,11 +171,8 @@ export function readAdmittedApprovalArtifactBody(artifact: DecryptedArtifact): A
     const body = typeof artifact.body === 'string' ? artifact.body : null;
     const admitted = admittedApprovalBodies.get(header);
     if (admitted?.body === body && (!admitted.sessionEntry || admitted.sessionEntry.artifact.id === artifact.id)) return admitted;
-    const strict = admitted?.body === body ? admitted.parsed : approvalArtifactBodyMatchesHeaderV1(header, body);
-    const admission = admitted?.body === body ? null : strict
-        ? { disposition: 'presented' as const, parsed: strict }
-        : readApprovalArtifactAdmissionV1(header, body);
-    const parsed = strict ?? (admission?.disposition === 'presented' ? admission.parsed : null);
+    const admission = admitted?.body === body ? null : readApprovalArtifactAdmissionV1(header, body);
+    const parsed = admitted?.body === body ? admitted.parsed : admission?.disposition === 'presented' ? admission.parsed : null;
     const subjectKey = admitted?.parsed === parsed ? admitted.subjectKey
         : parsed?.family === 'built_in' ? readApprovalRequestArtifactSubjectKeyV1(parsed.request) : null;
     const sessionEntry = parsed?.family === 'built_in' || parsed?.family === 'target_action'

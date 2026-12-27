@@ -9,7 +9,7 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
-import { pluginUiSelectedActionInputMatchesOperation, pluginUiTargetedContributionOperationKey, reconstructPluginUiSelectedActionInput, PluginUiSelectedActionInputCarrierV1Schema, type PluginUiSelectedActionInputCarrierV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
+import { pluginUiTargetedContributionOperationKey, reconstructPluginUiSelectedActionInput, PluginUiSelectedActionInputCarrierV1Schema, type PluginUiSelectedActionInputCarrierV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 
 function selectedActionInputInvalid(): PluginError {
     return createPluginActionHandlerNotStartedError({
@@ -127,8 +127,7 @@ export async function resolveAdmittedTargetedOperationInput(params: Readonly<{
         throw selectedActionInputUnavailable();
     }
     if (
-        !pluginUiSelectedActionInputMatchesOperation(carrier.result, carrier.operation)
-        || carrier.result.selection.target.pluginId !== params.binding.targetPluginId
+        carrier.result.selection.target.pluginId !== params.binding.targetPluginId
         || carrier.result.selection.target.pluginId !== params.seed.plugin.id
         || !pluginSourceCustodyV1Equal(
             carrier.result.selection.target.sourceCustody,

@@ -171,38 +171,6 @@ export const BrowserBridgeCaptureToTargetResultV1Schema = lazyZodSchema(() => z.
   }),
 ]));
 
-export type BrowserBridgeCustodyDecisionV1 =
-  | Readonly<{ allowed: true }>
-  | Readonly<{ allowed: false; errorCode: 'permission_denied'; message: string }>;
-
-/**
- * Strict cross-person custody floor for `browser.bridge.attachTab`:
- * even when an `ApprovalProfileV1` sets `browser.bridge.attachTab` to `Allow`,
- * a non-custodian Account requester (`actorAccountId !== custodianAccountId`) is always refused.
- */
-export function evaluateBrowserBridgeAttachTabCustody(input: Readonly<{
-  actorAccountId?: string | null;
-  custodianAccountId?: string | null;
-}>): BrowserBridgeCustodyDecisionV1 {
-  const custodian = input.custodianAccountId?.trim() ?? '';
-  const actor = input.actorAccountId?.trim() ?? '';
-  if (!custodian) {
-    return {
-      allowed: false,
-      errorCode: 'permission_denied',
-      message: 'Attaching a user browser tab requires a configured Machine custodianAccountId.',
-    };
-  }
-  if (!actor || actor !== custodian) {
-    return {
-      allowed: false,
-      errorCode: 'permission_denied',
-      message: 'Attaching a user browser tab requires the Machine custodian account (actorAccountId must match custodianAccountId).',
-    };
-  }
-  return { allowed: true };
-}
-
 export const BROWSER_BRIDGE_ACTION_INPUT_SCHEMAS = {
   'browser.bridge.status': BrowserBridgeStatusInputV1Schema,
   'browser.bridge.installHost': BrowserBridgeInstallHostInputV1Schema,

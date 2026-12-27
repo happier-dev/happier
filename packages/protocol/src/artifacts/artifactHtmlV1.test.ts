@@ -204,6 +204,21 @@ describe('Artifact HTML bundle V1', () => {
     expect(() => artifactHtmlBundleFromBodyV1(JSON.stringify({ ...retained,
       requestedCapabilities: { network: '*' } }), ARTIFACT_HTML_BUNDLE_MIME_V1, 'stored')).toThrow();
   });
+  it('projects the same allowed origins without walking an already admitted multi-file bundle', () => {
+    const header = { kind: 'html', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 };
+    const body = JSON.stringify({ ...bundle, files: { ...bundle.files,
+      'style.css': { mime: 'text/css', contentBase64: 'YQ==' } },
+      requestedCapabilities: { networkOrigins: ['https://b.example.test', 'https://a.example.test'] } });
+    const admitted = artifactHtmlBundleFromBodyV1(body, header.mime, 'stored');
+    const assets = vi.spyOn(admitted, 'files', 'get');
+    try {
+      const expected = { network: 'origins', networkOrigins: ['https://a.example.test', 'https://b.example.test'] };
+      expect(readArtifactPublicNetworkPolicyV1({ artifactId: 'artifact', header, body })).toEqual(expected);
+      expect(readArtifactPublicNetworkPolicyV1({ artifactId: 'artifact', header, htmlBundle: admitted })).toEqual(expected);
+      expect(assets).not.toHaveBeenCalled();
+    } finally { assets.mockRestore(); }
+  });
+
   it('executes a supplied guest bootstrap before author scripts without widening network policy', () => {
     const input = artifactHtmlBundleFromBodyV1('<script>globalThis.authorStarted = true</script>');
     const html = buildArtifactHtmlDocumentV1(input, { guestBootstrapScript: 'globalThis.guestStarted = "</script>";' });

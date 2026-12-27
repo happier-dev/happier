@@ -1,8 +1,8 @@
 import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { normalizeUiSurfaceCapabilityRequestV1, type UiSurfaceNetworkPolicyV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
+import { normalizeUiSurfaceCapabilityRequestV1, UiSurfaceCapabilityRequestV1Schema, type UiSurfaceNetworkPolicyV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import { WidgetDefinitionV1StoredSchema, isWidgetDefinitionPubliclyRenderableV1, readWidgetDefinitionNetworkOverrideV1 } from '../widgets/widgetDefinitionV1.js';
-import { ArtifactHtmlBundleV1Schema, artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
+import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
 
 /** Unopened binary content is unavailable; it cannot prove a no-network consequence. */
 export function readArtifactPublicNetworkPolicyV1(resource: Readonly<{
@@ -14,10 +14,11 @@ export function readArtifactPublicNetworkPolicyV1(resource: Readonly<{
   if (resource.header.kind === 'html') {
     if (!resource.htmlBundle && typeof resource.body !== 'string') return null;
     try {
-      const bundle = resource.htmlBundle ? createStoredReadSchema(ArtifactHtmlBundleV1Schema).parse(resource.htmlBundle)
-        : typeof resource.body === 'string' ? artifactHtmlBundleFromBodyV1(resource.body,
-          typeof resource.header.mime === 'string' ? resource.header.mime : 'text/html', 'stored') : undefined;
-      request = bundle?.requestedCapabilities;
+      const bundle = resource.htmlBundle ?? (typeof resource.body === 'string' ? artifactHtmlBundleFromBodyV1(resource.body,
+        typeof resource.header.mime === 'string' ? resource.header.mime : 'text/html', 'stored') : undefined);
+      request = resource.htmlBundle && bundle?.requestedCapabilities
+        ? createStoredReadSchema(UiSurfaceCapabilityRequestV1Schema).parse(bundle.requestedCapabilities)
+        : bundle?.requestedCapabilities;
     } catch { /* Malformed saved content has no network authority. */ }
   }
   else if (resource.header.kind === 'widget-definition.v1' && resource.header.v === 1) {
