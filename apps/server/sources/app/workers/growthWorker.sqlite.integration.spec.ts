@@ -1556,7 +1556,7 @@ describe('Growth worker SQLite execution', () => {
                         return { count: page.rows.length };
                     }
                     if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.put) {
-                        const { expectedRevision } = getActionSpec(SOCIAL_SCHEDULED_POST_ACTION_V1.put).inputSchema.parse(raw);
+                        const { expectedRevision } = getActionSpec(SOCIAL_SCHEDULED_POST_ACTION_V1.put).inputSchema.parse(raw) as { expectedRevision: number };
                         const value = scheduledPosts.schema.parse(options?.cloudSocialPost?.value);
                         const result = await store.putAuthoringScheduledSocialPost(value, expectedRevision);
                         if (!result.ok) throw new PluginError({ code: result.error });

@@ -476,7 +476,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         const fixture = await actionFixture({
             manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish, serviceId: 'x', purpose: SOCIAL_PURPOSE,
             ...(group ? { additionalProfileId: secondProfileId } : {}),
-            input: account => {
+            input: (account): JsonValue => {
                 if (group) {
                     const peer = { ...account, accountId: secondProfileId };
                     return { targets: [account, peer].map(account => ({ account, parts: resolveDraft(base, draft, account) })) };
@@ -496,7 +496,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         expect(asks).toHaveLength(1);
         const admission = resolveApprovalRequestApproveAdmission(asks[0]!);
         if (admission.status !== 'available') throw new Error('Missing Social Ask');
-        const threads = admission.presentation.postThreads.map(thread => thread.parts.map(part => part.text));
+        const threads = admission.presentation.postThreads?.map(thread => thread.parts.map(part => part.text));
         expect(threads).toEqual(group ? [
             ['Account copy', 'Unchanged second part'], ['Network copy', 'Unchanged second part'],
         ] : [[scenario === 'network' ? 'Network copy' : 'Account copy', 'Unchanged second part']]);

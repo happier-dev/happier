@@ -17,7 +17,7 @@ beforeAll(async () => {
 afterAll(async () => { await harness?.close(); });
 
 it('pages one Account’s verified movements and billing audit events under the billing read authority', async () => {
-    const [owner, person, other] = await Promise.all(['owner', 'member', 'member'].map(homeRole =>
+    const [owner, person, other] = await Promise.all((['owner', 'member', 'member'] as const).map(homeRole =>
         db.account.create({ data: { publicKey: randomUUID(), homeRole } })));
     const subject = person!.id;
     const at = (day: number) => new Date(Date.UTC(2028, 3, day, 0, 0, 0, 321));

@@ -601,7 +601,7 @@ it('publishes a scheduled X post from Home using the linked credential grant wit
                 return result;
             }
             expect(action).toBe(SOCIAL_SCHEDULED_POST_ACTION_V1.put);
-            const { expectedRevision } = getActionSpec(SOCIAL_SCHEDULED_POST_ACTION_V1.put).inputSchema.parse(input);
+            const { expectedRevision } = getActionSpec(SOCIAL_SCHEDULED_POST_ACTION_V1.put).inputSchema.parse(input) as { expectedRevision: number };
             const result = await store.putAuthoringScheduledSocialPost(value, expectedRevision);
             expect(result.ok).toBe(true);
             return result;
@@ -673,18 +673,15 @@ it('ends an issued media capability when its scheduled occurrence settles', asyn
     } as const;
     const key = randomBytes(32);
     const signal = new AbortController().signal;
-    const urlFor = (grant: { url: string }) => {
-        const url = new URL(grant.url);
+    const head = (mediaUrl: string) => {
+        const url = new URL(mediaUrl);
         return app.inject({ method: 'HEAD', url: url.pathname + url.search });
     };
     const unadmitted = await service.issueGrowthMediaDeliveryGrant({
         media: { ...media, binding: { ...media.binding, jobId: randomUUID() } },
         key, signal, occurrenceSignal: new AbortController().signal,
     });
-    if (unadmitted) {
-        try { expect((await urlFor(unadmitted)).statusCode).toBe(404); }
-        finally { await unadmitted.revoke(); }
-    }
+    expect((await head(unadmitted!)).statusCode).toBe(404);
 
     let activeRunReads = 0;
     const stop = observeSqliteRequests({ before: request => {
@@ -695,12 +692,12 @@ it('ends an issued media capability when its scheduled occurrence settles', asyn
     expect(grant).not.toBeNull();
     expect(activeRunReads).toBe(0);
     // A second URL would reset the configured request allowance for the same blob and occurrence.
-    expect(await service.issueGrowthMediaDeliveryGrant(input)).toBeNull();
-    const request = () => urlFor(grant!);
+    expect(await service.issueGrowthMediaDeliveryGrant(input)).toBe(grant);
+    const request = () => head(grant!);
     expect((await request()).statusCode).toBe(200);
     await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
     expect((await request()).statusCode).toBe(404);
-    await grant!.revoke();
+    await service.revokeOccurrenceMediaDeliveryGrants(occurrence.signal);
 });
 
 it('authenticates and completes revision-bound moves in both directions for the site owner', async () => {
@@ -1024,35 +1021,31 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
         const grant = await service.issueGrowthMediaDeliveryGrant({ media, key, signal,
             occurrenceSignal: occurrence.signal });
         expect(grant).not.toBeNull();
-        const url = new URL(grant!.url);
+        const url = new URL(grant!);
         expect(url.origin).toBe('https://worker.example');
         expect(url.pathname).toBe(GROWTH_MEDIA_DELIVERY_PATH);
         const fetched = await get(url);
         expect(fetched.statusCode).toBe(200);
         expect(fetched.rawPayload).toEqual(plaintext);
-        await grant!.revoke();
+        await service.revokeOccurrenceMediaDeliveryGrants(occurrence.signal);
         expect((await get(url)).statusCode).toBe(404);
 
         const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
         const foreign = await service.issueGrowthMediaDeliveryGrant({ media: { ...media,
             binding: { ...binding, requesterAccountId: stranger.id } }, key, signal,
             occurrenceSignal: new AbortController().signal });
-        if (foreign) {
-            try { expect((await get(new URL(foreign.url))).statusCode).toBe(404); }
-            finally { await foreign.revoke(); }
-        }
+        expect((await get(new URL(foreign!))).statusCode).toBe(404);
 
         const revised = await service.issueGrowthMediaDeliveryGrant({ media: { ...media,
             binding: { ...binding, revision: binding.revision + 1 } }, key, signal,
             occurrenceSignal: new AbortController().signal });
         expect(revised).not.toBeNull();
-        expect((await get(new URL(revised!.url))).statusCode).toBe(404);
-        await revised!.revoke();
+        expect((await get(new URL(revised!))).statusCode).toBe(404);
 
         const expiring = await service.issueGrowthMediaDeliveryGrant({ media, key, signal,
             occurrenceSignal: new AbortController().signal });
         expect(expiring).not.toBeNull();
-        const token = new URL(expiring!.url).searchParams.get('capability')!;
+        const token = new URL(expiring!).searchParams.get('capability')!;
         const digest = createHash('sha256').update(token).digest('hex');
         const where = { key: growthMediaGrantKey(digest) };
         const stored = await db.repeatKey.findUniqueOrThrow({ where });
@@ -1065,7 +1058,7 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
         const clock = vi.useFakeTimers({ toFake: ['Date'] });
         try {
             clock.setSystemTime(expiresAt);
-            expect((await get(new URL(expiring!.url))).statusCode).toBe(410);
+            expect((await get(new URL(expiring!))).statusCode).toBe(410);
             expect((await runRetentionDryRun({ env, now: expiresAt })).status).toBe('ok');
             expect(await db.repeatKey.count({ where })).toBe(1);
 
