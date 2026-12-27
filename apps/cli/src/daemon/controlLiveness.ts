@@ -115,3 +115,21 @@ export async function inspectPublishedDaemonPresence(
 ): Promise<DaemonPublicationPresenceInspection> {
   return await inspectDaemonPublicationPresence({ ...state, timeoutMs: resolveDaemonPingTimeoutMs() });
 }
+
+/**
+ * Running and healthy for the single-status JSON of `daemon status` and `doctor`. A visible process counts as running;
+ * a hidden one only when its own control answers. Healthy is `null` while it is unknown.
+ */
+export async function readPublishedDaemonRunState(
+  state: Parameters<typeof inspectPublishedDaemonPresence>[0] | null,
+): Promise<Readonly<{ running: boolean; healthy: boolean | null; controlVerified: boolean }>> {
+  if (!state) return { running: false, healthy: false, controlVerified: false };
+  const pidPresent = isPidPresent(state.pid);
+  const presence = state.controlToken && (!pidPresent || state.machineControlReady === true)
+    ? await inspectPublishedDaemonPresence(state).catch(() => null) : null;
+  const controlVerified = presence?.status === 'running' && presence.controlVerified;
+  const running = pidPresent || controlVerified;
+  if (!running) return { running, healthy: presence?.status === 'unverified' ? null : false, controlVerified };
+  const healthy = state.machineControlReady === true && !controlVerified ? null : state.machineControlReady ?? null;
+  return { running, healthy, controlVerified };
+}

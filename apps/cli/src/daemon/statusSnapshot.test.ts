@@ -269,6 +269,35 @@ describe('readDaemonStatusSnapshot', () => {
         expect((await status).daemon).toMatchObject({ running: true, healthy: true });
     }, 120_000);
 
+    it.each([
+        { control: 'answers', running: true, healthy: true },
+        { control: 'refuses the token', running: false, healthy: false },
+        { control: 'times out', running: false, healthy: null },
+        { control: 'is gone', running: false, healthy: false },
+    ])('reports a daemon whose PID is hidden from this process by its own control ($control)', async ({ control, running, healthy }) => {
+        const hiddenPid = 987_654_321;
+        readDaemonStateMock.mockResolvedValueOnce({ pid: hiddenPid, httpPort: 53288, startupSource: 'background-service',
+            serviceLabel: 'com.happier.cli.daemon.default', controlToken: 'current-control-token', machineControlReady: true });
+        const kill = process.kill.bind(process);
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+            if (pid === hiddenPid) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+            return kill(pid, signal);
+        });
+        vi.stubGlobal('fetch', vi.fn(async () => {
+            if (control === 'times out') throw new DOMException('timed out', 'TimeoutError');
+            if (control === 'is gone') throw new TypeError('connection refused', { cause: { code: 'ECONNREFUSED' } });
+            return Response.json({ status: 'ok' }, { status: control === 'answers' ? 200 : 401 });
+        }));
+        try {
+            const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
+            const snapshot = await readDaemonStatusSnapshot();
+            expect(snapshot.daemon).toMatchObject({ running, healthy });
+            expect(snapshot.service).toMatchObject({ installed: running, running });
+        } finally {
+            killSpy.mockRestore();
+        }
+    });
+
     // The inconclusive case must stay inconclusive. Two lanes in this program found the
     // opposite anti-pattern — an unknown observation acted on as a definite negative — so a
     // daemon that has published no readiness fact reports unknown, never `false`.

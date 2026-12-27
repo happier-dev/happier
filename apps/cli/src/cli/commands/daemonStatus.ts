@@ -25,17 +25,6 @@ async function tryReadLightweightDaemonStatusSnapshot(): Promise<unknown | null>
 
   const daemonState = stateResult.state;
   const pid = typeof daemonState?.pid === 'number' ? daemonState.pid : null;
-  let daemonRunning = false;
-  let publishedPresence: Awaited<ReturnType<typeof import('@/daemon/controlLiveness').inspectPublishedDaemonPresence>> | null = null;
-  if (pid != null) {
-    const { isPidPresent } = await import('@happier-dev/cli-common/process');
-    daemonRunning = isPidPresent(pid);
-    if (daemonRunning && daemonState?.controlToken && daemonState.machineControlReady === true) {
-      const { inspectPublishedDaemonPresence } = await import('@/daemon/controlLiveness');
-      publishedPresence = await inspectPublishedDaemonPresence(daemonState).catch(() => null);
-    }
-  }
-
   const daemonServiceLabel = typeof daemonState?.serviceLabel === 'string' ? daemonState.serviceLabel : null;
   const daemonServiceManaged = isLightweightDaemonServiceManaged(daemonState?.startupSource, daemonServiceLabel);
   if (daemonServiceManaged && daemonServiceLabel !== null) {
@@ -43,11 +32,9 @@ async function tryReadLightweightDaemonStatusSnapshot(): Promise<unknown | null>
     return null;
   }
 
-  const currentPublication = publishedPresence?.status === 'running' && publishedPresence.controlVerified
-    ? publishedPresence
-    : null;
-  let daemonHealthy: boolean | null = daemonRunning ? daemonState?.machineControlReady ?? null : false;
-  if (daemonHealthy === true) daemonHealthy = currentPublication?.machineControlReady ?? null;
+  const { running: daemonRunning, healthy: daemonHealthy } = daemonState
+    ? await (await import('@/daemon/controlLiveness')).readPublishedDaemonRunState(daemonState)
+    : { running: false, healthy: false };
 
   const localServerUrl = ctx.apiServerUrl !== ctx.serverUrl ? ctx.apiServerUrl : null;
   const rawComparableInput = ctx.publicServerUrl || ctx.serverUrl;
