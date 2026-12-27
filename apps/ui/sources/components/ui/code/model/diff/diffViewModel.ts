@@ -72,6 +72,7 @@ function analyzeUnifiedDiff(
     let filePath: string | undefined;
     let scanningHeaderForName = needFileName;
     let scannedHeaderLines = 0;
+    let inHunk = false;
     let kind: 'new' | 'deleted' | 'renamed' | undefined;
 
     let cursor = 0;
@@ -83,7 +84,7 @@ function analyzeUnifiedDiff(
         if (lineLen > 0) {
             const first = unifiedDiff.charCodeAt(cursor);
             if (first === 43) { // '+'
-                if (unifiedDiff.startsWith('+++ ', cursor)) {
+                if (!inHunk && unifiedDiff.startsWith('+++ ', cursor)) {
                     if (kind === undefined && unifiedDiff.startsWith('+++ /dev/null', cursor)) {
                         kind = 'deleted';
                     }
@@ -99,7 +100,7 @@ function analyzeUnifiedDiff(
                     added += 1;
                 }
             } else if (first === 45) { // '-'
-                if (unifiedDiff.startsWith('--- ', cursor)) {
+                if (!inHunk && unifiedDiff.startsWith('--- ', cursor)) {
                     if (kind === undefined && unifiedDiff.startsWith('--- /dev/null', cursor)) {
                         kind = 'new';
                     }
@@ -107,10 +108,12 @@ function analyzeUnifiedDiff(
                     removed += 1;
                 }
             } else if (first === 64) { // '@'
-                if (scanningHeaderForName && unifiedDiff.startsWith('@@', cursor)) {
+                if (unifiedDiff.startsWith('@@', cursor)) {
+                    inHunk = true;
                     scanningHeaderForName = false;
                 }
             } else if (first === 100) { // 'd'
+                if (unifiedDiff.startsWith('diff --git ', cursor)) inHunk = false;
                 if (kind === undefined && unifiedDiff.startsWith('deleted file mode', cursor)) {
                     kind = 'deleted';
                 } else if (scanningHeaderForName && unifiedDiff.startsWith('diff --git ', cursor)) {

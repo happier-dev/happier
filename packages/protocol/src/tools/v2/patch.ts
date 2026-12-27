@@ -189,12 +189,12 @@ function parseUnifiedDiffFileBlock(unifiedDiff: string): {
       isAdd = true;
       continue;
     }
-    if (line.startsWith('--- ')) {
+    if (!inHunk && line.startsWith('--- ')) {
       const raw = line.replace(/^--- /, '').split('\t')[0] ?? '';
       oldPath = raw === '/dev/null' ? '/dev/null' : stripDiffPrefix(raw);
       continue;
     }
-    if (line.startsWith('+++ ')) {
+    if (!inHunk && line.startsWith('+++ ')) {
       const raw = line.replace(/^\+\+\+ /, '').split('\t')[0] ?? '';
       newPath = raw === '/dev/null' ? '/dev/null' : stripDiffPrefix(raw);
       continue;
@@ -262,8 +262,17 @@ function normalizeSinglePatchChange(raw: unknown): UnknownRecord {
 
   const next: UnknownRecord = { ...record };
 
-  if (type === 'add' && typeof content === 'string') {
-    next.add = { content };
+  if (type === 'add' || type === 'delete' || type === 'remove') {
+    const key = type === 'add' ? 'add' : 'delete';
+    const snapshot = asRecord(record[key]);
+    const snapshotContent = content ?? (key === 'delete' ? oldContent : undefined)
+      ?? asString(snapshot?.content) ?? (key === 'delete' ? '' : undefined);
+    if (snapshotContent !== undefined) {
+      next[key] = { ...snapshot, content: snapshotContent };
+      // Older entries mirrored the full text in the unified-diff slot.
+      if (next.unified_diff === snapshotContent) delete next.unified_diff;
+      if (next.unifiedDiff === snapshotContent) delete next.unifiedDiff;
+    }
     return next;
   }
 
@@ -272,17 +281,13 @@ function normalizeSinglePatchChange(raw: unknown): UnknownRecord {
     return next;
   }
 
-  if ((type === 'update' || type === 'modify') && unifiedDiff) {
+  const modify = asRecord(record.modify);
+  if ((type === 'update' || type === 'modify') && unifiedDiff && !modify) {
     const parsed = parsePatchHunk(unifiedDiff);
     if (parsed) {
       next.modify = { old_content: parsed.oldText, new_content: parsed.newText };
       return next;
     }
-  }
-
-  if (type === 'delete' || type === 'remove') {
-    next.delete = { content: content ?? oldContent ?? '' };
-    return next;
   }
 
   return next;
@@ -307,14 +312,11 @@ function normalizePatchChangeArray(input: Record<string, unknown>): Record<strin
     const type = firstNonEmptyString(kind?.type)?.toLowerCase() ?? 'update';
     const targetPath = firstNonEmptyString(kind?.move_path) ?? path;
     const diff = typeof record.diff === 'string' ? record.diff : '';
-    const common = {
-      ...(diff.length > 0 ? { unified_diff: diff } : {}),
-      ...(targetPath !== path ? { previous_file_path: path } : {}),
-    };
+    const lineage = targetPath !== path ? { previous_file_path: path } : {};
 
     if (type === 'add') {
       normalizedChanges[targetPath] = {
-        ...common,
+        ...lineage,
         type: 'add',
         add: { content: diff },
       };
@@ -323,13 +325,14 @@ function normalizePatchChangeArray(input: Record<string, unknown>): Record<strin
 
     if (type === 'delete' || type === 'remove') {
       normalizedChanges[targetPath] = {
-        ...common,
+        ...lineage,
         type: 'delete',
         delete: { content: diff },
       };
       continue;
     }
 
+    const common = { ...lineage, ...(diff.length > 0 ? { unified_diff: diff } : {}) };
     const parsedHunk = parsePatchHunk(diff);
     normalizedChanges[targetPath] = parsedHunk
       ? {
@@ -363,6 +366,11 @@ function normalizePatchFromUnifiedDiff(input: Record<string, unknown>): Record<s
               ? input.patch_text
               : null;
   if (!diff || diff.trim().length === 0) return null;
+
+  if (/^\*\*\*\s+Begin Patch[ \t]*\r?(?:\n|$)/u.test(diff.trimStart())) {
+    const changes = parseApplyPatchTextChanges(diff);
+    return changes ? { ...input, changes } : null;
+  }
 
   const blocks = diff.split(/\n(?=diff --git )/g);
   const changes: Record<string, unknown> = {};

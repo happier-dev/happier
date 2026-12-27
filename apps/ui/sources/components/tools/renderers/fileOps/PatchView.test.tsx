@@ -1,5 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { normalizePatchInputRecord } from '@happier-dev/protocol/tools/v2';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { createPartialStorageModuleMock } from '@/dev/testkit/mocks/storage';
 import { renderScreen } from '@/dev/testkit';
@@ -169,6 +170,32 @@ describe('PatchView', () => {
 
         expect(getUniqueCodeLinesViews()).toHaveLength(1);
         expect(syntaxHookSpy).toHaveBeenCalledWith('src/app.ts');
+    });
+
+    it('renders both files when a patch removes a SQL comment that looks like a header', async () => {
+        const input = {
+            patch: ['*** Begin Patch', '*** Update File: query.sql', '@@',
+                '--- obsolete comment', '+SELECT 1;', '*** Update File: other.txt', '@@',
+                '-old', '+new', '*** End Patch'].join('\n'),
+        };
+        const screen = await renderView(makeCompletedTool('Patch', input, { applied: true }), 'summary');
+        const text = normalizedHostText(screen.tree);
+        expect.soft(text).toContain('query.sql');
+        expect.soft(text).toContain('other.txt');
+        expect(text.match(/\+1 -1/g)).toHaveLength(2);
+    });
+
+    it('counts full additions and deletions after the transcript input has been normalized', async () => {
+        const input = normalizePatchInputRecord({ changes: [
+            { path: 'added.txt', kind: { type: 'add' }, diff: 'first added line\nsecond added line' },
+            { path: 'removed.txt', kind: { type: 'delete' }, diff: 'first removed line\nsecond removed line' },
+        ] });
+        const screen = await renderView(makeCompletedTool('Patch', input, { applied: true }), 'summary');
+        const text = normalizedHostText(screen.tree);
+        expect(text).toContain('added.txt');
+        expect(text).toContain('removed.txt');
+        expect(text).toContain('+2 -0');
+        expect(text).toContain('+0 -2');
     });
 
     it('renders a diff preview when detailLevel=full', async () => {
