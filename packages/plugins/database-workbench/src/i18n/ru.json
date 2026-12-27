@@ -681,6 +681,7 @@
   "plugins.database.rows.rangeOpen": "Показаны строки {from}–{to}",
   "plugins.database.rows.referencedByLead": "Ссылаются на эту строку",
   "plugins.database.savedQuery.trustLine": "{status} · версия {revision}",
+  "plugins.database.savedQuery.verifiedByLine": "Проверено: {name} · версия {revision}",
   "plugins.database.section.description": "Базы данных, которые используют службы этой рабочей копии. Откройте базу, чтобы просмотреть таблицы, выполнить SQL и оценить её производительность.",
   "plugins.database.section.title": "Базы данных",
   "plugins.database.sort.ascending": "по возрастанию",

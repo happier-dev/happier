@@ -33,6 +33,7 @@ import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
 import { HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
+import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import {
@@ -52,7 +53,12 @@ import {
 } from '../../accountCollections.testkit.js';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
 import { databaseConnections } from '../../databaseConnections.js';
-import { SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 } from '../../actionIdsSavedQueries.js';
+import {
+  SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
+} from '../../actionIdsSavedQueries.js';
 import { plugin } from '../../manifest.js';
 import { savedDatabaseQueries } from '../../savedQueries.js';
 import { useDatabaseSavedQuery, WorkbenchProvider } from '../hooks.js';
@@ -257,11 +263,57 @@ async function daemon(
     connectionDemand.subscriptionId = subscriptionId;
   }
   const invoked: { action: string; input: unknown }[] = [];
-  /** The transport: every Workbench Action reaches the registered plugin Action as the signed-in owner. */
-  async function invoke(action: string, input: unknown): Promise<JsonValue> {
+  function sharedAccountStorage(access: 'view' | 'edit'): PluginAccountStorageScope {
+    const unavailable = () => new PluginError({ code: 'collection_unavailable' });
+    const readSharedQuery: typeof queries.sharing.get = async ({ ownerAccountId, rowId }) => {
+      const row = ownerAccountId === owner ? await queryRows.get(rowId) : null;
+      if (!row) throw unavailable();
+      return { ...row, ownerAccountId, access };
+    };
+    return {
+      get kv(): never { throw new Error('Expected requester-bound Collections'); },
+      collection(declared) {
+        if (Object.is(declared, savedDatabaseQueries)) {
+          return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, {
+            ...queries,
+            sharing: {
+              ...queries.sharing,
+              get: readSharedQuery,
+              async put({ ownerAccountId, value, expectedRevision }, options) {
+                if (access !== 'edit' || ownerAccountId !== owner) throw unavailable();
+                await queryRows.put(value, { expectedRevision, signal: options?.signal });
+                return readSharedQuery({ ownerAccountId, rowId: value.rowId });
+              },
+            },
+          });
+        }
+        if (Object.is(declared, databaseConnections)) {
+          return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, {
+            ...connectionRows,
+            sharing: {
+              ...connectionRows.sharing,
+              async get({ ownerAccountId, rowId }) {
+                const row = ownerAccountId === owner ? await connectionRows.get(rowId) : null;
+                if (!row) throw unavailable();
+                return { ...row, ownerAccountId, access };
+              },
+            },
+          });
+        }
+        throw new Error('Unexpected collection');
+      },
+    };
+  }
+  /** The test transport binds the signed-in requester to their own Home Collection grants. */
+  async function invoke(action: string, input: unknown, shared?: { accountId: string; access: 'view' | 'edit' }): Promise<JsonValue> {
     invoked.push({ action, input });
+    const requester = shared === undefined ? ownerCall : {
+      ...ownerCall,
+      requesterAccount: { accountId: shared.accountId },
+      services: { storage: { ...storage, account: sharedAccountStorage(shared.access) } },
+    };
     return projectNativeJsonValueForTransport(
-      await kit.invokeAction(action, input as JsonValue, ownerCall),
+      await kit.invokeAction(action, input as JsonValue, requester),
     ) as JsonValue;
   }
   return { invoke, invoked, grants, failNextGrant: () => { refuseGrant = true; }, queryRows, readConnection, watchConnection, bindConnectionSubscription };
@@ -302,6 +354,7 @@ async function mountConsole(
     setupDatabase?: Parameters<typeof daemon>[0];
     descriptor?: DatabaseDescriptorV1;
     holdSqliteConnection?: true;
+    peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
     createAnalyticsView?: (input: PluginUiTestkitExecuteActionInput['input']) => JsonValue;
     openSurface?: PluginUiTestkitHostHandlers['openSurface'];
     invokeAnalyticsView?: (localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) => Promise<JsonValue>;
@@ -411,8 +464,9 @@ async function mountConsole(
         container: 'appPage',
       },
       target: { kind: 'app' },
+      ...(options.peopleDirectory ? { accountScope: { serverId: 'home', accountId: owner } } : {}),
     }),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, peopleDirectory: options.peopleDirectory }),
     handlers: {
       readResource: async ({ resource }) => {
         if (holdSqliteConnection && resource === DATABASE_CONNECTION_RESOURCE_ID_V1) {
@@ -482,6 +536,53 @@ function typeInto(label: string, value: string, exclude?: ReadonlySet<Element>) 
 }
 
 describe('saved queries in the Console', () => {
+  it('names the editor who verified the query for its owner and omits the verifier for a view-only reader', async () => {
+    const sql = 'SELECT 42 AS revenue';
+    const editor = { accountId: 'editor-account', access: 'edit' } as const;
+    const viewer = { accountId: 'viewer-account', access: 'view' } as const;
+    const { remote, page, instance, targetKey } = await mountConsole({ sql,
+      peopleDirectory: ({ scope, enabled }) => enabled && scope.serverId === 'home' && scope.accountId === owner
+        ? { status: 'ready', people: [
+          { accountId: owner, name: 'Your account', nameIsFallback: true },
+          { accountId: editor.accountId, name: 'Ada Navarro' },
+        ], retry() {} }
+        : null,
+    });
+
+    async function save(label: string) {
+      const { ownerAccountId, rowId, revision } = SavedDatabaseQueryReadResultV1Schema.parse(
+        await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { label, connectionRef, sql, parameters: [] }),
+      );
+      return { ownerAccountId, rowId, revision };
+    }
+    async function openAsOwner(ref: Awaited<ReturnType<typeof save>>) {
+      const read = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref));
+      const { sql } = read;
+      if (sql === undefined) throw new Error('The saved query must have SQL for its owner');
+      await act(async () => { await instance.console(targetKey).openSaved({ ...read, sql }); });
+      await settle();
+      return read;
+    }
+
+    const ref = await save('Revenue');
+    await expect(remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, ref, editor))
+      .resolves.toMatchObject({ status: 'verified', access: 'edit' });
+    const read = await openAsOwner(ref);
+
+    const viewed = await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, viewer);
+    expect(viewed).toMatchObject({ status: 'verified', access: 'view' });
+    expect(viewed).not.toHaveProperty('verifiedByAccountId');
+    expect(await page.getByText('Verified by Ada Navarro · revision 1')).toBeTruthy();
+    expect(read).toHaveProperty('verifiedByAccountId', editor.accountId);
+    await expect(remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, editor))
+      .resolves.toMatchObject({ verifiedByAccountId: editor.accountId });
+
+    const ownerVerified = await save('Expenses');
+    await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, ownerVerified);
+    expect(await openAsOwner(ownerVerified)).toHaveProperty('verifiedByAccountId', owner);
+    expect(await page.getByText('Verified · revision 1')).toBeTruthy();
+  });
+
   it('projects one saved-query badge per Console keystroke', async () => {
     const sql = 'SELECT 1';
     const { remote, instance, targetKey } = await mountConsole({ sql });

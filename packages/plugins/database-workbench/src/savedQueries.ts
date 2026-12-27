@@ -79,6 +79,7 @@ type AssembledRevision = Readonly<{
     value: QueryRow['value']['body'];
     contentDigest: string;
     status: SavedDatabaseQueryTrustStatusV1;
+    statusEvent?: QueryEvent;
     access: QueryAccess;
 }>;
 
@@ -92,10 +93,11 @@ function queryAccount(context: AccountDataContext) {
     return { collection, accountId: owner.accountId };
 }
 
-function projectSavedDatabaseQuery({ value, contentDigest, status, access }: AssembledRevision, includeSql = false): SavedDatabaseQueryReadResultV1 {
+function projectSavedDatabaseQuery({ value, contentDigest, status, statusEvent, access }: AssembledRevision, includeSql = false): SavedDatabaseQueryReadResultV1 {
     const { sql, ...definition } = value;
-    // The projected owner identifies the Home-attested record. No event field attests who wrote it.
-    return { ...definition, contentDigest, status, access, ...(includeSql ? { sql } : {}) };
+    // The recorded verifier has the same trust as the editor-writable status event.
+    return { ...definition, contentDigest, status, access, ...(includeSql ? { sql } : {}),
+        ...(access !== 'view' && statusEvent?.kind === 'verified' ? { verifiedByAccountId: statusEvent.byAccountId } : {}) };
 }
 
 function assembleRevision(
@@ -111,7 +113,7 @@ function assembleRevision(
     for (let index = row.value.events.length - 1; index >= 0; index--) {
         const event = row.value.events[index]!;
         if (event.contentDigest === contentDigest) {
-            return { value, contentDigest, status: event.kind, access };
+            return { value, contentDigest, status: event.kind, statusEvent: event, access };
         }
     }
     return { value, contentDigest, status: 'draft', access };
@@ -173,7 +175,7 @@ async function appendEvent(
     } else {
         await collection.sharing.put({ ownerAccountId: revision.value.ownerAccountId, value, expectedRevision: row.revision }, options);
     }
-    return { ...revision, status: kind };
+    return { ...revision, status: kind, statusEvent: event };
 }
 
 export async function resolveSavedDatabaseQueryStatementForRequester(input: DatabaseStatementReadSavedQueryInputV1, context: AccountDataContext) {

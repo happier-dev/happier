@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { AccountDisplayProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import type {
   HostPeopleDirectory,
   HostPeopleDirectoryRequest,
@@ -12,6 +13,7 @@ import type {
 } from '@/components/sessions/access/sessionAccessEditorTypes';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 
 const NO_OPERATIONS: Readonly<
   Record<string, SessionAccessGrantOperationModel>
@@ -27,13 +29,14 @@ type Read = Readonly<{
 const IDLE: Read = Object.freeze({ status: 'idle', rows: NO_ROWS });
 
 function person(
-  row: Pick<SessionAccessCandidateRowModel, 'principal'>,
+  principal: SessionAccessCandidateRowModel['principal'],
+  profile: AccountDisplayProfileV1 | null | undefined,
 ): HostPerson | null {
-  const { principal } = row;
   if (principal.ref.kind !== 'account') return null;
   return {
     accountId: principal.ref.accountId,
     name: principal.displayName,
+    ...(profile && formatAccountDisplayName(profile) ? {} : { nameIsFallback: true as const }),
     ...(principal.secondaryLabel === undefined
       ? {}
       : { handle: principal.secondaryLabel }),
@@ -90,18 +93,17 @@ export function usePluginUiPeopleDirectory(
     setAttempt((current) => current + 1);
   }, [retryAccounts]);
   const people = React.useMemo(() => {
-    const viewer = person({
-      principal: presentSharePrincipal({
-        ref: { kind: 'account', accountId },
-        profile: viewerProfile,
-        viewerProfile,
-        viewerAccountId: accountId,
-      }),
-    })!;
+    const viewer = person(presentSharePrincipal({
+      ref: { kind: 'account', accountId },
+      profile: viewerProfile,
+      viewerProfile,
+      viewerAccountId: accountId,
+    }), viewerProfile)!;
     return [
       viewer,
       ...read.rows.flatMap((row) => {
-        const candidate = person(row);
+        const profile = row.principalSummary?.kind === 'account' ? row.principalSummary : undefined;
+        const candidate = person(row.principal, profile);
         return candidate === null || candidate.accountId === accountId
           ? []
           : [candidate];

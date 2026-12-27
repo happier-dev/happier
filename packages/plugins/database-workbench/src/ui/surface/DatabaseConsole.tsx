@@ -31,7 +31,7 @@ import {
   useHappierPageChrome,
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
-import { projectPluginActionRejectionV1, useHostDatabaseWorkbench, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { projectPluginActionRejectionV1, useHostDatabaseWorkbench, useHostPeopleDirectory, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
 import { SaveQueryFlow, ShareSavedQuery, savedQueryBadgeWord, savedQueryRevisionLabel, useSavedQueryMenu } from './SavedQueries.js';
 import { hasPricedDatabaseStatements, type ConsoleExecution } from '../console.js';
@@ -50,6 +50,7 @@ import { useWorkbenchReadRecovery } from './readRecovery.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_PARAMETERS: readonly never[] = Object.freeze([]);
+const NO_PEOPLE_SCOPE = Object.freeze({ serverId: '', accountId: '' });
 const historyClock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
 function ResultRowDetail(props: Readonly<{
@@ -464,6 +465,14 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
       : translate('plugins.database.console.answerLost', 'The connection dropped before the answer came back. Run it again.')
     : error?.message;
   const { savedQuery } = props;
+  const { accountScope } = useSurfaceContext();
+  const verifierId = savedQuery.badge === 'verified' ? savedQuery.saved?.verifiedByAccountId : undefined;
+  const directory = useHostPeopleDirectory({
+    scope: accountScope ?? NO_PEOPLE_SCOPE,
+    enabled: accountScope !== undefined && verifierId !== undefined,
+  });
+  const verifier = verifierId === undefined || directory?.status !== 'ready'
+    ? undefined : directory.people.find(person => person.accountId === verifierId);
   // A phone's header folds its actions into "…": History and the saved query's actions are its rows and open what they
   // name, never a second menu inside the first (as Browse's New row and Export…).
   const folded = useHappierPageChrome()?.showsTitle === true;
@@ -588,7 +597,11 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
           ...(machineLabel ? [{ key: 'machine', text: translate('plugins.database.console.runsOn', 'runs on {machine}', { machine: machineLabel }) }] : []),
           ...(savedQuery.saved && savedQuery.badge ? [{ key: 'trust', text: savedQuery.badge === 'edited'
             ? savedQueryBadgeWord(translate, 'edited')
-            : savedQueryRevisionLabel(translate, savedQuery.saved),
+            : verifier && !verifier.nameIsFallback
+              ? translate('plugins.database.savedQuery.verifiedByLine', 'Verified by {name} · revision {revision}', {
+                name: verifier.name, revision: String(savedQuery.saved.revision),
+              })
+              : savedQueryRevisionLabel(translate, savedQuery.saved),
             ...(savedQuery.badge === 'verified' ? { icon: 'shield' as const } : {}) }] : []),
         ]}
         actions={

@@ -681,6 +681,7 @@
   "plugins.database.rows.rangeOpen": "顯示第 {from}–{to} 筆",
   "plugins.database.rows.referencedByLead": "參照來源",
   "plugins.database.savedQuery.trustLine": "{status} · 修訂版本 {revision}",
+  "plugins.database.savedQuery.verifiedByLine": "由 {name} 驗證 · 修訂版本 {revision}",
   "plugins.database.section.description": "此簽出的服務所使用的資料庫。開啟資料庫即可瀏覽資料表、執行 SQL 及查看效能。",
   "plugins.database.section.title": "資料庫",
   "plugins.database.sort.ascending": "遞增",

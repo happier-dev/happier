@@ -4,6 +4,8 @@ import { useOptionalPluginUiPresentationHost } from '../presentationHost/context
 export type HostPerson = Readonly<{
   accountId: string;
   name: string;
+  /** The display label is a host placeholder for an Account without a name. */
+  nameIsFallback?: true;
   /** Supporting identity ("@ada", "You"), kept apart from the name. */
   handle?: string;
 }>;

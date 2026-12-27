@@ -14925,6 +14925,13 @@ Account-wide or Team list. On upgrade, restart pagination from its first page
 if a retained cursor belongs to the old Collection contract. Use matching
 Workbench UI, daemon, and bundled Action and Collection declarations.
 
+In unreleased 0.3, the saved-query Action result can include the recorded
+`verifiedByAccountId` for Verified revisions when the requester owns the query
+or has edit access. The existing editor-writable verification event supplies it.
+Earlier results without the field still parse. Use matching Workbench and SDK
+builds because earlier strict readers reject the field. The Console uses the
+host's people directory and keeps the existing status line when it lacks a name.
+
 The unreleased 0.3 saved-query Collection v3 writer adds an optional
 server-readable executable-supersession marker. It retains v1 and v2 reads.
 Existing rows have no marker, and their saved SQL, parameters and trust events

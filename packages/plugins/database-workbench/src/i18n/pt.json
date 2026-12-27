@@ -681,6 +681,7 @@
   "plugins.database.rows.rangeOpen": "Mostrando {from}–{to}",
   "plugins.database.rows.referencedByLead": "Referências a esta linha",
   "plugins.database.savedQuery.trustLine": "{status} · revisão {revision}",
+  "plugins.database.savedQuery.verifiedByLine": "Verificada por {name} · revisão {revision}",
   "plugins.database.section.description": "Bancos de dados usados pelos serviços deste checkout. Abra um para navegar pelas tabelas, executar SQL e ver o desempenho.",
   "plugins.database.section.title": "Bancos de dados",
   "plugins.database.sort.ascending": "crescente",

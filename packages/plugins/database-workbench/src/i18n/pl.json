@@ -681,6 +681,7 @@
   "plugins.database.rows.rangeOpen": "Widoczne {from}–{to}",
   "plugins.database.rows.referencedByLead": "Odwołania z",
   "plugins.database.savedQuery.trustLine": "{status} · wersja {revision}",
+  "plugins.database.savedQuery.verifiedByLine": "Zweryfikowana przez {name} · wersja {revision}",
   "plugins.database.section.description": "Bazy danych używane przez usługi tej kopii roboczej. Otwórz bazę, aby przeglądać tabele, uruchamiać SQL i sprawdzać wydajność.",
   "plugins.database.section.title": "Bazy danych",
   "plugins.database.sort.ascending": "rosnąco",

@@ -696,6 +696,7 @@
   "plugins.database.rows.rangeOpen": "Showing {from}–{to}",
   "plugins.database.rows.referencedByLead": "Referenced by",
   "plugins.database.savedQuery.trustLine": "{status} · revision {revision}",
+  "plugins.database.savedQuery.verifiedByLine": "Verified by {name} · revision {revision}",
   "plugins.database.section.description": "Databases this checkout’s services use. Open one to browse tables, run SQL and see how it performs.",
   "plugins.database.section.title": "Databases",
   "plugins.database.sort.ascending": "ascending",

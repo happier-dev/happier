@@ -681,6 +681,7 @@
   "plugins.database.rows.rangeOpen": "{from}～{to} 行目を表示",
   "plugins.database.rows.referencedByLead": "参照元",
   "plugins.database.savedQuery.trustLine": "{status} · リビジョン {revision}",
+  "plugins.database.savedQuery.verifiedByLine": "{name} が確認済み · リビジョン {revision}",
   "plugins.database.section.description": "このチェックアウトのサービスが使用するデータベースです。開くと、テーブルの閲覧、SQL の実行、パフォーマンスの確認ができます。",
   "plugins.database.section.title": "データベース",
   "plugins.database.sort.ascending": "昇順",

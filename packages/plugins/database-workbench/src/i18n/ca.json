@@ -681,6 +681,7 @@
   "plugins.database.rows.rangeOpen": "Es mostren de {from} a {to}",
   "plugins.database.rows.referencedByLead": "Referències des de",
   "plugins.database.savedQuery.trustLine": "{status} · revisió {revision}",
+  "plugins.database.savedQuery.verifiedByLine": "Verificada per {name} · revisió {revision}",
   "plugins.database.section.description": "Bases de dades que fan servir els serveis d’aquest checkout. Obre’n una per explorar les taules, executar SQL i veure’n el rendiment.",
   "plugins.database.section.title": "Bases de dades",
   "plugins.database.sort.ascending": "ascendent",

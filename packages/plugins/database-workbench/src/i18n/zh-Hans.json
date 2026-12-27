@@ -681,6 +681,7 @@
   "plugins.database.rows.rangeOpen": "显示第 {from}–{to} 行",
   "plugins.database.rows.referencedByLead": "引用来源",
   "plugins.database.savedQuery.trustLine": "{status} · 修订版 {revision}",
+  "plugins.database.savedQuery.verifiedByLine": "由 {name} 验证 · 修订版 {revision}",
   "plugins.database.section.description": "此检出的服务使用的数据库。打开数据库即可浏览表、运行 SQL 并查看性能。",
   "plugins.database.section.title": "数据库",
   "plugins.database.sort.ascending": "升序",
