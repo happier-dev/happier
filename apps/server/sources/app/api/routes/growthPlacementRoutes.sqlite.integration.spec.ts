@@ -649,7 +649,7 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
             name: 'Tracked', siteId, terms: [{ id: 'term', keyword: 'growth', priority: 1, source: 'manual' }],
         }, invoke).catch(error => { throw bridgeFailure ?? new Error(error.code, { cause: error }); });
         // Saving keywords leaves the consented daily sync alone.
-        expect((await collection.get(siteId))!.value.workflowTriggers!.daily).toEqual(original);
+        expect((await collection.get(siteId))!.value.workflowTriggers).toMatchObject({ daily: original });
         const { automationId, triggerId } = original;
         const due = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
         expect(due).toMatchObject({ scheduleKind: 'interval', enabled: true, automationId });

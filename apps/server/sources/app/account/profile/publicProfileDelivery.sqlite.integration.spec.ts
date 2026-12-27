@@ -36,7 +36,7 @@ describe('anonymous public-profile delivery', () => {
     it('serves the selected Account photo or planet in JSON and cold HTML, including while paused', async () => {
         const account = await db.account.create({ data: { publicKey: 'profile-selected-avatar', username: 'avatar_choice' } });
         const avatarPath = `${accountAvatarObjectPrefix(account.id)}photo.png`;
-        await db.account.update({ where: { id: account.id }, data: { avatar: { path: avatarPath, width: 96, height: 96 } } });
+        await db.account.update({ where: { id: account.id }, data: { avatar: { path: avatarPath, width: 96, height: 96, thumbhash: '' } } });
         const avatarUrl = `https://profiles.example/prefix/files/${avatarPath}`;
         const policy = structuredClone(DEFAULT_PUBLIC_PROFILE_POLICY_V1);
         const candidate = PublicProfilePublishBodyV1Schema.parse({ policy, metadata: { avatar: { kind: 'account' } }, projectSelections: [],

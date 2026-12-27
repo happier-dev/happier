@@ -309,7 +309,7 @@ export async function readHostedGscSyncBasis(history: CloudHistoryReader, siteId
 export function fetchHostedGscSync(input: {
     gscProperty: string; latestFinalDate?: string; accessToken: string; deployDays?: readonly string[];
     coveredDeployPageStarts?: readonly string[]; includeQueryPages?: boolean; http: Parameters<typeof createSearchClient>[2]; signal: AbortSignal;
-}) {
+}): Promise<HostedGscSyncSnapshot> {
     const { latestFinalDate, gscProperty, accessToken, http, signal, deployDays, coveredDeployPageStarts, includeQueryPages } = input;
     if (!gscProperty.trim() || (latestFinalDate !== undefined
         && (!/^\d{4}-\d{2}-\d{2}$/.test(latestFinalDate) || !Number.isFinite(Date.parse(latestFinalDate))

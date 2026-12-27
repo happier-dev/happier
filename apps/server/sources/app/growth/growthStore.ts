@@ -11,7 +11,7 @@ import { assertUserKvKeyStorageAdmission, MYSQL_USER_KV_KEY_MAX_CHARACTERS } fro
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type ResolvedTransactionResult, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isPrismaErrorCode, prismaRuntime } from '@/storage/prisma';
@@ -419,7 +419,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         siteId: string, revision: number,
         next: (placement: GrowthPlacement, tx: Tx) => GrowthPlacement | Refusal | Promise<GrowthPlacement | Refusal>,
         afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
-    ): Promise<PlacementResult | Refusal> {
+    ): Promise<ResolvedTransactionResult<PlacementResult | Refusal>> {
         return inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision) return conflict;
