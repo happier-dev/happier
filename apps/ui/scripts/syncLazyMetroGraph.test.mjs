@@ -13,6 +13,7 @@ import { createServer } from 'node:http';
 import test from 'node:test';
 
 import { prepareExpoMetro } from './prepareExpoMetro.mjs';
+import { SOURCE_UI_ASSET_OUTPUT_PATHS } from './sourceUiAssetPaths.mjs';
 
 const uiRoot = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(path.join(uiRoot, 'package.json'));
@@ -87,7 +88,11 @@ test('default Action factory keeps capture runtimes outside startup and preserve
     // Viewer generation registers a source loader. Expo resolves its plugins in this test process.
     await runFile(process.execPath, [path.join(uiRoot, 'scripts/generateArtifactReadOnlyViewerLoaders.mjs')]);
     await generateShikiGrammarAssets({ uiPackageDir: uiRoot });
-    await prepareLocaleAssets({ uiPackageDir: uiRoot, projection: 'web' });
+    await prepareLocaleAssets({
+        uiPackageDir: uiRoot,
+        projection: 'web',
+        outputPath: path.join(uiRoot, SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb),
+    });
     const { build } = require('esbuild');
     const { sourcePluginUiBuildOptions } = await import('../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs');
     const sourceOptions = await sourcePluginUiBuildOptions({ repoRoot: path.resolve(uiRoot, '../..') });
@@ -406,7 +411,11 @@ test('web translation lookup keeps unselected locales outside required productio
     let server;
     try {
         const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
-        await prepareLocaleAssets({ uiPackageDir: uiRoot, projection: 'web' });
+        await prepareLocaleAssets({
+            uiPackageDir: uiRoot,
+            projection: 'web',
+            outputPath: path.join(uiRoot, SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb),
+        });
         writeFileSync(path.join(fixture, 'index.js'), `import * as text from ${JSON.stringify(path.join(uiRoot, 'sources/text/i18n.ts'))};
 globalThis.text = text;`);
         const { config, start } = await prepareExpoMetro(uiRoot, { isExporting: true });
