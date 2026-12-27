@@ -635,6 +635,7 @@
   "plugins.design.ui.copyWasBlockedSelectThe": "コピーがブロックされました。コードを選択してコピーしてください。",
   "plugins.design.ui.eachFileIsReadAt": "各ファイルはこのバージョンのものです",
   "plugins.design.ui.copy": "コピー",
+  "plugins.design.ui.textWithoutLayer": "レイヤーが削除またはロックされたため、このテキストは保存されませんでした：「{text}」",
   "plugins.design.ui.reactVueSvelteHtmlSvg": "React、Vue、Svelte、HTML、SVG、トークン",
   "plugins.design.ui.pngOrJpegHerePdf": "PNG と JPEG はここで · PDF はマシンで",
   "plugins.design.ui.sendToSocial": "Social に送信",

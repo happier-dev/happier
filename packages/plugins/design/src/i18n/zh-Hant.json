@@ -635,6 +635,7 @@
   "plugins.design.ui.copyWasBlockedSelectThe": "複製遭封鎖。請選取程式碼後複製。",
   "plugins.design.ui.eachFileIsReadAt": "每個檔案都來自此版本",
   "plugins.design.ui.copy": "複製",
+  "plugins.design.ui.textWithoutLayer": "圖層已被刪除或鎖定，因此這段文字未儲存：「{text}」",
   "plugins.design.ui.reactVueSvelteHtmlSvg": "React、Vue、Svelte、HTML、SVG 和權杖",
   "plugins.design.ui.pngOrJpegHerePdf": "在此匯出 PNG 或 JPEG · 在機器上匯出 PDF",
   "plugins.design.ui.sendToSocial": "傳送到 Social",

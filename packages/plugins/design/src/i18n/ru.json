@@ -635,6 +635,7 @@
   "plugins.design.ui.copyWasBlockedSelectThe": "Копирование заблокировано. Выделите код и скопируйте его.",
   "plugins.design.ui.eachFileIsReadAt": "Каждый файл взят из этой версии",
   "plugins.design.ui.copy": "Скопировать",
+  "plugins.design.ui.textWithoutLayer": "Слой удалён или заблокирован, поэтому этот текст не сохранён: «{text}»",
   "plugins.design.ui.reactVueSvelteHtmlSvg": "React, Vue, Svelte, HTML, SVG и токены",
   "plugins.design.ui.pngOrJpegHerePdf": "PNG или JPEG здесь · PDF на машине",
   "plugins.design.ui.sendToSocial": "Отправить в Social",

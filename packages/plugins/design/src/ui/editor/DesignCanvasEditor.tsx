@@ -3859,7 +3859,7 @@ type LayersBodyProps = {
 
 /** Pages over Layers (or Comments): one body, placed as a rail, a floating panel or a drawer. */
 function LayersBody(props: LayersBodyProps) {
-  const counted = useContext(DesignDiscussionDemand)?.counted ?? true;
+  const { counted = true, resolvedCounted = true } = useContext(DesignDiscussionDemand) ?? {};
   const { work } = props;
   // Find: `null` while closed; otherwise pages, frames and layers narrow to the names that contain it.
   const [query, setQuery] = useState<string | null>(null);
@@ -3931,7 +3931,7 @@ function LayersBody(props: LayersBodyProps) {
               className={props.tab === 'comments' ? 'on' : ''}
               onClick={() => props.onTab('comments')}
             >
-              {say('plugins.design.ui.comments', 'Comments')}{counted && props.comments.length ? <em> {props.comments.filter((candidate) => !candidate.resolved).length}</em> : null}
+              {say('plugins.design.ui.comments', 'Comments')}{counted && resolvedCounted && props.comments.length ? <em> {props.comments.length}</em> : null}
             </button>
           </div>
         ) : (

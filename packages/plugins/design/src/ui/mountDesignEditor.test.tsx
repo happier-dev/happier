@@ -420,10 +420,10 @@ describe('hosted Design editor mounted observation', () => {
         const work = createPricingWork();
         const revision = { headerVersion: 1, bodyVersion: 1 };
         const ref = { serverId: 'home', artifactId: 'work' };
-        const row = (discussionId: string, text: string, archivedAt: number | null) => ({
+        const row = (discussionId: string, text: string, archivedAt: number | null, messageSeq = 1) => ({
             id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
             anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
-            creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt,
+            creationLocalId: null, messageSeq, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt,
             capabilities: { postMessages: archivedAt === null, rename: true, archive: archivedAt === null, restore: archivedAt !== null,
                 askAgent: true, sendToSession: true, manageAccess: true, leave: false },
             latestMessage: { id: `${discussionId}-1`, seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
@@ -435,7 +435,7 @@ describe('hosted Design editor mounted observation', () => {
         });
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'discussion.list') return { ...emptyDiscussions, discussions: DiscussionListQueryV1Schema.parse(value).state === 'archived'
-                ? [row('settled', 'Settled.', 20)] : [row('waiting', 'Still open.', null)] };
+                ? [row('settled', 'Settled.', 20)] : [row('waiting', 'Still open.', null, 3)] };
             if (id === DESIGN_ACTION_IDS.previewList) return { previews: [] };
             throw new Error(id);
         });
@@ -450,8 +450,17 @@ describe('hosted Design editor mounted observation', () => {
             .find(button => button.textContent?.trim().startsWith('Comments'))!.click());
         expect([...host.querySelectorAll('[aria-label="Discussion state"] button')].map(button => button.textContent)).toEqual(['Open 1', 'Resolved 1']);
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Still open.');
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('2 replies');
         expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Settled.');
         expect(archivedReads()).toBe(1);
+        const commentsTab = () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(button => button.textContent?.trim().startsWith('Comments'))?.textContent;
+        expect(commentsTab()).toBe('Comments 2');
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Discussion state"] button')]
+            .find(button => button.textContent === 'Resolved 1')!.click());
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Settled.');
+        expect(commentsTab()).toBe('Comments 2');
+        expect([...host.querySelectorAll('[aria-label="Discussion state"] button')].map(button => button.textContent)).toEqual(['Open 1', 'Resolved 1']);
     });
 
     it.each([true, false])('retrieves resolved discussions and follows the owner restore capability (%s)', async canRestore => {
@@ -3699,7 +3708,8 @@ describe('Studio tools on a brand-new Work', () => {
         if (outcome !== 'saved') {
             expect(openSideChat).not.toHaveBeenCalled();
             if (outcome === 'refused') {
-                expect(onStatus).toHaveBeenCalledWith(refusal.message);
+                // The refusal stays on screen with Retry beside it; the handoff doesn't replace it.
+                expect(onStatus).toHaveBeenLastCalledWith(refusal.message, ...(kind === 'artifact' ? [{ label: 'Retry', run: expect.any(Function) }] : []));
                 if (kind === 'repo') expect(presentFailure).toHaveBeenCalledWith(refusal, lifetime.signal);
             }
             return;
@@ -3728,7 +3738,8 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => studio.button('Untitled design: rename or link to a Project').click());
         await act(async () => studio.button('Copy to').click());
         await studio.settle();
-        expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([[DESIGN_ACTION_IDS.duplicate, { ref: { serverId: 'home', artifactId: 'work' }, title: 'Untitled design copy', destination: 'personal' }]]);
+        expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([[DESIGN_ACTION_IDS.duplicate, { ref: { serverId: 'home', artifactId: 'work' },
+            revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Untitled design copy', destination: 'personal' }]]);
         expect(openWork).toHaveBeenCalledExactlyOnceWith('copy');
     });
 
@@ -4053,7 +4064,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement, handoffs }: { handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+        openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>;
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -4090,6 +4102,7 @@ describe('Studio editing commands', () => {
         const opened: DesignArtifactEditorOpened = {
             artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, canEdit: true,
             ...(packageBytes ? { media: decodeDesignPackageV1(packageBytes) } : {}),
+            ...(handoffs ? { storeCopy: handoffs.storeCopy } : {}),
         };
         let head = opened;
         let rejectEdit: Error | undefined;
@@ -4119,6 +4132,7 @@ describe('Studio editing commands', () => {
             } } } } as unknown as PluginAccountActionContext;
         const executeAction = vi.fn(async (id: string, value: JsonValue, options?: { signal?: AbortSignal }) => {
             if (id === 'discussion.list') return emptyDiscussions;
+            if (id === 'projects.list' && handoffs) return { v: 1, items: [], coverage: 'complete', truncated: false };
             if (id === DESIGN_ACTION_IDS.assetsRemoveBackground && infer) {
                 return designBackgroundRemovalActions[id].run(value, {
                     ...artifactBoundary, signal: options?.signal ?? artifactBoundary.signal,
@@ -4126,6 +4140,20 @@ describe('Studio editing commands', () => {
                 } as Parameters<typeof designBackgroundRemovalActions[typeof id]['run']>[1]);
             }
             if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
+            if (handoffs) {
+                if (id === DESIGN_ACTION_IDS.duplicate) return { artifactId: 'copy' };
+                if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main>Pricing</main>' };
+                if (id === 'registries.updates.check') return { checkedAt: 1, results: [{ kind: 'designTemplate', key: 'pricing',
+                    upstream: { state: 'update_available', latest: { kind: 'version', version: '2' } } }] };
+                if (id === 'registries.items.read') {
+                    const { version } = value as { version: string };
+                    return { item: {
+                        summary: { sourceId: 'community', itemId: 'pricing', kind: 'designTemplate', title: 'Pricing', version },
+                        payload: { kind: 'designTemplate', version,
+                            contentBase64: btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(work)))) }, fetchedAt: 1,
+                    } };
+                }
+            }
             if (rejectEdit && (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.update)) throw rejectEdit;
             if (id === DESIGN_ACTION_IDS.update) {
                 const revision = { ...head.revision, headerVersion: head.revision.headerVersion + 1 };
@@ -4167,11 +4195,17 @@ describe('Studio editing commands', () => {
             element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
             opened: head, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
             ...(onImplement ? { onImplement } : {}),
+            ...(handoffs ? { openWorkShare: handoffs.openWorkShare, onStoreReplace() {},
+                appearanceSource: watchDesignAppearance({
+                    signal: page.signal, surface: { colorScheme: 'light', theme: createSurfaceContextFixture().theme },
+                    hostApi: { watchContext: async () => ({ dispose() {} }) },
+                } as unknown as Parameters<typeof watchDesignAppearance>[0]),
+            } : {}),
             watchPresence: async (_location, listener) => { presenceListener = listener; return { dispose() {} }; },
             presentFailure: async error => error.code === 'action_failed' ? 'Your Home cannot be reached.' : undefined,
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
-            ...(device ? { hostApi: { deviceState, publishCurrentUiContext: async () => {}, watchCurrentUiAction: async () => ({ dispose() {} }) } as unknown as
+            ...(device ? { hostApi: { deviceState, ...(handoffs ? { openSideChat: handoffs.openSideChat } : {}), publishCurrentUiContext: async () => {}, watchCurrentUiAction: async () => ({ dispose() {} }) } as unknown as
                 NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
         }); });
         await mount();
@@ -4732,6 +4766,37 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[textId]).toMatchObject({ text: 'Typed offline' });
     });
 
+    it.each(['deleted', 'locked'] as const)('gives text back when its layer was %s before it was saved', async state => {
+        const f = await studio({ device: true });
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        f.conflict(offline());
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = 'Text still waiting';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        f.recover();
+        await f.editFromAnotherStudio(state === 'deleted' ? [{ op: 'delete', nodeId: f.layerId }]
+            : [{ op: 'set_attributes', nodeId: f.layerId, attributes: { 'data-design-lock': 'full' } }]);
+        const offered = [expect.stringContaining('Text still waiting'), { label: 'Copy', run: expect.any(Function) }];
+        const copy = () => act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        const writeText = vi.fn(async (_text: string) => {});
+        vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+        writeText.mockRejectedValueOnce(new Error('blocked'));
+        for (let visit = 0; visit < 2; visit++) {
+            f.status.mockClear();
+            await f.reload();
+            expect(f.status).toHaveBeenLastCalledWith(...offered);
+            await copy();
+        }
+        expect(writeText).toHaveBeenLastCalledWith('Text still waiting');
+        f.status.mockClear();
+        await f.reload();
+        expect(f.status).not.toHaveBeenCalledWith(...offered);
+        expect(f.persist).toHaveBeenCalledOnce();
+    });
+
     it('still asks after a refused edit and the one behind it were left without Retry', async () => {
         const first = Promise.withResolvers<void>();
         const f = await studio({ device: true, beforeEdit: () => first.promise });
@@ -4764,6 +4829,58 @@ describe('Studio editing commands', () => {
         await f.reload();
         expect(f.persist).toHaveBeenCalledTimes(kept);
     });
+
+    it.each(['Edit with an agent', 'Copy to', 'Update available · v2', 'Export / Code', 'Share'] as const)(
+        'uses the saved design for %s after a failed save', async action => {
+            vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+            const openSideChat = vi.fn(async (_input: OpenSideChatRequest) => {});
+            const openWorkShare = vi.fn(async () => {});
+            const f = await studio({ device: true, handoffs: { openSideChat, openWorkShare,
+                storeCopy: { lineage: { source: { sourceId: 'community', itemId: 'pricing', version: '1' },
+                    baseContentHash: 'a'.repeat(64) }, contentHash: 'b'.repeat(64) } } });
+            const button = (label: string) => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+                .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+            const press = async () => {
+                if (action === 'Copy to') await act(async () => button('Pricing: rename or link to a Project').click());
+                const trigger = button(action);
+                trigger.getBoundingClientRect = () => new DOMRect(900, 12, 72, 32);
+                await act(async () => trigger.click());
+                if (action === 'Share') {
+                    const share = [...f.host.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
+                        .find(item => item.textContent?.includes('Share design'));
+                    if (share) await act(async () => share.click());
+                }
+            };
+            const calls = (id: string) => f.executeAction.mock.calls.filter(([name]) => name === id);
+            f.conflict(offline());
+            await act(async () => { f.key('d', { ctrlKey: true }); });
+            await press();
+            expect(openSideChat).not.toHaveBeenCalled();
+            expect(openWorkShare).not.toHaveBeenCalled();
+            for (const id of [DESIGN_ACTION_IDS.duplicate, DESIGN_ACTION_IDS.exportCode, 'registries.items.read']) expect(calls(id)).toHaveLength(0);
+            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+            f.recover();
+            if (action === 'Export / Code' && f.host.querySelector('.dce-xp')) await press();
+            await press();
+            expect(f.persist).toHaveBeenCalledOnce();
+            const revision = { headerVersion: 1, bodyVersion: 2 };
+            if (action === 'Edit with an agent') {
+                expect(openSideChat.mock.calls[0]?.[0]).toHaveProperty('seed.currentUiContext.detail.expectedRevision', revision);
+            } else if (action === 'Copy to') {
+                expect(calls(DESIGN_ACTION_IDS.duplicate)[0]?.[1]).toMatchObject({ revision });
+            } else if (action === 'Update available · v2') {
+                expect(calls('registries.items.read')).toHaveLength(2);
+                const compareAt = f.executeAction.mock.calls.findIndex(([id]) => id === 'registries.items.read');
+                expect(f.persist.mock.invocationCallOrder[0]).toBeLessThan(f.executeAction.mock.invocationCallOrder[compareAt]!);
+                expect(f.host.textContent).toContain('Your saved copy');
+            } else if (action === 'Export / Code') {
+                expect(calls(DESIGN_ACTION_IDS.exportCode)[0]?.[1]).toMatchObject({ revision });
+            } else {
+                expect(openWorkShare).toHaveBeenCalledOnce();
+                expect(f.persist.mock.invocationCallOrder[0]).toBeLessThan(openWorkShare.mock.invocationCallOrder[0]!);
+            }
+        },
+    );
 
     it('saves a waiting edit before Implement, and hands nothing on while the Home is away', async () => {
         const onImplement = vi.fn(async () => {});

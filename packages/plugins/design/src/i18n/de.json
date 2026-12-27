@@ -635,6 +635,7 @@
   "plugins.design.ui.copyWasBlockedSelectThe": "Das Kopieren wurde blockiert. Markiere den Code und kopiere ihn.",
   "plugins.design.ui.eachFileIsReadAt": "Jede Datei stammt aus dieser Version",
   "plugins.design.ui.copy": "Kopieren",
+  "plugins.design.ui.textWithoutLayer": "Die Ebene wurde gelöscht oder gesperrt, daher wurde dieser Text nicht gespeichert: „{text}“",
   "plugins.design.ui.reactVueSvelteHtmlSvg": "React, Vue, Svelte, HTML, SVG und Tokens",
   "plugins.design.ui.pngOrJpegHerePdf": "PNG oder JPEG hier · PDF auf einem Rechner",
   "plugins.design.ui.sendToSocial": "An Social senden",

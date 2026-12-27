@@ -635,6 +635,7 @@
   "plugins.design.ui.copyWasBlockedSelectThe": "S’ha bloquejat la còpia. Selecciona el codi i copia’l.",
   "plugins.design.ui.eachFileIsReadAt": "Cada fitxer ve d’aquesta versió",
   "plugins.design.ui.copy": "Copia",
+  "plugins.design.ui.textWithoutLayer": "La capa s’ha suprimit o blocat, així que aquest text no s’ha desat: «{text}»",
   "plugins.design.ui.reactVueSvelteHtmlSvg": "React, Vue, Svelte, HTML, SVG i tokens",
   "plugins.design.ui.pngOrJpegHerePdf": "PNG o JPEG aquí · PDF en una màquina",
   "plugins.design.ui.sendToSocial": "Envia a Social",

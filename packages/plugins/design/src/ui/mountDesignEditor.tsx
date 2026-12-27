@@ -414,7 +414,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let backgroundRemoval: Promise<SaveRefusal | undefined> | undefined;
   const storeCopy = 'artifactId' in opened ? opened.storeCopy : undefined;
   async function readStoreSaved() {
-    await pending;
+    if (!await savedWork()) return;
     const saved = await input.reopen?.();
     if (saved?.storeCopy && saved.canEdit) {
       return { body: saved.work, media: saved.media, copy: saved.storeCopy, revision: saved.revision };
@@ -1361,7 +1361,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>,
     { pinWork = false, selection }: { pinWork?: boolean; selection?: Readonly<Record<string, JsonValue>> } = {}) {
-    const saved = pinWork ? undefined : await savedWork().catch((error: unknown) => {
+    const saved = pinWork ? undefined : await savedWork({ leaveRetryVisible: true }).catch((error: unknown) => {
       if (error instanceof Error && isPluginError(error.cause)) throw error.cause;
       throw error;
     });
@@ -1613,7 +1613,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
   const shareChoices: DesignShareChoice[] = [
     ...(input.openWorkShare ? [{ id: 'work', label: say('plugins.design.ui.shareWork', 'Share design'), icon: 'users' as const,
-      description: say('plugins.design.ui.invitePeopleToViewOr', 'Invite people to view or edit this live design.'), onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(() => input.openWorkShare!(anchor))() }] : []),
+      description: say('plugins.design.ui.invitePeopleToViewOr', 'Invite people to view or edit this live design.'),
+      onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(async () => {
+        if (await savedWork({ leaveRetryVisible: true })) await input.openWorkShare!(anchor);
+      })() }] : []),
     ...(input.openRepoShare ? [{ id: 'preview', label: say('plugins.design.ui.publishFrozenPreview', 'Publish frozen preview'), icon: 'link' as const,
       description: say('plugins.design.ui.aReadOnlyLinkPinned', 'A read-only link pinned to this version.'), onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(() => openRepoShare(anchor))() }] : []),
     ...(repo ? [{ id: 'copy-home', label: say('plugins.design.ui.copyToHappierHome', 'Copy to Happier Home'), icon: 'copy' as const,
@@ -2260,25 +2263,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           }, options);
           if (awaitingApproval(result, 'design', refuse)) return;
           await adoptMutation(result);
-          if (committed) {
-            if (!root || input.signal.aborted) return;
-            title = request.title;
-            if ([...collectDesignSceneAssetIds(committed)].some(id => !media?.assets.has(id))) {
-              const { basis, revision } = repo;
-              try {
-                const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
-                if (!root || input.signal.aborted) return;
-                const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
-                installRepoWork(current, undefined, matches ? basis : undefined);
-                if (matches) repo.revision = revision;
-              } catch (error) {
-                await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
-                return;
-              }
+          if (!committed || !root || input.signal.aborted) return;
+          title = request.title;
+          if ([...collectDesignSceneAssetIds(committed)].some(id => !media?.assets.has(id))) {
+            const { basis, revision } = repo;
+            try {
+              const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
+              if (!root || input.signal.aborted) return;
+              const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
+              installRepoWork(current, undefined, matches ? basis : undefined);
+              if (matches) repo.revision = revision;
+            } catch (error) {
+              await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
+              return;
             }
-            work = committed;
-            repo.failure = undefined;
-            render();
           }
           if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.updated', 'Updated {title}.', { title: request.title }));
         });
@@ -2624,7 +2622,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...discussion.projection,
         proposals: discussion.resolved ? [] : discussion.projection.proposals,
         thread: discussion.projection.thread ? {
-          ...discussion.projection.thread, encryptionMode: discussion.encryptionMode, resolved: discussion.resolved,
+          ...discussion.projection.thread, encryptionMode: discussion.encryptionMode, resolved: discussion.resolved, messageCount: discussion.listedSeq,
           canResolve: discussion.capabilities.archive, canRestore: discussion.capabilities.restore,
         } : null,
       }));
@@ -2972,10 +2970,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     displayBasis = undefined;
   }
 
-  /** Duplicate Work: one `work/duplicate` after this Work's pending writes, then the copy opens. */
+  /** Copy the saved revision, then open the copy. */
   async function duplicateWork() {
-    await pending;
-    const result = await duplicateDesignArtifact(input.executeAction, { ref: artifactBasis().ref, title: say('plugins.design.ui.copy2', '{title} copy', { title }) }, { ...options, host: input.hostApi });
+    const saved = await savedWork({ leaveRetryVisible: true });
+    if (!saved?.artifact) return;
+    const { ref, revision } = saved.artifact;
+    const result = await duplicateDesignArtifact(input.executeAction, { ref, revision, title: say('plugins.design.ui.copy2', '{title} copy', { title }) }, { ...options, host: input.hostApi });
     if (result.kind === 'cancelled') return;
     if (result.kind === 'approval') {
       input.onStatus(say('plugins.design.ui.approveTheRequestToFinishDuplicating', 'Approve the request to finish duplicating this design.'));
@@ -3117,7 +3117,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
    * waits for approval stops this handoff and says why. The editor then shows the saved design, and a new press sends it.
    * Edits that wait for the Home are sent first: an older design than the one on the canvas is never handed on.
    */
-  async function savedWork() {
+  async function savedWork({ leaveRetryVisible = false } = {}) {
     const waiting = offlineRetry;
     if (waiting) await retrySave(waiting);
     const [queuedRefusal, backgroundRefusal] = await Promise.all([waiting || writes > 0 ? pending : undefined, backgroundRemoval]);
@@ -3127,6 +3127,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!repo?.failure) offerSaveRestoredDraft();
       return undefined;
     }
+    if (refusal?.retry && leaveRetryVisible) return undefined;
     if (refusal) throw new Error(errorMessage(refusal.cause, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.')), { cause: refusal.cause });
     if (!committed) throw new Error(say('plugins.design.ui.thisDesignCouldNotBeReloaded', 'This design could not be reloaded. Open it again, then try once more.'));
     const savedArtifact = artifact ? { ...artifact } : undefined;
@@ -3143,11 +3144,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function implementFrame(frameId: string) {
-    const saved = await savedWork().catch(async error => {
-      // The status already says why, with Retry beside it.
-      if ((await pending)?.retry) return undefined;
-      throw error;
-    });
+    const saved = await savedWork({ leaveRetryVisible: true });
     if (saved?.artifact) await input.onImplement!({ artifactId: saved.artifact.ref.artifactId, revision: saved.artifact.revision, work: saved.work }, frameId);
   }
 
@@ -3643,6 +3640,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** Send again what an earlier visit left without an answer. A frame changed since then asks through Retry, like any late edit. */
   function restoreWaitingEdits(edits: readonly DesignWaitingEdit[]) {
     const continued = new Set<string>();
+    /** Text that has no place to go back to, by layer: the last one typed is the one to give back. */
+    const homeless = new Map<string, string>();
+    const homelessEdits: string[] = [];
     for (const waiting of edits) {
       if ('title' in waiting) {
         if (waiting.title === (draftTitle?.value ?? title)) waitingEdits.drop(waiting.id);
@@ -3657,12 +3657,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         let changes = false;
         try {
           changes = !sameDesignContent(editLinkedDesignLayers(work, repoTokenModes, frameId, operations, frameRevision + 1).work, work);
-        } catch { /* Its layers are already here, or are gone. */ }
+        } catch {
+          // Its layers are already here, or are gone or locked. Typed text isn't thrown away with them.
+          const typed = operations.flatMap(operation => operation.op === 'set_text' && operation.text.trim() ? [operation] : []);
+          for (const { nodeId, text } of typed) homeless.set(nodeId, text);
+          if (typed.length) { homelessEdits.push(id); continue; }
+        }
         if (!changes) { waitingEdits.drop(id); continue; }
       }
       edit(frameId, operations, undefined, { id, ...(followsRead ? {} : { frameRevision }) });
       continued.add(frameId);
     }
+    if (!homelessEdits.length) return;
+    const text = [...homeless.values()].join('\n\n');
+    input.onStatus(say('plugins.design.ui.textWithoutLayer', 'The layer was deleted or locked, so this text wasn’t saved: “{text}”', { text }), {
+      label: say('plugins.design.ui.copy', 'Copy'),
+      run: async () => {
+        // Where the clipboard is blocked the message stays, and the next visit offers the text again.
+        try { await navigator.clipboard.writeText(text); } catch { return; }
+        homelessEdits.forEach(waitingEdits.drop);
+        input.onStatus('');
+      },
+    });
   }
 
   function replay(direction: DesignHistoryDirection, requested?: DesignLayerHistoryEntry | TemplateStep) {

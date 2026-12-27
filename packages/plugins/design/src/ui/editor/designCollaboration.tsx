@@ -185,6 +185,8 @@ export type DesignCommentThread = Readonly<{
     canRestore?: boolean;
     encryptionMode?: 'plain' | 'e2ee';
     messages: readonly DesignCommentMessage[];
+    /** Messages the list counts; the rows themselves are read when the thread opens. */
+    messageCount?: number;
     /** When its first comment was written; the list reads newest first. */
     startedAt?: number;
     parent: unknown;
@@ -240,6 +242,7 @@ function DesignCommentRow(props: { thread: DesignCommentThread; index: number | 
     const { thread } = props;
     const first = thread.messages[0];
     if (!first) return null;
+    const replies = Math.max(thread.messageCount ?? 0, thread.messages.length) - 1;
     return (
         <button type="button" role="listitem" className={`dce-cm${first.hidden ? ' hid' : ''}`} onClick={() => props.onOpen(thread.id)}>
             {props.index === null ? <span className="n dot" /> : <span className="n">{props.index}</span>}
@@ -247,7 +250,7 @@ function DesignCommentRow(props: { thread: DesignCommentThread; index: number | 
                 <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}><DesignFace avatarUrl={first.author.avatarUrl} initials={first.author.initials} /></span><b>{first.author.name}</b>
                     {first.author.relation ? <span className="rel">{first.author.relation}</span> : null}<span className="tm">{first.at}</span></span>
                 <span className="p">{first.text}</span>
-                <span className="f">{thread.where}{thread.messages.length > 1 ? <>{thread.where ? <i>·</i> : null}{sayCount(thread.messages.length - 1, ['plugins.design.ui.1Reply', '1 reply'], ['plugins.design.ui.replies', '{count} replies'])}</> : null}</span>
+                <span className="f">{thread.where}{replies > 0 ? <>{thread.where ? <i>·</i> : null}{sayCount(replies, ['plugins.design.ui.1Reply', '1 reply'], ['plugins.design.ui.replies', '{count} replies'])}</> : null}</span>
             </span>
         </button>
     );
