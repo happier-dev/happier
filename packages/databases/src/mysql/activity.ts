@@ -7,6 +7,8 @@ type ActivityRead = Extract<DatabaseStatsReadV1, { group: 'activity' }>;
 export function compileMariaDbActivityStatsV1(operation: ActivityRead, lockWaitsVisible = true): DatabaseStatsSqlPlanV1 {
     const { activityKey, page } = operation.selection;
     const parameters = [...(activityKey === undefined ? [] : [activityKey]), page.rows + 1, page.offset ?? 0];
+    // Keep a sample row when no other session is visible so the lock read still checks PROCESS.
+    // The stats decoder drops the sample row's null key.
     return statsSqlPlan('mysql', operation, { sql: `WITH requested AS (
         SELECT ID, STATE, COMMAND FROM information_schema.PROCESSLIST
         WHERE DB=DATABASE() AND ID<>CONNECTION_ID() ${activityKey === undefined ? '' : 'AND ID=?'}
@@ -17,8 +19,9 @@ export function compileMariaDbActivityStatsV1(operation: ActivityRead, lockWaits
         FROM information_schema.INNODB_TRX waiter
         JOIN information_schema.INNODB_LOCK_WAITS w ON w.requesting_trx_id=waiter.trx_id
         JOIN information_schema.INNODB_TRX holder ON holder.trx_id=w.blocking_trx_id
-        WHERE waiter.trx_mysql_thread_id=r.ID) AS blocking_keys` : ''}
-    FROM requested r ORDER BY r.ID`, parameters }, rows => rows.map(row => ({
+        WHERE waiter.trx_mysql_thread_id=COALESCE(r.ID, CONNECTION_ID())) AS blocking_keys` : ''}
+    FROM ${lockWaitsVisible ? '(SELECT 1) sample LEFT JOIN requested r ON TRUE' : 'requested r'}
+    ORDER BY r.ID`, parameters }, rows => rows.map(row => ({
         key: statsText(row, 'key'), ...statsOptional('state', statsText(row, 'state') || undefined), ...statsShape(undefined),
         ...statsOptional('waitClass', statsText(row, 'wait_class')), blockingKeys: statsJsonArray(row.blocking_keys).map(String),
     })), lockWaitsVisible ? ['partial_observation'] : ['partial_observation', 'visibility_restricted']);

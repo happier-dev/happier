@@ -220,6 +220,7 @@ const databaseActionDeclarations = {
     },
     [database.DATABASE_STATS_ENABLE_ACTION_ID_V1]: {
         ...targetWrite, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.enableDatabaseStatistics', fallback: 'Enable database statistics' }, placementBindings: ['secondary'], approvalScope: 'environment',
+        confirmationWhen: { presentUserUi: false },
         confirmation: { title: { key: 'bundledPlugins.shared.enableStatisticsForThisDatabaseQuestion', fallback: 'Enable statistics for this database?' }, mountedReview: 'exact_input',
             body: { key: 'bundledPlugins.shared.runsCreateExtensionIfNotExistsPg', fallback: 'Runs CREATE EXTENSION IF NOT EXISTS pg_stat_statements on this database if PostgreSQL already has the library loaded.' } },
     },

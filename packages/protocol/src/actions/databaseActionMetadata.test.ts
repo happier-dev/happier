@@ -97,6 +97,7 @@ describe('the question before a database change', () => {
 it.each([
   ['Run in Write mode', DATABASE_STATEMENT_RUN_ACTION_ID_V1, { mode: 'write' }],
   ['Analyze in Write mode', DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, { mode: 'analyze', accessMode: 'write' }],
+  ['Enable statistics', DATABASE_STATS_ENABLE_ACTION_ID_V1, { operation: 'stats.enable' }],
   ['Save funnel', TELEMETRY_FUNNEL_SET_ACTION_ID_V1, {}],
 ] as const)('takes the person’s own press on %s as the yes, and still asks for an Agent or a script', (_press, actionId, input) => {
   const action = databaseActionMetadata[actionId];
@@ -106,6 +107,9 @@ it.each([
   expect(asks('ui', 'account_automation')).toBe(true);
   expect(asks('agent')).toBe(true);
   expect(asks('cli', 'present_user')).toBe(true);
+  expect(pluginActionRequiresPresentUserIntent(
+    { ...action, approvalRequiredByActionSettings: true }, 'ui', input, 'present_user',
+  )).toBe(true);
 });
 
 describe('database capture confirmations', () => {

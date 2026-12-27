@@ -112,7 +112,7 @@ describe('Statement row comparison in Insights', () => {
       const instance = useWorkbenchMount(context, { scope, descriptor }, { targetKey, mode: 'insights', sort: [], columns: [],
         page: { rows: 50, offset: 0 }, fkTrail: [] }, { pageLocation: false });
       return instance ? createElement(WorkbenchProvider, { instance },
-        createElement(StatementsView, { descriptor, views, complete: true, loading: false })) : null;
+        createElement(StatementsView, { descriptor, views, complete: true, loading: false, mysqlPreparedStatementsNotice: false })) : null;
     }
     const measureWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
     const measureHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800);

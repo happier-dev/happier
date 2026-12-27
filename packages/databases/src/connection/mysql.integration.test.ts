@@ -46,7 +46,7 @@ const workbenchFixtures = [
 
 for (const fixture of workbenchFixtures) {
     it.skipIf(!fixture.image)(`runs Workbench operations on ${fixture.image ?? fixture.client}`, async () => {
-        const name = `happier-workbench-mysql-family-${randomUUID()}`;
+        const name = `dbfinish-stats96-${randomUUID()}`;
         const database = 'native_fixture';
         const relation = { schema: database, name: 'items' };
         await run('docker', ['run', '--detach', '--rm', '--name', name, '--publish', '127.0.0.1::3306',

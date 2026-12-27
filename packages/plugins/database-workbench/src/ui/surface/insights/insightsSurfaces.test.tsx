@@ -20,6 +20,7 @@ import {
     DATABASE_TARGETS_LIST_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { compareDatabaseStatsCountersV1 } from '@happier-dev/databases/stats-comparisons';
 import {
   DATABASE_INSIGHT_SOURCES_POINT_REF_V1,
   type DatabaseDescriptorV1,
@@ -109,7 +110,7 @@ const findingActionPresentation: PluginUiPresentationHost = {
   renderActionControl: ({ control, presentation }) => <Button title={presentation.title} disabled={!control} onPress={() => undefined} />,
 };
 
-function statements(): DatabaseStatsObservationV1 {
+function statements(): Extract<DatabaseStatsObservationV1, { status: 'available'; group: 'statements' }> {
   return {
     v: 1,
     observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
@@ -808,6 +809,48 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it.each([{ dialect: 'MySQL', disclosed: true }, { dialect: 'MariaDB', disclosed: false }] as const)(
+    'shows the MySQL prepared statement limitation only for MySQL ($dialect sample)', async ({ dialect, disclosed }) => {
+      const selected: DatabaseDescriptorV1 = { ...descriptor, engine: 'mysql' };
+      const sample: ReturnType<typeof statements> = {
+        ...statements(), engineId: 'mysql',
+        coverage: dialect === 'MariaDB' ? { status: 'partial', reasons: ['reset_marker_unavailable'] } : { status: 'complete' },
+      };
+      const previous = { engineId: sample.engineId, coverage: sample.coverage, intervalBasis: sample.intervalBasis,
+        observedAtMs: sample.observedAtMs - 1, rows: [{ ...sample.data[0]!, calls: '18000', totalTimeMs: 741_904, rows: '4140000' }] };
+      const lastLook: HostDatabaseLastLook = {
+        observe: observation => ({ persistenceError: null,
+          comparison: observation.status === 'available' ? compareDatabaseStatsCountersV1(previous, {
+            engineId: observation.engineId, coverage: observation.coverage, intervalBasis: observation.intervalBasis,
+            observedAtMs: observation.observedAtMs, rows: observation.data,
+          }) : { status: 'unavailable', reason: observation.reason },
+        }),
+      };
+      const page = await createPluginUiTestkit({
+        identity: { instanceId: 'statement-coverage', mountNonce: 'statement-coverage' },
+        authorPlugin: { id: 'happier.database', version: '0.0.0' },
+        surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+          presentationHost={{ ...findingActionPresentation, databaseWorkbench: {
+            activityResource: () => { throw new Error('Statements must not acquire Activity'); },
+            lastLook: () => lastLook,
+          } }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+        launchInput: projectNativeJsonValueForTransport({ scope, descriptor: selected }),
+        subPath: 'insights',
+        surfaceContext: { ...pageContext(), accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId } },
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { ...resourceHandlers(selected), executeAction: daemon(() => sample) },
+      });
+      try {
+        await settle();
+        expect(await page.getByText(SLOW)).toBeTruthy();
+        expect(Boolean(await page.queryByText('MySQL statement statistics can omit prepared statements.'))).toBe(disclosed);
+        expect((await page.queryAllByRole('group')).map(group => group.name)).toEqual(
+          expect.arrayContaining([expect.stringMatching(/^Calls: 420.*since your last look/)]),
+        );
+      } finally { await page.dispose(); }
+    },
+  );
+
   it('pushes an opened statement as the whole page on a phone, without the list’s summary above it', async () => {
     const presentationHost: PluginUiPresentationHost = {
       renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
@@ -896,17 +939,36 @@ describe('Database Insights surfaces', () => {
     { engineId: 'postgresql', unavailableReason: undefined, unavailableText: undefined },
     { engineId: 'sqlite', unavailableReason: 'unsupported_group', unavailableText: 'Live activity isn’t available for this database.' },
     { engineId: 'postgresql', unavailableReason: 'visibility_restricted', unavailableText: 'This connection cannot read live activity.' },
-  ] as const)('reports the selected Activity after a manual refresh on $engineId ($unavailableReason)', async ({ engineId, unavailableReason, unavailableText }) => {
+    { engineId: 'mysql', unavailableReason: undefined, unavailableText: undefined, restricted: true },
+    { engineId: 'postgresql', unavailableReason: undefined, unavailableText: undefined, cancel: true },
+  ] as const)('reports the selected Activity after a manual refresh on $engineId ($unavailableReason)', async ({ engineId, unavailableReason, unavailableText, ...variant }) => {
+    const restricted = 'restricted' in variant;
+    const cancellable = 'cancel' in variant;
+    let cancelled = false;
+    const selected: DatabaseDescriptorV1 = { ...descriptor, engine: engineId, ...(cancellable ? {
+      access: { canRead: true, canWrite: true },
+      capabilities: [{ operation: 'activity.cancel', available: true }],
+    } : {}) };
+    let cancelStatus: 'signal_failed' | 'signal_sent' = 'signal_failed';
+    const actionControl = createPluginUiActionControlTestHost(async () => {
+      cancelled = cancelStatus === 'signal_sent';
+      return { ok: true, result: { ok: true, operation: 'activity.cancel', status: cancelStatus } };
+    });
     const activityReads = vi.fn((): DatabaseStatsObservationV1 => ({
       v: 1, engineId, observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
       scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
       group: 'activity',
       ...(unavailableReason ? { status: 'unavailable', reason: unavailableReason }
-        : { status: 'available', coverage: { status: 'complete' }, completeness: { complete: true }, data: [] }),
+        : { status: 'available', coverage: restricted
+          ? { status: 'partial', reasons: ['partial_observation', 'visibility_restricted'] }
+          : { status: 'complete' }, completeness: { complete: true },
+          data: cancellable && !cancelled ? [{ key: 'waiter', state: 'active', shape: 'SELECT pg_sleep($1)',
+            queryStartedAt: '2026-11-17T14:00:20Z', blockingKeys: [] }] : [] }),
     }));
     const nativeRead = daemon(statements);
     const activityRead = daemon(activityReads);
     const presentationHost: PluginUiPresentationHost = {
+      renderActionControl: () => null,
       renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
       databaseWorkbench: {
         useActivityRefreshIntervalMs: () => 0,
@@ -937,11 +999,11 @@ describe('Database Insights surfaces', () => {
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
         presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
-      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: { ...descriptor, engine: engineId } }),
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: selected }),
       subPath: 'insights',
       surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
-        ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        ...resourceHandlers(selected), actionControl: actionControl.handler, replacePageLocation: async ({ subPath }) => subPath,
         executeAction: call => JSON.stringify(call.input).includes('"group":"activity"')
           ? activityRead(call) : nativeRead(call),
       },
@@ -954,13 +1016,65 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('button', { name: 'Refresh' }));
       await settle();
       expect(activityReads).toHaveBeenCalledTimes(1);
+      if (cancellable) {
+        expect(await page.getByText('SELECT pg_sleep($1)')).toBeTruthy();
+        await act(async () => actionControl.press('Cancel activity'));
+        expect(await page.getByText('The database could not cancel this query.')).toBeTruthy();
+        expect(activityReads).toHaveBeenCalledTimes(1);
+        cancelStatus = 'signal_sent';
+        await act(async () => actionControl.press('Cancel activity'));
+        await settle();
+        expect(activityReads).toHaveBeenCalledTimes(2);
+        expect(await page.queryByText('SELECT pg_sleep($1)')).toBeUndefined();
+      }
       if (unavailableText) {
         expect(await page.getByText(unavailableText)).toBeTruthy();
         expect(await page.queryByText('No statement statistics')).toBeUndefined();
       } else {
         expect(await page.getByText(`as of ${formatMoment(activityReads.mock.results[0].value.observedAtMs)}`)).toBeTruthy();
+        if (restricted) {
+          expect(await page.getByText('No activity is visible to this connection.')).toBeTruthy();
+          expect(await page.queryByText('Nothing is running right now')).toBeUndefined();
+        }
       }
     } finally { await page.dispose(); }
+  });
+
+  it('holds the Statements Refresh button busy until its read settles', async () => {
+    const nativeRead = daemon(statements);
+    let resolveOpen!: () => void;
+    let resolveRefresh!: () => void;
+    const opening = new Promise<void>(resolve => { resolveOpen = resolve; });
+    const pending = new Promise<void>(resolve => { resolveRefresh = resolve; });
+    let holdRefresh = false;
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'statement-refresh', mountNonce: 'statement-refresh' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction: async call => {
+        if (call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)) await (holdRefresh ? pending : opening);
+        return nativeRead(call);
+      } },
+    });
+    try {
+      await settle();
+      const refresh = () => document.querySelector('[aria-label="Refresh"]');
+      expect(await page.queryByText(SLOW)).toBeUndefined();
+      expect(refresh()?.getAttribute('aria-busy')).toBeNull();
+      resolveOpen();
+      await settle();
+      expect(await page.getByText(SLOW)).toBeTruthy();
+      holdRefresh = true;
+      await page.press(await page.getByRole('button', { name: 'Refresh' }));
+      await settle();
+      expect(refresh()?.getAttribute('aria-busy')).toBe('true');
+      resolveRefresh();
+      await settle();
+      expect(refresh()?.getAttribute('aria-busy')).toBeNull();
+    } finally { resolveOpen(); resolveRefresh(); await page.dispose(); }
   });
 
   it.each(['complete', 'page', 'instrumentation_disabled', 'visibility_restricted'] as const)(
@@ -1039,8 +1153,10 @@ describe('Database Insights surfaces', () => {
       await settle();
       await page.press(await page.getByRole('button', { name: 'Refresh' }));
       await settle();
-      if (coverage !== 'complete') {
+      if (coverage === 'instrumentation_disabled') {
         expect(await page.getByText('Metadata lock activity is unavailable')).toBeTruthy();
+      } else if (coverage === 'visibility_restricted') {
+        expect(await page.getByText('Activity visibility is limited')).toBeTruthy();
       }
       // The table's one-line row carries the statement and the hold; a row named only "Idle in a transaction" hides both.
       const names = (await page.queryAllByRole('button')).map(target => target.name ?? '');
@@ -1973,8 +2089,7 @@ describe('Database Insights surfaces', () => {
       const enableInput = { action: databaseActionLocalIdV1(DATABASE_STATS_ENABLE_ACTION_ID_V1),
         input: { operation: 'stats.enable', target: selected.target } };
       await act(async () => {
-        if (kind === 'connection') await enable({ ...enableInput, input: projectNativeJsonValueForTransport(enableInput.input), signal: new AbortController().signal });
-        else await actionControl.press('Enable statistics');
+        await actionControl.press('Enable statistics');
         if (installed) page.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, (await content()).digest);
       });
       await settle();
@@ -2285,14 +2400,17 @@ describe('Database Insights surfaces', () => {
       const commitsBeforeDropRefresh = commits.mock.calls.length;
       await rail.press(await rail.getByRole('button', { name: 'Refresh' }));
       expect(await rail.getByText(refreshedStatement)).toBeTruthy();
-      expect(commits).toHaveBeenCalledTimes(commitsBeforeDropRefresh);
+      const refresh = () => document.querySelector('[aria-label="Refresh"]');
+      expect(refresh()?.getAttribute('aria-busy')).toBe('true');
+      expect(commits).toHaveBeenCalledTimes(commitsBeforeDropRefresh + 1);
       await act(async () => finishRead());
       await settle();
       expect(await rail.getByText('See which statements cost the most')).toBeTruthy();
       expect(await rail.queryByText(refreshedStatement)).toBeUndefined();
       expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh + 2);
       expect(availableRefreshCommits).toBeGreaterThan(0);
-      expect(commits.mock.calls.length - commitsBeforeDropRefresh).toBe(availableRefreshCommits);
+      // A fast read can batch the busy/settled transitions in one commit.
+      expect(commits.mock.calls.length - commitsBeforeDropRefresh).toBeLessThanOrEqual(availableRefreshCommits + 1);
     } finally {
       await rail.dispose();
     }

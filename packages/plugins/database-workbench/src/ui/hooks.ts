@@ -510,7 +510,7 @@ export function useDatabaseInsights(targetKey: string, request: Exclude<Database
     return useMemo(() => ({ observation: snapshot.data, status: projectWorkbenchStatus(snapshot), error: snapshot.error,
         refresh: () => {
             instance.renewStatisticsDemand(targetKey, request.group, snapshot.data?.status === 'available');
-            resource.refresh();
+            return resource.refresh();
         } }), [snapshot, resource, instance, targetKey, request.group]);
 }
 
@@ -623,7 +623,7 @@ function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, p
         supported: resource !== undefined, offline, autoRefreshEnabled: intervalMs > 0 && !offline, refresh: () => {
             if (!resource) return;
             instance.retryReadDemand(targetKey);
-            resource.refresh();
+            return resource.refresh();
         } }),
     [snapshot, resource, intervalMs, offline, instance, targetKey]);
 }

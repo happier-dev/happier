@@ -57,12 +57,12 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
         if (clearFailure && state.status === 'failed') {
             publish({ status: 'loading', ...(state.data === undefined ? {} : { data: state.data }) });
         }
-        if (readers.size) void demand({ borrow: false });
+        if (readers.size) return demand({ borrow: false });
     }
     function refresh() {
         if (disposed) return;
         beforeRefresh?.();
-        invalidate();
+        return invalidate();
     }
     return {
         cancel,

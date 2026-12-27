@@ -280,6 +280,9 @@ function StatementsPanel(
 ) {
   const translate = usePluginTranslation();
   const { stats, available, unavailable, views } = props.statements;
+  // MariaDB shares the mysql engine ID and its native statement samples carry reset_marker_unavailable.
+  const mysqlPreparedStatementsNotice = available?.engineId === 'mysql'
+    && !(available.coverage.status === 'partial' && available.coverage.reasons.includes('reset_marker_unavailable'));
   if (unavailable) return <InsightsSetup observation={unavailable} descriptor={props.descriptor} onRetry={stats.refresh} />;
   if (stats.status === 'unavailable') {
     return (
@@ -301,6 +304,7 @@ function StatementsPanel(
         views={views}
         descriptor={props.descriptor}
         complete={available?.completeness.complete === true}
+        mysqlPreparedStatementsNotice={mysqlPreparedStatementsNotice}
         loading={stats.status === 'loading'}
         onOpenConsole={props.onOpenConsole}
         onDetailIsPageChange={props.onDetailIsPageChange}

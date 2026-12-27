@@ -283,6 +283,7 @@ describe('database-workbench Pass 2 UI performance cost contracts', () => {
                     complete: true,
                     loading: false,
                     descriptor,
+                    mysqlPreparedStatementsNotice: false,
                 }),
             );
         }

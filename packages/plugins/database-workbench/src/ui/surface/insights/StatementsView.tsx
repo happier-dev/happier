@@ -144,10 +144,17 @@ const SinceLastLook = React.memo(function SinceLastLook(
  * a list's lead above a pushed detail would stack the two (ui-craft "lists push details").
  */
 const StatementsLead = React.memo(function StatementsLead(
-  props: Readonly<{ views: readonly StatementView[]; complete: boolean }>,
+  props: Readonly<{ views: readonly StatementView[]; complete: boolean; mysqlPreparedStatementsNotice: boolean }>,
 ) {
+  const translate = usePluginTranslation();
   if (useHappierCollectionLayout()?.composition === 'detail') return null;
-  return <SinceLastLook views={props.views} complete={props.complete} />;
+  return <>
+    <SinceLastLook views={props.views} complete={props.complete} />
+    {props.mysqlPreparedStatementsNotice ? <ContentInset>
+      <Text tone="secondary" value={translate('plugins.database.insights.mysqlPreparedStatements',
+        'MySQL statement statistics can omit prepared statements.')} />
+    </ContentInset> : null}
+  </>;
 });
 
 /** The statement's share of the time shown as a bar; the share's words are its accessible name. */
@@ -233,6 +240,7 @@ export function StatementsView(
   props: Readonly<{
     views: readonly StatementView[];
     complete: boolean;
+    mysqlPreparedStatementsNotice: boolean;
     loading: boolean;
     descriptor: DatabaseDescriptorV1;
     onOpenConsole?: (sql: string) => void;
@@ -330,8 +338,8 @@ export function StatementsView(
   }, [props.views]);
   const open = openKey ? viewsByKey.get(openKey) : undefined;
   const header = React.useMemo(
-    () => <StatementsLead views={props.views} complete={props.complete} />,
-    [props.views, props.complete],
+    () => <StatementsLead views={props.views} complete={props.complete} mysqlPreparedStatementsNotice={props.mysqlPreparedStatementsNotice} />,
+    [props.views, props.complete, props.mysqlPreparedStatementsNotice],
   );
   const { descriptor, onOpenConsole } = props;
   // Collection also renders while its panes lay out. Only a new statement or its inputs rebuild the detail.

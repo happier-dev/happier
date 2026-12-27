@@ -72,7 +72,9 @@ type ApplyConflict = Extract<WorkbenchApplyOutcome, { kind: 'conflict' }>;
 export function createWorkbenchInstance(options: WorkbenchOptions) {
     const { client } = options;
     const reads = new AbortController();
-    const resources = new Map<string, { targetKey?: string; scope?: ResourceScope; resource: { invalidate(clearFailure?: boolean): void; retryFailed?(): void; dispose?(): void } }>();
+    const resources = new Map<string, { targetKey?: string; scope?: ResourceScope;
+        resource: { invalidate(clearFailure?: boolean): Promise<void> | void; retryFailed?(): void; dispose?(): void };
+    }>();
     const targets = new Map<string, DatabaseDescriptorV1>();
     const local = createKeyedState<WorkbenchLocation>(() => options.location);
     const widths = createKeyedState<Readonly<Record<string, number>>>(() => ({}));
@@ -494,13 +496,16 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             const previous = foreignKeyBack(local.get('location'));
             if (previous) { await client.navigate(previous); moveTo(previous); }
         },
-        refreshTableStatistics(targetKey: string) {
+        async refreshTableStatistics(targetKey: string) {
             retryReadDemand(targetKey);
+            const reads: Promise<void>[] = [];
             for (const { targetKey: owner, scope, resource } of resources.values()) {
                 if (owner === targetKey && scope?.kind === 'stats' && (scope.group === 'tables' || scope.group === 'indexes')) {
-                    resource.invalidate();
+                    const read = resource.invalidate();
+                    if (read) reads.push(read);
                 }
             }
+            await Promise.all(reads);
         },
         /** The database's Machine is back: what failed while it was away is read again, and answers stay. */
         retryFailedReads(targetKey: string) {

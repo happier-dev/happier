@@ -176,7 +176,7 @@ function FindingsLead({ choice, asOfMs, refresh }: Readonly<{ choice: React.Reac
 function FindingsGroup({ target, request, shapes, choice, onOpenConsole, onDetailIsPageChange, onRefresh }: FindingsView & Readonly<{
   request: DatabaseStatsReadV1;
   /** Reads again what names the rows, so a new statement isn't left without its name. */
-  onRefresh?: () => void;
+  onRefresh?: ReturnType<typeof useDatabaseInsights>['refresh'];
 }>) {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
@@ -235,7 +235,7 @@ function FindingsGroup({ target, request, shapes, choice, onOpenConsole, onDetai
     };
   }, [request.group, shapes, t]);
   const lead = detailIsPage ? null : <FindingsLead choice={choice} asOfMs={listed?.observation.observedWindow.toMs}
-    refresh={() => { onRefresh?.(); refresh(); }} />;
+    refresh={() => Promise.all([onRefresh?.(), refresh()])} />;
   const failure = demandError ? <Failure details={demandError.details} retry={refresh} />
     : execution.status === 'idle' || execution.status === 'pending' || listed ? null
       : execution.status !== 'success' ? <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />

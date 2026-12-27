@@ -80,12 +80,15 @@ function rowsFor(stats: AvailableStats): FindingRow[] {
         stats.intervalBasis.bindingKey, stats.group, identity,
     ]);
     switch (stats.group) {
-        case 'statements': return stats.data.map(row => ({ recordKey: row.key,
-            summary: databaseStatementSummary(row),
-            reason: readStatementFindingReason(row),
-            ...(row.shape === undefined ? {} : { normalizedShape: row.shape }),
-            ...(row.omittedTextReason === undefined ? {} : { omittedTextReason: row.omittedTextReason }),
-        }));
+        case 'statements': {
+            const listTimeMs = stats.data.reduce((total, row) => total + row.totalTimeMs, 0);
+            return stats.data.map(row => ({ recordKey: row.key,
+                summary: databaseStatementSummary(row),
+                reason: readStatementFindingReason(row, listTimeMs),
+                ...(row.shape === undefined ? {} : { normalizedShape: row.shape }),
+                ...(row.omittedTextReason === undefined ? {} : { omittedTextReason: row.omittedTextReason }),
+            }));
+        }
         case 'tables': return stats.data.map(row => ({ recordKey: key(createCanonicalJsonSigningInput(row.relation)),
             object: { kind: 'table', relation: row.relation },
             reason: readTableFindingReason(row),

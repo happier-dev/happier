@@ -229,9 +229,11 @@ describe('selected native finding identity', () => {
     it.each([
         ['statements', [
             { key: 'slow', database: 'shop', calls: '10', totalTimeMs: 2000, rows: '1', nativeTimeUnit: 'milliseconds' },
+            { key: 'high-total', database: 'shop', calls: '500000', totalTimeMs: 25_000_000, rows: '1', nativeTimeUnit: 'milliseconds' },
             { key: 'fast', database: 'shop', calls: '100000', totalTimeMs: 5000, rows: '1', nativeTimeUnit: 'milliseconds' },
+            { key: 'old', database: 'shop', calls: '1200000', totalTimeMs: 6_000_000, rows: '1', nativeTimeUnit: 'milliseconds' },
             { key: 'once', database: 'shop', calls: '1', totalTimeMs: 9000, rows: '1', nativeTimeUnit: 'milliseconds' },
-        ], ['slow']],
+        ], ['slow', 'slow']],
         ['tables', [
             { relation: { schema: 'public', name: 'vacuumed' }, liveRows: '1000', deadRows: '250' },
             { relation: { schema: 'public', name: 'behind' }, liveRows: '1000', deadRows: '251' },
@@ -268,6 +270,9 @@ describe('selected native finding identity', () => {
                 { target, request: { kind: 'stats.read', group, selection } }, invocation));
             if (!list.ok) throw new Error(`Finding read failed: ${list.code}`);
             expect(list.findings.map(({ reason }) => reason)).toEqual(reasons);
+            if (group === 'statements') {
+                expect(list.findings.map(({ summary }) => summary.totalTimeMs)).toEqual([2000, 25_000_000]);
+            }
         } finally { await kit.dispose(); await native.dispose(); }
     });
 });

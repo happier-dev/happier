@@ -234,10 +234,11 @@ function Summary(props: Readonly<{ views: readonly SessionView[]; observation: A
   );
 }
 
-function CancelActivity({ target, activityKey, queryStartedAt }: Readonly<{
+function CancelActivity({ target, activityKey, queryStartedAt, refresh }: Readonly<{
   target: DatabaseTargetV1;
   activityKey: string;
   queryStartedAt: string;
+  refresh: ReturnType<typeof useDatabaseActivity>['refresh'];
 }>) {
   const t = usePluginTranslation();
   const [notice, setNotice] = React.useState<Readonly<{ text: string; disable?: boolean; execution?: never }>
@@ -269,6 +270,7 @@ function CancelActivity({ target, activityKey, queryStartedAt }: Readonly<{
                 : t('plugins.database.activity.cancelFailed', 'The database could not cancel this query.'),
               disable: status !== 'signal_failed',
             });
+            if (status === 'signal_sent') void refresh();
           } else if ('code' in settled) {
             setNotice({ execution: settled });
           } else {
@@ -290,13 +292,13 @@ export function ActivityView(props: Readonly<{
   const descriptor = useWorkbenchInstance().target(props.targetKey);
   const canCancel = useDatabaseAccess(props.targetKey, false).canWrite
     && descriptor.capabilities.some(capability => capability.operation === 'activity.cancel' && capability.available);
+  const { activity } = props;
   const rowActions = React.useCallback(({ session }: SessionView): CollectionRowActions => {
     if (session.state !== 'active' || !session.queryStartedAt) return {};
     // On a narrow row the operation moves below the statement instead of squeezing it.
     return { accessoryWraps: true, accessory: <CancelActivity key={session.queryStartedAt}
-      target={descriptor.target} activityKey={session.key} queryStartedAt={session.queryStartedAt} /> };
-  }, [descriptor.target]);
-  const { activity } = props;
+      target={descriptor.target} activityKey={session.key} queryStartedAt={session.queryStartedAt} refresh={activity.refresh} /> };
+  }, [activity.refresh, descriptor.target]);
   const observation = activity.observation;
   const available =
     observation?.status === 'available' && observation.group === 'activity'
@@ -408,13 +410,9 @@ export function ActivityView(props: Readonly<{
     return <ErrorState kind="unavailable" layout="line"
       title={translate('plugins.database.activity.unavailable', 'Live activity is unavailable right now.')} />;
   }
-  const metadataCoverage = available?.engineId === 'mysql' && available.coverage.status === 'partial'
-    ? available.coverage.reasons : [];
-  const metadataUnavailable = metadataCoverage.includes('instrumentation_disabled')
-    ? translate('plugins.database.activity.metadataInstrumentationDisabled', 'MySQL metadata lock instrumentation is turned off.')
-    : metadataCoverage.includes('visibility_restricted')
-      ? translate('plugins.database.activity.metadataVisibilityRestricted', 'This connection cannot read MySQL metadata lock instrumentation.')
-      : undefined;
+  const coverageReasons = available?.coverage.status === 'partial' ? available.coverage.reasons : [];
+  const visibilityRestricted = coverageReasons.includes('visibility_restricted');
+  const metadataUnavailable = available?.engineId === 'mysql' && coverageReasons.includes('instrumentation_disabled');
   if (!activity.supported) {
     return (
       <ContentInset>
@@ -450,13 +448,15 @@ export function ActivityView(props: Readonly<{
           )}
           action={offlineReason ? undefined : {
             label: translate('plugins.database.retry', 'Try again'),
-            onPress: () => void activity.refresh(),
+            onPress: activity.refresh,
           }}
         />
       ) : null}
+      {visibilityRestricted ? <ErrorState kind="unavailable" layout="line"
+        title={translate('plugins.database.activity.partialVisibility', 'Activity visibility is limited')} /> : null}
       {metadataUnavailable ? <ErrorState kind="unavailable"
         title={translate('plugins.database.activity.metadataUnavailable', 'Metadata lock activity is unavailable')}
-        details={metadataUnavailable} /> : null}
+        details={translate('plugins.database.activity.metadataInstrumentationDisabled', 'MySQL metadata lock instrumentation is turned off.')} /> : null}
       {available ? <ContentInset><Summary views={views} observation={available} /></ContentInset> : null}
       <Collection
         accessibilityLabel={translate(
@@ -477,10 +477,9 @@ export function ActivityView(props: Readonly<{
           <ContentInset>
             <Text
               tone="secondary"
-              value={translate(
-                'plugins.database.activity.none',
-                'Nothing is running right now',
-              )}
+              value={visibilityRestricted
+                ? translate('plugins.database.activity.noneVisible', 'No activity is visible to this connection.')
+                : translate('plugins.database.activity.none', 'Nothing is running right now')}
             />
           </ContentInset>
         }

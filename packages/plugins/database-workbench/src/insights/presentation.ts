@@ -44,11 +44,18 @@ export function isDatabaseIndexUnused(index: StatsRow<'indexes'>[number]): boole
 
 /** Above this a person waiting for one call notices it. */
 const NOTICEABLE_MS = 100;
+/**
+ * The approved high-total example: 100,000 calls at 50 ms each. Totals only grow, so over months healthy statements
+ * pass it too; such a statement must also take a good part of the time in its list.
+ */
+const HIGH_TOTAL_MS = 5_000_000;
+const HIGH_TOTAL_SHARE = 0.25;
 /** PostgreSQL's own size from which it counts a full scan as big (min_parallel_table_scan_size, 8 MB). */
 const BIG_SCAN_BYTES = 8n * 1024n * 1024n;
 
 /** A repeated statement: one slow call, such as a person's own query, is not worth changing. */
-export function readStatementFindingReason({ calls, totalTimeMs }: StatsRow<'statements'>[number]): DatabaseFindingReason | undefined {
+export function readStatementFindingReason({ calls, totalTimeMs }: StatsRow<'statements'>[number], listTimeMs: number): DatabaseFindingReason | undefined {
+    if (totalTimeMs >= HIGH_TOTAL_MS && totalTimeMs >= listTimeMs * HIGH_TOTAL_SHARE) return 'slow';
     const count = BigInt(calls);
     return count > 1n && (databaseMeanTimeMs(count, totalTimeMs) ?? 0) >= NOTICEABLE_MS ? 'slow' : undefined;
 }
