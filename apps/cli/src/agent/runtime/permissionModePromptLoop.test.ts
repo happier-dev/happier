@@ -10,6 +10,8 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { runPermissionModePromptLoop } from './runPermissionModePromptLoop';
+import { createPermissionModeQueueState } from './createPermissionModeQueueState';
+import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -3522,6 +3524,74 @@ describe('runPermissionModePromptLoop', () => {
     }
 
     expect(setSessionConfigOption).toHaveBeenCalledWith('reasoning_effort', 'medium');
+  });
+
+  it('uses the newest captured Session mode when owner messages arrive out of order', async () => {
+    let receive: SessionProviderInputConsumer | undefined;
+    const session = createMutableApiSessionClientFixture<PromptLoopMetadata>({
+      overrides: {
+        hasOwnerMetadataAuthority: () => false,
+        onUserMessage: (handler: SessionProviderInputConsumer) => { receive = handler; },
+      },
+    });
+    session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'default' }));
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const queueState = createPermissionModeQueueState({ session, agentTargetKey, initialPermissionMode: 'default' });
+    const readConfigurationMetadata = () => queueState.readConfigurationMetadata(session);
+    const choices = [
+      { v: 1, modeId: 'plan', updatedAt: 20 },
+      { v: 1, modeId: 'build', updatedAt: 10 },
+      { v: 1, modeId: 'build', updatedAt: 30 },
+    ] as const;
+    const deliver = (index: number) => {
+      if (!receive) throw new Error('Expected the Session transport to have a message handler');
+      receive({
+        role: 'user', localId: `mode-message-${index}`, content: { type: 'text', text: `Message ${index}` },
+        meta: { permissionMode: 'default', sessionModeOverrideV1: choices[index] },
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner-account', sessionRelationship: 'owner' },
+      });
+    };
+
+    const runtime = createRuntime();
+    const modesAtDispatch: Array<string | undefined> = [];
+    const snapshots: Array<ReturnType<typeof readConfigurationMetadata>> = [];
+    const appliedModes: string[] = [];
+    runtime.sendTurnPrompt.mockImplementation(async () => {
+      modesAtDispatch.push(appliedModes.at(-1));
+      snapshots.push(readConfigurationMetadata());
+    });
+    let completed = 0;
+    deliver(completed);
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+      session, messageQueue: queueState.messageQueue,
+      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() },
+      runtime,
+      createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({
+        agentTargetKey, session, isStarted, readConfigurationMetadata,
+        runtime: {
+          setSessionMode: async (modeId) => { appliedModes.push(modeId); },
+          setSessionModelSelection: async () => {},
+          setSessionConfigOption: async () => {},
+        },
+      }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => completed === choices.length,
+      getAbortSignal: () => new AbortController().signal, keepAlive: () => {}, setThinking: () => {},
+      sendReady: () => {
+        completed += 1;
+        if (completed < choices.length) deliver(completed);
+      },
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+    });
+
+    expect(modesAtDispatch).toEqual(['plan', 'plan', 'build']);
+    expect(appliedModes).toEqual(['plan', 'build']);
+    for (const [index, expected] of [choices[0], choices[0], choices[2]].entries()) {
+      expect(snapshots[index]).toMatchObject({
+        sessionModeOverrideV1: expected, acpSessionModeOverrideV1: expected,
+      });
+    }
   });
 
   it('applies metadata overrides pushed during the turn before waiting again', async () => {

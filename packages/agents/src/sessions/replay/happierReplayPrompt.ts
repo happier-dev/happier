@@ -1042,7 +1042,7 @@ const FOOTER_OPENING = `${SEED_CLOSING}\n\nContinue from here.`;
 type SealedReplaySeedParts = Readonly<{
   /** Everything up to and including the transcript container's opening. Never cut. */
   frame: string;
-  /** The range head and the replayed turns. The only part that gives way. */
+  /** The range head and the replayed turns that can give way under budget pressure. */
   body: string;
   /** The transcript container's closer. Never cut, and never dropped. */
   closing: string;
@@ -1091,7 +1091,7 @@ function splitSealedSeedAtLayout(
  * The legacy arm exists because `seedText` is server-persisted Session metadata
  * that retires only on provider acceptance, and released `cli-stable` builds in
  * the field are live producers of the old frame. On that arm `closing` is `''`,
- * so every fit below is byte-identical to what those seeds already got.
+ * so there is no closer to reserve or render for those seeds.
  */
 function splitSealedReplaySeed(seedText: string): SealedReplaySeedParts | null {
   return splitSealedSeedAtLayout(seedText, TRANSCRIPT_SECTION_OPENING, FOOTER_OPENING, SEED_CLOSING)
@@ -1227,10 +1227,9 @@ function selectSealedSeedBodyWithinBudget(body: string, budget: number): SealedS
  * header, so the provider received a sentence cut mid-word, no conversation and
  * no footer — and because that fragment is non-empty the caller counted the seed
  * as delivered and retired it, blanking `seedText` and destroying the replay
- * context it never sent. So the frame and footer are kept whole, only transcript
- * lines give way, and when no whole line survives the seed is dropped. The sole
- * callers treat an empty fit as an UNDELIVERED seed and leave it unsettled for
- * the next dispatch.
+ * context it never sent. The frame stays whole. Optional guidance gives way
+ * when it would displace whole transcript lines. If no whole line survives,
+ * callers leave the undelivered seed unsettled for the next dispatch.
  *
  * The transcript container's CLOSER is not part of the footer for exactly this
  * reason. The footer is droppable guidance; the closer is the boundary between
@@ -1285,17 +1284,19 @@ export function fitHappierReplaySeedWithinTotalBudget(params: Readonly<{
     // is what gives way first — a tight reservation costs the reader guidance it
     // can infer, not context it cannot.
     const withFooter = selectSealedSeedBodyWithinBudget(sealed.body, contentBudget - sealed.footer.length);
-    if (withFooter.text) {
-      return {
-        text: frame + withFooter.text + sealed.closing + sealed.footer,
-        droppedTranscriptLines: withFooter.droppedTranscriptLines,
-      };
+    if (sealed.footer && (!withFooter.text || withFooter.droppedTranscriptLines > 0)) {
+      const bodyOnly = selectSealedSeedBodyWithinBudget(sealed.body, contentBudget);
+      if (bodyOnly.text && (!withFooter.text || bodyOnly.droppedTranscriptLines < withFooter.droppedTranscriptLines)) {
+        return {
+          text: frame + bodyOnly.text + sealed.closing,
+          droppedTranscriptLines: bodyOnly.droppedTranscriptLines,
+        };
+      }
     }
-    const bodyOnly = selectSealedSeedBodyWithinBudget(sealed.body, contentBudget);
-    if (!bodyOnly.text) return null;
+    if (!withFooter.text) return null;
     return {
-      text: frame + bodyOnly.text + sealed.closing,
-      droppedTranscriptLines: bodyOnly.droppedTranscriptLines,
+      text: frame + withFooter.text + sealed.closing + sealed.footer,
+      droppedTranscriptLines: withFooter.droppedTranscriptLines,
     };
   };
 
@@ -1681,23 +1682,19 @@ function resolveHappierReplayFrameLayout(
   // No seed is the honest result, and the sole caller already treats an empty draft as "no seed".
   if (maxPromptChars - frameLength < minimumTranscriptChars) return null;
 
-  // The summary is durable older context but must not starve the recent tail, so it may claim at
-  // most half of the content budget before the tail is filled from the remainder.
-  //
-  // Sized against the frame a rendered summary ACTUALLY costs — two extra header lines, the
-  // summary block, and the longer footer — not against the no-summary frame. Planning against
-  // the smaller frame lets a summary be admitted that the real frame then cannot carry, and the
-  // builder returns nothing at exactly the budgets where a summary-less seed would have fitted.
+  // Price the rendered summary frame, including its extra header lines, block, and longer footer.
+  // The summary can spend at most half the room the frame leaves and must leave the minimum tail
+  // intact. When a summary cannot fit, render the summary-free frame checked above.
   const SUMMARY_PROBE = 'x';
   const summaryFrameLength =
     buildPrefix(SUMMARY_PROBE).length - SUMMARY_PROBE.length + buildSuffix(true).length;
+  const summaryRoom = maxPromptChars - summaryFrameLength;
   const summary = effectiveSummary
-    ? truncateToBudget(effectiveSummary, Math.max(0, Math.floor((maxPromptChars - summaryFrameLength) / 2)))
+    ? truncateToBudget(effectiveSummary, Math.min(Math.floor(summaryRoom / 2), summaryRoom - minimumTranscriptChars))
     : null;
   const prefix = buildPrefix(summary);
   const suffix = buildSuffix(summary !== null);
   const available = maxPromptChars - prefix.length - suffix.length;
-  if (available < minimumTranscriptChars) return null;
   return { prefix, suffix, available, pinned: pinnedLines.length > 0, renderInlinedRangeLines };
 }
 

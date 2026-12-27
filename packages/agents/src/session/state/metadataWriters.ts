@@ -387,7 +387,7 @@ export function applyAcpSessionModeIntentSessionMetadata<TMetadata extends Sessi
   return writeAcpSessionModeIntentToMetadata(metadata, {
     modeId: value.modeId,
     updatedAt: value.updatedAt,
-  }) as TMetadata;
+  });
 }
 
 export function clearAcpSessionModeIntentSessionMetadata<TMetadata extends SessionMetadata>(
@@ -564,7 +564,7 @@ export function applySessionMessageChoicesToMetadata<TMetadata extends SessionMe
 ): TMetadata {
     const { sessionModeOverrideV1: mode, sessionConfigOptionOverridesV1: options } = choices;
     return applySessionConfigOptionOverridesToMetadata(
-        mode ? applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId: mode.modeId, updatedAt: mode.updatedAt }) : metadata,
+        mode ? writeAcpSessionModeIntentToMetadata(metadata, mode, 'drop') : metadata,
         options ?? null,
     );
 }

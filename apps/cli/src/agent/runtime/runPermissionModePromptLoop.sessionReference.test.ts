@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   buildHappierReplayPromptFromDialog,
@@ -23,6 +23,7 @@ import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runt
 import type { StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
   runPermissionModePromptLoop,
@@ -831,6 +832,31 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
       expect(prompt).not.toContain('<happier_references v="1">');
       expect(prompt.length - USER_TEXT.length - 2).toBeLessThanOrEqual(configuration.replaySeedMaxChars);
       expect(prompt).toContain('omitted to fit the context budget');
+    });
+
+    it('keeps both recorded turns when a Session reference leaves room only without replay guidance', async () => {
+      const older = 'Earlier decision: ' + 'a'.repeat(200);
+      const newest = 'Newest reply: ' + 'b'.repeat(200);
+      const seedText = buildHappierReplayPromptFromDialog({
+        previousSessionId: 'source-session', strategy: 'recent_messages', recentMessagesCount: null,
+        dialog: [
+          { role: 'User', createdAt: 1, text: older },
+          { role: 'Assistant', createdAt: 2, text: newest },
+        ],
+      });
+      const closer = '</recent_transcript>';
+      const { prompt: referenceOnlyPrompt } = await runSeededPrompt({ withSessionReference: true, seedText: '' });
+      const cap = referenceOnlyPrompt.length - USER_TEXT.length + seedText.indexOf(closer) + closer.length;
+      const env = createEnvKeyScope(['HAPPIER_REPLAY_MAX_SEED_CHARS']);
+      env.patch({ HAPPIER_REPLAY_MAX_SEED_CHARS: String(cap) });
+      reloadConfiguration();
+      onTestFinished(() => { env.restore(); reloadConfiguration(); });
+
+      const { prompt } = await runSeededPrompt({ withSessionReference: true, seedText });
+
+      expect(prompt).toContain('session_id="source-session"');
+      expect(prompt).toContain(`User: ${older}\nAssistant: ${newest}\n${closer}\n\n${USER_TEXT}`);
+      expect(prompt.length - USER_TEXT.length - 2).toBeLessThanOrEqual(cap);
     });
 
     // Retiring the seed destroys it — the consume updater writes `seedText: ''`.

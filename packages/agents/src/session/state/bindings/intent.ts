@@ -14,7 +14,7 @@ import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema, Model
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 
 import { parsePermissionIntentAlias } from '../../../permissions/index.js';
-import { resolveTimestampedFieldUpdate } from '../../timestamps/resolveTimestampedFieldUpdate.js';
+import { resolveTimestampedFieldUpdate, type TimestampedFieldStaleBehavior } from '../../timestamps/resolveTimestampedFieldUpdate.js';
 import { readAcpSessionModeIntentFromMetadata } from './sessionModeIntent.js';
 export { readAcpSessionModeIntentFromMetadata };
 import type { SessionStateBinding } from './_types.js';
@@ -90,6 +90,7 @@ export function writeStringOverrideIntentToMetadata(params: Readonly<{
   valueKey: StringOverrideValueKey;
   value: string | null;
   updatedAt: number;
+  staleBehavior?: TimestampedFieldStaleBehavior;
 }>): MetadataRecord {
   const overrideKey = asTrimmedString(params.overrideKey);
   if (!overrideKey) return params.metadata;
@@ -110,7 +111,7 @@ export function writeStringOverrideIntentToMetadata(params: Readonly<{
       value: isClear ? '__cleared__' : rawValue,
       updatedAt: asFiniteNumber(params.updatedAt),
     },
-    staleBehavior: 'bump-if-value-changed',
+    staleBehavior: params.staleBehavior ?? 'bump-if-value-changed',
   });
   if (!result.accepted) return params.metadata;
 
@@ -241,17 +242,19 @@ export function writePermissionModeIntentToMetadata(
   } as SessionMetadata;
 }
 
-export function writeAcpSessionModeIntentToMetadata(
-  metadata: SessionMetadata,
+export function writeAcpSessionModeIntentToMetadata<TMetadata extends SessionMetadata>(
+  metadata: TMetadata,
   update: Readonly<{ modeId: string | null; updatedAt: number }>,
-): SessionMetadata {
+  staleBehavior?: TimestampedFieldStaleBehavior,
+): TMetadata {
   return writeStringOverrideIntentToMetadata({
     metadata: metadata as MetadataRecord,
     overrideKey: SESSION_MODE_OVERRIDE_KEY,
     valueKey: 'modeId',
     value: update.modeId,
     updatedAt: update.updatedAt,
-  }) as SessionMetadata;
+    staleBehavior,
+  }) as TMetadata;
 }
 
 export function readAcpConfigOptionOverridesFromMetadata(metadata: SessionMetadata): AcpConfigOptionOverridesV1 | null {
