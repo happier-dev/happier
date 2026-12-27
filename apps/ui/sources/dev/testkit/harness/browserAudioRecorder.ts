@@ -30,6 +30,7 @@ export function installBrowserAudioRecorderBoundary(options: Readonly<{
     onPrepare?: () => void;
     onStart?: () => void;
     onStop?: () => void;
+    stopsWhenTracksEnd?: boolean;
     uri?: string;
 }> = {}) {
     class BrowserAudioRecorder extends EventTarget {
@@ -37,9 +38,10 @@ export function installBrowserAudioRecorderBoundary(options: Readonly<{
         readonly mimeType = 'audio/webm';
         state: RecordingState = 'inactive';
 
-        constructor(stream: MediaStream) {
+        constructor(readonly stream: MediaStream) {
             super();
             options.onPrepare?.();
+            if (options.stopsWhenTracksEnd === false) return;
             for (const track of stream.getTracks()) {
                 track.addEventListener('ended', () => {
                     if (this.state !== 'inactive' && stream.getTracks().every(track => track.readyState === 'ended')) {

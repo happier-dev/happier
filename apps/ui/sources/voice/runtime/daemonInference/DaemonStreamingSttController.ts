@@ -59,7 +59,6 @@ const captureStarts = new WeakMap<AbortSignal | DaemonStreamingSttClient, {
 
 const DAEMON_STT_START_ERROR_REASONS = new Set([
     'feature_disabled',
-    'machine_unreachable',
     'runtime_unavailable',
     'model_not_installed',
     'request_timeout',
@@ -86,11 +85,17 @@ export function createDefaultDaemonVoiceInferenceClient(): DaemonStreamingSttCli
     };
 }
 
+function resolveDaemonStreamingSttMachineFailureReason(code: string | null): string | undefined {
+    if (code === 'machine_offline') return code;
+    if (code === 'machine_unreachable') return 'daemon_streaming_stt_machine_unreachable';
+    return undefined;
+}
+
 function resolveDaemonStreamingSttStartErrorReason(error: unknown): string {
-    const code = error && typeof error === 'object' && 'code' in error
-        ? String((error as { code?: unknown }).code ?? '')
-        : '';
-    if (DAEMON_STT_START_ERROR_REASONS.has(code)) {
+    const code = readSafeVoiceRuntimeFailureCode(error);
+    const machineReason = resolveDaemonStreamingSttMachineFailureReason(code);
+    if (machineReason) return machineReason;
+    if (code && DAEMON_STT_START_ERROR_REASONS.has(code)) {
         return `daemon_streaming_stt_${code}`;
     }
     return 'daemon_streaming_stt_start_failed';
@@ -104,9 +109,9 @@ function createDaemonStreamingSttFinishResponseError(
 }
 
 function classifyDaemonStreamingSttFinalizationFailure(error: unknown) {
-    const code = error && typeof error === 'object' && 'code' in error
-        ? String((error as { code?: unknown }).code ?? '')
-        : '';
+    const code = readSafeVoiceRuntimeFailureCode(error);
+    const machineReason = resolveDaemonStreamingSttMachineFailureReason(code);
+    if (machineReason) return createVoiceMachineError({ kind: 'provider_error', reason: machineReason, cause: error });
     switch (code) {
         case 'daemon_speech_stream_finish_timeout':
             return createVoiceMachineError({
@@ -334,14 +339,12 @@ export function createDaemonStreamingSttController(
                         }
                         void cancelActive(admittedHandle).then(() => {
                             if (active === admittedHandle) active = null;
-                            const failure = createVoiceMachineError({
-                                kind: 'provider_error',
-                                cause: error,
-                                reason: error && typeof error === 'object' && 'code' in error
-                                    && error.code === 'daemon_speech_stream_backpressure'
+                            const code = readSafeVoiceRuntimeFailureCode(error);
+                            const reason = resolveDaemonStreamingSttMachineFailureReason(code)
+                                ?? (code === 'daemon_speech_stream_backpressure'
                                     ? 'daemon_streaming_stt_pcm_backpressure'
-                                    : 'daemon_streaming_stt_pcm_chunk_failed',
-                            });
+                                    : 'daemon_streaming_stt_pcm_chunk_failed');
+                            const failure = createVoiceMachineError({ kind: 'provider_error', reason, cause: error });
                             Object.defineProperty(failure, 'cause', { value: error, enumerable: false });
                             sink.onError(failure);
                         });

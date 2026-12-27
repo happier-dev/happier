@@ -295,7 +295,7 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
 }>): Promise<
     | DurableVoiceTextTurnResult
     | { ok: false; reason: 'not_voice_session' | 'adapter_unavailable'; message?: string }
-    | { ok: false; reason: 'direct_turn_refused'; errorCode?: string }
+    | { ok: false; reason: 'direct_turn_refused'; errorCode?: string; details?: unknown }
     | { ok: false; reason: 'visual_turn_refused'; errorCode: Extract<VoiceVisualMediaResult<never>, { status: 'refused' }>['code'] }
 > {
     const conversationSessionId = params.conversationSessionId
@@ -314,7 +314,7 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
                 if (submission.localId && submission.persistence !== 'none') {
                     resolve({ ok: true, localId: submission.localId, disposition: 'settled' });
                 } else {
-                    resolve({ ok: false, reason: 'direct_turn_refused', errorCode: submission.errorCode });
+                    resolve({ ok: false, reason: 'direct_turn_refused', errorCode: submission.errorCode, details: submission.details });
                 }
             } }).then(
                 () => resolve({ ok: false, reason: 'direct_turn_refused' }),

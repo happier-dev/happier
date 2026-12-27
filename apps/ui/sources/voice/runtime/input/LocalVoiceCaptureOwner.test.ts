@@ -1102,7 +1102,7 @@ describe('createLocalVoiceCaptureOwner', () => {
         await owner.stopSession();
     });
 
-    it('retires ended browser input and admits a fresh recording through Expo AudioRecorderWeb', async () => {
+    it.each([true, false])('retires ended Expo browser input and admits a new recording (browser stop event: %s)', async (stopsWhenTracksEnd) => {
         const browser = installVoiceWebRtcBrowserBoundary();
         (Platform as { OS: string }).OS = 'web';
         const first = browser.allocateCapture();
@@ -1110,7 +1110,7 @@ describe('createLocalVoiceCaptureOwner', () => {
         const getUserMedia = vi.mocked(navigator.mediaDevices.getUserMedia);
         getUserMedia.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream);
         const stopRecorder = vi.fn();
-        installBrowserAudioRecorderBoundary({ onStop: stopRecorder });
+        installBrowserAudioRecorderBoundary({ onStop: stopRecorder, stopsWhenTracksEnd });
         const onCaptureError = vi.fn();
         const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError });
         const capture = { handsFree: false, provider: 'recorded_audio', sessionId: 'session-web-recorded' } as const;
@@ -1126,7 +1126,7 @@ describe('createLocalVoiceCaptureOwner', () => {
         expect(owner.isCaptureActive(capture.sessionId)).toBe(false);
         expect(first.track.stop).toHaveBeenCalledOnce();
         await expect(owner.stopSession(capture.sessionId)).resolves.toBeUndefined();
-        expect(stopRecorder).not.toHaveBeenCalled();
+        expect(stopRecorder).toHaveBeenCalledTimes(stopsWhenTracksEnd ? 0 : 1);
         await owner.startCapture(capture);
         expect(owner.isCaptureActive(capture.sessionId)).toBe(true);
         const result = await owner.stopCapture(capture);

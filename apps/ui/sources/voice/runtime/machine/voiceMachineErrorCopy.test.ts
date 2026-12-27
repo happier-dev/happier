@@ -41,6 +41,9 @@ describe('voiceMachineErrorCopy', () => {
         expect(JSON.stringify(failure)).not.toContain('PRIVATE_SESSION_ID');
     });
     it.each([
+        ['daemon_voice_inference_model_not_installed', 'voice.readiness.model_missing'],
+        ['daemon_voice_inference_machine_unreachable', 'settingsProviders.errors.machineUnavailableDescription'],
+        ['machine_offline', 'settingsProviders.errors.machineOfflineTitle'],
         ['provider_response_invalid', 'settingsVoice.local.machineErrors.provider_response_invalid'],
         ['voice_response_incomplete', 'settingsVoice.local.machineErrors.voice_response_incomplete'],
         ['plugin_voice_provider_operation_failed', 'settingsVoice.local.machineErrors.provider_response_invalid'],
@@ -51,6 +54,14 @@ describe('voiceMachineErrorCopy', () => {
         expect(hasTranslation(key)).toBe(true);
         expect(tLoose(key)).not.toBe(key);
         expect(tLoose(key)).not.toBe(tLoose('settingsVoice.local.machineErrors.provider_error'));
+    });
+
+    it('uses the Home admission diagnostic to explain a Direct turn refusal', () => {
+        expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'target_unavailable', {
+            reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
+        })).toBe('settingsProviders.errors.machineOfflineTitle');
+        expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'target_unavailable'))
+            .toBe('settingsVoice.local.machineErrors.provider_error');
     });
 
     it('does not admit arbitrary transport prose as a provider reason', () => {

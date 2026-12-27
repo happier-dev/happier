@@ -45,6 +45,8 @@ const TRANSCRIPTION_CANCELLED = Symbol('voice_dictation_transcription_cancelled'
 
 export type VoiceDictationFailureReason =
     | 'capture_failed'
+    | 'mic_ended'
+    | 'mic_permission_revoked'
     | 'provider_unavailable'
     | HostedVoiceStopCause
     | HostedVoiceStartFailure
@@ -719,13 +721,16 @@ export function createVoiceDictationController(deps: Readonly<{
             if (!attempt || !sessionId || attempt.sessionId !== sessionId) {
                 return;
             }
-            if (!failAttempt(attempt, {
-                kind: error.kind,
-                reason: isHostedVoiceStopCause(error.reason) || isHostedVoiceStartFailure(error.reason)
-                    || error.reason === SERVER_UNREACHABLE_ERROR_CODE ? error.reason : error.kind === 'provider_error'
-                    ? 'provider_unavailable'
-                    : 'capture_failed',
-            })) return;
+            let reason: VoiceDictationFailureReason = 'capture_failed';
+            if (isHostedVoiceStopCause(error.reason) || isHostedVoiceStartFailure(error.reason)
+                || error.reason === SERVER_UNREACHABLE_ERROR_CODE) {
+                reason = error.reason;
+            } else if (error.kind === 'mic_ended' || error.kind === 'mic_permission_revoked') {
+                reason = error.kind;
+            } else if (error.kind === 'provider_error') {
+                reason = 'provider_unavailable';
+            }
+            if (!failAttempt(attempt, { kind: error.kind, reason })) return;
             void cleanup(attempt);
         },
         getPartialTranscript: sessionId => partialSessionId === sessionId ? partialTranscript : null,

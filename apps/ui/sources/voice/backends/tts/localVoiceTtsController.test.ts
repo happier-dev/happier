@@ -712,6 +712,13 @@ describe('localVoiceTtsController', () => {
         expect(onTtsFailed).toHaveBeenCalledWith(expect.objectContaining({
             kind: 'tts_failed', reason: `daemon_voice_inference_${code}`,
         }));
+        if (code === 'machine_unreachable' || code === 'model_not_installed') {
+            const { resolveVoiceMachineErrorTranslationKey } = await import('@/voice/runtime/machine/voiceMachineErrorCopy');
+            const failure = onTtsFailed.mock.calls[0]?.[0];
+            expect(resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason)).toBe(
+                code === 'machine_unreachable' ? 'settingsProviders.errors.machineUnavailableDescription' : 'voice.readiness.model_missing',
+            );
+        }
     });
 
     it('keeps a missing daemon speech model distinguishable in the Settings sample result', async () => {

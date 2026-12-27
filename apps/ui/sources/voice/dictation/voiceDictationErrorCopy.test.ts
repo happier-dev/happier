@@ -11,6 +11,8 @@ import {
 const EXPECTED_FAILURE_KEYS = {
     server_unreachable: 'settingsPlugins.targetSelection.unreachableThisHome',
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
+    mic_ended: 'settingsVoice.local.machineErrors.mic_ended',
+    mic_permission_revoked: 'settingsVoice.local.machineErrors.mic_permission_denied',
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',
     plan_config_unavailable: 'errors.hostedVoicePlanUnavailable',
     voice_bridge_unavailable: 'errors.hostedVoiceBridgeUnavailable',

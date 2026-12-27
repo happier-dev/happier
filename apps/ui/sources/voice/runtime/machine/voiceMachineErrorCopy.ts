@@ -1,5 +1,6 @@
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -77,6 +78,12 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     usage_limit: 'session.usageLimitRecovery.banner.title',
     scoped_session_encryption_unavailable: 'session.sharing.failedToDecrypt',
     session_encryption_not_found: 'session.sharing.failedToDecrypt',
+    machine_offline: 'settingsProviders.errors.machineOfflineTitle',
+    daemon_streaming_stt_model_not_installed: 'voice.readiness.model_missing',
+    daemon_streaming_stt_pack_missing: 'voice.readiness.model_missing',
+    daemon_voice_inference_model_not_installed: 'voice.readiness.model_missing',
+    daemon_streaming_stt_machine_unreachable: 'settingsProviders.errors.machineUnavailableDescription',
+    daemon_voice_inference_machine_unreachable: 'settingsProviders.errors.machineUnavailableDescription',
     daemon_streaming_stt_runtime_unavailable: 'settingsVoice.local.daemonInference.states.runtimeUnavailable',
     daemon_voice_inference_runtime_unavailable: 'settingsVoice.local.daemonInference.states.runtimeUnavailable',
     voice_previous_session_stop_failed: 'settingsVoice.local.machineErrors.previous_session_stop_failed',
@@ -116,16 +123,21 @@ function isVoiceMachineErrorReasonWithCopy(
 export function resolveVoiceMachineErrorTranslationKey(
     kind: VoiceMachineErrorKind,
     reason?: string,
+    details?: unknown,
 ): VoiceMachineErrorTranslationKey {
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
+    if (kind === 'provider_error' && copyReason === 'target_unavailable'
+        && MachineAvailabilityDiagnosticV1Schema.safeParse(details).data?.reason === 'machine_offline') {
+        return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS.machine_offline;
+    }
     if (copyReason === 'observation_unavailable') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
-    if ((kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
+    if ((copyReason === 'machine_offline'
+        || ((kind === 'provider_error' || kind === 'tts_failed') && copyReason?.startsWith('daemon_'))
+        || kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'
         || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')
         || (kind === 'provider_error' && (copyReason === 'empty_transcript'
-            || copyReason === 'daemon_streaming_stt_runtime_unavailable'
-            || copyReason === 'daemon_voice_inference_runtime_unavailable'
             || copyReason === 'usage_limit' || copyReason === 'too_many_sessions' || copyReason === 'rate_limited'
             || copyReason === SERVER_UNREACHABLE_ERROR_CODE
             || copyReason?.startsWith('stt_')

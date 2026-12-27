@@ -39,7 +39,7 @@ export async function submitVoiceComposerText(input: Readonly<{
     if (!sent.ok) {
         if (sent.reason === 'direct_turn_refused' && sent.errorCode) {
             return { status: 'rejected', errorCode: sent.errorCode,
-                message: translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('provider_error', sent.errorCode)) };
+                message: translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('provider_error', sent.errorCode, sent.details)) };
         }
         if (sent.reason === 'visual_turn_refused') {
             return { status: 'rejected', errorCode: sent.errorCode, ...(sent.errorCode === 'tool_cancelled' ? {}

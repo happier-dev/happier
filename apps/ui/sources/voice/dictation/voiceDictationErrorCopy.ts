@@ -2,13 +2,15 @@ import type { VoiceDictationFailureReason } from './VoiceDictationController';
 import { HOSTED_VOICE_START_COPY, isHostedVoiceStartFailure } from '@/voice/minutes/hostedVoiceStartCopy';
 import { HOSTED_VOICE_STOP_COPY } from '@/voice/minutes/hostedVoiceStopCopy';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS } from '@/voice/runtime/machine/voiceMachineErrorCopy';
+import { VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS, VOICE_MACHINE_ERROR_TRANSLATION_KEYS } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 
 const FAILURE_TRANSLATION_KEYS = {
     ...HOSTED_VOICE_START_COPY,
     ...HOSTED_VOICE_STOP_COPY,
     [SERVER_UNREACHABLE_ERROR_CODE]: VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[SERVER_UNREACHABLE_ERROR_CODE],
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
+    mic_ended: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.mic_ended,
+    mic_permission_revoked: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.mic_permission_denied,
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',
     transcription_credentials_required: 'voiceAssistant.dictationErrors.transcriptionCredentialsRequired',
     transcription_machine_unavailable: 'voiceAssistant.dictationErrors.transcriptionMachineUnavailable',

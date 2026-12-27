@@ -577,9 +577,12 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     });
   });
 
-  it('surfaces typed daemon runtime startup errors instead of a generic start failure', async () => {
+  it.each([
+    ['runtime_unavailable', 'settingsVoice.local.daemonInference.states.runtimeUnavailable'],
+    ['model_not_installed', 'voice.readiness.model_missing'],
+  ] as const)('presents the daemon startup refusal %s in the Voice card', async (errorCode, copyKey) => {
     rpc.mockImplementation(async request => request.method === methods.start
-      ? DaemonVoiceInferenceSttStreamStartResponseSchema.parse({ ok: false, errorCode: 'runtime_unavailable', error: 'daemon_voice_inference_runtime_unavailable', retryable: false })
+      ? DaemonVoiceInferenceSttStreamStartResponseSchema.parse({ ok: false, errorCode, error: `daemon_voice_inference_${errorCode}`, retryable: false })
       : respond(request));
     const runtime = controller();
     const sink = createSink();
@@ -587,10 +590,10 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     await runtime.start(params);
     expect(params.sink.onError).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'provider_error', phase: 'runtime', presentation: 'notice',
-      reason: 'daemon_streaming_stt_runtime_unavailable', recoverable: true,
+      reason: `daemon_streaming_stt_${errorCode}`, recoverable: true,
       recoveryAction: 'retry', retryPolicy: 'user_action',
     }));
-    expect(daemonSpeechStreamDiagnostics.snapshot().lastStartFailure).toMatchObject({ code: 'runtime_unavailable' });
+    expect(daemonSpeechStreamDiagnostics.snapshot().lastStartFailure).toMatchObject({ code: errorCode });
     expect(browser.micSession.getStream()).toBeNull();
     expect(context.createMediaStreamSource).not.toHaveBeenCalled();
     expect(requests('chunk')).toHaveLength(0);
@@ -612,10 +615,29 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
         attemptSessionId: params.sessionId, startSessionId: params.sessionId, globalStartAuthorized: false },
       serviceTitle: 'Local conversation', agentTitle: null, agentMachineLabel: null,
     });
-    expect(presentation.failureMessage).toBe(t('settingsVoice.local.daemonInference.states.runtimeUnavailable'));
+    expect(presentation.failureMessage).toBe(t(copyKey));
     expect(resolveVoicePresenceCaption({
       ...control, captionLabel: presentation.failureMessage ?? '',
     })).toBe(presentation.failureMessage);
+  });
+
+  it('keeps the Home offline verdict when the machine disappears during capture', async () => {
+    const { assertMachineNotReportedOfflineV1 } = await import('@happier-dev/protocol/machines/machineReachabilityV1');
+    const { classifyVoiceMachineError } = await import('@/voice/runtime/machine/voiceMachineError');
+    const { resolveVoiceMachineErrorTranslationKey } = await import('@/voice/runtime/machine/voiceMachineErrorCopy');
+    rpc.mockImplementation(async request => {
+      if (request.method === methods.chunk) {
+        assertMachineNotReportedOfflineV1({ active: false, presenceProtocolVersion: 1 });
+      }
+      return respond(request);
+    });
+    const params = startParams();
+    await controller().start(params);
+    emitPcm();
+    await params.events.error;
+    const failure = classifyVoiceMachineError(vi.mocked(params.sink.onError).mock.calls[0]?.[0]);
+    expect(resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason))
+      .toBe('settingsProviders.errors.machineOfflineTitle');
   });
 
   it.each([429, 503])('retains the sender-start cause with status %s while publishing a safe machine failure', async status => {

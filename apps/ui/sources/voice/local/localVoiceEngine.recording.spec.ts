@@ -11,6 +11,7 @@ import { createElement } from 'react';
 import { renderScreen } from '@/dev/testkit';
 import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
+import { ScopedRpcSocketConnectionTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 
 import {
     getStorage,
@@ -116,12 +117,28 @@ describe('local voice engine recording lifecycle', () => {
             error: 'Socket disconnected', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
         }), 'settingsVoice.local.machineErrors.transport_disconnect'],
         ['Home transport', () => new ServerScopedTransportUnavailableError(), 'settingsPlugins.targetSelection.unreachableThisHome'],
+        ['scoped Home connection', () => new ScopedRpcSocketConnectionTimeoutError('reachability-wait'), 'settingsPlugins.targetSelection.unreachableThisHome'],
     ] as const)('shows connection recovery when the browser loses %s', async (_transport, failure, copy) => {
         const { toggleLocalVoiceTurn } = await loadLocalVoiceEngineWithCompatState();
         await toggleLocalVoiceTurn('s1');
         machineRpcWithServerScope.mockRejectedValueOnce(failure());
         await toggleLocalVoiceTurn('s1');
         expect(await readRecordedFailureCopy()).toBe(copy);
+    });
+
+    it('shows Home recovery when the browser goes offline with a transcription RPC in flight', async () => {
+        const { toggleLocalVoiceTurn } = await loadLocalVoiceEngineWithCompatState();
+        await toggleLocalVoiceTurn('s1');
+        vi.stubGlobal('navigator', { onLine: false });
+        try {
+            machineRpcWithServerScope.mockRejectedValueOnce(createRpcCallError({
+                error: 'socket has been disconnected', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
+            }));
+            await toggleLocalVoiceTurn('s1');
+            expect(await readRecordedFailureCopy()).toBe('settingsPlugins.targetSelection.unreachableThisHome');
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('shows the existing machine recovery when the selected computer goes offline', async () => {

@@ -27,6 +27,7 @@ type CreateExpoAudioRecorderParams = Readonly<{
 
 function wrapWebRecorder(recorder: ExpoAudioRecorderLike, onFailure: CreateMicSessionOptions['onFailure']): ExpoAudioRecorderLike {
     let mediaRecorder: MediaRecorder | undefined;
+    let endListeners: AbortController | undefined;
     let started = false;
     let requestedStop = false;
     return {
@@ -35,9 +36,17 @@ function wrapWebRecorder(recorder: ExpoAudioRecorderLike, onFailure: CreateMicSe
             await recorder.prepareToRecordAsync();
             // Expo exposes this private field on its web class after preparation.
             mediaRecorder = (recorder as ExpoAudioRecorderLike & { mediaRecorder: MediaRecorder }).mediaRecorder;
-            mediaRecorder.addEventListener('stop', async () => {
-                if (!requestedStop && onFailure) onFailure({ kind: await resolveEndedMicrophoneKind(), reason: 'web_mic_track_ended' });
-            }, { once: true });
+            endListeners = new AbortController();
+            const options = { signal: endListeners.signal };
+            const onEnded = async () => {
+                endListeners?.abort();
+                if (!onFailure) return;
+                const kind = await resolveEndedMicrophoneKind();
+                if (!requestedStop) onFailure({ kind, reason: 'web_mic_track_ended' });
+            };
+            mediaRecorder.addEventListener('stop', onEnded, options);
+            // Chrome can end a track on permission revocation while its recorder stays active.
+            for (const track of mediaRecorder.stream.getTracks()) track.addEventListener('ended', onEnded, options);
         },
         pause: () => recorder.pause(),
         record: () => {
@@ -46,8 +55,9 @@ function wrapWebRecorder(recorder: ExpoAudioRecorderLike, onFailure: CreateMicSe
         },
         async stop() {
             if (!mediaRecorder || requestedStop) return;
-            if (mediaRecorder.state === 'inactive' && started) return;
             requestedStop = true;
+            endListeners?.abort();
+            if (mediaRecorder.state === 'inactive' && started) return;
             // A canceled preparation has tracks but no recording to emit stop. Run Expo's cleanup listener.
             if (!started) mediaRecorder.dispatchEvent(new Event('stop'));
             else await recorder.stop();

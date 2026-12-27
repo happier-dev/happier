@@ -1260,7 +1260,11 @@ describe('createVoiceDictationController', () => {
         }
     });
 
-    it('projects capture-owner failure separately from silent cancellation', async () => {
+    it.each([
+        ['provider_error', 'device_stt_unavailable', 'provider_unavailable'],
+        ['mic_ended', 'web_mic_track_ended', 'mic_ended'],
+        ['mic_permission_revoked', 'web_mic_track_ended', 'mic_permission_revoked'],
+    ] as const)('projects %s from the capture owner separately from silent cancellation', async (kind, reason, expected) => {
         const captureOwner = createRealCaptureBoundary({ recognizedText: () => '' });
         const controller = createVoiceDictationController({
             captureOwner,
@@ -1283,8 +1287,8 @@ describe('createVoiceDictationController', () => {
         await expect(controller.toggle('session-1')).resolves.toEqual({ kind: 'started' });
         controller.reportCaptureError({
             controlSessionId: 'session-1',
-            kind: 'provider_error',
-            reason: 'device_stt_unavailable',
+            kind,
+            reason,
         });
 
         expect(controller.getSnapshot()).toMatchObject({
@@ -1293,8 +1297,8 @@ describe('createVoiceDictationController', () => {
             failure: {
                 id: 1,
                 sessionId: 'session-1',
-                kind: 'provider_error',
-                reason: 'provider_unavailable',
+                kind,
+                reason: expected,
             },
         });
         await captureOwner.stopSessionEntered;
