@@ -12934,30 +12934,37 @@ export async function startDaemonSessionControlRuntime(
       accountId: params.externalActionAccountId,
       accountSnapshot: getActiveAccountSettingsSnapshot(),
     });
-  const refreshTrackedSessionRuntimeSnapshotForPlannedRestart = async (
+  const reconcileReattachedTurn = async (
     input: Readonly<{
       sessionId: string;
       tracked: TrackedSession;
     }>,
   ): Promise<void> => {
-    if (input.tracked.reattachedInterruptedTurnId && !input.tracked.activeTurnId) {
-      await applyTrackedSessionTurnLifecycle({
-        trackedSessions: params.trackedSessionsByKey.values(),
-        sessionId: input.sessionId,
-        event: 'reconcile_reattached',
-        readReattachedTurnSnapshot: async sessionId => {
-          if (!isCurrentTrackedSession(params.trackedSessionsByKey, input.tracked)) return null;
-          const attribution = input.tracked.requesterWorkAttributionV1 ?? input.tracked.spawnOptions?.requesterWorkAttributionV1;
-          return await withSessionProcessContext(sessionId, async (accountContext) => {
-            const snapshot = await withSessionAccountHome(accountContext, () => fetchSessionByIdCompat({ reason: 'session-control',
-              token: accountContext?.bootstrap.credentials.token ?? params.credentials.token, sessionId,
-            }));
-            await assertSessionProcessCurrent(sessionId, accountContext, attribution);
-            return isCurrentTrackedSession(params.trackedSessionsByKey, input.tracked) ? snapshot : null;
-          }, attribution);
-        },
-      });
+    if (!input.tracked.reattachedInterruptedTurnId || input.tracked.activeTurnId) return;
+    const turnCustody = await applyTrackedSessionTurnLifecycle({
+      trackedSessions: params.trackedSessionsByKey.values(),
+      sessionId: input.sessionId,
+      event: 'reconcile_reattached',
+      readReattachedTurnSnapshot: async sessionId => {
+        if (!isCurrentTrackedSession(params.trackedSessionsByKey, input.tracked)) return null;
+        const attribution = input.tracked.requesterWorkAttributionV1 ?? input.tracked.spawnOptions?.requesterWorkAttributionV1;
+        return await withSessionProcessContext(sessionId, async (accountContext) => {
+          const snapshot = await withSessionAccountHome(accountContext, () => fetchSessionByIdCompat({ reason: 'session-control',
+            token: accountContext?.bootstrap.credentials.token ?? params.credentials.token, sessionId,
+          }));
+          await assertSessionProcessCurrent(sessionId, accountContext, attribution);
+          return isCurrentTrackedSession(params.trackedSessionsByKey, input.tracked) ? snapshot : null;
+        }, attribution);
+      },
+    });
+    if (turnCustody.status === 'recorded') {
+      connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({ sessionId: input.sessionId, event: 'assistant_message_end' });
     }
+  };
+  const refreshTrackedSessionRuntimeSnapshotForPlannedRestart = async (
+    input: Readonly<{ sessionId: string; tracked: TrackedSession }>,
+  ): Promise<void> => {
+    await reconcileReattachedTurn(input);
     if (!input.tracked.spawnOptions) return;
     try {
       await refreshTrackedSessionsRuntimeSnapshot({
@@ -18286,12 +18293,7 @@ export async function startDaemonSessionControlRuntime(
     );
   });
   const reattachedRuntimeTargets: Array<ReturnType<typeof connectedServiceRuntimeRegistry.listTargets>[number]> = [];
-  const reconcileInitialRuntimeTargets = () => Promise.allSettled(
-    reattachedRuntimeTargets.map(target => reconcileObservedSessionGenerations(
-      target, shutdownCancellationDomains.daemonWorkSignal, { catchUp: true, reconcileDirectCredentialProjection: false },
-    )),
-  );
-  let initialRuntimeTargetGenerationReconciliation = reconcileInitialRuntimeTargets();
+  let initialRuntimeTargetGenerationReconciliation = Promise.resolve<PromiseSettledResult<void>[]>([]);
   // startDaemon invokes this only after installing requester runtime custody.
   const initializeReattachedSessions = async (): Promise<void> => {
     const signal = shutdownCancellationDomains.daemonWorkSignal;
@@ -18300,9 +18302,30 @@ export async function startDaemonSessionControlRuntime(
     if (signal.aborted) return;
     await recoverReattachedAgentRequestAuth(signal);
     if (signal.aborted) return;
+    const reattachedTurnChecks = new Map<TrackedSession, Promise<void>>();
+    for (const tracked of params.trackedSessionsByKey.values()) {
+      const sessionId = tracked.happySessionId;
+      if (!sessionId || !tracked.reattachedInterruptedTurnId || tracked.activeTurnId) continue;
+      const check = (async () => {
+        await reconcileReattachedTurn({ sessionId, tracked });
+        if (!signal.aborted && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
+          && tracked.reattachedInterruptedTurnId && !tracked.activeTurnId) {
+          connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+        }
+      })();
+      void check.catch(error => logger.debug('[DAEMON RUN] Failed to reconcile a reattached turn', {
+        sessionId, error: serializeAxiosErrorForLog(error),
+      }));
+      reattachedTurnChecks.set(tracked, check);
+    }
     reattachedRuntimeTargets.push(...connectedServiceRuntimeRegistry.listTargets()
       .filter(target => !connectedServiceRuntimeRegistry.isRunTarget(target)));
-    initialRuntimeTargetGenerationReconciliation = reconcileInitialRuntimeTargets();
+    initialRuntimeTargetGenerationReconciliation = Promise.allSettled(reattachedRuntimeTargets.map(async target => {
+      const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, target.sessionId);
+      const check = tracked && reattachedTurnChecks.get(tracked);
+      if (check) await check;
+      await reconcileObservedSessionGenerations(target, signal, { catchUp: true, reconcileDirectCredentialProjection: false });
+    }));
     void initialRuntimeTargetGenerationReconciliation.then((outcomes) => {
       for (const outcome of outcomes) {
         if (outcome.status === 'rejected') {

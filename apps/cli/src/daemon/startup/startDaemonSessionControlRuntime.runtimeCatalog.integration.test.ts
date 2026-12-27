@@ -19491,6 +19491,12 @@ describe('startDaemonSessionControlRuntime', () => {
         ...(['idle', 'active turn', 'reattachment', 'claimed before daemon startup', 'queued during reattachment',
             'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment'] as const)
             .map(scenario => ({ scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const })),
+        ...([
+            { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
+            poolMoveAgents[3],
+        ] as const).flatMap(agent => (['daemon restarts during an answer', 'Home confirms the answer after daemon restart',
+            'answer ends while daemon is away'] as const)
+            .map(scenario => ({ scenario, ...agent }))),
         { scenario: 'Pi startup during machine recovery', ...poolMoveAgents[3] },
         ...(['terminal creates a pool with the same account', 'terminal changes another pool to a different account',
             'terminal renews the same account key', 'terminal moves its own pool'] as const)
@@ -19515,6 +19521,9 @@ describe('startDaemonSessionControlRuntime', () => {
         const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${terminal ? 'local' : 'remote'} --started-by ${terminal ? 'terminal' : 'daemon'}`;
         const hotApply = agent === 'codex';
         const piRecovery = scenario === 'Pi startup during machine recovery';
+        const homeConfirmsAnswer = scenario === 'Home confirms the answer after daemon restart';
+        const answerEndsWhileAway = scenario === 'answer ends while daemon is away';
+        const restartsDuringAnswer = scenario === 'daemon restarts during an answer' || homeConfirmsAnswer || answerEndsWhileAway;
         const service = { pluginId, localId };
         const authenticationModeId = hotApply ? 'oauth' : legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
         const { ConnectedServiceCredentialRecordV1Schema } = await import('@happier-dev/protocol');
@@ -19542,7 +19551,7 @@ describe('startDaemonSessionControlRuntime', () => {
         onTestFinished(() => { coordinatorMock.mockImplementation(previousCoordinator); });
         const home = await mkdtemp(join(tmpdir(), 'happier-claude-pool-'));
         const originalScope = { happyHomeDir: configuration.happyHomeDir, activeServerDir: configuration.activeServerDir };
-        if (accountChangeWake || scenario === 'second move after reattachment' || hotApply) {
+        if (accountChangeWake || scenario === 'second move after reattachment' || hotApply || restartsDuringAnswer) {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
         const serviceId = buildQualifiedPluginContributionKey(service);
@@ -19650,7 +19659,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         answerPlainAccountCurrentness();
         const registry = new ConnectedServiceRuntimeRegistry();
-        const pending = [accountChangeWake ? 'before Account change' : 'birch'];
+        const pending = [accountChangeWake ? 'before Account change' : restartsDuringAnswer ? 'alder' : 'birch'];
         const vendor = vi.fn<(accountId: string, message: string) => void>();
         const stopInput = new AbortController();
         const startRunner = () => {
@@ -19760,6 +19769,10 @@ describe('startDaemonSessionControlRuntime', () => {
             runner = startRunner();
             const next = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
             if (next) vendor(selection?.activeProfileId, next.message);
+            if (next && restartsDuringAnswer) {
+                const following = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                if (following) vendor(selection?.activeProfileId, following.message);
+            }
             replacementInput.resolve(next !== null);
             return { type: 'success', sessionId };
         };
@@ -19799,6 +19812,10 @@ describe('startDaemonSessionControlRuntime', () => {
             [`happier.agent.${agent}`, ...(legacyService === 'github' ? [pluginId] : [])],
             piRecovery || hotApply ? accounts : undefined,
         );
+        if (piRecovery) {
+            // Startup materializes Pi's replacement against this machine's Run inventory.
+            Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
+        }
         let unregisterPredecessorSecrets: (() => Promise<void>) | undefined;
         if (scenario === 'second move after reattachment' || piRecovery || hotApply) {
             const registryLease = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation()!;
@@ -19835,6 +19852,7 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        let recoveredDuringAnswer: Awaited<ReturnType<typeof startRuntime>> | undefined;
         const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
         const runtime = await startRuntime(trackedSessions, registry,
             scenario === 'second move after reattachment' || piRecovery || hotApply ? accounts.activatePurposeBindings : undefined);
@@ -19952,6 +19970,84 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             const lifecycle = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleConnectedServiceTurnLifecycle!;
             const inFlight = { sessionId, turnId: 'preceding-turn' };
+            if (restartsDuringAnswer) {
+                const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+                const { adoptSessionsFromMarkers } = await import('../reattach');
+                const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+                const markers = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+                const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
+                const observed = { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!, command: processCommand };
+                await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                    readProcessIdentityByPidFn: async () => observed });
+                const restoreMarkerRead = readSessionMarkerMock.getMockImplementation()!;
+                const restoreMarkerUpdate = updateSessionMarkerActiveTurnMock.getMockImplementation()!;
+                readSessionMarkerMock.mockImplementation(markers.readSessionMarker);
+                updateSessionMarkerActiveTurnMock.mockImplementation(markers.updateSessionMarkerActiveTurn);
+                onTestFinished(() => {
+                    readSessionMarkerMock.mockImplementation(restoreMarkerRead);
+                    updateSessionMarkerActiveTurnMock.mockImplementation(restoreMarkerUpdate);
+                });
+                const first = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
+                expect(first?.message).toBe('alder');
+                if (answerEndsWhileAway) {
+                    const { applyTrackedSessionTurnLifecycle } = await import('../sessions/applyTrackedSessionTurnLifecycle');
+                    expect(await applyTrackedSessionTurnLifecycle({
+                        trackedSessions: trackedSessions.values(), ...inFlight, event: 'task_started',
+                    })).toMatchObject({ status: 'recorded', activeTurnId: inFlight.turnId });
+                } else {
+                    expect(await lifecycle({ ...inFlight, event: 'task_started' })).toMatchObject({
+                        status: 'continue', turnCustody: { status: 'recorded', activeTurnId: inFlight.turnId },
+                    });
+                }
+                vendor(accountA, first!.message);
+                await runtime.stopControlServer();
+
+                const marker = await markers.readSessionMarker(tracked.trackingKey);
+                expect(marker?.activeTurnId).toBe(inFlight.turnId);
+                const reattached = new Map<SessionTrackingKey, TrackedSession>();
+                await adoptSessionsFromMarkers({
+                    markers: [marker!], trackedSessionsByKey: reattached, deviceLocalSecretStorage,
+                    happyProcesses: [{ pid: tracked.pid, command: processCommand, type: 'daemon-spawned-session' }],
+                    processIdentityByPid: new Map([[tracked.pid, observed]]),
+                });
+                pool = { accountId: accountB, generation: 2 };
+                pending.push('birch', 'cedar');
+                const completedSession = () => ({
+                    ...createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({}) }),
+                    latestTurnId: inFlight.turnId, latestTurnStatus: 'completed',
+                });
+                if (answerEndsWhileAway) fetchSessionByIdCompatMock.mockResolvedValue(completedSession());
+                const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry());
+                await recovered.initializeReattachedSessions();
+                const reconciliation = recovered.reconcileReattachedConnectedServiceCredentialProjection();
+                const settled = reconciliation.then(() => 'reconciled', (error: Error) => error.message);
+                const retired = exit.promise.then(() => 'runner exit');
+                if (answerEndsWhileAway) {
+                    expect(await Promise.race([deferred.promise, retired, settled])).toBe('runner exit');
+                } else {
+                    const boundary = await Promise.race([deferred.promise, retired, settled]);
+                    expect.soft(boundary).toBe('turn boundary');
+                    expect(runnerLive).toBe(true);
+                    expect(pending).toEqual(['birch', 'cedar']);
+
+                    const recoveredHandlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    if (homeConfirmsAnswer) {
+                        fetchSessionByIdCompatMock.mockResolvedValue(completedSession());
+                        await recoveredHandlers.handleSessionRunnerStatusGet!({ sessionId });
+                    } else {
+                        expect(await recoveredHandlers.handleConnectedServiceTurnLifecycle!({
+                            ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed',
+                        })).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } });
+                    }
+                }
+                expect(await Promise.race([retired, settled])).toBe('runner exit');
+                await recovered.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                expect(await settled).toBe('reconciled');
+                expect(spawn).toHaveBeenCalledOnce();
+                expect(pending).toEqual([]);
+                expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountB, 'birch'], [accountB, 'cedar']]);
+                return;
+            }
             if (scenario === 'active turn') {
                 const started = await lifecycle({ ...inFlight, event: 'task_started' });
                 expect(started).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded' } });
@@ -20227,6 +20323,7 @@ describe('startDaemonSessionControlRuntime', () => {
             await unregisterPredecessorSecrets?.();
             stopPredecessor.abort();
             stopInput.abort();
+            await recoveredDuringAnswer?.stopControlServer();
             signals.mockRestore();
             pidSafety.mockRestore();
             homeRead.mockRestore();
