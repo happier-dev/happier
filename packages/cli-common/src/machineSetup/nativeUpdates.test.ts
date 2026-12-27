@@ -277,8 +277,33 @@ Conf bpftool (7.7.0+7.0.0-56.56 Ubuntu:26.04/resolute-updates [amd64])
         } finally { clock.mockRestore(); }
     });
 
-    it('decodes Fedora 41 DNF5 output into the existing observation and exact package steps', async () => {
-        const result = await observeNativeUpdates({ platform: 'linux', run: dnf5Run() });
+    it('applies the exact DNF5 candidates from the updates page', async () => {
+        let installed = false;
+        const run: NativeRun = async (executable, args, env) => {
+            if (executable === 'rpm' && args[0] === '--query') {
+                const { stdout } = dnf5Fixtures.packages.result;
+                return ok(installed ? stdout : stdout.replace('5.2.32-1.fc41', '5.2.31-1.fc41').replace('41-33', '41-32'));
+            }
+            if (executable === 'dnf' && args.includes('install')) {
+                expect(args).toEqual(['--assumeyes', 'install', '--', 'bash-0:5.2.32-1.fc41.x86_64', 'fedora-release-common-0:41-33.noarch']);
+                installed = true;
+                return ok();
+            }
+            if (executable === 'dnf' && args.includes('repoquery') && !args.includes('--upgrades')) {
+                expect(args).toEqual(['--quiet', 'repoquery', '--arch=x86_64,noarch', '--queryformat',
+                    dnf5Fixtures.packages.command[6], '--', 'bash', 'fedora-release-common']);
+                return dnf5Fixtures.packages.result;
+            }
+            return dnf5Run(installed ? 'empty' : 'updates')(executable, args, env);
+        };
+        const result = await observeNativeUpdates({ platform: 'linux', run });
+        const backend = createMachineSetupNativeBackend({ platform: 'linux', run: command => run(command.executable, command.args, command.env) });
+        const steps = createNativeUpdatesSteps({ scope: 'all', candidates: result.candidates! });
+        const plan = await checkMachineSetupEffectPlan({ basis: { kind: 'updates', machineId: 'guest', scope: 'all' }, steps: [...steps], backend });
+        expect(plan.nativeFacts).toMatchObject([{ status: 'drifted' }]);
+        expect(installed).toBe(false);
+        expect(await applyMachineSetupEffectPlan({ plan, backend })).toMatchObject({ status: 'applied' });
+        expect((await observeNativeUpdates({ platform: 'linux', run })).observation).toMatchObject({ status: 'satisfied', pendingAll: 0 });
         expect(result.observation).toEqual({ status: 'drifted', backend: 'dnf', pendingAll: 2, pendingSecurity: 1, rebootNeeded: false, heldPackages: [], checkedAt: expect.any(Number) });
         expect(createNativeUpdatesSteps({ scope: 'all', candidates: result.candidates! })).toEqual([
             { id: 'os-updates', kind: 'package', manager: 'dnf', packages: [

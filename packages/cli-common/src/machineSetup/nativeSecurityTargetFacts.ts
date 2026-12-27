@@ -1,6 +1,7 @@
 import { MachineRecipeTargetFactUnavailableErrorV1, type MachineRecipeTargetFactsV1,
     type MachineRecipeTargetFactKeyV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { NativeRun } from './nativeSystemBackend.js';
+import { readNativeDnfMajorVersion } from './nativePackageBackend.js';
 
 // This producer owns only OS security-update facts, not daemon identity facts.
 const securityFacts = ['os.packageManager', 'os.automaticUpdatesPackage', 'os.automaticUpdatesTimer', 'os.securityOrigins'] as const satisfies readonly MachineRecipeTargetFactKeyV1[];
@@ -41,9 +42,10 @@ async function securityOrigins(run: NativeRun): Promise<string> {
     return patterns.map(pattern => `    "${pattern}";`).join('\n');
 }
 
-async function nativeTimer(run: NativeRun, manager: 'apt' | 'dnf', version: string, packageName: string): Promise<string> {
+async function nativeTimer(run: NativeRun, manager: 'apt' | 'dnf', packageName: string): Promise<string> {
+    const dnf5 = packageName === 'dnf5-plugin-automatic';
     const timer = manager === 'apt' ? 'apt-daily-upgrade.timer'
-        : packageName === 'dnf5-plugin-automatic' ? 'dnf5-automatic.timer' : 'dnf-automatic.timer';
+        : dnf5 ? 'dnf5-automatic.timer' : 'dnf-automatic.timer';
     const installed = manager === 'apt' ? await run('dpkg-query', ['--listfiles', 'apt'], locale)
         : await run('rpm', ['--query', '--list', packageName], locale);
     let files = installed;
@@ -52,7 +54,7 @@ async function nativeTimer(run: NativeRun, manager: 'apt' | 'dnf', version: stri
         // package is installed. DNF4 and DNF5 have different file-list options.
         // https://dnf.readthedocs.io/en/latest/command_ref.html#repoquery-command
         // https://dnf5.readthedocs.io/en/latest/commands/repoquery.8.html
-        files = await run('dnf', ['--quiet', 'repoquery', /^4\./m.test(version) ? '--list' : '--files', packageName], locale);
+        files = await run('dnf', ['--quiet', 'repoquery', dnf5 ? '--files' : '--list', packageName], locale);
     }
     if (files.code !== 0 || !files.stdout.split(/\r?\n/).some(path =>
         path === `/usr/lib/systemd/system/${timer}` || path === `/lib/systemd/system/${timer}`)) {
@@ -83,9 +85,9 @@ export function createNativeSecurityTargetFactsReader(run: NativeRun, platform: 
         return packageManagerPromise;
     };
 
-    const readTimer = (manager: 'apt' | 'dnf', version: string, packageName: string) => {
+    const readTimer = (manager: 'apt' | 'dnf', packageName: string) => {
         if (!timerPromise) {
-            timerPromise = nativeTimer(run, manager, version, packageName)
+            timerPromise = nativeTimer(run, manager, packageName)
                 .catch(error => { timerPromise = undefined; throw error; });
         }
         return timerPromise;
@@ -108,10 +110,11 @@ export function createNativeSecurityTargetFactsReader(run: NativeRun, platform: 
         if (requested.includes('os.packageManager')) facts['os.packageManager'] = manager;
         let pendingTimer: Promise<string> | undefined;
         if (requested.includes('os.automaticUpdatesPackage') || requested.includes('os.automaticUpdatesTimer')) {
-            const packageName = manager === 'apt' ? 'unattended-upgrades' : /^4\./m.test(version) ? 'dnf-automatic'
-                : /^(?:dnf5 version )?5\./m.test(version) ? 'dnf5-plugin-automatic' : unavailable('os.automaticUpdatesPackage');
+            const dnfMajor = manager === 'dnf' ? readNativeDnfMajorVersion(version) : undefined;
+            const packageName = manager === 'apt' ? 'unattended-upgrades' : dnfMajor === 4 ? 'dnf-automatic'
+                : dnfMajor === 5 ? 'dnf5-plugin-automatic' : unavailable('os.automaticUpdatesPackage');
             if (requested.includes('os.automaticUpdatesPackage')) facts['os.automaticUpdatesPackage'] = packageName;
-            if (requested.includes('os.automaticUpdatesTimer')) pendingTimer = readTimer(manager, version, packageName);
+            if (requested.includes('os.automaticUpdatesTimer')) pendingTimer = readTimer(manager, packageName);
         }
         const pendingOrigins = requested.includes('os.securityOrigins') ? readOrigins(manager) : undefined;
         const [timerOutcome, originsOutcome] = await Promise.allSettled([

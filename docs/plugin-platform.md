@@ -1618,7 +1618,9 @@ whose `$basearch` is rendered from the observed RPM architecture. Both declare
 an HTTPS signing-key URL and full primary fingerprint. The native owner verifies
 that fingerprint before publishing the source and key; DNF also imports the
 verified key into RPM's trust database. Existing foreign sources or a different
-key refuse. DNF package transactions retain the package owner's DNF4 support.
+key refuse. The package owner supports DNF4 and DNF5. Both use a reviewed
+name, epoch, version, release and architecture for installs, and RPM for exact
+removal. DNF5 uses the documented repoquery format and install syntax.
 APT deb822 sources may retain vendor comments, display metadata and a supported
 native-only architecture without replaying the source effect. Chrome installs
 its key tools before the source, shares the existing manager selection and

@@ -217,12 +217,20 @@ async function apt(run: NativeRun, step: PackageStep) {
     return observation(step, 'drifted', { ...facts, unresolvedPackages: unresolved });
 }
 
-/** DNF4 exact-name repoquery/install-nevra; rpm erase refuses dependent removals. */
+export function readNativeDnfMajorVersion(stdout: string): 4 | 5 | undefined {
+    const version = stdout.trim();
+    if (/^(?:dnf5 version )?5\./m.test(version)) return 5;
+    if (/^4\./m.test(version)) return 4;
+}
+
+/** Query exact repository candidates; rpm erase refuses dependent removals. */
 async function dnf(run: NativeRun, step: PackageStep) {
     const manager = await run('dnf', ['--version'], locale);
     if (manager.errorCode === 'ENOENT') return unsupported(step, 'packageManager');
     if (manager.code !== 0) return unavailable(step);
-    if (!/^4\./m.test(manager.stdout.trim())) return unsupported(step, 'packageManagerVersion');
+    const major = readNativeDnfMajorVersion(manager.stdout);
+    if (major === undefined) return unsupported(step, 'packageManagerVersion');
+    const dnf5 = major === 5;
     const architecture = await run('rpm', ['--eval', '%{_arch}'], locale), arch = architecture.stdout.trim();
     if (architecture.code !== 0 || !/^[a-zA-Z0-9_]+$/.test(arch)) return unavailable(step);
     const result = await run('rpm', ['--query', '--queryformat', '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\n', '--', ...step.packages.map(pkg => pkg.name)], locale);
@@ -255,7 +263,12 @@ async function dnf(run: NativeRun, step: PackageStep) {
     > => {
         const uniqueNames = [...new Set(group.map(pkg => pkg.name))];
         const requestedSet = new Set(uniqueNames);
-        const available = await run('dnf', ['--quiet', '--setopt=exit_on_lock=True', 'repoquery-n', ...(latestOnly ? ['--latest-limit=1'] : []), '--archlist', `${arch},noarch`, '--queryformat', '%{name}\t%{epoch}:%{version}-%{release}\t%{arch}', '--', ...uniqueNames], locale);
+        // DNF5 uses explicit line endings in --queryformat and has no repoquery-n alias.
+        const available = await run('dnf', ['--quiet',
+            ...(dnf5 ? ['repoquery'] : ['--setopt=exit_on_lock=True', 'repoquery-n']),
+            ...(latestOnly ? ['--latest-limit=1'] : []),
+            ...(dnf5 ? [`--arch=${arch},noarch`] : ['--archlist', `${arch},noarch`]),
+            '--queryformat', `%{name}\t%{epoch}:%{version}-%{release}\t%{arch}${dnf5 ? '\n' : ''}`, '--', ...uniqueNames], locale);
         if (available.code === 200) return { error: observation(step, 'unavailable', facts, 'package_manager_busy') };
         if (available.code !== 0) return { error: unavailable(step, facts) };
         const availableRows = rows(available.stdout);
@@ -291,7 +304,7 @@ async function dnf(run: NativeRun, step: PackageStep) {
         if (!match) return unsupported(step, pkg.version ? 'packageVersion' : 'packageAvailability', { ...facts, package: pkg.name });
         candidates.push(`${match[0]}-${match[1]}.${match[2]}`);
     }
-    return observation(step, 'drifted', { ...facts, candidates });
+    return observation(step, 'drifted', { ...facts, candidates, ...(dnf5 ? { dnfMajor: major } : {}) });
 }
 
 const brewEnv = { ...locale, HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_INSTALL_CLEANUP: '1',
@@ -512,7 +525,9 @@ export function createNativePackageBackend(currentProcessRun: NativeRun, runAsDa
             if (step.state === 'absent') await effect('rpm', ['--erase', '--', ...changes.map(pkg => `${pkg.name}-${installed.get(packageKey(pkg))!.version}.${installed.get(packageKey(pkg))!.architecture}`)]);
             else {
                 if (!Array.isArray(state.facts.candidates) || !state.facts.candidates.every(value => typeof value === 'string')) throw new MachineSetupEffectError('required_fact_unavailable');
-                await effect('dnf', ['--assumeyes', '--setopt=exit_on_lock=True', 'install-nevra', '--', ...state.facts.candidates]);
+                await effect('dnf', ['--assumeyes',
+                    ...(state.facts.dnfMajor === 5 ? ['install'] : ['--setopt=exit_on_lock=True', 'install-nevra']),
+                    '--', ...state.facts.candidates]);
             }
         } else if (step.manager === 'brew') {
             const batches: Array<{ action: 'uninstall' | 'reinstall' | 'install'; kind: Package['kind']; names: string[] }> = [];

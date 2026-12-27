@@ -1,6 +1,7 @@
 import { matchesGlob } from 'node:path';
 import { MachineRecipePackageStepV1Schema, type MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { readNativeAptPackages } from './nativeAptPackages.js';
+import { readNativeDnfMajorVersion } from './nativePackageBackend.js';
 import type { NativeRun } from './nativeSystemBackend.js';
 import { MachineSetupEffectError, type MachineSetupStepObservationV1 } from './index.js';
 
@@ -65,7 +66,7 @@ export async function observeNativeUpdateHold(run: NativeRun, step: HoldStep) {
     }
     const version = await run('dnf', ['--version'], locale);
     if (version.code !== 0) return observation('unavailable', { requiredFact: 'packageManager' });
-    const dnf5 = /^(?:dnf5 version )?5\./m.test(version.stdout.trim());
+    const dnf5 = readNativeDnfMajorVersion(version.stdout) === 5;
     const rules = await readDnfVersionLocks(run, dnf5);
     if (rules === 'unsupported') return observation('unsupported', { requiredFact: 'versionlock' });
     if (!rules) return observation('unavailable', { requiredFact: 'versionlock' });

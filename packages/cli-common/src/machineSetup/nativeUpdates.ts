@@ -6,6 +6,7 @@ import type { MachineSetupNativeCommandResult } from './nativeBackend.js';
 import type { NativeRun } from './nativeSystemBackend.js';
 import { readNativeAptPackages } from './nativeAptPackages.js';
 import { dnfRuleMatchesName, readDnfVersionLocks } from './nativeUpdateHolds.js';
+import { readNativeDnfMajorVersion } from './nativePackageBackend.js';
 
 export type NativeUpdatesCandidates = Readonly<{
     manager: 'apt' | 'dnf';
@@ -123,8 +124,9 @@ async function dnf(run: NativeRun): Promise<NativeUpdatesObservation> {
     const version = await run('dnf', ['--version'], locale);
     if (version.errorCode === 'ENOENT') return unsupported();
     if (version.code !== 0) return unavailable('dnf', version);
-    const dnf5 = /^(?:dnf5 version )?5\./m.test(version.stdout.trim());
-    if (!dnf5 && !/^4\./m.test(version.stdout.trim())) return unsupported('dnf');
+    const major = readNativeDnfMajorVersion(version.stdout);
+    if (major === undefined) return unsupported('dnf');
+    const dnf5 = major === 5;
     const architecture = await run('rpm', ['--eval', '%{_arch}'], locale);
     const arch = architecture.stdout.trim();
     if (architecture.code !== 0 || !/^[A-Za-z0-9_]+$/.test(arch)) return unavailable('dnf', architecture);
