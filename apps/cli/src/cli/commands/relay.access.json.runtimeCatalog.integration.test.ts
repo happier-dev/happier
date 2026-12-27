@@ -300,7 +300,7 @@ describe('happier relay access --json', () => {
         const configDir = join(home, 'relay', 'access');
         mkdirSync(configDir, { recursive: true, mode: 0o700 });
         const configPath = join(configDir, 'local.json');
-        writeFileSync(configPath, '{}\n', 'utf8');
+        writeFileSync(configPath, JSON.stringify(selection('lan', { url: 'https://old.lan.test' })), 'utf8');
         chmodSync(configPath, 0o644);
 
         const output = captureConsoleLogAndMuteStdout();
@@ -820,6 +820,26 @@ describe('happier relay access --json', () => {
         });
     });
 
+    it('refuses another method while the saved public address is still open', async () => {
+        const configPath = join(home, 'relay', 'access', 'local.json');
+        const saved = JSON.stringify(selection('tailscaleFunnel'));
+        mkdirSync(join(configPath, '..'), { recursive: true });
+        writeFileSync(configPath, saved, 'utf8');
+        const output = captureConsoleLogAndMuteStdout();
+        const prevExitCode = process.exitCode;
+        process.exitCode = undefined;
+        try {
+            const args = ['relay', 'access', 'configure', '--provider', 'lan', '--url', 'https://new.lan.test', '--json'];
+            await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
+            expect(JSON.parse(output.logs.join('\n').trim())).toMatchObject({ ok: false, error: { code: 'provider_conflict' } });
+            expect(process.exitCode).toBeGreaterThan(0);
+            expect(readFileSync(configPath, 'utf8')).toBe(saved);
+        } finally {
+            output.restore();
+            process.exitCode = prevExitCode;
+        }
+    });
+
     it.skipIf(process.platform === 'win32').each([
         { name: 'saves the choice on the remote computer', writable: true },
         { name: 'reports a failed save and keeps the old choice when the remote file cannot be written', writable: false },
@@ -1236,8 +1256,10 @@ echo "[127.0.0.1]:53621 ssh-ed25519 AAAATESTKEY"
             expect(parsed.data?.shareUrl).toBe('https://relay.remote.lan.test');
 
             const invocations = fakeSsh.readInvocations();
-            expect(invocations.length).toBe(1);
-            const args = invocations[0] ?? [];
+            // The saved setting is read before it is replaced.
+            expect(invocations.length).toBe(2);
+            expect(invocations[0]?.join(' ')).toContain('cat ~/.happier/relay/access/local.json');
+            const args = invocations[1] ?? [];
             expect(args.includes('dev@example.test')).toBe(true);
             expect(args.join(' ')).toContain('relay/access/local.json');
             expect(args.join(' ')).toContain('mkdir -p ~/.happier/relay/access');

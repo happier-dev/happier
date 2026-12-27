@@ -104,6 +104,7 @@ export {
   type RemoteSshManageHostDeps,
 } from './remoteSshManageHostKind.js';
 export {
+  assertRelayAccessCanBeReplaced,
   createRelayAccessConfigureTaskKind,
   createRelayAccessDisableTaskKind,
   createRelayAccessStatusTaskKind,

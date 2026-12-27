@@ -55,7 +55,7 @@ export async function parseHomeRelayAccessRecord(raw: string): Promise<LocalRela
     const selection = record && parseRelayAccessConfig(record.selection, relayAccessProviderDescriptors.filter(descriptor =>
         descriptor.definition.targets.includes('homeRelay')));
     if (!selection) {
-        throw Object.assign(new Error('The saved relay access setting of this computer cannot be read, so nothing was changed. Its public address may still be open.'),
+        throw Object.assign(new Error('The saved relay access setting of this computer cannot be read, so nothing was changed. Its public address may still be open. Turn that off where it was set up, then delete relay/access/local.json in the Happier folder.'),
             { code: 'relay_access_record_unreadable' });
     }
     return { ...record, selection };

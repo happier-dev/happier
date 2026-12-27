@@ -21,7 +21,7 @@ describe('relay access shared system task kinds', () => {
     const deps = { getProvider: getRelayAccessProvider, createExecutionContext: () => ({ env: {}, upstreamUrl: null }) };
     const kind = operation === 'status'
       ? createRelayAccessStatusTaskKind({ ...deps, readConfig: async () => ({ selection: persisted }) })
-      : createRelayAccessConfigureTaskKind({ ...deps, writeConfig: async ({ config: next }) => { persisted = next; } });
+      : createRelayAccessConfigureTaskKind({ ...deps, readConfig: async () => ({ selection: persisted }), writeConfig: async ({ config: next }) => { persisted = next; } });
     const taskKind = `relay.access.${operation}.v1`;
     const runner = createSystemTasksRunner({ kinds: { [taskKind]: kind } });
     await runner.start({ taskId: 'lan', kind: taskKind,
@@ -56,6 +56,7 @@ describe('relay access shared system task kinds', () => {
     const config = selection('cloudflareNamed', { hostname: 'relay.example.test' }, [...accountRefs]);
     let persisted: RelayAccessConfig | null = null;
     const kind = createRelayAccessConfigureTaskKind({
+      readConfig: async () => null,
       writeConfig: async ({ config: next }) => { persisted = next; },
       getProvider: getRelayAccessProvider, createExecutionContext: () => ({ env: {}, upstreamUrl: null }),
     });
@@ -82,6 +83,7 @@ describe('relay access shared system task kinds', () => {
       throw new Error('Unexpected native command');
     };
     const kind = createRelayAccessConfigureTaskKind({
+      readConfig: async () => null,
       writeConfig: async ({ config: next }) => { persisted = next; },
       getProvider: getRelayAccessProvider,
       createExecutionContext: ({ upstreamUrl }) => ({ env: { HAPPIER_TAILSCALE_BIN: '/test/tailscale' }, upstreamUrl, runCommand }),
@@ -93,6 +95,34 @@ describe('relay access shared system task kinds', () => {
         reason: 'tailscale_serve_approval_required', approvalUrl: 'https://login.tailscale.com/f/serve?node=node-123' } } });
     expect(persisted).toEqual(config);
     expect(requests.every(request => request.signal === controller.signal && Number(request.timeoutMs) > 0)).toBe(true);
+  });
+
+  it.each([
+    { name: 'another method while an address is open', saved: { selection: selection('tailscaleFunnel') }, next: 'lan', allowed: false },
+    { name: 'the same method while it is open at another address', next: 'tailscaleFunnel', allowed: false,
+      saved: { selection: selection('tailscaleFunnel'), route: { ownerId: 'home', hostname: 'machine.tailnet.ts.net', httpsPort: 8443, path: '/', upstream: 'http://127.0.0.1:3005' } } },
+    { name: 'the same method again', saved: { selection: selection('tailscaleFunnel') }, next: 'tailscaleFunnel', allowed: true },
+    { name: 'a method that opened nothing', saved: { selection: selection('lan', { url: 'https://old.lan.test' }) }, next: 'lan', allowed: true },
+  ] as const)('configures over $name (allowed=$allowed)', async ({ saved, next, allowed }) => {
+    const config = selection(next, next === 'lan' ? { url: 'https://new.lan.test' } : undefined);
+    const commands: string[][] = [];
+    const written: (RelayAccessConfig | null)[] = [];
+    const kind = createRelayAccessConfigureTaskKind({
+      readConfig: async () => saved, writeConfig: async ({ config: value }) => { written.push(value); }, getProvider: getRelayAccessProvider,
+      createExecutionContext: ({ upstreamUrl }) => ({ env: { HAPPIER_TAILSCALE_BIN: '/test/tailscale' }, upstreamUrl,
+        runCommand: async request => {
+          commands.push([...request.args]);
+          return { command: request.command, args: request.args, exitCode: 0, stdout: '', stderr: '' };
+        } }),
+    });
+    const pending = kind.run({ params: { target, config, upstreamUrl: 'http://127.0.0.1:3005' }, emit: () => {}, prompt: noPrompt });
+    if (allowed) {
+      await pending;
+      expect(written).toEqual([config]);
+    } else {
+      await expect(pending).rejects.toMatchObject({ code: 'provider_conflict' });
+      expect({ written, commands }).toEqual({ written: [], commands: [] });
+    }
   });
 
   it.each([false, true])('clears configuration only after the native disable succeeds (refused=%s)', async refused => {

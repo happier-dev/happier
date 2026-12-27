@@ -173,6 +173,7 @@ export function createHsetupSystemTaskRegistry(deps: HsetupRegistryDeps = {}): S
   );
   const relayAccessConfigureHandler = systemTasks.createExecutionRunnerFromKind(
     systemTasks.createRelayAccessConfigureTaskKind({
+      readConfig: relayAccessDeps.readConfig,
       writeConfig: async (params) => {
         await relayAccessDeps.writeConfig({
           target: params.target,

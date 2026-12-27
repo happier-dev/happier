@@ -675,6 +675,7 @@ async function cmdConfigure(args: string[]): Promise<void> {
         ? await resolveRelayAccessUpstreamUrl(upstream.value, target)
         : null;
     const kind = systemTasksMod.createRelayAccessConfigureTaskKind({
+        readConfig: async (params) => await readRelayAccessConfig({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),
         writeConfig: async (params) => {
             await writeRelayAccessConfig({ target: params.target, config: params.config, ...(sshRunner ? { runner: sshRunner } : {}) });
         },

@@ -142,6 +142,24 @@ describe('createSecureAccessTailscaleHandler', () => {
         });
     });
 
+    it('keeps the saved public address when Tailscale already shares this Home another way', async () => {
+        const writeConfig = vi.fn(async () => undefined);
+        await expect(collectHandlerRun({
+            handler: createSecureAccessTailscaleHandler({
+                inspectState: async () => ({ installed: true, loggedIn: true, running: true, daemonReachable: true, authUrl: null,
+                    shareableHttpsUrl: 'https://relay.tailf00.ts.net' }),
+                relayAccess: {
+                    readConfig: async () => ({ selection: { provider: { kind: 'builtin', id: 'tailscaleFunnel' }, config: {}, credentialRefs: [] } }),
+                    getProvider: provider => relayAccessActual.getRelayAccessProvider(provider),
+                    writeConfig,
+                    createExecutionContext: ({ upstreamUrl }) => ({ env: {}, upstreamUrl }),
+                },
+            }),
+            input: { upstreamUrl: 'http://127.0.0.1:3005', installPolicy: 'skip' },
+        })).rejects.toMatchObject({ code: 'provider_conflict' });
+        expect(writeConfig).not.toHaveBeenCalled();
+    });
+
     it('delegates the secure-access serve enable step to the relay-access tailscaleServe provider', async () => {
 
         const abortController = new AbortController();
@@ -748,6 +766,7 @@ describe('createSecureAccessTailscaleHandler', () => {
                         status,
                         disable: vi.fn(),
                     })),
+                    readConfig: async () => null,
                     writeConfig: vi.fn(async () => undefined),
                     createExecutionContext,
                 },
@@ -825,6 +844,7 @@ describe('createSecureAccessTailscaleHandler', () => {
                 getProvider: vi.fn(() => {
                     throw new Error('provider resolution should not run before tailscale is installed');
                 }),
+                readConfig: async () => null,
                 writeConfig: vi.fn(async () => undefined),
                 createExecutionContext,
             },

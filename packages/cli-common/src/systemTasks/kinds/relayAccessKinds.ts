@@ -49,6 +49,7 @@ export type RelayAccessStatusKindDeps = Readonly<{
 }>;
 
 export type RelayAccessConfigureKindDeps = Readonly<{
+  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<LocalRelayAccessConfig | null>;
   writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig }>) => Promise<void>;
   getProvider: (provider: AccessProviderRefV1) => RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => RelayAccessExecutionContext;
@@ -104,6 +105,7 @@ export function createRelayAccessConfigureTaskKind(deps: RelayAccessConfigureKin
   return {
     async run(ctx) {
       const parsed = parseRelayAccessConfigureParams(ctx.params);
+      await assertRelayAccessCanBeReplaced(deps, parsed.target, parsed.config);
 
       ctx.emit({
         type: 'progress',
@@ -191,6 +193,24 @@ export function createRelayAccessDisableTaskKind(deps: RelayAccessDisableKindDep
       return buildDisabledRelayAccessSnapshot();
     },
   };
+}
+
+/**
+ * Saving another method, or the same one at another address, would forget an address that is still open:
+ * neither status nor disable could name it any more. These tasks open the root of port 443.
+ */
+export async function assertRelayAccessCanBeReplaced(
+  deps: Pick<RelayAccessConfigureKindDeps, 'readConfig' | 'getProvider'>,
+  target: RelayAccessTaskTarget,
+  next: RelayAccessConfig,
+): Promise<void> {
+  const saved = await deps.readConfig({ target });
+  if (!saved || !deps.getProvider(saved.selection.provider).disable) return;
+  const { route, selection } = saved;
+  if (readBuiltinRelayAccessProviderId(selection.provider) === readBuiltinRelayAccessProviderId(next.provider)
+    && (!route || (route.httpsPort === 443 && route.path === '/'))) return;
+  throw new SystemTaskExecutionError('provider_conflict',
+    'This computer already has another relay access address. Turn it off first with "happier relay access disable".');
 }
 
 /** What was saved with its route is inspected and turned off at exactly that port and path. */

@@ -84,7 +84,7 @@ describe('tailscale relay access providers through native commands', () => {
       return { ...request, stdout, exitCode: status ? 0 : 1,
         stderr: status ? '' : `${refusal}\n/private/alice token=secret-value` };
     };
-    const task = createRelayAccessConfigureTaskKind({ writeConfig: async () => {}, getProvider: () => provider,
+    const task = createRelayAccessConfigureTaskKind({ readConfig: async () => null, writeConfig: async () => {}, getProvider: () => provider,
       createExecutionContext: () => ({ env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl, runCommand }) });
     const result = await task.run({ params: { target: { kind: 'local' }, config, upstreamUrl },
       emit: () => {}, prompt: async () => { throw new Error('Unexpected approval prompt'); } });
