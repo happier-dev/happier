@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
@@ -331,4 +332,18 @@ describe("voice provider conversation identity backfill batch reads and collisio
             expect(row.providerConversationKey).toBeNull();
         }
     });
+
+    it("runs the maintenance command on SQLite when no database provider is set", async () => {
+        const { conversation } = await createLegacyIdentity({ publicKey: "pk-command", providerConversationId: "conv_command" });
+        const env: NodeJS.ProcessEnv = { ...process.env, HAPPIER_SERVER_FLAVOR: "light" };
+        delete env.HAPPIER_DB_PROVIDER;
+        delete env.HAPPY_DB_PROVIDER;
+
+        const run = spawnSync(process.execPath, ["./scripts/runTsx.mjs", "--tsconfig", "./tsconfig.exec.json",
+            "./scripts/voiceProviderIdentityBackfill.ts", "run", "--batch-delay-ms=0"], { env, encoding: "utf8" });
+
+        expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
+        expect(await db.voiceConversation.findUniqueOrThrow({ where: { id: conversation.id } }))
+            .toMatchObject({ providerConversationKey: expect.any(String) });
+    }, 120_000);
 });

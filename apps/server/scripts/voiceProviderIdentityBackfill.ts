@@ -42,6 +42,8 @@ async function main(signal: AbortSignal): Promise<number> {
         ? "sqlite"
         : "postgres";
     const provider = resolveVoiceProviderIdentityBackfillOperatorProvider(process.env, fallback);
+    // The lock and the transactions read the provider from here.
+    process.env.HAPPIER_DB_PROVIDER = provider;
 
     // The automatic startup upgrade handles MySQL data. This legacy command only
     // runs the manual backfill on the providers it has historically supported.
