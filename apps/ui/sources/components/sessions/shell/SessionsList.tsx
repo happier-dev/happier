@@ -13,9 +13,8 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { sessionListStyles } from './sessionListStyles';
 import { SessionListDropOverlay } from './drag/SessionListDropOverlay';
 import { SessionListVirtualizedContent } from './sessionListVirtualizedContent';
-import { isMyWorkFirstAnswerPending, projectMyWorkSourceEntries, projectMyWorkSourceStatuses, useMyWorkSourceProjection } from './myWorkSourceRows';
+import { isMyWorkFirstAnswerPending, projectMyWorkReviewLinks, projectMyWorkSourceEntries, projectMyWorkSourceStatuses, useMyWorkSourceProjection } from './myWorkSourceRows';
 import { useMyWorkSources } from './useMyWorkSources';
-import { joinMyWorkReviewsToRuns } from '@/sync/domains/sessionList/sessionListIndex';
 import { SessionListSearchChrome } from './search/SessionListSearchChrome';
 import { buildSessionListActiveFilterChips, isSessionListWorkFilterDefault, readSessionListWorkFilterSummary } from './search/SessionListFilterControl';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -447,8 +446,9 @@ function VisibleSessionsListViewContent(
         counts: props.paneState.conditionValueCounts,
         countRequest: surfaceOwnership.dataActive ? props.paneState.conditionValueCountRequest : undefined,
     });
-    const baseIndex = props.paneState.visibleSessionListIndex;
-    const joinedReviews = React.useMemo(() => joinMyWorkReviewsToRuns(baseIndex ?? [], reviews), [baseIndex, reviews]);
+    const { visibleSessionListIndex: baseIndex, workflowRunWindow, addressedWorkflowRunWindows } = props.paneState;
+    const joinedReviews = React.useMemo(() => projectMyWorkReviewLinks(baseIndex, reviews, workflowRunWindow, addressedWorkflowRunWindows),
+        [baseIndex, reviews, workflowRunWindow, addressedWorkflowRunWindows]);
     const renderedPaneState = React.useMemo(() =>
         conditionValueCounts === props.paneState.conditionValueCounts
             ? props.paneState : { ...props.paneState, conditionValueCounts },

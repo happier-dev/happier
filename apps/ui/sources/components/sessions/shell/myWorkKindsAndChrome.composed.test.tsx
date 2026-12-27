@@ -3,10 +3,17 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { router } from 'expo-router';
+import { HappierTextLinkButton } from '@happier-dev/plugin-ui/presentation';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
+import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import * as subscriptions from '@/sync/domains/state/storageSubscriptions';
+import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -77,8 +84,8 @@ function reviewPage(id: string, cursor: string | null) {
 }
 
 
-async function prepareMyWork({ fresh = false, paged = false } = {}) {
-    const home = await homes.addHome({ name: 'Home', serverUrl: 'https://mixed-kinds.test', accountId: 'alice', currentAccount: true });
+async function prepareMyWork({ fresh = false, paged = false, workflows = false, serverUrl = 'https://mixed-kinds.test' } = {}) {
+    const home = await homes.addHome({ name: 'Home', serverUrl, accountId: 'alice', currentAccount: true, ...(workflows ? { hostedEscrowEnabled: false } : {}) });
     const restore = storage.getState();
     storage.setState({ profileScope: { serverId: home, accountId: 'alice' } });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
@@ -110,21 +117,167 @@ async function prepareMyWork({ fresh = false, paged = false } = {}) {
         settingsVersion: restore.settingsVersion, profileScope: restore.profileScope, artifacts: restore.artifacts }) };
 }
 
-function MyWork({ phone = false, listVisible = true, onController }: {
+function MyWork({ phone = false, listVisible = true, dataActive = true, onController }: {
     phone?: boolean;
     listVisible?: boolean;
+    dataActive?: boolean;
     onController?: (controller: SessionListViewFilterController) => void;
 }) {
     const controller = useSessionListViewFilterController();
     React.useEffect(() => onController?.(controller), [controller, onController]);
     const list = listVisible ? <SessionsListViewWithFilterController corpusStorage="active" filterController={controller}
-        pathname="/" surfaceOwnership={{ ownerKey: phone ? 'phone-root' : 'sidebar' }} /> : null;
+        pathname="/" surfaceOwnership={{ ownerKey: phone ? 'phone-root' : 'sidebar', dataActive }} /> : null;
     return <InjectedAuthProvider credentials={{ token: 'fixture', secret: '' }}>
         <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider>
             {phone ? <PhoneMainTabShell>{list}</PhoneMainTabShell> : list}
         </CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
     </InjectedAuthProvider>;
 }
+
+it('keeps five mounted Reviews idle while another Discussion page arrives', async () => {
+    const { home, restore } = await prepareMyWork({ fresh: true, paged: true });
+    const indexes = await import('@/sync/domains/sessionList/sessionListIndex');
+    const join = vi.spyOn(indexes, 'joinMyWorkReviewsToRuns');
+    const filters = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
+    const compile = filters.compileSessionListFilterV1;
+    const deriveReview = vi.fn();
+    const filter = vi.spyOn(filters, 'compileSessionListFilterV1').mockImplementation(input => {
+        const match = compile(input);
+        return facts => {
+            if (facts.kind === 'review') deriveReview();
+            return match(facts);
+        };
+    });
+    const rowWork = createCommittedFiberRenderCounter();
+    const reviews = Array.from({ length: 5 }, (_, index) => reviewPage(`release-review-${index}`, null).items[0]!);
+    homes.answer(home, 'POST /v1/reviews/list', { select: input => ({
+        body: input && typeof input === 'object' && 'cursor' in input
+            ? reviewPage('later-review', null) : { items: reviews, cursor: 'later-review' },
+    }) });
+    let controller!: SessionListViewFilterController;
+    let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+    const screen = await renderScreenWithHappierUi(
+        <React.Profiler id="my-work" onRender={() => { if (readRoot) rowWork.onCommitRoot(readRoot()); }}>
+            <MyWork onController={current => { controller = current; }} />
+        </React.Profiler>,
+    );
+    readRoot = readTestRendererRoot(screen.tree.root);
+    const loadMore = (kind: 'discussions' | 'reviews') => pressTestInstanceAsync(
+        screen.findByTestId(`my-work-source:${kind}:${home}`)!.findAll(node =>
+            node.props.testID === 'session-list-query-action:load_more' && typeof node.props.onPress === 'function')[0]!,
+    );
+    try {
+        await waitForHomeGovernance(() => {
+            for (const { reviewId } of reviews) expect(screen.findByTestId(`my-work-review:${reviewId}`)).not.toBeNull();
+        });
+        expect(join).toHaveBeenCalled();
+        expect(deriveReview).toHaveBeenCalled();
+        join.mockClear();
+        deriveReview.mockClear();
+        rowWork.start();
+
+        await loadMore('discussions');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session-discussion-row-later-discussion')).not.toBeNull());
+        rowWork.stop();
+        const { commits, renders, mounts } = rowWork.read();
+        expect(commits).toBeGreaterThan(0);
+        expect.soft(deriveReview).toHaveBeenCalledTimes(0);
+        expect.soft(join).toHaveBeenCalledTimes(0);
+        expect.soft(renders.get('ReviewWorkRow') ?? 0).toBe(0);
+        expect.soft(mounts.get('ReviewWorkRow') ?? 0).toBe(0);
+
+        await loadMore('reviews');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('my-work-review:later-review')).not.toBeNull());
+        const title = 'Release checklist';
+        await act(async () => storage.getState().applyArtifacts([{
+            id: 'later-review', title, sourceServerId: home, header: null, body: null, isDecrypted: true,
+            ownerAccountId: 'alice', access: 'owner', storageMode: 'plain',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }]));
+        expect(screen.getTextContent()).toContain(title);
+        await act(async () => controller.setSearchQuery(title));
+        expect(screen.findByTestId('my-work-review:later-review')).not.toBeNull();
+        expect(screen.findByTestId('my-work-review:release-review-0')).toBeNull();
+    } finally {
+        await screen.unmount();
+        join.mockRestore();
+        filter.mockRestore();
+        restore();
+    }
+});
+
+it.each([
+    { count: 1, peer: false },
+    { count: 5, peer: false },
+    { count: 1, peer: true },
+    { count: 5, peer: true },
+])('opens held Run links from $count Reviews (second Home: $peer) without exact subscriptions', async ({ count, peer }) => {
+    const { home, restore } = await prepareMyWork({ fresh: true, workflows: true, serverUrl: `https://mixed-kinds-${count}-${peer}.test` });
+    const empty = { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+    homes.answer(home, WORKFLOW_RUN_STORAGE_HTTP_PATH, { body: empty });
+    const accountId = peer ? 'bob' : 'alice';
+    const targetHome = peer ? await homes.addHome({
+        name: 'Another Home', serverUrl: `https://mixed-kinds-other-${count}.test`, accountId, active: false, hostedEscrowEnabled: false,
+    }) : home;
+    if (peer) await homes.selectHomes([home, targetHome]);
+    const runs = Array.from({ length: count }, (_, index) => createWorkflowRunSummaryFixture({
+        id: `review-run-${index}`, ownerAccountId: accountId, sourceArtifactId: '10000000-0000-4000-8000-000000000001',
+        startedBy: 'user',
+        origin: peer && index === 0 ? { kind: 'automation', automationId: 'review-trigger' } : { kind: 'direct' },
+    }));
+    const definition = createWorkflowDefinitionFixture({
+        blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }],
+    });
+    homes.answer(targetHome, WORKFLOW_RUN_STORAGE_HTTP_PATH, { body: await createWorkflowRunListStorageFixture({ runs, definition }) });
+    homes.answer(targetHome, 'POST /v1/reviews/list', { body: ReviewListResponseV1Schema.parse({
+        items: runs.map(run => ({ ...reviewPage(`linked-${run.id}`, null).items[0], workflowRunId: run.id })),
+        cursor: null,
+    }) });
+
+    const subscribe = subscriptions.subscribeStoragePaths;
+    const exactSubscriptions = new Set<() => void>();
+    const subscribed = vi.spyOn(subscriptions, 'subscribeStoragePaths').mockImplementation((paths, listener) => {
+        const unsubscribe = subscribe(paths, listener);
+        if (!paths.some(path => path[1] === 'workflowRunDetailsById' && path.length === 3)) return unsubscribe;
+        exactSubscriptions.add(unsubscribe);
+        return () => { exactSubscriptions.delete(unsubscribe); unsubscribe(); };
+    });
+    const push = vi.spyOn(router, 'push');
+    try {
+        const screen = await renderScreenWithHappierUi(<MyWork />);
+        try {
+            const links = () => screen.root.findAllByType(HappierTextLinkButton)
+                .filter(link => link.props.label === t('sessionsList.filtersShowRuns'));
+            await waitForHomeGovernance(() => {
+                for (const run of runs) expect(screen.findByTestId(`my-work-review:linked-${run.id}`)).not.toBeNull();
+                expect(links()).toHaveLength(count);
+            });
+            expect.soft(exactSubscriptions.size).toBe(0);
+            const exactReads = () => homes.requestsFor(WORKFLOW_RUN_STORAGE_HTTP_PATH).filter(({ input }) =>
+                input && typeof input === 'object' && 'operation' in input && input.operation !== 'list');
+            expect.soft(exactReads()).toHaveLength(0);
+            for (const link of links()) await pressTestInstanceAsync(link);
+            const targets = push.mock.calls.map(([href]) => {
+                const url = new URL(String(href), 'https://app.test');
+                return { home: url.searchParams.get('serverId'), target: readWorkflowRunTarget({
+                    ...Object.fromEntries(url.searchParams), runId: url.pathname.split('/').at(-1),
+                }) };
+            });
+            expect.soft(targets).toEqual(expect.arrayContaining(runs.map(run => ({
+                home: targetHome,
+                target: run.origin.kind === 'automation' ? { kind: 'occurrence', automationId: run.origin.automationId, runId: run.id }
+                    : { kind: 'managed', runId: run.id },
+            }))));
+            await screen.update(<MyWork dataActive={false} />);
+            expect.soft(exactSubscriptions.size).toBe(0);
+            expect(exactReads()).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    } finally {
+        subscribed.mockRestore();
+        push.mockRestore();
+        restore();
+    }
+});
 
 it('keeps every My work kind reachable when only Discussions and Reviews have rows', async () => {
     const { restore } = await prepareMyWork();

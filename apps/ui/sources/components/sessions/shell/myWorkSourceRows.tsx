@@ -27,11 +27,12 @@ import { Typography } from '@/constants/Typography';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { buildSessionListIndexNodeId, joinMyWorkReviewsToRuns, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { createWorkflowRunListRowRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { useWorkflowRun } from '@/sync/domains/state/storage';
+import type { VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
+import type { WorkflowRunListRow } from '@/sync/store/domains/workflowRuns';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { addSessionListSourceKindCounts, type SessionListConditionValueCountRequest, type SessionListConditionValueCounts } from '@/sync/domains/session/listing/sessionListConditionValueCounts';
 import { t } from '@/text';
@@ -47,6 +48,10 @@ import type { MixedWorkVirtualizedRows, SessionListVirtualizedNode } from './ses
 import type { MyWorkSourceState, MyWorkUnboundHome, QualifiedMyWorkReview } from './useMyWorkSources';
 
 type RunRow = Extract<SessionListIndexItem, { type: 'workflow_run' }>;
+type ReviewRunHref = ReturnType<typeof createWorkflowRunListRowRoute>;
+type ReviewEntry = Readonly<{ review: QualifiedMyWorkReview } & (
+    { run: null } | { run: RunRow; runHref: ReviewRunHref }
+)>;
 
 const styles = StyleSheet.create((theme) => ({
     // The age's role in this list, as the Session and Discussion rows beside it draw theirs.
@@ -66,17 +71,14 @@ const DiscussionWorkRow = React.memo(function DiscussionWorkRow(props: Readonly<
         geometry="column" showKindMark={props.showKindMark} attentionReason={null} attentionType={null} href={href} onOpenDiscussion={open} />;
 });
 
-const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindMark }: Readonly<{
+const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, runHref, showKindMark }: Readonly<{
     review: QualifiedMyWorkReview;
-    run: RunRow | null;
+    runHref: ReviewRunHref | null;
     showKindMark: boolean;
 }>) {
     const router = useRouter();
     const { item, scope } = review;
     const waits = useReviewWaits(scope)(item);
-    const runRow = useWorkflowRun(run?.runId ?? null, { scope, enabled: run !== null });
-    const runHref = run === null ? null : runRow
-        ? createWorkflowRunListRowRoute(runRow, run.serverId) : createWorkflowRunRoute(run.runId, run.serverId);
     const title = review.openedTitle || t('detailsSurface.review.title');
     const age = useSessionRowActivityAge(item.updatedAt);
     const href = reviewViewRoute(item.reviewId, { serverId: scope.serverId });
@@ -140,31 +142,31 @@ export function useMyWorkSourceProjection(input: Readonly<{
     }) : NO_REVIEW_TITLES), titleScope);
     const matchTitle = React.useMemo(() => compileSessionListTitleSearch(filters.searchQuery), [filters.searchQuery]);
 
-    const projection = React.useMemo(() => {
+    const matches = React.useMemo(() => {
         const { searchQuery: _searchQuery, ...selection } = filters;
         const matchCondition = compileSessionListFilterV1(selection);
         const matchSaved = savedFilter ? compileSessionListFilterV1(savedFilter) : undefined;
-        const matches = (facts: SessionListFilterFactsV1, title: string | null | undefined) =>
+        return (facts: SessionListFilterFactsV1, title: string | null | undefined) =>
             matchTitle(title) && matchCondition(facts) === 'match' && (!matchSaved || matchSaved(facts) === 'match');
+    }, [filters, matchTitle, savedFilter]);
 
-        const discussions = sources.flatMap(state => {
-            if (state.kind !== 'discussions') return [];
-            const { serverId, scope } = state.source.binding;
-            const items = state.snapshot.items.filter(item => matches({
-                kind: 'discussion', serverId, owner: { serverId, accountId: item.ownerAccountId },
-                updatedAt: item.latestMessage.createdAt, attentionRequired: item.unreadMentionCount > 0,
-            }, item.title));
-            return [{ scope, items }];
-        });
-        const visibleReviews = reviews.flatMap((review, index) => {
-            const openedTitle = titles[index];
-            return matches({
-                kind: 'review', serverId: review.serverId, updatedAt: review.item.updatedAt,
-                attentionRequired: review.item.needsYou.needsYou,
-            }, openedTitle) ? [{ ...review, openedTitle }] : [];
-        });
-        return { discussions, reviews: visibleReviews };
-    }, [filters, matchTitle, reviews, savedFilter, sources, titles]);
+    const discussions = React.useMemo(() => sources.flatMap(state => {
+        if (state.kind !== 'discussions') return [];
+        const { serverId, scope } = state.source.binding;
+        const items = state.snapshot.items.filter(item => matches({
+            kind: 'discussion', serverId, owner: { serverId, accountId: item.ownerAccountId },
+            updatedAt: item.latestMessage.createdAt, attentionRequired: item.unreadMentionCount > 0,
+        }, item.title));
+        return [{ scope, items }];
+    }), [matches, sources]);
+
+    const visibleReviews = React.useMemo(() => reviews.flatMap((review, index) => {
+        const openedTitle = titles[index];
+        return matches({
+            kind: 'review', serverId: review.serverId, updatedAt: review.item.updatedAt,
+            attentionRequired: review.item.needsYou.needsYou,
+        }, openedTitle) ? [{ ...review, openedTitle }] : [];
+    }), [matches, reviews, titles]);
 
     const conditionValueCounts = React.useMemo(() => {
         if (countRequest?.fieldId !== 'show' || unboundHomes.size > 0) return counts;
@@ -173,26 +175,51 @@ export function useMyWorkSourceProjection(input: Readonly<{
         return addSessionListSourceKindCounts(countRequest, counts, {
             ...(discussionSources.length && discussionSources.every(({ snapshot }) =>
                 snapshot.status === 'ready' && !snapshot.incomplete && snapshot.nextCursor === null)
-                ? { discussions: projection.discussions.reduce((total, { items }) => total + items.length, 0) } : {}),
+                ? { discussions: discussions.reduce((total, { items }) => total + items.length, 0) } : {}),
             ...(reviewSources.length && reviewSources.every(({ snapshot }) =>
                 snapshot.status === 'ready' && !snapshot.stale && snapshot.cursor === null)
                 && (matchTitle(undefined) || titles.every(title => title != null))
-                ? { reviews: projection.reviews.length } : {}),
+                ? { reviews: visibleReviews.length } : {}),
         });
-    }, [countRequest, counts, matchTitle, projection, sources, titles, unboundHomes]);
-    return { ...projection, conditionValueCounts };
+    }, [countRequest, counts, discussions, matchTitle, sources, titles, unboundHomes, visibleReviews]);
+    return { discussions, reviews: visibleReviews, conditionValueCounts };
+}
+
+export function projectMyWorkReviewLinks(
+    index: VisibleSessionListPaneState['visibleSessionListIndex'],
+    reviews: readonly QualifiedMyWorkReview[],
+    active: VisibleSessionListPaneState['workflowRunWindow'],
+    addressed: VisibleSessionListPaneState['addressedWorkflowRunWindows'],
+): readonly ReviewEntry[] {
+    const joined = joinMyWorkReviewsToRuns(index ?? [], reviews);
+    if (!joined.some(({ run }) => run !== null)) return joined.map(({ review }) => ({ review, run: null }));
+
+    const rowsByScope = new Map<string, ReadonlyMap<string, WorkflowRunListRow>>();
+    for (const { lifetime, rows } of addressed?.values() ?? []) {
+        rowsByScope.set(serverAccountScopeKeySuffix(lifetime.scope), new Map(rows.map(row => [row.id, row])));
+    }
+    if (active?.accountLifetime) {
+        rowsByScope.set(serverAccountScopeKeySuffix(active.accountLifetime.scope), new Map(active.rows.map(row => [row.id, row])));
+    }
+    return joined.map(({ review, run }) => {
+        if (run === null) return { review, run };
+        const row = rowsByScope.get(serverAccountScopeKeySuffix(review.scope))?.get(run.runId);
+        const runHref = row ? createWorkflowRunListRowRoute(row, run.serverId) : createWorkflowRunRoute(run.runId, run.serverId);
+        return { review, run, runHref };
+    });
 }
 
 export function projectMyWorkSourceEntries(input: Readonly<{
     discussions: ReturnType<typeof useMyWorkSourceProjection>['discussions'];
-    reviews: readonly Readonly<{ review: QualifiedMyWorkReview; run: RunRow | null }>[];
+    reviews: readonly ReviewEntry[];
     showKindMarks: boolean;
 }>): MixedWorkVirtualizedRows['entries'] {
     const entries: MixedWorkVirtualizedRows['entries'][number][] = [];
-    for (const { review, run } of input.reviews) {
+    for (const entry of input.reviews) {
+        const { review, run } = entry;
         entries.push({
             node: { kind: 'my_work_source', id: JSON.stringify(['review', review.serverId, review.item.reviewId]),
-                sourceRow: <ReviewWorkRow review={review} run={run} showKindMark={input.showKindMarks} /> },
+                sourceRow: <ReviewWorkRow review={review} runHref={entry.run === null ? null : entry.runHref} showKindMark={input.showKindMarks} /> },
             updatedAt: review.item.updatedAt,
             attention: run === null && review.item.needsYou.needsYou,
             replaces: run ? buildSessionListIndexNodeId(run) : undefined,
