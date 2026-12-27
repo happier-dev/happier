@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { Image, StyleSheet, View } from 'react-native';
+import { Image, Platform, StyleSheet, View } from 'react-native';
 import type { PublicProfileDisplayView } from '../../components/publicProfileTypes.js';
 
 import { useHappierUiPlatform, useHappierUiTheme } from '../../environment/context.js';
@@ -222,9 +222,9 @@ function WithdrawnPublicProfile(props: WithdrawnPublicProfileProps) {
           <View testID={`${testID}-identity`} style={[styles.identityChip, pausedAvatar ? styles.identityChipWithAvatar : null,
             { borderColor: theme.colors.border }]}>
             {pausedAvatar}
-            <View>
-              <HappierText variant="heading" tone="neutral">{paused.identity.name ?? `@${paused.handle}`}</HappierText>
-              {props.labels.identityLine ? <HappierText variant="meta" tone="secondary">{props.labels.identityLine}</HappierText> : null}
+            <View style={styles.identityChipText}>
+              <HappierText variant="heading" tone="neutral" style={styles.identityChipLabel}>{paused.identity.name ?? `@${paused.handle}`}</HappierText>
+              {props.labels.identityLine ? <HappierText variant="meta" tone="secondary" style={styles.identityChipLabel}>{props.labels.identityLine}</HappierText> : null}
             </View>
           </View>
         ) : about ? (
@@ -845,6 +845,7 @@ const styles = StyleSheet.create({
   centered: { textAlign: 'center' },
   // Lab `.ppS-who`: name and handle in a quiet pill under the line.
   identityChip: {
+    maxWidth: '100%',
     marginTop: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx * 2,
     flexDirection: 'row',
     alignItems: 'center',
@@ -853,6 +854,11 @@ const styles = StyleSheet.create({
     borderRadius: HAPPIER_PAGE_METRICS.paneHeaderHeightPx,
     paddingVertical: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx * 2,
     paddingHorizontal: HAPPIER_PAGE_METRICS.cardPaddingPx * 1.5,
+  },
+  identityChipText: { flexShrink: 1, minWidth: 0 },
+  identityChipLabel: {
+    minWidth: 0,
+    ...(Platform.OS === 'web' ? { wordBreak: 'break-word' as const } : {}),
   },
   // The avatar sits close to the pill's rounded end (lab `ppS-who`).
   identityChipWithAvatar: { paddingLeft: HAPPIER_SPACE_STEPS.s10 },
