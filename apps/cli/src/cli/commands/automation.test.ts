@@ -372,7 +372,7 @@ describe('handleAutomationCommand', () => {
     expect(readCredentialsFn).not.toHaveBeenCalled();
   });
 
-  it('pauses an Automation whose retained content cannot be opened', async () => {
+  it('pauses and removes an Automation whose retained content cannot be opened', async () => {
     const unreadable: AutomationDefinitionDetail = {
       id: 'automation-unreadable', name: 'Automation', description: null, enabled: true,
       targetType: null, existingSessionId: null, templateVersion: 3, lastRunAt: null, createdAt: 1, updatedAt: 1,
@@ -384,7 +384,7 @@ describe('handleAutomationCommand', () => {
     const automations = {
       list: unexpectedPersistence, listDetails: unexpectedPersistence,
       get: async (id: string) => rows.get(id) ?? null,
-      create: unexpectedPersistence, reconcile: unexpectedPersistence, delete: unexpectedPersistence,
+      create: unexpectedPersistence, reconcile: unexpectedPersistence, delete: async (id: string) => { rows.delete(id); return {}; },
       pause: async ({ id, templateVersion }: AutomationDefinitionDetail) => {
         const previous = rows.get(id);
         if (!previous || previous.templateVersion !== templateVersion) {
@@ -421,6 +421,9 @@ describe('handleAutomationCommand', () => {
       expect(rows.get(neighbor.id)).toEqual(neighbor);
       await expect(handleAutomationCommand(['pause', unreadable.id, '--expected-revision', '2'], deps))
         .rejects.toMatchObject({ code: 'currentness_conflict' });
+      await expect(triggers.remove({ automationId: unreadable.id }, { surface: 'ui', authority: 'present_user' }))
+        .resolves.toMatchObject({ automationId: unreadable.id, deleted: true });
+      expect([...rows.keys()]).toEqual([neighbor.id]);
     } finally {
       output.restore();
     }

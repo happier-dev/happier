@@ -812,7 +812,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   const readRemovalSet = async (automationId: string, caller?: Caller) => {
     // The Account census also exposes Session-scoped Manual sets. Authorize
     // their scope without opening private recipes or requiring a live runtime.
-    const row = await deps.automations.get(automationId);
+    const row = await deps.automations.get(automationId, { allowUnavailableDisplay: true });
     if (!row) refuse('content_unavailable');
     if (row.scopeSessionId) await assertSessionAdmission(row.scopeSessionId, caller);
     return row;
