@@ -574,8 +574,8 @@ describe('native confirmation of a carried executor review', () => {
     expect(screen.getTextContent()).toContain('Install 53 updates');
     await screen.unmount();
   });
-  it.each([{ typed: 'delete', confirmed: false }, { typed: 'DELETE', confirmed: true }])(
-    'requires the exact typed account deletion challenge ($typed) in the same carried review', async ({ typed, confirmed }) => {
+  it.each([{ typed: '' }, { typed: 'delete' }])(
+    'keeps the account deletion card open until its exact word is typed ("$typed" first)', async ({ typed }) => {
       const { Modal } = await import('@/modal');
       const screen = await renderScreen(<ModalProvider />);
       const callsBefore = vi.mocked(Modal.show).mock.calls.length;
@@ -597,8 +597,18 @@ describe('native confirmation of a carried executor review', () => {
         await act(async () => {
           screen.changeTextByTestId('actions.confirmation-review.typed-confirmation', typed);
         });
+        const confirmButton = () => screen.findByTestId('actions.confirmation-review.decision-approve');
+        expect(confirmButton()?.props.accessibilityState?.disabled).toBe(true);
+        await act(async () => {
+          screen.findByTestId('actions.confirmation-review.typed-confirmation')?.props.onSubmitEditing();
+        });
+        expect(confirmButton(), 'a wrong word leaves the question open').not.toBeNull();
+        await act(async () => {
+          screen.changeTextByTestId('actions.confirmation-review.typed-confirmation', 'DELETE');
+        });
+        expect(confirmButton()?.props.accessibilityState?.disabled).toBe(false);
         await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
-        await expect(answer).resolves.toBe(confirmed);
+        await expect(answer).resolves.toBe(true);
         expect(vi.mocked(Modal.show).mock.calls.length - callsBefore).toBe(1);
       } finally {
         if (screen.findByTestId('actions.confirmation-review.decision-reject')) {

@@ -83,12 +83,15 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
       setRetrying(false);
     }
   }, [reviewRecovery, retrying]);
+  // Until the exact word stands there the question stays open: a wrong word is never taken for a Cancel.
+  const awaitingWord = typedConfirmation !== undefined && typedValue !== typedConfirmation.text;
   const answer = React.useCallback(
     (confirmed: boolean) => {
-      onAnswer(confirmed && !notice && (typedConfirmation === undefined || typedValue === typedConfirmation.text));
+      if (confirmed && awaitingWord) return;
+      onAnswer(confirmed && !notice);
       onClose();
     },
-    [notice, onAnswer, onClose, typedConfirmation, typedValue],
+    [awaitingWord, notice, onAnswer, onClose],
   );
   React.useEffect(() => {
     setChrome?.({
@@ -115,11 +118,13 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
             display={irreversible || destructive ? 'destructive' : 'default'}
             title={confirmLabel}
             onPress={() => answer(true)}
+            disabled={awaitingWord}
+            disabledReason={typedConfirmation?.instruction}
           />}
         </ModalCardFooterActions>
       ),
     });
-  }, [answer, confirmLabel, destructive, environmentDecision, irreversible, notice, retryResult, retryReview, retrying, setChrome]);
+  }, [answer, awaitingWord, confirmLabel, destructive, environmentDecision, irreversible, notice, retryResult, retryReview, retrying, setChrome, typedConfirmation]);
   return (
     // A dialog body is a column under its card head: its sections stand at the column heading rhythm, and a review with
     // nothing to show draws nothing, so the footer follows the head (owner 2026-12-15).
