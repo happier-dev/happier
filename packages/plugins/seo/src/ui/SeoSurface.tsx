@@ -215,7 +215,7 @@ export function SeoSiteSurface(
     [hostApi, site?.serverId, site?.homeMachineId],
   );
 
-  const { resource: historyResource, refresh: refreshHistory, machineUnavailable } = useSeoHistory(
+  const { resource: historyResource, refresh: refreshHistory, machineUnavailable, machineOffline } = useSeoHistory(
     siteId, cloud, tab === 'speed' && !cloud ? speedDemand : undefined,
   );
   const machineHistory = React.useMemo(() => parseSeoHistory(historyResource.value), [historyResource.value]);
@@ -423,7 +423,7 @@ export function SeoSiteSurface(
     : <LoadingState title={text('plugins.seo.ui.readingTheSite', 'Reading the site')} />;
   const machineName = machineRead.kind === 'ready' && machineRead.value.status === 'ready'
     ? machineRead.value.displayName : text('plugins.seo.ui.itsHomeMachine', 'its home Machine');
-  const offline =
+  const offline = (!cloud && machineOffline) ||
     [reportRead, auditRead].some(
       (read) => read.kind === 'failed' && read.code === OFFLINE_CODE,
     ) ||

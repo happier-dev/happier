@@ -3,7 +3,7 @@ import { act, cloneElement, type ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { createPluginTestkit, type PluginTestServicesFixture, type PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createSurfaceContextFixture, type PluginTestServicesFixture, type PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
 import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef } from '@happier-dev/seo-protocol/v1';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
@@ -1359,6 +1359,30 @@ describe('the site surface', () => {
     })));
     expect(mounted.text()).toContain('History on dev-box-2 · offline');
     expect(mounted.text()).toContain('843 pages');
+  });
+
+  it.each([
+    ['machine', 'History on dev-box-2 · offline', 'History on dev-box-2'],
+    ['cloud', 'History on Happier Cloud', 'History on Happier Cloud'],
+  ] as const)('says where the history of an open %s Site is while its computer is off, though everything was read', async (kind, whileOff, before) => {
+    const boundary = handlers(false, []);
+    const site = SITES[0]!;
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      executeAction: async (call: { action: unknown }) => (call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitePlacement
+        ? json({ placement: { placement: kind === 'machine' ? { kind, machineId: site.homeMachineId }
+          : { kind }, revision: 1 }, rebindPending: false })
+        : boundary.executeAction(call as never),
+    }, { siteId: site.id });
+    await vi.waitFor(() => expect(mounted!.text()).toContain(before));
+    expect(mounted.text()).not.toContain('· offline');
+
+    await act(async () => { await mounted!.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', machineExecutionReady: false })); });
+    await vi.waitFor(() => expect(mounted!.text()).toContain(whileOff));
+    expect(mounted.text().includes('· offline')).toBe(kind === 'machine');
+
+    await act(async () => { await mounted!.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', machineExecutionReady: true })); });
+    await vi.waitFor(() => expect(mounted!.text()).not.toContain('· offline'));
   });
 
   it('refreshes Speed from the open Machine history demand without repeating its placed read', async () => {

@@ -76,7 +76,8 @@ export function useSeoHistory(siteId: string, cloud: boolean, speed: SeoSpeedDem
   const resource = useSyncExternalStore(subscribe, entry.getSnapshot, entry.getSnapshot);
   // Without its Machine the Resource never starts, so a Cloud Site's crawls have to be read from Home instead.
   const machineUnavailable = !pending && (ready === false || resource.error !== undefined);
-  return { resource, refresh: entry.refresh, machineUnavailable };
+  // What the page already read stays; the App says when the computer behind it went away.
+  return { resource, refresh: entry.refresh, machineUnavailable, machineOffline: !pending && ready === false };
 }
 
 export function mergeCrawlDiff(previous: SeoDiff, next: SeoDiff): SeoDiff {
