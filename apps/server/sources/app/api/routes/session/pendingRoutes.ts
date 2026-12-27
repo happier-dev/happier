@@ -117,7 +117,7 @@ function toPendingJson(row: PendingMessageRow) {
         ...(row.failure ? { failure: row.failure } : {}),
         recovery: row.recovery,
         ...(row.deliveryState ? { deliveryState: row.deliveryState } : {}),
-        ...(row.deliveryBlockedReason ? { deliveryBlockedReason: row.deliveryBlockedReason } : {}),
+        ...(row.deliveryState === "blocked" && row.deliveryBlockedReason ? { deliveryBlockedReason: row.deliveryBlockedReason } : {}),
         position: row.position,
         createdAt: row.createdAt.getTime(),
         updatedAt: row.updatedAt.getTime(),

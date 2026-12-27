@@ -72,6 +72,7 @@ import { serializePendingMaterializedMessage } from "./serializePendingMateriali
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAuthenticatedFakeSocket, createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from "@/app/api/testkit/socketHarness";
 import { sessionUpdateHandler } from "@/app/api/socket/sessionUpdateHandler";
+import { createRouteTestBuilder } from "@/app/api/testkit/routeTestBuilder";
 import { eventRouter } from "@/app/events/eventRouter";
 import { activityCache } from "@/app/presence/sessionCache";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
@@ -5867,6 +5868,16 @@ describe("pendingMessageService (shared sessions)", () => {
         });
         await expect(returnSteer()).resolves.toMatchObject({ ok: true, didUpdate: true, pendingBlockedCount: 0 });
         await expect(returnSteer()).resolves.toMatchObject({ ok: true, didUpdate: false, pendingBlockedCount: 0 });
+        // Released command lines reject the whole list when a row that isn't blocked carries a blocked reason.
+        if (!target.targetExecutionRunId) {
+            const { response } = await createRouteTestBuilder({
+                method: "GET", path: "/v2/sessions/:sessionId/pending",
+                registerRoutes: app => sessionPendingRoutes(app as unknown as Parameters<typeof sessionPendingRoutes>[0]),
+            }).invoke({ userId: owner.id, authAuthority: "present_user", params: { sessionId: session.id } } as never);
+            const returned = (response as { pending: Array<Record<string, unknown>> }).pending.find(row => row.localId === localId);
+            expect.soft(returned).toMatchObject({ status: "queued", deliveryStatus: { status: "queued" } });
+            expect.soft(returned).not.toHaveProperty("deliveryBlockedReason");
+        }
         const accept = (id: string) => resolveAcceptedPendingDelivery({
             ...scope, ...target, publisherAuthority: publisher, localId: id,
         });
