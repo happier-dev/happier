@@ -586,6 +586,25 @@ describe('template update composition', () => {
     expect(f.roleRevision()).toEqual({ headerVersion: 2, bodyVersion: 2 });
     expect(f.reports).toHaveLength(1);
   });
+  it('takes a newer release after a failed settlement when that release dropped the saved skill', async () => {
+    const f = await fixture();
+    const skill = { key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1' as const,
+      entries: [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode('---\nname: guide\ndescription: Review\n---\nGuide\n'))] };
+    f.release({ ...upstream, content: { ...upstream.content, startsAs: { ...upstream.content.startsAs, skills: [skill] } } });
+    f.failSettlement();
+    const partial = await f.apply(await f.diff(), { skills: { guide: { choice: 'take' } } });
+    if (partial.ok) throw new Error('expected failed metadata boundary');
+    const saved = BotTemplateUpdateFailureDetailsV1Schema.parse(partial.details);
+    expect(saved).toMatchObject({ acceptedBaseId: expect.any(String), skillIds: { guide: expect.any(String) } });
+    f.failSettlement(false);
+    const newer = { ...upstream, version: '1.2.0' };
+    f.release(newer);
+    expect(await f.apply(await f.diff(), { recovery: { skillIds: saved.skillIds ?? {}, mcpServerIds: saved.mcpServerIds ?? {}, acceptedBaseId: saved.acceptedBaseId } }))
+      .toMatchObject({ ok: true, result: { acceptedVersion: '1.2.0' } });
+    const { acceptedBase, skillIds } = f.state().instance;
+    expect(JSON.parse(f.boundary.rows.get(acceptedBase.artifactId)!.body!)).toMatchObject({ release: newer });
+    expect(skillIds).toEqual({});
+  });
   it('advances the upstream base across a skipped new skill so the next release preserves its absence', async () => {
     const f = await fixture();
     const skill = { key: 'new-skill', title: 'New skill', bundleSchemaId: 'skills.skill_md_v1' as const,

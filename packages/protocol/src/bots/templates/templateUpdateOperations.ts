@@ -210,12 +210,14 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
       if (skill.skillId && (selection.choice === 'take' || selection.choice === 'remove') && !selection.expectedRevision) return fail('revision_conflict');
     }
     const createsSkill = (skill: BotTemplateUpdateDiffResultV1['skills'][number]) => skill.canTake && (skill.status === 'added' || skill.status === 'deleted');
-    if (Object.keys(input.recovery?.skillIds ?? {}).some(key => !review.skills.some(skill => skill.key === key && createsSkill(skill)))) return fail('invalid_request');
-    if (input.recovery?.acceptedBaseId) {
-      const stored = await port.artifacts.read(input.recovery.acceptedBaseId, { signal: request.context.signal });
-      const recovered = stored?.access === 'owner' ? readBotTemplateArtifactV1(stored) : null;
-      if (!recovered || recovered.state !== 'released' || !sameStrictJsonValue(recovered.release, review.upstream.release)) return fail('invalid_request');
-    }
+    // What an earlier attempt saved belongs to the release it was reviewed for; a newer one uses only what it still offers.
+    const recoveredSkillIds = Object.fromEntries(Object.entries(input.recovery?.skillIds ?? {})
+      .filter(([key]) => review.skills.some(skill => skill.key === key && createsSkill(skill))));
+    const storedBase = input.recovery?.acceptedBaseId
+      ? await port.artifacts.read(input.recovery.acceptedBaseId, { signal: request.context.signal }) : null;
+    const recoveredBase = storedBase?.access === 'owner' ? readBotTemplateArtifactV1(storedBase) : null;
+    const recoveredBaseId = recoveredBase?.state === 'released' && sameStrictJsonValue(recoveredBase.release, review.upstream.release)
+      ? input.recovery?.acceptedBaseId : undefined;
     const setup = prepareBotTemplateSetupV1(review.needs, input.setup);
     // The common setup owners are attached by the admitted host below; never silently ignore selected effects.
     if ((setup.machineSetup || setup.connectedServices) && !review.executionTarget) return fail('machine_target_unavailable');
@@ -233,14 +235,15 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
       if (!setupPlan.recipePlans) return fail('invalid_action_output');
     }
     const setupApply = setupPlan && setupTarget ? buildMachineSetupTargetApplyInput(machineSetupApplyTargetFromPlanV1(setupTarget, setupPlan)) : undefined;
-    if (Object.keys(input.recovery?.mcpServerIds ?? {}).some(key => !setup.mcp.some(item => item.key === key))) return fail('invalid_request');
+    const recoveredMcpServerIds = Object.fromEntries(Object.entries(input.recovery?.mcpServerIds ?? {})
+      .filter(([key]) => setup.mcp.some(item => item.key === key)));
     const children: HostReviewedChildrenPreparationV1['children'] = [
       ...(roleSelection ? [{ action: 'roles.update' as const, role: 'update_template_role' }] : []),
       ...(presetSelection ? [{ action: 'launch_profiles.save' as const, role: 'update_template_preset' }] : []),
       ...review.skills.flatMap((skill): HostReviewedChildrenPreparationV1['children'] => {
         const choice = input.skills?.[skill.key]?.choice;
         if (!choice || choice === 'skip' || choice === 'keep' || skill.status === 'deleted' && !skill.canTake) return [];
-        if (createsSkill(skill)) return input.recovery?.skillIds[skill.key] ? [
+        if (createsSkill(skill)) return recoveredSkillIds[skill.key] ? [
           { action: 'skills.updates.diff' as const, role: `recover_skill_read:${skill.key}` },
           { action: 'skills.updates.apply' as const, role: `recover_skill_update:${skill.key}` },
           { action: 'session.capabilities.set' as const, role: `recover_skill:${skill.key}` },
@@ -251,7 +254,7 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
       ...(input.takeIdentity ? [{ action: 'session.title.set' as const, role: 'update_title' }, { action: 'session.bot.face.set' as const, role: 'update_face' }] : []),
       ...(setup.mcp.length ? [{ action: 'mcp.servers.list' as const, role: 'template_mcp_catalog' },
         { action: 'mcp.servers.create' as const, role: 'create_template_mcp' },
-        ...setup.mcp.filter(item => review.instance.mcpServerIds[item.key] || input.recovery?.mcpServerIds[item.key])
+        ...setup.mcp.filter(item => review.instance.mcpServerIds[item.key] || recoveredMcpServerIds[item.key])
           .map(item => ({ action: 'mcp.servers.update' as const, role: `update_template_mcp:${item.key}` })),
         ...setup.mcp.map(item => ({ action: 'session.capabilities.set' as const, role: `template_mcp:${item.key}` }))] : []),
       ...(setupApply ? [{ action: 'machines.setup.apply' as const, role: BOT_TEMPLATE_SETUP_APPLY_ROLE_V1, input: projectNativeJsonValueForTransport(setupApply) },
@@ -262,11 +265,11 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
       executeAdmittedAction: async ({ context }) => {
       const execute = async (context: ActionExecutorContext): Promise<ActionExecuteResult> => {
         const applied: string[] = []; const kept: string[] = []; const resourceIds: string[] = [];
-        const skillIds = { ...review.instance.skillIds, ...input.recovery?.skillIds };
-        const mcpServerIds = { ...review.instance.mcpServerIds, ...input.recovery?.mcpServerIds };
-        const createdSkillIds = { ...input.recovery?.skillIds };
-        const createdMcpServerIds = { ...input.recovery?.mcpServerIds };
-        let acceptedBaseId = input.recovery?.acceptedBaseId;
+        const skillIds = { ...review.instance.skillIds, ...recoveredSkillIds };
+        const mcpServerIds = { ...review.instance.mcpServerIds, ...recoveredMcpServerIds };
+        const createdSkillIds = { ...recoveredSkillIds };
+        const createdMcpServerIds = { ...recoveredMcpServerIds };
+        let acceptedBaseId = recoveredBaseId;
         let installedRole = review.instance.installedRole;
         let installedPreset = review.instance.installedPreset;
         const remaining = [...(roleSelection ? ['role'] : []), ...(presetSelection ? ['preset'] : []), ...review.skills.map(skill => `skill:${skill.key}`),
@@ -378,7 +381,7 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
           if (setup.mcp.length) {
             context.operationProgress?.update({ phase: 'setup' });
             const ids = await applyBotTemplateMcpSetupV1({ mcp: setup.mcp, sessionId: input.sessionRef.sessionId,
-              invoke, randomId: port.randomId, nowMs: port.nowMs ?? Date.now, recoveryIds: input.recovery?.mcpServerIds,
+              invoke, randomId: port.randomId, nowMs: port.nowMs ?? Date.now, recoveryIds: recoveredMcpServerIds,
               existingIds: review.instance.mcpServerIds,
               onCreated: ids => {
                 for (const [key, id] of Object.entries(ids)) {
