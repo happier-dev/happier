@@ -9581,7 +9581,6 @@
     "sources/sync/domains/teams/teamAddress.test.ts",
     "sources/sync/domains/teams/teamLogoSource.test.ts",
     "sources/sync/domains/teams/teamsSettingsAdmission.test.ts",
-    "sources/sync/domains/terminal/stream/ackDelivery.test.ts",
     "sources/sync/domains/terminal/stream/carrier.test.ts",
     "sources/sync/domains/terminal/stream/credit.test.ts",
     "sources/sync/domains/terminal/stream/frames.test.ts",

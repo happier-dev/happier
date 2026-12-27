@@ -3248,7 +3248,6 @@
     "sources/sync/domains/teams/teamCredentialDeliveryPresentation.ts",
     "sources/sync/domains/teams/teamCredentialProviderModelSelection.ts",
     "sources/sync/domains/teams/teamCredentialResourceStatus.ts",
-    "sources/sync/domains/terminal/stream/ackDelivery.ts",
     "sources/sync/domains/terminal/stream/credit.ts",
     "sources/sync/domains/terminal/stream/frames.ts",
     "sources/sync/domains/terminal/stream/model.ts",
