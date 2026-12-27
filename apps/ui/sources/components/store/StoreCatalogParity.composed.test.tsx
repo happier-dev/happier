@@ -954,6 +954,61 @@ it('updates the copy a person already has from its listing, and asks before losi
     } finally { router.setParams({ storeCopy: undefined }); }
 });
 
+it('recovers the exact reviewed copy after its inventory read fails', async () => {
+    const sourceUrl = 'https://artifact-demand.example.test/v1/community-index/catalog.json';
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
+    const itemId = 'patch-review';
+    const listingPath = `/v1/community-index/listings/${itemId}/versions/`;
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
+            format: 'happier-catalog', kinds: ['prompt'], enabled: true, addedAt: 1 }] } }] });
+    const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (!url.pathname.startsWith(listingPath)) return catalog.handle(url.pathname + url.search, init);
+        const version = url.pathname.slice(listingPath.length);
+        return Response.json({ fetchedAt: 1, summary: { sourceId, kind: 'prompt', itemId, version, title: 'Patch review' },
+            payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Patch review' },
+                body: JSON.stringify({ v: 1, markdown: `Review version ${version}.`, createdAtMs: 1, updatedAtMs: 1 }) } });
+    } });
+    const { router } = await import('expo-router');
+    onTestFinished(async () => { router.setParams({ storeCopy: undefined }); await fixture.dispose(); });
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { adoptStoreWave2Artifact } = await import('./community/adoptStoreItem');
+    const { t } = await import('@/text');
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => fixture.accountId, encryptionMode: 'plain' });
+    fixture.artifactStore = boundary;
+    const recipient = captureActiveServerAccountScopeLifetime();
+    if (!recipient) throw new Error('Expected the signed-in Store Account');
+    const artifactId = await adoptStoreWave2Artifact('prompt', { sourceId, itemId, version: '1' }, recipient);
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.setState({ artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
+    fixture.listFailure = 403;
+    router.setParams({ storeCopy: artifactId });
+    const open = () => renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version: '2' }}
+        presentation="pane" onClose={() => {}} />);
+    const listing = await open();
+    const primary = () => listing.findByTestId('store.prompt:primary');
+    await waitForHomeGovernance(() => expect(primary()?.props.accessibilityHint, listing.getTextContent()).toBe(t('artifacts.browser.loadFailedTitle')));
+    expect(primary()?.props.disabled).toBe(true);
+    expect(boundary.list().map(row => row.id)).toEqual([artifactId]);
+
+    fixture.listFailure = null;
+    await listing.pressByTestIdAsync('store.prompt:retry-copy');
+    await waitForHomeGovernance(() => expect(listing.getTextContent()).toContain(t('common.update')));
+    expect(primary()?.props.disabled).toBe(false);
+    await listing.pressByTestIdAsync('store.prompt:primary');
+    await waitForHomeGovernance(() => expect(boundary.list()[0]?.bodyVersion).toBe(2));
+    expect(boundary.list().map(row => row.id)).toEqual([artifactId]);
+    await listing.unmount();
+
+    router.setParams({ storeCopy: 'deleted-store-copy' });
+    const deleted = await open();
+    await waitForHomeGovernance(() => expect(deleted.getTextContent()).toContain(t('common.use')));
+    expect(deleted.findByTestId('store.prompt:primary')?.props.disabled).toBe(false);
+    expect(deleted.findByTestId('store.prompt:retry-copy')).toBeNull();
+});
+
 async function adoptStoreBundleUpdateFixture(suffix: string, upstreamText = 'New upstream') {
     const { answer, serve, sourceId } = await setup(suffix, 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
@@ -2272,7 +2327,7 @@ it('carries the reviewed Starter version from both Store Use doors into New App'
     answer('/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [catalogEntry('Current starter', '2.0.0')] } });
     await act(async () => { await useListing(); useReference(reference); });
     expect(show.mock.calls.map(([modal]) => modal.props)).toEqual([
-        expect.objectContaining({ starter: { sourceId, itemId: summary.itemId, version: summary.version } }),
+        expect.objectContaining({ starter: { kind: 'starter', sourceId, itemId: summary.itemId, version: summary.version, title: summary.title } }),
         expect.objectContaining({ starter: { sourceId, itemId: summary.itemId, version: summary.version } }),
     ]);
 });

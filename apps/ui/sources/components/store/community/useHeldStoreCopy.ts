@@ -58,6 +58,7 @@ export function readStoreCopySource(artifact: DecryptedArtifact) {
 export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean): Readonly<{
     copy: HeldStoreCopy | null;
     resolving: boolean;
+    retry: (() => void) | null;
     editorArtifactKind: string | null;
 }> {
     const payload = enabled ? item?.payload : undefined;
@@ -84,9 +85,11 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
         const copy = reviewed ? null : current ?? earlier;
         return { loaded, artifactId: copy?.artifactId ?? null, version: copy?.version ?? null };
     }), artifactKind ? heldCopyScope : noSubscription);
-    const { failed } = useArtifactInventoryRead(artifactKind !== null && !held.loaded, kinds);
+    const { failed, retry } = useArtifactInventoryRead(artifactKind !== null && !held.loaded, kinds);
     const { artifactId, version } = held;
-    const resolving = artifactKind !== null && reviewed !== null && artifactId === null && !held.loaded && !failed;
-    return React.useMemo(() => ({ copy: artifactId && version ? { artifactId, version } : null, resolving, editorArtifactKind }),
-        [artifactId, version, resolving, editorArtifactKind]);
+    const waitingForReviewedCopy = artifactKind !== null && reviewed !== null && artifactId === null && !held.loaded;
+    const resolving = waitingForReviewedCopy && !failed;
+    const retryReviewedCopy = waitingForReviewedCopy && failed ? retry : null;
+    return React.useMemo(() => ({ copy: artifactId && version ? { artifactId, version } : null, resolving,
+        retry: retryReviewedCopy, editorArtifactKind }), [artifactId, version, resolving, retryReviewedCopy, editorArtifactKind]);
 }

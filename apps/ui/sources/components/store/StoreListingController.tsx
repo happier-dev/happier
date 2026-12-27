@@ -190,7 +190,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
     const { copy: packCopy, exact: packAdded } = useInstalledAssetCopy(
         kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
-    const { copy: storedCopy, resolving: copyResolving, editorArtifactKind } = useHeldStoreCopy(read.item, recipient !== null);
+    const { copy: storedCopy, resolving: copyResolving, retry: retryCopy, editorArtifactKind } = useHeldStoreCopy(read.item, recipient !== null);
     // A bot template uses the recipient flow; the other copies carry their own Store lineage.
     const listingKey = JSON.stringify([recipient, reference]);
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
@@ -271,13 +271,16 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 return null;
             };
             const canAddSeparateCopy = editorArtifactKind !== null && opensHeldCopy && isAdoptableStoreArtifact(payload);
+            const copyReadFailure = !heldCopy && retryCopy ? t('artifacts.browser.loadFailedTitle') : null;
             return {
-                provenance: <Text variant="meta" style={styles.consequence}>{heldCopy
+                provenance: <Text variant="meta" style={styles.consequence}>{copyReadFailure ?? (heldCopy
                     ? opensHeldCopy ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}`
                         : t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(payload.kind === 'asset'
                     ? 'capabilities.store.community.listing.useAddsPack' : payload.kind === 'workflow'
-                        ? STORE_WORKFLOW_SETUP_MESSAGE[workflowSetup] : 'capabilities.store.community.listing.useCopies')}</Text>,
-                ...(engagement.like || canAddSeparateCopy ? { secondary: <>
+                        ? STORE_WORKFLOW_SETUP_MESSAGE[workflowSetup] : 'capabilities.store.community.listing.useCopies'))}</Text>,
+                ...(engagement.like || canAddSeparateCopy || copyReadFailure ? { secondary: <>
+                    {copyReadFailure && retryCopy ? <RoundButton testID={`store.${kind}:retry-copy`} display="secondary"
+                        title={t('common.retry')} onPress={retryCopy} /> : null}
                     {canAddSeparateCopy ? <RoundButton testID={`store.${kind}.duplicate`} display="secondary"
                         title={t('capabilities.store.community.listing.addSeparateCopy')} titleNumberOfLines="complete" action={async () => {
                             try { await adopt(); }
@@ -286,7 +289,8 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                     {engagement.like ? <StoreListingLikeButton like={engagement.like} likes={item.summary.adoption?.likes ?? null} /> : null}
                 </> } : {}),
                 primary: {
-                    ...(copyResolving && !heldCopy ? { disabledReason: t('common.loading') } : {}),
+                    ...(copyReadFailure ? { disabledReason: copyReadFailure }
+                        : copyResolving && !heldCopy ? { disabledReason: t('common.loading') } : {}),
                     label: content?.actionLabel ?? t(!heldCopy ? 'common.use' : opensHeldCopy ? 'common.open' : 'common.update'),
                     onPress: !content && heldCopy && opensHeldCopy ? async () => {
                         if (payload.kind === 'workflow') {
@@ -306,7 +310,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 },
             };
         } } : {}),
-    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, reportTarget, sourceTitle]);
+    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, reportTarget, retryCopy, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 
