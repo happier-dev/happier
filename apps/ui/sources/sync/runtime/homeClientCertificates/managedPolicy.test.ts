@@ -9,7 +9,7 @@ const boundary = vi.hoisted(() => ({
     startEndpoint: vi.fn(async (_origin: string, bindingId: string) => ({ handle: bindingId, port: 49_151, capability: 'local-header' })),
     stopEndpoint: vi.fn(async () => {}),
     isEndpointListening: vi.fn(async () => true),
-    addListener: vi.fn((_event: string, _listener: () => void) => ({ remove() {} })),
+    addListener: vi.fn((_event: string, _listener: (payload?: { origin: string; managedHomeGrantAvailable?: true }) => void) => ({ remove() {} })),
 }));
 const platform = vi.hoisted((): { os: 'android' | 'ios'; isDevice: boolean } => ({
     os: 'android',
@@ -323,4 +323,43 @@ describe('managed phone Home certificate admission', () => {
         expect(boundary.startEndpoint).not.toHaveBeenCalled();
         expect(boundary.prepareBinding).not.toHaveBeenCalled();
     });
+});
+
+it.each(['reference', 'grant'] as const)('wakes certificate acquisition once when a refused managed Home receives its %s', async repair => {
+    const { initializeMobileOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+    const runtime = await import('./runtime');
+    const origin = new URL(home).origin;
+    boundary.prepareManagedBinding.mockResolvedValue({ status: 'failed', code: 'client_certificate_unavailable' });
+    await expect(runtime.prepareHomeClientCertificateEndpoint(home, null)).rejects.toMatchObject({
+        code: 'client_certificate_unavailable',
+    });
+    const attempts: Array<ReturnType<typeof runtime.prepareHomeClientCertificateEndpoint>> = [];
+    const subscribe = runtime.subscribeHomeClientCertificateEndpointRecovery(change => {
+        if ('origin' in change && change.origin === origin) {
+            attempts.push(runtime.prepareHomeClientCertificateEndpoint(home, null));
+        }
+    });
+    try {
+        const callback = (event: string) => boundary.addListener.mock.calls.find(([name]) => name === event)?.[1];
+        callback('bindingChanged')?.({ origin });
+        const reference = repair === 'reference' ? 'replacement' : 'home-grant';
+        boundary.prepareManagedBinding.mockImplementation(async (_origin, selected) => (
+            selected === reference
+                ? { status: 'ready', bindingId: selected }
+                : { status: 'failed', code: 'client_certificate_unavailable' }
+        ));
+        if (repair === 'reference') {
+            boundary.readManagedOrganizationPolicy.mockResolvedValue(raw.replace('home-grant', reference));
+            callback('managedOrganizationPolicyChanged')?.();
+            await initializeMobileOrganizationPolicy();
+        } else {
+            callback('bindingChanged')?.({ origin, managedHomeGrantAvailable: true });
+        }
+        expect(attempts).toHaveLength(1);
+        const prepared = await attempts[0];
+        expect(prepared?.bindingId).toBe(reference);
+        await prepared?.endpoint.release();
+    } finally {
+        subscribe();
+    }
 });

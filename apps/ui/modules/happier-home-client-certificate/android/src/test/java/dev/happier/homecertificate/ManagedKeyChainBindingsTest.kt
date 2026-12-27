@@ -12,7 +12,7 @@ class ManagedKeyChainBindingsTest {
   private val changes = mutableListOf<Pair<String, String?>>()
   private val watchChanges = mutableListOf<Boolean>()
   private val bindings = ManagedKeyChainBindings(
-    changed = { changedOrigin, retiredId -> changes.add(changedOrigin to retiredId) },
+    changed = { changedOrigin, retiredId, _ -> changes.add(changedOrigin to retiredId) },
     watchGrants = {
       watchChanges.add(true)
       val stop: () -> Unit = { watchChanges.add(false) }

@@ -2253,6 +2253,7 @@ export function startConcurrentSessionCacheSync(): void {
             const transport = entry.irohLease;
             if (transport?.carrier === 'iroh') return false;
             if (change.kind === 'endpoint_lost') return transport?.leaseId === change.leaseId;
+            if (change.kind === 'binding_available' && transport?.certificateEndpoint) return false;
             // A Home that could not connect with the old binding has only its saved address.
             const profile = transport ? null : getServerProfileById(entry.id);
             const address = transport?.runtimeOrigin ?? (profile ? resolveHomeConnectionAddress(profile) : entry.serverUrl);

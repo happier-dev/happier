@@ -314,7 +314,7 @@ public final class HappierHomeClientCertificateModule: Module {
       if identifiers.contains(where: { $0.utf8.elementsEqual(grant.reference.utf8) }) {
         resolveManagedIdentity(scope: scope, grant: grant) { _, _ in }
       } else {
-        updateManagedGrant(origin: scope.origin, grant: grant, result: .failure(.revoked))
+        updateManagedGrant(scope: scope, grant: grant, result: .failure(.revoked))
       }
     }
   }
@@ -347,14 +347,14 @@ public final class HappierHomeClientCertificateModule: Module {
             return .failure(failure)
           } catch { return .failure(.unavailable) }
         }
-        self.updateManagedGrant(origin: scope.origin, grant: grant, result: resolved)
+        self.updateManagedGrant(scope: scope, grant: grant, result: resolved)
         completion(grant, resolved)
       }
     }
   }
 
   private func updateManagedGrant(
-    origin: String, grant: ManagedGrant, result: Result<HomeCertificateIdentity, HomeCertificateFailure>
+    scope: ManagedScope, grant: ManagedGrant, result: Result<HomeCertificateIdentity, HomeCertificateFailure>
   ) {
     let previous = grant.binding
     let lastFailure = grant.failure
@@ -370,9 +370,13 @@ public final class HappierHomeClientCertificateModule: Module {
       grant.binding = nil
       grant.failure = failure == .revoked && previous == nil && lastFailure != .revoked ? .unavailable : failure
     }
-    retireBindingEndpoints(origin: origin, bindingId: previous?.id, notifyClosure: true)
+    retireBindingEndpoints(origin: scope.origin, bindingId: previous?.id, notifyClosure: true)
     if previous != nil || (lastFailure != nil && lastFailure != grant.failure) {
-      sendEvent("bindingChanged", ["origin": origin])
+      var event: [String: Any] = ["origin": scope.origin]
+      if scope.purpose == .home && previous == nil && grant.binding != nil {
+        event["managedHomeGrantAvailable"] = true
+      }
+      sendEvent("bindingChanged", event)
     }
   }
 

@@ -4,7 +4,7 @@ import java.util.UUID
 
 /** In-process admission state. Android owns the grants and all key material. */
 internal class ManagedKeyChainBindings(
-  private val changed: (origin: String, retiredId: String?) -> Unit,
+  private val changed: (origin: String, retiredId: String?, managedHomeGrantAvailable: Boolean) -> Unit,
   private val watchGrants: () -> (() -> Unit),
 ) {
   data class Scope(val origin: String, val purpose: String)
@@ -53,7 +53,10 @@ internal class ManagedKeyChainBindings(
     val binding = Binding(reference, id, fingerprint, observation, hadGrant)
     if (previous != binding) {
       bindings[scope] = binding
-      if (previous != null) changed(scope.origin, previous.id?.takeUnless { it == id })
+      if (previous != null) {
+        val recoveredHome = scope.purpose == "home" && sameGrant != null && sameGrant.id == null && id != null
+        changed(scope.origin, previous.id?.takeUnless { it == id }, recoveredHome)
+      }
     }
     return binding
   }
@@ -72,6 +75,6 @@ internal class ManagedKeyChainBindings(
     if (!keepWatchingGrants) stopObservingGrantChanges()
     val retired = bindings.toMap()
     bindings.clear()
-    retired.forEach { (scope, binding) -> changed(scope.origin, binding.id) }
+    retired.forEach { (scope, binding) -> changed(scope.origin, binding.id, false) }
   }
 }

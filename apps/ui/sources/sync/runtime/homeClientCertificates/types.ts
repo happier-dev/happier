@@ -131,6 +131,6 @@ export type HomeClientCertificateNative = Partial<Omit<HomeCertificateEndpointAd
     commitTrial(origin: string, attempt: string): Promise<NativeCertificateCommit>;
     removeBinding(origin: string): Promise<NativeCertificateRemove>;
     addListener(event: 'managedOrganizationPolicyChanged', listener: () => void): { remove(): void };
-    addListener(event: 'bindingChanged', listener: (event: Readonly<{ origin: string }>) => void): { remove(): void };
+    addListener(event: 'bindingChanged', listener: (event: Readonly<{ origin: string; managedHomeGrantAvailable?: true }>) => void): { remove(): void };
     addListener(event: 'endpointClosed', listener: (event: Readonly<{ leaseId: string }>) => void): { remove(): void };
 }>;

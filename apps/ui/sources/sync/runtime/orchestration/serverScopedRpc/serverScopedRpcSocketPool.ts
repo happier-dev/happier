@@ -706,6 +706,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         for (const entry of entriesByKey.values()) {
             if (entry.carrier !== 'https' || entry.teardownRequested) continue;
             const endpoint = entry.certificateEndpoint;
+            if (change.kind === 'binding_available' && endpoint) continue;
             const affected = change.kind === 'endpoint_lost'
                 ? endpoint?.endpoint.leaseId === change.leaseId
                 : (endpoint?.origin ?? resolveHomeClientCertificateOrigin(entry.reachabilityServerUrl)) === change.origin;

@@ -385,13 +385,15 @@ class HappierHomeClientCertificateModule : Module() {
     return KeyChainAccess(identity, personalAlias = binding?.alias)
   }
 
-  private fun retireBinding(origin: String, bindingId: String?) {
+  private fun retireBinding(origin: String, bindingId: String?, managedHomeGrantAvailable: Boolean = false) {
     if (bindingId != null) {
       stopBindingEndpoints(origin, bindingId).forEach { handle ->
         sendEvent("endpointClosed", mapOf("leaseId" to handle))
       }
     }
-    sendEvent("bindingChanged", mapOf("origin" to origin))
+    val event = mutableMapOf<String, Any>("origin" to origin)
+    if (managedHomeGrantAvailable) event["managedHomeGrantAvailable"] = true
+    sendEvent("bindingChanged", event)
   }
 
   private fun stopBindingEndpoints(origin: String, bindingId: String): List<String> {

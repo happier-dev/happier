@@ -676,7 +676,7 @@ function startActiveCertificateRecoveryLifecycle(): void {
                 return;
             }
         }
-        if (!endpoint) return;
+        if (!endpoint || change.kind === 'binding_available') return;
         if (change.kind === 'binding_removed' || change.kind === 'binding_policy_changed') {
             fireAndForget(reopenHomeAfterCertificateLoss(endpoint), { tag: 'connectionManager.displacedHomeCertificate' });
             return;

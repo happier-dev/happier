@@ -1,6 +1,6 @@
 import { log } from '@/log';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { initializeMobileOrganizationPolicy, readOrganizationCertificate, readOrganizationPolicy, subscribeToMobileHomeCertificateLock } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { initializeMobileOrganizationPolicy, readOrganizationCertificate, readOrganizationPolicy, subscribeToMobileHomeCertificateConnectionChange } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -41,9 +41,10 @@ export function resolveHomeClientCertificateControlNative() {
 
 type CertificateConnectionChange =
     | Readonly<{ kind: 'endpoint_lost'; leaseId: string }>
-    | Readonly<{ kind: 'binding_committed' | 'binding_removed' | 'binding_policy_changed'; origin: string }>;
+    | Readonly<{ kind: 'binding_committed' | 'binding_removed' | 'binding_policy_changed' | 'binding_available'; origin: string }>;
 const recoveryListeners = new Set<(change: CertificateConnectionChange) => void>();
 let nativeClosureSubscription: Readonly<{ remove(): void }> | undefined;
+let nativeBindingSubscription: Readonly<{ remove(): void }> | undefined;
 let unsubscribeCertificatePolicy: (() => void) | undefined;
 
 function publishCertificateEndpointLoss(leaseId: string): void {
@@ -59,8 +60,8 @@ export function subscribeHomeClientCertificateEndpointRecovery(
 ): () => void {
     recoveryListeners.add(listener);
     if (!unsubscribeCertificatePolicy && supervisor) {
-        unsubscribeCertificatePolicy = subscribeToMobileHomeCertificateLock(origin => {
-            for (const listener of recoveryListeners) listener({ kind: 'binding_policy_changed', origin });
+        unsubscribeCertificatePolicy = subscribeToMobileHomeCertificateConnectionChange((origin, kind) => {
+            for (const listener of recoveryListeners) listener({ kind, origin });
         });
     }
     if (!nativeClosureSubscription && supervisor) {
@@ -69,11 +70,20 @@ export function subscribeHomeClientCertificateEndpointRecovery(
                 .catch(() => console.warn('[homeClientCertificate] Could not retire a closed certificate endpoint'));
         });
     }
+    if (!nativeBindingSubscription && supervisor) {
+        nativeBindingSubscription = native?.addListener?.('bindingChanged', ({ origin, managedHomeGrantAvailable }) => {
+            if (managedHomeGrantAvailable === true) {
+                for (const listener of recoveryListeners) listener({ kind: 'binding_available', origin });
+            }
+        });
+    }
     return () => {
         recoveryListeners.delete(listener);
         if (recoveryListeners.size === 0) {
             nativeClosureSubscription?.remove();
             nativeClosureSubscription = undefined;
+            nativeBindingSubscription?.remove();
+            nativeBindingSubscription = undefined;
             unsubscribeCertificatePolicy?.();
             unsubscribeCertificatePolicy = undefined;
         }

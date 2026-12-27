@@ -44,19 +44,25 @@ function readPolicyHome(result: OrganizationPolicyLoadResult) {
     return result.status === 'loaded' ? result.policy.home : undefined;
 }
 
-function readLockedHomeCertificateOrigin(result: OrganizationPolicyLoadResult): string | null {
+function readLockedHomeCertificate(result: OrganizationPolicyLoadResult) {
     const home = readPolicyHome(result);
     const selector = home && getOrganizationPolicyClientCertificateSelector(result, 'home', home.url);
-    return home && selector?.locked ? resolveHomeClientCertificateOrigin(home.url) : null;
+    const origin = home && selector?.locked ? resolveHomeClientCertificateOrigin(home.url) : null;
+    return origin && selector ? { origin, reference: selector.reference } : null;
 }
 
-export function subscribeToMobileHomeCertificateLock(listener: (origin: string) => void): () => void {
+export function subscribeToMobileHomeCertificateConnectionChange(
+    listener: (origin: string, kind: 'binding_policy_changed' | 'binding_available') => void,
+): () => void {
     function onPolicyChange(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult): void {
-        const before = readLockedHomeCertificateOrigin(previous);
-        const after = readLockedHomeCertificateOrigin(next);
-        if (before === after) return;
-        if (before) listener(before);
-        if (after) listener(after);
+        const before = readLockedHomeCertificate(previous);
+        const after = readLockedHomeCertificate(next);
+        if (before && after && before.origin === after.origin) {
+            if (before.reference !== after.reference) listener(after.origin, 'binding_available');
+            return;
+        }
+        if (before) listener(before.origin, 'binding_policy_changed');
+        if (after) listener(after.origin, 'binding_policy_changed');
     }
     mobileCertificatePolicyListeners.add(onPolicyChange);
     return () => { mobileCertificatePolicyListeners.delete(onPolicyChange); };
