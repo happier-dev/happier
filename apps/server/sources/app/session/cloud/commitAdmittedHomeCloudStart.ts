@@ -132,7 +132,6 @@ export async function startAdmittedHomeCloudSession(params: AdmittedStart & Read
                 expectedPublisherGeneration: session.publisherGeneration,
                 prepared: committed.prepared,
                 requester: params.requester,
-                openSignal: params.signal,
             });
         }
         // Retry uses the committed Pending identity. It never replaces an existing

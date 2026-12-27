@@ -53,6 +53,7 @@ export function createHomeCloudPublisherHost(params: Pick<RegistrationOptions,
                 metadata,
                 features: { isEnabled: featureId => isFeatureId(featureId) && isServerFeatureEnabledForRequest(featureId, env) },
                 signal: lifetime.signal,
+                openSignal: input.openSignal ?? lifetime.signal,
                 onRuntimeEnded() {
                     void registration.then(async publisher => {
                         await publisher.opened.publication.drain().catch(params.reportCleanupFailure);

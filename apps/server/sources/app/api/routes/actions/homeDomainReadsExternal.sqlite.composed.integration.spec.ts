@@ -1,5 +1,6 @@
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 import Fastify from 'fastify';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -1217,6 +1218,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'starts Cursor on the saved Default when the start names none', branch: 'saved_default' },
         { name: 'starts Cursor on the saved YOLO when the start names none', branch: 'saved_yolo' },
         { name: 'files a Cursor Home Start into the chosen Section and answers its replay with that Session', branch: 'filed' },
+        { name: 'delivers the accepted first input when the start connection closes', branch: 'start_disconnect' },
     ] as const)('$name', async ({ branch }) => {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const takeUpFails = branch === 'take_up_failed';
@@ -1475,6 +1477,53 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await refusesStart(unnamedInput);
                     await savePermission(branch === 'saved_yolo' ? 'yolo' : 'default');
                 }
+            }
+            if (branch === 'start_disconnect') {
+                const url = await app.listen({ host: '127.0.0.1', port: 0 });
+                const input = { ...startInput, creationKey: randomUUID() };
+                const payload = JSON.stringify({ v: 1, requestId: `new-session-attempt-${randomUUID()}`, input });
+                const responseClosed = Promise.withResolvers<void>();
+                app.server.prependOnceListener('request', (_request, response) => {
+                    response.once('close', () => responseClosed.resolve());
+                });
+                const publishing = Promise.withResolvers<{ sessionId: string; error?: unknown }>();
+                const open = app.openHomeCloudPublisher;
+                app.openHomeCloudPublisher = async options => {
+                    const { sessionId } = options.placement;
+                    try {
+                        expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(1);
+                        client.destroy();
+                        await responseClosed.promise;
+                        await open(options);
+                        publishing.resolve({ sessionId });
+                    } catch (error) {
+                        publishing.resolve({ sessionId, error });
+                        throw error;
+                    } finally {
+                        client.destroy();
+                    }
+                };
+                const client = httpRequest(`${url}/v1/actions/${SESSION_SPAWN_NEW_ACTION_ID_V1}`, {
+                    method: 'POST', headers: { ...startHeaders, 'content-type': 'application/json' },
+                });
+                client.on('error', () => {});
+                onTestFinished(() => {
+                    client.destroy();
+                    app.openHomeCloudPublisher = open;
+                });
+                client.end(payload);
+                const { sessionId, error } = await publishing.promise;
+                expect(error).toBeUndefined();
+                await vi.waitFor(async () => {
+                    expect(await db.sessionTurn.findFirst({ where: { sessionId }, select: { status: true } }))
+                        .toEqual({ status: 'completed' });
+                });
+                const replay = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, input, startHeaders);
+                expect(replay.json()).toMatchObject({ execution: { ok: true, result: { disposition: 'rejoined', sessionId } } });
+                expect(vendorSubmissions).toEqual([
+                    { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt' } }) },
+                ]);
+                return;
             }
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
                 branch === 'saved_default' || branch === 'saved_yolo' ? unnamedInput : startInput,

@@ -15,8 +15,9 @@ import { openAdmittedHomeCloudPublisher } from './openAdmittedHomeCloudPublisher
 type Presence = Pick<ReturnType<typeof createSessionPublisherPresence>, 'registerHomePublisher' | 'closeHomePublisher'>;
 
 type RegisteredOpenInput = Parameters<typeof openAdmittedHomeCloudPublisher>[0];
-export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepared' | 'requester' | 'openSignal' | 'resumedStopRequestId'>
+export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepared' | 'requester' | 'resumedStopRequestId'>
     & Readonly<{
+        openSignal?: AbortSignal;
         placement: HomeSessionRuntimePlacement;
         expectedPublisherGeneration: bigint;
         metadata?: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>;
