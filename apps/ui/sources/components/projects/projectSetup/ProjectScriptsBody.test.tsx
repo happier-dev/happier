@@ -2562,19 +2562,32 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('projects.scripts.setup.consequenceUntilChanged'));
   });
 
-  it('decides on the page like the card does, and leaves the page once the review is decided', async () => {
+  it('shows the refused decision on the phone and retries the same held review', async () => {
     present();
-    const screen = await render('page', 'scripts.setup.reviewEntry', { registerPageBack: () => {} });
+    let back: (() => void) | null = null;
+    const screen = await render('page', 'scripts.setup.reviewEntry', { registerPageBack: (next) => { back = next; } });
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup.reviewEntry'); });
     await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewPage')).toBeTruthy());
     // A fresh read still sees the hold until the trust mutation is accepted.
-    shared.operationRead.mockImplementation(async () => ({
-      kind: 'found',
-      operation: shared.trustMutations.length > 0
-        ? { ...hold(), revision: 3, setupReview: undefined }
-        : hold(),
-    }));
+    let refuseDecision = true;
+    shared.operationRead.mockImplementation(async (request: Readonly<{ payload: unknown }>) => {
+      const read = ActionOperationGetV2RequestSchema.parse(request.payload);
+      if (refuseDecision && read.refreshSetupReview) return { kind: 'not_found' };
+      return {
+        kind: 'found',
+        operation: shared.trustMutations.length > 0
+          ? { ...hold(), revision: 3, setupReview: undefined }
+          : hold(),
+      };
+    });
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup.reviewPage.scope:untilChanged'); });
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.reviewPage.run'); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('projects.scripts.run.refused'));
+    expect(shared.trustMutations).toHaveLength(0);
+    await act(async () => { back?.(); });
+    expect(screen.getTextContent()).toContain('projects.scripts.run.refused');
+    refuseDecision = false;
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.reviewEntry'); });
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup.reviewPage.run'); });
     await vi.waitFor(() => expect(shared.trustMutations).toEqual([expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({ reviewedEffectDigest: hash }) } })]));
     await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewPage')).toBeNull());

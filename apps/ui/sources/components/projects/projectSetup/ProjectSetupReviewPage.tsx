@@ -11,6 +11,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { renderPageHeaderText } from '@/components/ui/layout/PageHeader';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
 import {
@@ -59,6 +60,7 @@ export function useProjectSetupReviewDecision(
     reviewing: consent !== null || Boolean(held),
     machine,
     pending: controller.pendingKeys.setup === true,
+    failureCode: controller.failure?.key === 'setup' ? controller.failure.code : null,
     reviewedEffect: consent?.reviewedEffect ?? held?.reviewedEffect ?? (reads ? read?.reviewedEffect : undefined),
     // What the person picked, else what the review was held with: the card and the page read one choice.
     scope: controller.reviewScope ?? consent?.consentScope ?? held?.consentScope ?? DEFAULT_PROJECT_SETUP_SCOPE,
@@ -66,6 +68,18 @@ export function useProjectSetupReviewDecision(
     run,
     dismiss: controller.dismissConsent,
   };
+}
+
+export function ProjectSetupReviewRefusal({ testID, code }: Readonly<{ testID: string; code: string | null }>) {
+  return code ? (
+    <SurfaceStateCard
+      testID={testID}
+      size="line"
+      kind="unavailable"
+      title={t('projects.scripts.run.refused')}
+      diagnosticCode={code}
+    />
+  ) : null;
 }
 
 /**
@@ -101,6 +115,7 @@ export function ProjectSetupReviewPage(
         />
         <ItemGroup surface="none">
           <View style={styles.body}>
+            <ProjectSetupReviewRefusal testID={`${props.testID}.refused`} code={review.failureCode} />
             <ProjectSetupReviewBody
               testID={props.testID}
               manifest={props.manifest}

@@ -98,7 +98,7 @@ import { ProjectScriptRow } from './ProjectScriptRow';
 import { ProjectEnvironmentBindings } from './ProjectEnvironmentBindings';
 import { DetectedRow, FoundScriptReferenceRow } from './ProjectDetectedScriptRow';
 import { ProjectSetupReview } from './ProjectSetupReview';
-import { ProjectSetupReviewPage, useProjectSetupReviewDecision } from './ProjectSetupReviewPage';
+import { ProjectSetupReviewPage, ProjectSetupReviewRefusal, useProjectSetupReviewDecision } from './ProjectSetupReviewPage';
 import { useRestoreFocusToTrigger, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { ProjectSetupAuthoredLine } from './ProjectSetupReturn';
 import { InlineCode } from '@/components/ui/text/InlineCode';
@@ -1086,7 +1086,15 @@ function SetupRow(
       }
     />
   );
-  if (phoneReview) return header({ onPress: phoneReview.open });
+  const refusal = review.failureCode ? (
+    <ProjectSetupReviewRefusal testID={`${props.testID}.refused`} code={review.failureCode} />
+  ) : null;
+  if (phoneReview) return (
+    <>
+      {header({ onPress: phoneReview.open })}
+      {refusal}
+    </>
+  );
   return (
     <>
       <ExpandableItem
@@ -1142,15 +1150,7 @@ function SetupRow(
           />
         )}
       </ExpandableItem>
-      {props.controller.failure?.key === 'setup' ? (
-        <SurfaceStateCard
-          testID={`${props.testID}.refused`}
-          size="line"
-          kind="unavailable"
-          title={t('projects.scripts.run.refused')}
-          diagnosticCode={props.controller.failure.code}
-        />
-      ) : null}
+      {refusal}
       {failed && !reviewing && props.operation ? (
         <View style={styles.setupBanner}>
           <ProjectSetupFailedBanner operation={props.operation} machineName={reviewMachine.machineName} testID={props.testID} />
