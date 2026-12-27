@@ -59,9 +59,9 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         for (const listener of recoveryListeners) listener(event);
     }
 
-    function retirePublication(leaseId: string, published: PublishedIrohHomeLease): void {
+    function retirePublication(leaseId: string, published: PublishedIrohHomeLease): boolean {
         if (leaseId === activeLeaseId) activeLeaseId = null;
-        releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+        return releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
     }
 
     // Tunnel lifecycle events carry transport facts only. This UI owner attaches the
@@ -127,10 +127,11 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         }
     }
 
-    async function releaseActiveHomeTunnels(): Promise<void> {
+    async function releaseActiveHomeTunnels(): Promise<ActiveServerRuntimeTarget | null> {
         const errors: unknown[] = [];
+        let withdrawnTarget: ActiveServerRuntimeTarget | null = null;
         for (const [leaseId, published] of [...publicationsByLeaseId]) {
-            retirePublication(leaseId, published);
+            if (retirePublication(leaseId, published)) withdrawnTarget = published.target;
             try {
                 await published.release();
                 if (publicationsByLeaseId.get(leaseId) === published) {
@@ -142,6 +143,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         }
         if (errors.length === 1) throw errors[0];
         if (errors.length > 1) throw new AggregateError(errors, 'Failed to release every active Iroh Home tunnel.');
+        return withdrawnTarget;
     }
 
     async function acquireHomeRuntimeOrigin(

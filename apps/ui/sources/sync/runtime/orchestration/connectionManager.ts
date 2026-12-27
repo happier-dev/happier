@@ -808,9 +808,9 @@ async function ensureHomeTransportForActiveSwitch(
     }
 
     const initialEligibility = readHomeApplicationCarrierEligibility();
-    if (initialEligibility === 'standard_only') {
-        await getIrohHomeTunnelRuntime().releaseActiveHomeTunnels();
-    }
+    const withdrawnNativeTarget = initialEligibility === 'standard_only'
+        ? await getIrohHomeTunnelRuntime().releaseActiveHomeTunnels()
+        : null;
 
     const httpsLeaseId = `https-fallback:${publicationTarget.serverId}:${publicationTarget.generation}`;
     const acquire = (applicationCarrierEligibility?: LocalSettings['homeApplicationCarrierEligibility']) => acquireEligibleHomeCarrier({
@@ -850,10 +850,12 @@ async function ensureHomeTransportForActiveSwitch(
     onCarrierVerdict?.(acquired);
 
     if (acquired.kind === 'fail_closed' || acquired.kind === 'unavailable') {
-        const withdrawsAdmission = acquired.kind === 'fail_closed' || (incumbent && standardOnly);
+        const withdrewNative = withdrawnNativeTarget?.serverId === publicationTarget.serverId
+            && withdrawnNativeTarget.generation === publicationTarget.generation;
+        const withdrawsAdmission = acquired.kind === 'fail_closed' || withdrewNative || (incumbent && standardOnly);
         if (withdrawsAdmission) {
             // Retire the exact address that lost its proof or is no longer allowed by device policy.
-            const withdrew = releaseActiveServerRuntimeOrigin({
+            const withdrew = withdrewNative || releaseActiveServerRuntimeOrigin({
                 target: publicationTarget, leaseId: incumbent?.leaseId ?? incumbentHttps?.leaseId ?? httpsLeaseId,
             });
             const applied = getAppliedActiveServerSnapshot();

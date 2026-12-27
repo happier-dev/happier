@@ -2188,6 +2188,68 @@ describe('switchConnectionToActiveServer', () => {
         expect(carried).toEqual([['/v1/features/authenticated', `Bearer ${entered.credentials.token}`]]);
     });
 
+    it.each([false, true])('applies Standard only to a native tunnel with HTTPS available: %s', async hasHttps => {
+        const home = await addHome('native-carrier');
+        const identity = 'srv_native_carrier';
+        const loopback = 'http://127.0.0.1:49180';
+        const endpointId = 'a'.repeat(64);
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: identity, canonicalServerUrl: home.serverUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId }, ...(hasHttps ? [{ kind: 'https' as const, url: home.serverUrl }] : [])] } });
+        const desktop = (globalThis as typeof globalThis & {
+            __TAURI_INTERNALS__: ReturnType<typeof createDesktopSecureStorageBoundary>;
+        }).__TAURI_INTERNALS__;
+        const stopped: unknown[] = [];
+        vi.stubGlobal('__TAURI_INTERNALS__', {
+            async invoke(command: string, args?: Readonly<Record<string, unknown>>) {
+                if (command === 'iroh_ensure_home_tunnel') return {
+                    leaseId: 'native-home', runtimeOrigin: loopback, homeServerIdentityId: identity,
+                    homeEndpointId: endpointId, carrier: 'iroh', observedPath: 'direct', startedAtMs: 1,
+                };
+                if (command === 'iroh_release_home_tunnel') { stopped.push(args?.leaseId); return; }
+                if (command === 'iroh_get_tunnel_status') return { active: true, observedPath: 'direct' };
+                return desktop?.invoke(command, args);
+            },
+        });
+        for (const path of ['/v1/features', '/v1/features/authenticated']) {
+            homes.answer(home.serverId, path, { body: createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: identity } },
+            }) });
+        }
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch((input, init) => homes.request(
+            typeof input === 'string' && input.startsWith(loopback) ? home.serverUrl + input.slice(loopback.length) : input, init,
+        ));
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { SERVERS_SETTINGS } = await import('@/components/settings/server/serverSettings');
+        const baseline = storage.getState().localSettings;
+        const setting = SERVERS_SETTINGS.settings.standardOnly.storage;
+        if (setting?.scope !== 'local' || !('kind' in setting) || setting.kind !== 'localOwner') {
+            throw new Error('Standard only needs its device Settings owner');
+        }
+        storage.getState().applyLocalSettings({ homeApplicationCarrierEligibility: 'automatic' });
+        try {
+            await restoreHome(home);
+            expect(runtime.getActiveServerSnapshot()).toMatchObject({ runtimeOrigin: loopback, carrier: 'iroh' });
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+
+            await setting.commit(storage.getState().localSettings, true, delta => storage.getState().applyLocalSettings(delta));
+            const settled = connection.retryActiveServerConnection();
+            if (hasHttps) {
+                await settled;
+                expect(runtime.getActiveServerSnapshot()).toMatchObject({ runtimeOrigin: home.serverUrl, carrier: 'https' });
+            } else {
+                await expect(settled).rejects.toMatchObject({ code: 'transport_unavailable' });
+                expect(runtime.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
+            }
+            expect(stopped).toEqual(['native-home']);
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(hasHttps);
+        } finally {
+            storage.getState().applyLocalSettings({ homeApplicationCarrierEligibility: baseline.homeApplicationCarrierEligibility });
+        }
+    });
+
     it('sends a features read over the prepared address it was given, not over the focused connection', async () => {
         const home = await addHome('prepared');
         if (!home.credentials) throw new Error('The Home needs a signed-in Account');
