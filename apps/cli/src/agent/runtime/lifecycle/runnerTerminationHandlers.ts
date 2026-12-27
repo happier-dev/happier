@@ -222,6 +222,8 @@ export function registerRunnerTerminationHandlers(params: Readonly<{
    */
   processLifecycleOwnership?: 'self' | 'caller';
   sessionExitReport?: RunnerTerminationSessionExitReportOptions | null;
+  /** Read the retiring hosted command's native conversation before cleanup disposes its runtime. */
+  readObservedProviderSessionId?: () => string | undefined;
   /**
    * Optional policy hook to decide whether an unhandled rejection should
    * terminate this Session.
@@ -255,6 +257,7 @@ export function registerRunnerTerminationHandlers(params: Readonly<{
     }
 
     const outcome = computeRunnerTerminationOutcome(event);
+    const observedProviderSessionId = sessionScope?.end ? params.readObservedProviderSessionId?.() : undefined;
     writeRunnerTerminationSessionExitReport({ options: params.sessionExitReport, event, outcome });
     const terminationWork = Promise.resolve()
       .then(() => params.onTerminate(event, outcome))
@@ -287,7 +290,7 @@ export function registerRunnerTerminationHandlers(params: Readonly<{
         if (!ownsProcessLifecycle) return;
         const host = leaveProcessTerminationHost(params.process, registration);
         // A Session added to a session host ends only itself and reports its end to the host.
-        sessionScope?.end?.(outcome.exitCode);
+        sessionScope?.end?.(outcome.exitCode, observedProviderSessionId);
         // The process ends with its last registration (a session host holds its own while it runs).
         if (host && host.sessions.size === 0) params.exit(outcome.exitCode);
       });

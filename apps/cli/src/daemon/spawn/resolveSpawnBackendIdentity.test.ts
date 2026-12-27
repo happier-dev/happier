@@ -489,6 +489,34 @@ describe('resolveSpawnBackendIdentity reopening a Session', () => {
     });
   });
 
+  it.each([
+    ['original-conversation', { path: '/tmp/source', flavor: 'claude' }],
+    ['stored-conversation', { path: '/tmp/source', flavor: 'claude', claudeSessionId: 'stored-conversation' }],
+  ] as const)('uses %s after reading Home for a replacement runner', async (effectiveResume, metadata) => {
+    setPlainMetadata(metadata);
+    const spawnOptions = { directory: '/tmp/source', backendTarget: claude };
+    const replacement = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+      sessionId: 'sess-reopen', spawnOptions, defaultOptions: spawnOptions, vendorResumeId: 'original-conversation',
+      readPersistedSessionMetadata: async () => null,
+    });
+    await expect(reopen({ observedRespawnVendorResumeId: replacement.observedRespawnVendorResumeId })).resolves.toMatchObject({
+      ok: true, normalizedExistingSessionId: 'sess-reopen', effectiveResume,
+    });
+  });
+
+  it('does not pass the retiring Claude identity to the different Agent selected at attach', async () => {
+    const spawnOptions = { directory: '/tmp/source', backendTarget: claude };
+    const replacement = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+      sessionId: 'sess-reopen', spawnOptions, defaultOptions: spawnOptions, vendorResumeId: 'claude-conversation',
+      readPersistedSessionMetadata: async () => ({ path: '/tmp/source', flavor: 'claude' }),
+    });
+    setPlainMetadata({ path: '/tmp/source', flavor: 'codex' });
+    await expect(reopen({
+      backendTarget: replacement.backendTarget,
+      observedRespawnVendorResumeId: replacement.observedRespawnVendorResumeId,
+    })).resolves.toMatchObject({ ok: true, catalogAgentId: 'codex', effectiveResume: '' });
+  });
+
   it('refuses a fresh start that names no Agent', async () => {
     await expect(reopen({ existingSessionId: '', backendTarget: undefined })).resolves.toMatchObject({
       ok: false, error: { errorCode: 'INVALID_REQUEST', errorMessage: 'Agent target is required for fresh session spawn.' },

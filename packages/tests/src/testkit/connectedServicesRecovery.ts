@@ -164,8 +164,10 @@ export const CLAUDE_SUBSCRIPTION_SERVICE_ID = 'claude-subscription' satisfies Co
 export const CLAUDE_CODE_E2E_OAUTH_SCOPE =
   'user:inference user:profile user:sessions:claude_code user:mcp_servers user:file_upload';
 
+type RecoveryTokenServerResponse = Readonly<{ status: number; body: unknown }>;
+
 export async function startConnectedServiceRecoveryTokenServer(params: Readonly<{
-  respond: (request: RecoveryTokenServerRequest) => Readonly<{ status: number; body: unknown }>;
+  respond: (request: RecoveryTokenServerRequest) => RecoveryTokenServerResponse | Promise<RecoveryTokenServerResponse>;
 }>): Promise<ConnectedServiceRecoveryTokenServer> {
   const requests: RecoveryTokenServerRequest[] = [];
   const server = createServer((req, res) => {
@@ -174,7 +176,7 @@ export async function startConnectedServiceRecoveryTokenServer(params: Readonly<
     req.on('data', (chunk) => {
       body += chunk;
     });
-    req.on('end', () => {
+    req.on('end', async () => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const request = {
         path: url.pathname,
@@ -183,10 +185,15 @@ export async function startConnectedServiceRecoveryTokenServer(params: Readonly<
         receivedAtMs: Date.now(),
       };
       requests.push(request);
-      const response = params.respond(request);
-      res.statusCode = response.status;
-      res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify(response.body));
+      try {
+        const response = await params.respond(request);
+        res.statusCode = response.status;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(response.body));
+      } catch {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: 'fixture_response_error' }));
+      }
     });
     req.on('error', () => {
       res.statusCode = 500;

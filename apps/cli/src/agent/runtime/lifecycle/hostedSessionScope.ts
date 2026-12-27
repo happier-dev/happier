@@ -52,7 +52,7 @@ export type HostedSessionScope = {
    * Ends this Session's command in a process that hosts several Sessions (set by the session host
    * when it adds the Session). Absent in a one-Session runner: its command ends the process.
    */
-  readonly end?: (exitCode: number) => void;
+  readonly end?: (exitCode: number, observedProviderSessionId?: string) => void;
   /** Installed Account contact is bound only on the ordinary, daemon-admitted credential path. */
   onInstalledAccountAuthRefusal?: (refusal: import('@/api/connection/createLoopbackReadinessProbe').InstalledAccountAuthRefusal, token: string) => void;
   /** The primary runner binds its lock release before the host can report that it ended. */
@@ -102,7 +102,7 @@ export function runInHostedSessionScope<T>(
  * host's per-Session end.
  */
 export function runAddedHostedSession<T>(
-  input: Readonly<{ environment: NodeJS.ProcessEnv; workingDirectory: string; end: (exitCode: number) => void;
+  input: Readonly<{ environment: NodeJS.ProcessEnv; workingDirectory: string; end: NonNullable<HostedSessionScope['end']>;
     httpTransport?: HostedSessionHttpTransport; runnerBootstrap?: HostedSessionScope['runnerBootstrap'];
     accountChangesCheckpoint?: SessionAccountChangesCheckpoint; onWorkChanged?: () => void }>,
   run: () => T,

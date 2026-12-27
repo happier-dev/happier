@@ -58,7 +58,9 @@ type StartedSessionProcess = Readonly<{
   pid: number;
   readStderr(): CapturedChildStderr;
   flushDiagnostics(): void;
-  onExit(listener: (code: number | null, signal: NodeJS.Signals | null, hostLost?: boolean) => void): void;
+  onExit(listener: (
+    code: number | null, signal: NodeJS.Signals | null, hostedEnd?: Awaited<HostedSessionHandle['ended']>,
+  ) => void): void;
 }> & (
   | Readonly<{ hosted: HostedSessionHandle; childProcess?: never; linuxLaunchUnit?: never }>
   | Readonly<{ hosted?: never; childProcess: ChildProcess; linuxLaunchUnit?: string; terminate(): Promise<void> }>
@@ -177,7 +179,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
         flushDiagnostics: () => {},
         onExit: (listener) => { void hosted.ended.then(end => {
           failureCause = end.failureCause;
-          listener(end.exitCode, end.signal, end.hostLost);
+          listener(end.exitCode, end.signal, end);
         }); },
       };
     } else {
@@ -435,7 +437,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     settleProvisionalSpawnResult(failure);
   };
 
-  started.onExit((code, signal, hostLost) => {
+  started.onExit((code, signal, hostedEnd) => {
     if (terminalObservation) return;
     started.flushDiagnostics();
     const capturedStderr = started.readStderr();
@@ -445,7 +447,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       const failure = buildChildExitBeforeWebhookFailure({ pid, code, signal, stderrHead: capturedStderr.head,
         stderrTail: trackedSession.agentRuntimeDaemonServiceSessionOpenAttestation ? null : capturedStderr.tail,
         failureCause: capturedStderr.failureCause }, sanitizeDiagnosticText);
-      const reason = hostLost && code === null && signal === null
+      const reason = hostedEnd?.hostLost && code === null && signal === null
         ? 'process-missing'
         : spawnRequestSettled ? 'process-exited' : 'process-exited-before-webhook';
       observeTerminalOnce(failure, {
@@ -457,6 +459,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
         failureCause: failure.errorDetail.failureCause,
         // A hosted Session's end is that Session's only; the host process lives on.
         ...(started.hosted ? { trackingKey } : {}),
+        ...(hostedEnd?.observedProviderSessionId ? { observedProviderSessionId: hostedEnd.observedProviderSessionId } : {}),
       });
     }
     void (terminalObservationPromise ?? Promise.resolve()).catch(() => undefined).then(() => observeHostedEnd());

@@ -222,6 +222,11 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   sessionId?: string;
   /** Resume an existing provider session by its provider-owned id. */
   resume?: string;
+  /** Native identity observed by the retiring runner for this Agent, carried only to replacement attach. */
+  observedRespawnVendorResumeId?: Readonly<{
+    agentTargetKey: import('@happier-dev/protocol/backends/targets/backendTargetRefV2').BackendTargetKeyV2;
+    value: string;
+  }>;
   /**
    * Respawn after a runner crash only: the crashed runner's held primary Agent,
    * which the new runner adopts instead of starting one (single use; never persisted).

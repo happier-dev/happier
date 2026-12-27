@@ -69,7 +69,11 @@ export type HostedSessionHandle = Readonly<{
   end(lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true, signal?: AbortSignal): Promise<LocalSessionHostEndResult>;
 }>;
 
-export type HostedSessionEnd = Readonly<{ exitCode: number | null; signal: NodeJS.Signals | null; hostLost: boolean; failureCause?: SessionHostCommandEnd['failureCause'] }>;
+export type HostedSessionEnd = Omit<SessionHostCommandEnd, 'exitCode'> & Readonly<{
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  hostLost: boolean;
+}>;
 
 export type NotifyInFlightHostLaunchCancellation = (result: Extract<SpawnSessionResult, { type: 'error' }>) => void;
 
@@ -243,10 +247,11 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
         observation.stream = watch();
         result = await observation.stream.ended;
       }
-      const { exitCode, failureCause, notHosted } = result;
+      const { exitCode, failureCause, notHosted, observedProviderSessionId } = result;
       if (exitCode !== null || notHosted) {
         reportedCommandEnd = exitCode !== null;
-        end.resolve({ exitCode, signal: null, hostLost: false, ...(failureCause ? { failureCause } : {}) });
+        end.resolve({ exitCode, signal: null, hostLost: false, ...(failureCause ? { failureCause } : {}),
+          ...(observedProviderSessionId ? { observedProviderSessionId } : {}) });
         return true;
       }
       if (hostExit === undefined && !host.isRunning()) host.reportMissing();
@@ -773,6 +778,7 @@ export function createDaemonSessionHost(params: Readonly<{
             reason: end.hostLost ? 'process-missing' : 'process-exited',
             code: end.exitCode, signal: end.signal, trackingKey,
             ...(end.failureCause ? { failureCause: end.failureCause } : {}),
+            ...(end.observedProviderSessionId ? { observedProviderSessionId: end.observedProviderSessionId } : {}),
           };
           await observeExit(host.pid, observedExit);
         })().catch((error: unknown) => {

@@ -45,6 +45,8 @@ export type ChildExit = {
   /** Producer-redacted startup diagnostic; custody forwards it without recapturing stderr. */
   childExit?: NonNullable<SessionSpawnLaunchErrorV1['childExit']>;
   failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
+  /** The native conversation observed by the retiring hosted command. */
+  observedProviderSessionId?: string;
   /**
    * The end of one Session of a session host (the host process lives on): observed for that
    * Session only. Absent = the process exited, observed for every Session it hosted.
@@ -289,6 +291,9 @@ export function createOnChildExited(params: Readonly<{
       if (markerCustody) await markerCustody.pending;
       if (startupCustody) await startupCustody.finalization;
       if (!isCurrentPidOwner()) return;
+      if (exit.trackingKey === tracked.trackingKey && exit.observedProviderSessionId) {
+        tracked.vendorResumeId = exit.observedProviderSessionId;
+      }
       try {
         if (!lifetime?.scopeExitObserved) {
           await params.observeSessionScopeExit?.(tracked);

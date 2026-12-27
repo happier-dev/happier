@@ -62,6 +62,7 @@ export type SessionRunnerRespawnOptionsResolver = (input: Readonly<{
   sessionId: string;
   spawnOptions: SpawnSessionOptions;
   vendorResumeId: string;
+  retiringRunnerTarget?: SpawnSessionOptions['agentTarget'] | SpawnSessionOptions['backendTarget'] | null;
   defaultOptions: SpawnSessionOptions;
 }>) => SpawnSessionOptions | Promise<SpawnSessionOptions>;
 
@@ -528,7 +529,10 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
           vendorResumeId: defaultVendorResumeId,
         });
         const respawnOptions = params.resolveRespawnOptions
-          ? await params.resolveRespawnOptions({ sessionId, spawnOptions, vendorResumeId, defaultOptions })
+          ? await params.resolveRespawnOptions({
+              sessionId, spawnOptions, vendorResumeId, defaultOptions,
+              retiringRunnerTarget: retrySpawnOptions.agentTarget ?? retrySpawnOptions.backendTarget ?? null,
+            })
           : defaultOptions;
         if (finishIfCycleRetired()) return;
 

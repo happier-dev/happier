@@ -4,6 +4,7 @@ import type { FeaturesResponse } from '@happier-dev/protocol';
 import { SessionGuardNoticeRequestV1Schema, type SessionGuardNoticeRequestV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { isReviewNewRoundRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason';
 import { SessionRuntimeFailureCauseV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -1410,8 +1411,17 @@ function readHostDescriptor(hostPid: number): LocalSessionHostDescriptorV1 | nul
  * refused (`closing`: the host no longer admits; `notHosted`: the live host does not run that
  * Session) or the connection broke.
  */
-export type SessionHostCommandEnd = Readonly<{ exitCode: number; failureCause?: SessionRuntimeIssueV1['failureCause'] }>;
-export type LocalSessionHostSessionEnd = Readonly<{ exitCode: number | null; closing: boolean; notHosted: boolean; failureCause?: SessionRuntimeIssueV1['failureCause']; admissionFailure?: SessionSpawnLaunchErrorV1 }>;
+export type SessionHostCommandEnd = Readonly<{
+  exitCode: number;
+  failureCause?: SessionRuntimeIssueV1['failureCause'];
+  observedProviderSessionId?: string;
+}>;
+export type LocalSessionHostSessionEnd = Omit<SessionHostCommandEnd, 'exitCode'> & Readonly<{
+  exitCode: number | null;
+  closing: boolean;
+  notHosted: boolean;
+  admissionFailure?: SessionSpawnLaunchErrorV1;
+}>;
 
 /** A Session added to a session host, as its daemon observes it. */
 export type LocalSessionHostSession = Readonly<{
@@ -1556,10 +1566,12 @@ function openLocalSessionHostSession(input: Readonly<{ hostPid: number; path: st
     }
     resolveAdmitted(true);
     readBody(incoming).then(raw => {
-      const end = JSON.parse(raw) as { exitCode?: unknown; failureCause?: unknown };
+      const end = JSON.parse(raw) as { exitCode?: unknown; failureCause?: unknown; observedProviderSessionId?: unknown };
       const cause = SessionRuntimeFailureCauseV1Schema.safeParse(end.failureCause);
+      const observedProviderSessionId = readNonBlankOpaqueIdentifier(end.observedProviderSessionId);
       resolveEnded({ exitCode: typeof end.exitCode === 'number' ? end.exitCode : null, closing: false, notHosted: false,
-        ...(cause.success ? { failureCause: cause.data } : {}) });
+        ...(cause.success ? { failureCause: cause.data } : {}),
+        ...(observedProviderSessionId === null ? {} : { observedProviderSessionId }) });
     }).catch(() => resolveEnded({ exitCode: null, closing: false, notHosted: false }));
   });
   outgoing.once('error', error => {

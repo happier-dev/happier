@@ -12267,6 +12267,21 @@ export async function startDaemonSessionControlRuntime(
       ...(signal ? { signal } : {}),
     });
   };
+  const settleRuntimeTargetDirectCredentialProjection = async (
+    target: ConnectedServiceRuntimeTarget,
+    projectionSnapshot: ConnectedServiceProjectionSnapshot,
+    signal: AbortSignal | undefined,
+    accountContext: RequesterSessionRuntimeContext | null,
+  ): Promise<void> => {
+    const current = resolveCurrentRuntimeGenerationTarget(target);
+    if (!current) return;
+    await reconcileDirectCredentialProjectionForTargets(
+      projectionSnapshot, [current], 'passive_projection', signal, accountContext,
+    );
+    if (accountContext || latestConnectedServiceProjectionSnapshot === projectionSnapshot) {
+      stampRuntimeTargetReconciledProjection(target, projectionSnapshot);
+    }
+  };
   const reconcileRuntimeTargetGenerationForTarget = async (
     target: ConnectedServiceRuntimeTarget,
     sessionMetadata?: Readonly<Record<string, unknown>>,
@@ -12276,7 +12291,7 @@ export async function startDaemonSessionControlRuntime(
     qualifiedPoolChanges?: ReadonlySet<ConnectedAccountServiceKey>,
     signal?: AbortSignal,
     holdReattachedInput = false,
-  ): Promise<void> => {
+  ): Promise<ConnectedServiceProjectionSnapshot | undefined> => {
     // Execution runs have no proven in-place generation-apply capability. Their exact run-key
     // pre-effect admission fence owns current-generation enforcement, so a retained parent
     // sessionId must never route the run through parent metadata or the session consumer.
@@ -12468,23 +12483,9 @@ export async function startDaemonSessionControlRuntime(
           reattachedRunnersWithSettledPools.add(reattachedRunner);
         }
         if (reconcileDirectCredentialProjection) {
-          const currentAfterApplication = resolveCurrentRuntimeGenerationTarget(target);
-          await reconcileDirectCredentialProjectionForTargets(
-            projectionSnapshot,
-            currentAfterApplication ? [currentAfterApplication] : [],
-            'passive_projection',
-            signal,
-            accountContext,
-          );
+          await settleRuntimeTargetDirectCredentialProjection(target, projectionSnapshot, signal, accountContext);
         }
-        if (
-          reconcileDirectCredentialProjection &&
-          resolveCurrentRuntimeGenerationTarget(target) &&
-          (accountContext ||
-            latestConnectedServiceProjectionSnapshot === projectionSnapshot)
-        ) {
-          stampRuntimeTargetReconciledProjection(target, projectionSnapshot);
-        }
+        return projectionSnapshot;
       }),
     );
   };
@@ -12522,7 +12523,7 @@ export async function startDaemonSessionControlRuntime(
       await scheduleRuntimeTargetGenerationReconciliation(target, undefined, false, options.reconcileDirectCredentialProjection);
       return;
     }
-    await connectedServiceSessionAuthSwitchCore.run({
+    const settled = await connectedServiceSessionAuthSwitchCore.run({
       sessionId,
       reason: 'automatic_runtime_failure',
       execute: async () => {
@@ -12541,15 +12542,25 @@ export async function startDaemonSessionControlRuntime(
           : undefined;
         const holdReattachedInput = options.catchUp &&
           trackedSessionOnProcess(params.trackedSessionsByKey, current.pid, sessionId)?.reattachedFromDiskMarker === true;
-        await reconcileRuntimeTargetGenerationForTarget(
-          current, undefined, false, options.reconcileDirectCredentialProjection,
+        const projectionSnapshot = await reconcileRuntimeTargetGenerationForTarget(
+          current, undefined, false, false,
           options.live || qualifiedPoolChanges?.size ? 'runtime_recovery' : 'passive_projection',
           qualifiedPoolChanges?.size ? qualifiedPoolChanges : undefined,
           signal,
           holdReattachedInput,
         );
+        return projectionSnapshot ? { target: current, projectionSnapshot } : undefined;
       },
     });
+    if (settled && options.reconcileDirectCredentialProjection !== false) {
+      // Credential delivery can acquire the switch locks of every Session using the account.
+      await withSessionAccountContext(sessionId, accountContext =>
+        withSessionAccountHome(accountContext, () => settleRuntimeTargetDirectCredentialProjection(
+          settled.target, settled.projectionSnapshot, signal, accountContext,
+        )),
+        undefined, signal,
+      );
+    }
   };
   unsubscribeConnectedServiceRuntimeTargetRegistrations =
     connectedServiceRuntimeRegistry.subscribeTargetRegistrations((target) => {

@@ -217,6 +217,7 @@ export async function prepareExecuteSpawnSessionRequest(
     const backendIdentityResolution = await resolveSpawnBackendIdentity({
         existingSessionId: typeof existingSessionId === 'string' ? existingSessionId : '',
         resume: normalizedResume,
+        observedRespawnVendorResumeId: options.observedRespawnVendorResumeId,
         agentTarget,
         backendTarget,
         credentials: params.request.credentials,

@@ -155,6 +155,70 @@ describe('sessionRunnerRespawnDescriptor', () => {
     }
   });
 
+  it('preserves rich replacement defaults when Home returns no metadata', async () => {
+    const backendTarget = { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } as const;
+    const profile = (profileId: string) => ({
+      v: 1 as const, bindingsByServiceId: {
+        'claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId },
+      },
+    });
+    const defaultOptions = {
+      directory: '/workspace/default', backendTarget, directoryKind: 'managed',
+      approvedNewDirectoryCreation: true, permissionMode: 'default', permissionModeUpdatedAt: 1,
+      connectedServices: profile('default-account'), initialTranscriptAfterSeq: 37,
+      modelSelection: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'default-model',
+      } },
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'team-model',
+        teamId: 'team', expectedResourceRevision: 1, deliveryMode: 'brokered' }],
+    } satisfies SpawnSessionOptions;
+    const options = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+      sessionId: 'sess-1', defaultOptions, vendorResumeId: 'observed-conversation',
+      spawnOptions: {
+        directory: '/workspace/tracked', backendTarget, directoryKind: 'managed',
+        permissionMode: 'acceptEdits', permissionModeUpdatedAt: 2, connectedServices: profile('tracked-account'),
+        modelSelection: { v: 1, updatedAt: 2, ref: {
+          agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'tracked-model',
+        } },
+      },
+      readPersistedSessionMetadata: async () => null,
+    });
+
+    expect(options).toEqual({ ...defaultOptions, observedRespawnVendorResumeId: { agentTargetKey: 'agent:happier.agent.claude/claude', value: 'observed-conversation' } });
+  });
+
+  it.each([
+    { path: '/workspace/project', flavor: 'claude' },
+    { path: '/workspace/project', flavor: 'claude', claudeSessionId: 'older-home-conversation' },
+  ])('preserves the retiring Claude conversation independently of the first Home read (%j)', async metadata => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = 'sess-1';
+      const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({ type: 'success' as const, sessionId }));
+      const manager = createSessionRunnerRespawnManager({
+        enabled: true, maxRestarts: null, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0, random: () => 0,
+        isSessionAlreadyRunning: () => false, logDebug: () => {}, logWarn: () => {},
+        resolveRespawnOptions: async (input) => await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+          ...input, readPersistedSessionMetadata: async () => metadata,
+        }),
+        spawnSession,
+      });
+      manager.handleUnexpectedExit({
+        startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: sessionId,
+        vendorResumeId: 'original-claude-conversation',
+        spawnOptions: { directory: '/workspace/project',
+          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } },
+      }, { reason: 'process-missing', code: null, signal: null });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({
+        existingSessionId: sessionId,
+        observedRespawnVendorResumeId: { agentTargetKey: 'agent:happier.agent.claude/claude', value: 'original-claude-conversation' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retains managed directory classification across daemon restart without retaining recreation consent', () => {
     const descriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({
       directory: '/private/chat', directoryKind: 'managed', approvedNewDirectoryCreation: true,

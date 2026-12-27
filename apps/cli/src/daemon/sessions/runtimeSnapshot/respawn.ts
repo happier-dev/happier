@@ -1,5 +1,7 @@
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { TrackedSession } from "@/daemon/types";
 import { readTrackedSessionDirectory } from "../readTrackedSessionDirectory";
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -60,26 +62,32 @@ export async function resolveRespawnSessionOptionsWithRuntimeSnapshot(
     sessionId: string;
     spawnOptions: SpawnSessionOptions;
     vendorResumeId: string;
+    retiringRunnerTarget?: SpawnSessionOptions['agentTarget'] | SpawnSessionOptions['backendTarget'] | null;
     defaultOptions: SpawnSessionOptions;
     readPersistedSessionMetadata: (
       sessionId: string,
     ) => Promise<Record<string, unknown> | null>;
   }>,
 ): Promise<SpawnSessionOptions> {
-  const metadata = await input.readPersistedSessionMetadata(input.sessionId);
-  if (!metadata) return input.defaultOptions;
+  const target = input.retiringRunnerTarget === undefined
+    ? input.spawnOptions.agentTarget ?? input.spawnOptions.backendTarget
+    : input.retiringRunnerTarget;
+  const observed = readNonBlankOpaqueIdentifier(input.vendorResumeId);
+  const observedRespawnVendorResumeId = target && observed
+    ? { agentTargetKey: buildBackendTargetKeyV2(target), value: observed }
+    : undefined;
 
+  const metadata = await input.readPersistedSessionMetadata(input.sessionId);
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
   const persistedVendorResumeId = agentId
     ? resolveVendorResumeIdFromSessionMetadata(agentId, metadata)
     : null;
-
-  const { spawnOptions } = resolveSessionRuntimeSnapshot({
+  const spawnOptions = metadata ? resolveSessionRuntimeSnapshot({
     incomingOptions: input.defaultOptions,
     persistedMetadata: metadata,
     persistedVendorResumeId,
     trackedSpawnOptions: input.spawnOptions,
     trackedVendorResumeId: input.vendorResumeId,
-  });
-  return spawnOptions;
+  }).spawnOptions : input.defaultOptions;
+  return observedRespawnVendorResumeId ? { ...spawnOptions, observedRespawnVendorResumeId } : spawnOptions;
 }

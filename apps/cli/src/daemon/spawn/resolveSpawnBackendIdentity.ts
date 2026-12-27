@@ -3,6 +3,7 @@ import {
   type BackendTargetRefV2,
   type SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -125,6 +126,7 @@ async function resolveSpawnAgentRouting(identity: AgentExecutionTargetV1['identi
 export async function resolveSpawnBackendIdentity(params: Readonly<{
   existingSessionId: string;
   resume: string;
+  observedRespawnVendorResumeId?: SpawnSessionOptions['observedRespawnVendorResumeId'];
   agentTarget: AgentExecutionTargetV1 | undefined;
   backendTarget: BackendTargetRefV2 | undefined;
   credentials: StoredCredentials | null;
@@ -218,10 +220,12 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
     if (linkedVendorResumeId) {
       effectiveResume = linkedVendorResumeId;
     } else if (!effectiveResume) {
-      const derivedResume = readNonBlankOpaqueIdentifier(attachContext.vendorResumeId) ?? '';
-      if (derivedResume) {
-        effectiveResume = derivedResume;
-      }
+      const observed = params.observedRespawnVendorResumeId;
+      const target = effectiveAgentTarget ?? effectiveBackendTargetV2;
+      effectiveResume = readNonBlankOpaqueIdentifier(attachContext.vendorResumeId)
+        ?? (observed && target && observed.agentTargetKey === buildBackendTargetKeyV2(target)
+          ? observed.value : '')
+        ?? '';
     }
   }
 

@@ -45,6 +45,7 @@ import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { resolveSessionSnapshotRequestPurpose } from '../../../../apps/cli/src/api/session/sessionSnapshotRefreshReason';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 
 import type { ConnectedServiceId } from '@happier-dev/protocol';
@@ -382,7 +383,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     stopAt?: 'during move' | 'during continuation admission';
   }>) {
     const groupId = `claude-pool-continuation-${randomUUID()}`;
-    const serviceId = creditRefusal ? 'anthropic' : CLAUDE_SUBSCRIPTION_SERVICE_ID;
+    const serviceId = creditRefusal ? 'anthropic' as const : CLAUDE_SUBSCRIPTION_SERVICE_ID;
     tokenServer = await startConnectedServiceRecoveryTokenServer({
       respond: ({ path }) => answerClaudeVendor(path, 'a', {
         access: 'pool-continuation-account-a', refresh: 'pool-continuation-refresh-a',
@@ -667,6 +668,200 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
   it('continues after a credit refusal in a warm encrypted host with an API-key pool', async () => {
     await checkPoolContinuation({ emitsPartialAnswer: true, holdOldExit: false, queueWaiting: false, creditRefusal: true });
   }, 360_000);
+
+  it.each([
+    { title: 'renews refused Claude OAuth credentials across hosted Sessions and continues each native conversation once', mode: 'sequential' },
+    { title: 'resumes the first Claude conversation of a cold host when the replacement attach reads an older snapshot', mode: 'cold' },
+    { title: 'shares one single-use Claude OAuth refresh across two simultaneous hosted refusals', mode: 'simultaneous' },
+  ] as const)('$title', async ({ mode }) => {
+    const profileId = 'single-account';
+    let coldSessionId: string | undefined;
+    let beforeFirstTurn: unknown;
+    let staleAttachReads = 0;
+    let revision = 0;
+    let accessToken = 'claude-test-access-0';
+    let refusing = false;
+    const simultaneousPrompts = ['Use the marker for Session A.', 'Use the marker for Session B.'];
+    const arrived = new Set<string>();
+    const bothAtVendor = Promise.withResolvers<void>();
+    const vendor = await startConnectedServiceRecoveryTokenServer({
+      respond: async ({ path, body }) => {
+        if (path === '/v1/messages') {
+          const request = asRecord(JSON.parse(body));
+          const suppliedToken = request?.accessToken;
+          const prompt = simultaneousPrompts.find(text => typeof request?.userText === 'string' && request.userText.includes(text));
+          if (mode === 'simultaneous' && suppliedToken === 'claude-test-access-0' && prompt) {
+            // Release both refused inferences together, before either can start a token exchange.
+            arrived.add(prompt);
+            if (arrived.size === simultaneousPrompts.length) bothAtVendor.resolve();
+            await bothAtVendor.promise;
+            return { status: 401, body: { error: { type: 'authentication_error', message: 'OAuth token has expired.' } } };
+          }
+          return refusing || suppliedToken !== accessToken
+            ? { status: 401, body: { error: { type: 'authentication_error', message: 'OAuth token has expired.' } } }
+            : { status: 200, body: {} };
+        }
+        if (path === '/oauth/token') {
+          const suppliedRefreshToken = asRecord(JSON.parse(body))?.refresh_token;
+          if (suppliedRefreshToken !== `claude-test-refresh-${revision}`) {
+            return { status: 400, body: { error: 'invalid_grant' } };
+          }
+          revision += 1;
+          accessToken = `claude-test-access-${revision}`;
+          refusing = false;
+        }
+        return answerClaudeVendor(path, profileId, { access: accessToken, refresh: `claude-test-refresh-${revision}` });
+      },
+    });
+    tokenServer = vendor;
+    const testDir = run.testDir(`claude-single-account-recovery-${randomUUID()}`);
+    const fixture = await startConnectedServicesClaudeDaemon({
+      testDir,
+      testName: 'claude-single-account-recovery',
+      tokenUrl: vendor.tokenUrl,
+      fakeClaudePath: fakeClaudeFixturePath(),
+      fakeClaudeLogPath: resolve(testDir, 'fake-claude.jsonl'),
+      fakeClaudeScenario: 'auth-refused-while-stale-token',
+      accountSettings: { claudeUnifiedTerminalEnabled: false },
+      serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
+      extraEnv: { HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: new URL('/v1/messages', vendor.tokenUrl).href },
+      ...(mode === 'cold' ? { homeRequestProxy: { rewriteResponseBody: {
+        when: request => revision > 0 && request.method === 'GET'
+          && request.path.split('?')[0] === `/v2/sessions/${coldSessionId}`
+          && request.headers['x-happier-request-purpose'] === resolveSessionSnapshotRequestPurpose('manual-recovery'),
+        rewrite: (_request, body) => {
+          const response = asRecord(JSON.parse(body));
+          const session = asRecord(response?.session);
+          if (!session || !beforeFirstTurn) return body;
+          staleAttachReads += 1;
+          return JSON.stringify({ ...response, session: { ...session, ownerMetadata: beforeFirstTurn } });
+        },
+      } } } : {}),
+    });
+    claudeFixture = fixture;
+    await createConnectedServiceProfile({
+      fixture, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId,
+      providerEmail: `claude-${profileId}@example.test`,
+      providerAccountId: `acct-claude-${profileId}`,
+      providerOrganizationId: `org-claude-${profileId}`,
+      accessToken, refreshToken: 'claude-test-refresh-0', idToken: null,
+      scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer',
+    });
+
+    const events = () => readFakeClaudeLogEvents(fixture.fakeClaudeLogPath);
+    const renewals = () => vendor.requests().filter(request => request.path === '/oauth/token');
+    const hostedSessions = async () => {
+      const { data } = await daemonControlPostJson<{ children: Array<{ happySessionId: string; pid: number }> }>({
+        port: fixture.daemonPort, path: '/list', controlToken: fixture.controlToken, body: {},
+      });
+      return data.children;
+    };
+    const hostedPid = async (id: string) => (await hostedSessions()).find(child => child.happySessionId === id)?.pid;
+    const completed = async (sessionId: string) => (
+      await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId)
+    ).latestTurnStatus === 'completed';
+
+    async function openSession(label: string, previousSession?: string) {
+      const firstPrompt = `Remember the conversation marker for ${label}.`;
+      const sessionId = await spawnConnectedClaudeSession({
+        fixture, sessionId: randomUUID(), profileId, modelId: 'claude-sonnet-4-6',
+      });
+      if (mode === 'cold') {
+        coldSessionId = sessionId;
+        const before = await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId);
+        beforeFirstTurn = before.ownerMetadata;
+        expect(beforeFirstTurn).toBeDefined();
+      }
+      await sendUserMessage({ fixture, sessionId, text: firstPrompt });
+      const pid = await hostedPid(sessionId);
+      expect(pid, label).toEqual(expect.any(Number));
+      if (previousSession) expect(pid, label).toBe(await hostedPid(previousSession));
+      await waitFor(async () => await completed(sessionId), { timeoutMs: 90_000, context: `${label}: initial answer` });
+      const original = (await events()).find(event => event.type === 'sdk_auth_accepted'
+        && typeof event.userText === 'string' && event.userText.includes(firstPrompt));
+      expect(original?.sessionId, label).toEqual(expect.any(String));
+      return { sessionId, nativeId: original?.sessionId };
+    }
+
+    async function recoverNewSession(label: string, previousSession?: string) {
+      const { sessionId, nativeId } = await openSession(label, previousSession);
+      const vendorCallsBefore = vendor.requests().length;
+      const renewalsBefore = renewals().length;
+      const refusalPrompt = `Use that conversation marker for ${label}.`;
+      const eventsBefore = (await events()).length;
+      refusing = true;
+      await sendUserMessage({ fixture, sessionId, text: refusalPrompt });
+      await waitFor(async () => (await events()).some(event => event.type === 'sdk_auth_refused'
+        && typeof event.userText === 'string' && event.userText.includes(refusalPrompt)), {
+        timeoutMs: 45_000, context: `${label}: the prior token is refused by inference`,
+      });
+      const refusal = vendor.requests().slice(vendorCallsBefore).find(request => request.path === '/v1/messages');
+      expect(refusal, label).toBeDefined();
+
+      const continuations = async () => (await events()).slice(eventsBefore).filter(event => event.type === 'sdk_auth_accepted');
+      const continued = await waitFor(async () => (await continuations()).length > 0 && await completed(sessionId), {
+        timeoutMs: 65_000, intervalMs: 250, context: `${label}: automatic continuation finishes`,
+      }).then(() => true, () => false);
+      expect.soft(continued, label).toBe(true);
+      expect.soft(renewals().length - renewalsBefore, label).toBe(1);
+      expect.soft(await continuations(), label).toEqual([
+        expect.objectContaining({ sessionId: nativeId }),
+      ]);
+      return { sessionId, refusedAt: refusal!.receivedAtMs, renewedAt: renewals().at(-1)?.receivedAtMs };
+    }
+
+    expect(await hostedSessions()).toEqual([]);
+    if (mode === 'simultaneous') {
+      const first = await openSession('Session A');
+      const second = await openSession('Session B', first.sessionId);
+      expect(first.nativeId).not.toBe(second.nativeId);
+      const sessions = [first, second];
+      const eventsBefore = (await events()).length;
+      const vendorCallsBefore = vendor.requests().length;
+      try {
+        await Promise.all(sessions.map(({ sessionId }, index) =>
+          sendUserMessage({ fixture, sessionId, text: simultaneousPrompts[index]! }),
+        ));
+        await waitFor(async () => {
+          const accepted = (await events()).slice(eventsBefore).filter(event => event.type === 'sdk_auth_accepted');
+          return accepted.length >= sessions.length && (await Promise.all(sessions.map(({ sessionId }) => completed(sessionId)))).every(Boolean);
+        }, { timeoutMs: 90_000, context: 'both refused hosted turns complete after the shared exchange' });
+      } finally {
+        bothAtVendor.resolve();
+      }
+      expect([...arrived].sort()).toEqual([...simultaneousPrompts].sort());
+      const requests = vendor.requests().slice(vendorCallsBefore);
+      const exchangeIndex = requests.findIndex(request => request.path === '/oauth/token');
+      const firstInferences = requests.slice(0, exchangeIndex).filter(request => request.path === '/v1/messages');
+      expect(firstInferences.map(({ body }) => JSON.parse(body).accessToken)).toEqual([
+        'claude-test-access-0', 'claude-test-access-0',
+      ]);
+      expect(requests.filter(request => request.path === '/oauth/token')).toHaveLength(1);
+      expect(revision).toBe(1);
+      const after = (await events()).slice(eventsBefore);
+      expect(after.filter(event => event.type === 'sdk_auth_accepted').map(event => event.sessionId).sort())
+        .toEqual(sessions.map(session => session.nativeId).sort());
+      for (const [index, { nativeId }] of sessions.entries()) {
+        expect(after.filter(event => event.type === 'sdk_auth_refused' &&
+          typeof event.userText === 'string' && event.userText.includes(simultaneousPrompts[index]!)))
+          .toEqual([expect.objectContaining({ sessionId: nativeId })]);
+      }
+      return;
+    }
+    const first = await recoverNewSession('first Session on a cold Session host');
+    if (mode === 'cold') {
+      expect(staleAttachReads).toBeGreaterThan(0);
+      return;
+    }
+    const recent = await recoverNewSession('new Session shortly after renewal', first.sessionId);
+    expect.soft(recent.refusedAt - (first.renewedAt ?? recent.refusedAt), 'recent refusal after renewal').toBeGreaterThan(0);
+    expect.soft(recent.refusedAt - (first.renewedAt ?? 0), 'recent refusal after renewal').toBeLessThan(120_000);
+
+    const after = recent.renewedAt ?? recent.refusedAt;
+    await sleep(Math.max(0, after + 301_000 - Date.now()));
+    const later = await recoverNewSession('new Session more than five minutes after renewal', recent.sessionId);
+    expect(later.refusedAt - after, 'later refusal after renewal').toBeGreaterThan(300_000);
+  }, 720_000);
 
   // FAILURE CLASS: exact Claude group 401 recovery lifecycle — the daemon must
   // persist a durable runtime-auth recovery intent before it refreshes the active

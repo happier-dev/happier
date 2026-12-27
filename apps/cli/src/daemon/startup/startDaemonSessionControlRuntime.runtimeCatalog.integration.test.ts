@@ -20624,7 +20624,7 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it('reconciles a reattached direct profile only after the canonical materialization owner is ready without daemon secret projection', async () => {
+    it.each(['reattach', 'catch-up retry'] as const)('settles direct profile delivery without daemon secret projection (%s)', async (scenario) => {
         const materializationBaseDir = await mkdtemp(
             join(tmpdir(), 'happier-reattached-direct-projection-'),
         );
@@ -20816,6 +20816,16 @@ describe('startDaemonSessionControlRuntime', () => {
                     }),
                 })],
             });
+            const started = Promise.withResolvers<void>();
+            const releaseDelivery = Promise.withResolvers<void>();
+            const deliveryError = new Error('fixture credential delivery failed');
+            const onAuthUpdated = vi.fn(async () => {});
+            onAuthUpdated.mockImplementationOnce(async () => {
+                if (scenario !== 'catch-up retry') return;
+                started.resolve();
+                await releaseDelivery.promise;
+                throw deliveryError;
+            });
             refreshCoordinator = new ConnectedServiceRefreshCoordinator({
                 api: api as never,
                 credentials: {
@@ -20833,10 +20843,36 @@ describe('startDaemonSessionControlRuntime', () => {
                 now: () => 1_000,
                 runtimeRegistry: connectedServiceRuntimeRegistry,
                 resolveQualifiedPurposeBindingSnapshot,
+                onAuthUpdated,
             });
-            await runtime.reconcileReattachedConnectedServiceCredentialProjection();
-
-            expect(readQualifiedCredential).toHaveBeenCalledTimes(2);
+            if (scenario === 'reattach') {
+                await runtime.reconcileReattachedConnectedServiceCredentialProjection();
+                expect(readQualifiedCredential).toHaveBeenCalledTimes(2);
+            } else {
+                const notification = {
+                    source: 'reconnect' as const, executionAuthority: 'passive_projection' as const,
+                    signal: new AbortController().signal,
+                    connectedServicesV2: [{ serviceId, profiles: [{ profileId, status: 'connected' as const, kind: 'oauth' as const }], groups: [] }],
+                    connectedServiceCredentialRevisionsV1: [{ serviceId, profileId, credentialRevision: currentCredentialRevision }],
+                };
+                const first = runtime.reconcileConnectedServicesProjection(notification).then(
+                    () => ({ status: 'applied' as const }),
+                    (error: unknown) => ({ status: 'failed' as const, error }),
+                );
+                let settled = false;
+                void first.then(() => { settled = true; });
+                try {
+                    await Promise.race([started.promise, first]);
+                    await new Promise(resolve => setImmediate(resolve));
+                    expect.soft(settled).toBe(false);
+                } finally {
+                    releaseDelivery.resolve();
+                }
+                expect(await first).toEqual({ status: 'failed', error: deliveryError });
+                const firstDeliveryCount = onAuthUpdated.mock.calls.length;
+                await runtime.reconcileConnectedServicesProjection(notification);
+                expect(onAuthUpdated.mock.calls.length).toBeGreaterThan(firstDeliveryCount);
+            }
             const codexAuthPath = join(
                 activeServerDir,
                 'daemon',

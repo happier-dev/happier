@@ -184,7 +184,7 @@ export async function startSessionHost(params: Readonly<{
     sessions.set(request.trackingKey, session);
     onWorkChanged();
     let ended = false;
-    const end = (exitCode: number): void => {
+    const end = (exitCode: number, observedProviderSessionId?: string): void => {
       if (ended) return;
       ended = true;
       httpTransport.retire();
@@ -195,7 +195,8 @@ export async function startSessionHost(params: Readonly<{
         sessions.delete(request.trackingKey);
         const settledExitCode = accountRevocation && failureCause?.code === accountRevocation.event.kind
           ? accountRevocation.exitCode : exitCode;
-        resolveEnded({ exitCode: settledExitCode, ...(failureCause ? { failureCause } : {}) });
+        resolveEnded({ exitCode: settledExitCode, ...(failureCause ? { failureCause } : {}),
+          ...(observedProviderSessionId ? { observedProviderSessionId } : {}) });
         finishAccountRetirement();
         reclaimIdleMemory();
         onWorkChanged();

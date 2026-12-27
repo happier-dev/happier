@@ -32,6 +32,7 @@ export function omitLaunchScopedSpawnOptions(options: SpawnSessionOptions): Spaw
         requesterSessionCredentialFile: _requesterSessionCredentialFile,
         requesterSessionBootstrap: _requesterSessionBootstrap,
         requesterSessionRuntimeContext: _requesterSessionRuntimeContext,
+        observedRespawnVendorResumeId: _observedRespawnVendorResumeId,
         // Single-use: a launch consumes the held Agent; a later respawn gets its own token.
         adoptSessionHolder: _adoptSessionHolder,
         ...durable

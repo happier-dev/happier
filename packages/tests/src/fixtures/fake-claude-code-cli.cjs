@@ -866,7 +866,14 @@ async function runSdkStreamUntilEof() {
           isSidechain: false, sessionId, uuid: randomUUID(), timestamp: new Date().toISOString() });
         await new Promise((resolveWait) => setTimeout(resolveWait, 2_000));
       }
-      const refused = /\bstale\b/iu.test(readNativeOauthAccessToken());
+      const accessToken = readNativeOauthAccessToken();
+      const inferenceUrl = process.env.HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL;
+      const refused = inferenceUrl
+        ? (await fetch(inferenceUrl, {
+          method: 'POST',
+          body: JSON.stringify({ accessToken, userText: submittedPrompt }),
+        })).status === 401
+        : /\bstale\b/iu.test(accessToken);
       safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText: submittedPrompt, ts: now });
       if (refused) {
         const text = 'Failed to authenticate. API Error: 401 OAuth token has expired.';

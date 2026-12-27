@@ -5656,6 +5656,35 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     } finally { await h.app.close(); }
   });
 
+  it('renews a credential refused by a Session while that same credential is still being distributed', async () => {
+    let finishDistribution!: () => void;
+    const distributing = new Promise<void>(resolve => { finishDistribution = resolve; });
+    const h = await createRefusedSessions({
+      handOut: async sessionId => { if (sessionId === 'session-2') await distributing; },
+    });
+    h.acknowledge();
+    const previousRenewal = h.renew();
+    try {
+      await vi.waitFor(() => expect(h.updatedSessions).toContain('session-2'));
+      const refusedRevision = h.heldRevision('session-1');
+      expect(refusedRevision).toBe(h.revision());
+      const recovery = h.coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
+        ...memberA, sessionId: 'session-1', refusedCredential: {
+          credentialRevision: refusedRevision!,
+          accessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-2'),
+        },
+      });
+      // The service owner can receive the first Session's refusal while the other Session takes the credential over.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      finishDistribution();
+
+      expect((await previousRenewal).credential?.oauth?.accessToken).toBe('access-2');
+      expect((await recovery).credential?.oauth?.accessToken).toBe('access-3');
+      expect(h.heldRevision('session-1')).toBe(h.revision());
+      expect(h.renewals).toHaveBeenCalledTimes(2);
+    } finally { finishDistribution(); await previousRenewal; await h.app.close(); }
+  });
+
   it('still renews an ending credential for a Session start while another Session takes it over', async () => {
     const h = await createRefusedSessions({ renewedForSeconds: 30 });
     try {

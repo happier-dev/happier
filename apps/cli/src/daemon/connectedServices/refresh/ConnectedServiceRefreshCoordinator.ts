@@ -399,34 +399,36 @@ type CanonicalGroupStateForRefresh = Readonly<{ activeProfileId: string | null; 
 
 
 
-/**
- * Whether a caller can adopt an already-in-flight refresh result instead of running its own.
- * An adoption renewed nothing and serves only the runtime that was refused an older credential, so
- * every other caller decides for itself. Otherwise a non-forced caller always adopts, and a forced
- * (reactive) caller adopts any result that actually exercised (or attempted) a rotation; a
- * `not_needed` early-return performed no rotation, so a forced caller behind one must still run its
- * own serialized refresh.
- */
 function inFlightResultSatisfiesCaller(
   result: ConnectedServiceCredentialRefreshResult,
-  options: Readonly<{ force?: boolean }>,
+  options: Readonly<{ force?: boolean; refusedCredential?: RefusedRuntimeCredential }>,
 ): boolean {
   if (result.adoptedCurrent) return false;
   if (options.force !== true) return true;
-  return result.status !== 'not_needed';
+  if (result.status === 'not_needed') return false;
+  // A true rotation failure is shared by concurrent callers. Successful rotation
+  // only helps if it did not hand out the very credential this caller was refused.
+  const refused = options.refusedCredential;
+  return result.status !== 'refreshed'
+    || !refused
+    || (!normalizeConnectedServiceAccessTokenFingerprint(refused.accessTokenFingerprint) && !refused.credentialRevision)
+    || storedCredentialReplacedRefused({ record: result.credential, credentialRevision: result.credentialRevision }, refused);
 }
 
 function storedCredentialReplacedRefused(
-  source: RevisionedConnectedServiceCredentialSource,
+  source: Readonly<{
+    record: ConnectedServiceCredentialRecordV1 | null;
+    credentialRevision?: ConnectedServiceCredentialRevisionV1;
+  }>,
   refused: RefusedRuntimeCredential,
 ): boolean {
-  if (source.record.kind !== 'oauth') return false;
+  if (source.record?.kind !== 'oauth') return false;
   const fingerprint = normalizeConnectedServiceAccessTokenFingerprint(refused.accessTokenFingerprint);
   // The token itself is exact; a revision also changes when only account details are saved.
   if (fingerprint) return computeConnectedServiceAccessTokenFingerprint(source.record.oauth.accessToken) !== fingerprint;
-  return Boolean(refused.credentialRevision) && refused.credentialRevision !== source.credentialRevision;
+  return Boolean(refused.credentialRevision && source.credentialRevision)
+    && refused.credentialRevision !== source.credentialRevision;
 }
-
 
 
 function qualifiedConfigurationConsequenceError(

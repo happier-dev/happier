@@ -1618,6 +1618,14 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       ? { processLifecycleOwnership: params.config.processLifecycleOwnership }
       : {}),
     sessionExitReport: { sessionId: params.session.sessionId },
+    readObservedProviderSessionId: () => {
+      try {
+        return readNonBlankOpaqueIdentifier(runtimeForPromptLoop.readSessionIdentity().sessionId) ?? undefined;
+      } catch {
+        // The Agent may already have lost its runtime when the host retires it.
+        return undefined;
+      }
+    },
     onTerminate: (event, outcome) => {
       const cleanProcessExit = outcome.exitCode === 0 && !runtimeEndedWithoutCleanExit;
       const work = (async () => {
