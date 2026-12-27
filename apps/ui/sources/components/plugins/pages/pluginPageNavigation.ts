@@ -554,11 +554,10 @@ export function usePluginPageLaunch(location: Readonly<{
     const staged = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
     const [delivered, setDelivered] = React.useState<PluginPageLaunchOpen | null>(null);
+    // The mounted page keeps its delivered launch while hidden. Visibility gates only a new delivery.
     const retained = (
         canOwn
         && delivered !== null
-        // A hidden page keeps the input it shows (a View behind its editor). A bare open is one event, never replayed.
-        && (canReceive || delivered.input !== undefined)
         && scope !== null
         && authority !== null
         && subPath !== null

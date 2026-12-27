@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { DESIGN_HOME_ID, DESIGN_STUDIO_ID, designPlacements } from '../../../../../../packages/plugins/design/src/ui/designPage';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -2346,11 +2348,18 @@ function createHostedWebFixturePackage(input: Readonly<{
     bundleMarker?: string;
     daemonAction?: boolean;
     mountedRender?: boolean;
+    designStudio?: boolean;
 }> = {}) {
     const pluginId = input.pluginId ?? 'acme.encrypted-web';
     const version = input.version ?? '1.2.3';
     const marker = input.bundleMarker ?? `verified-e2ee-account-plugin-${version}`;
-    const files = [
+    const files = input.designStudio ? [
+        { relativePath: 'hosted-web/panel/index.html', bytes: readFileSync(new URL(
+            '../../../../../../packages/plugins/design/src/ui/hosted-web/design-page/index.html', import.meta.url,
+        )) },
+        // The frame harness supplies the guest handshake at the browser boundary.
+        { relativePath: 'hosted-web/panel/assets/app.js', bytes: new TextEncoder().encode('export {};') },
+    ] : [
         { relativePath: 'hosted-web/panel/index.html', bytes: new TextEncoder().encode(`<main id="${marker}">Encrypted plugin</main><script type="module" src="./entry.js"></script>`) },
         { relativePath: 'hosted-web/panel/entry.js', bytes: new TextEncoder().encode('document.documentElement.dataset.verified = "true";') },
     ];
@@ -2368,7 +2377,10 @@ function createHostedWebFixturePackage(input: Readonly<{
                             renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' },
                             requiredHostMethods: input.daemonAction ? ['executeAction'] : [],
                             ...(input.mountedRender ? { mountedRender: true } : {}) }],
-                        views: [{ id: 'encrypted-page', container: 'appPage', title: 'Encrypted page', target: { kind: 'app' }, renderer: 'panel' }] } } });
+                        views: input.designStudio
+                            ? designPlacements.filter(view => view.id === DESIGN_STUDIO_ID || view.id === DESIGN_HOME_ID)
+                                .map(view => ({ ...view, renderer: 'panel' }))
+                            : [{ id: 'encrypted-page', container: 'appPage', title: 'Encrypted page', target: { kind: 'app' }, renderer: 'panel' }] } } });
     return { pluginId, version, marker, files, graph, releaseManifest };
 }
 
@@ -2392,6 +2404,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     bundleMarker?: string;
     daemonAction?: boolean;
     mountedRender?: boolean;
+    designStudio?: boolean;
     corruptBytes?: boolean;
     hostedWebEnabled?: boolean;
     daemonOnly?: boolean;
@@ -2561,7 +2574,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     // The transport serves the new release before Availability announces it.
     publish();
     const accountProjection = readPluginAccountAvailability(scope).readAccountUiProjection();
-    const placement = accountProjection?.surfacePlacementsById[`surfacePlacement:${pluginId}:encrypted-page`];
+    const placement = accountProjection?.surfacePlacementsById[`surfacePlacement:${pluginId}:${input.designStudio ? DESIGN_STUDIO_ID : 'encrypted-page'}`];
     const accountOrigin = readPluginUiAccountExecutableOrigin(placement);
     if (!accountProjection || !placement || !accountOrigin) throw new Error('Expected canonical Account declaration and custody');
     if (input.bundled) expect(accountOrigin.sourceCustody.kind).toBe('bundled_first_party');
@@ -2720,9 +2733,8 @@ async function mountEncryptedAccountHostedWeb(
     return Object.assign(screen, { frameSources, renderSurface });
 }
 
-async function publishEncryptedHostedWebMachine(
+async function publishEncryptedHostedWebMachineProjection(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
-    screen: Awaited<ReturnType<typeof mountEncryptedAccountHostedWeb>>,
     machineId = fixture.materialization.machineId,
 ) {
     const scope = pluginSurfaceAccountLifetime.value!.scope;
@@ -2746,8 +2758,15 @@ async function publishEncryptedHostedWebMachine(
             installedPackagesById: { ...machineProjection.installedPackagesById,
                 [fixture.pluginId]: { ...machineProjection.installedPackagesById[fixture.pluginId]!, executionOrigin: origin } } },
     }], new Map([[fixture.pluginId, origin]])).pluginUiProjection;
-    const resolvedProjection = mergeInstalledPluginUiProjections([published], runtime)!;
-    await screen.update(screen.renderSurface(resolvedProjection));
+    return mergeInstalledPluginUiProjections([published], runtime)!;
+}
+
+async function publishEncryptedHostedWebMachine(
+    fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
+    screen: Awaited<ReturnType<typeof mountEncryptedAccountHostedWeb>>,
+    machineId = fixture.materialization.machineId,
+) {
+    await screen.update(screen.renderSurface(await publishEncryptedHostedWebMachineProjection(fixture, machineId)));
 }
 
 async function loadCommittedEncryptedAccountHostedWebGuest(
@@ -2801,7 +2820,7 @@ async function prepareHostedSurfaceDocument(
 }
 
 async function startHostedArtifactSdkGuest(
-    screen: Awaited<ReturnType<typeof mountEncryptedAccountHostedWeb>>,
+    screen: Pick<Awaited<ReturnType<typeof mountEncryptedAccountHostedWeb>>, 'root' | 'frameSources'>,
     document: Awaited<ReturnType<typeof prepareHostedArtifactDocument>>,
 ) {
     const sdk = await import('../../../../../../packages/plugin-sdk/src/ui/hostedWebClientBootstrapCore');
@@ -8395,6 +8414,105 @@ describe('PluginSurfacePlacementHost', () => {
     });
 
     describe('hosted Artifact mount continuity', () => {
+
+        it.each(['repository', 'ordinary'] as const)('keeps the %s Design Studio iframe connected across App tab presses', async kind => {
+            const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/render-actions');
+            const fixture = await prepareEncryptedAccountHostedWebFixture({
+                pluginId: DESIGN_PLUGIN_ID, designStudio: true, daemonAction: true, mountedRender: true,
+            });
+            await loadPluginUiHostSupport();
+            const projection = await publishEncryptedHostedWebMachineProjection(fixture);
+            const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+            const { PluginHostedWebPane } = await import('@/components/plugins/hostedWeb/PluginHostedWebPane');
+            const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+            const { WorkspaceShell } = await import('@/components/appShell/workspace/WorkspaceShell');
+            const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
+            const { workspaceRouteFiles } = await import('@/components/appShell/workspace/workspaceRoutes');
+            const homeRoute = workspaceRouteFiles[''];
+            registerWorkspaceRouteContext(key => key === homeRoute ? { WorkspaceRouteBody: () => null } : undefined);
+            onTestFinished(() => registerWorkspaceRouteContext(() => undefined));
+            const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+            const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+            const { resolvePluginPages } = await import('@/components/plugins/pages/pluginPages');
+            const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+            const pages = resolvePluginPages({ target: { kind: 'app' },
+                placements: Object.values(projection.surfacePlacementsById).filter(isPluginUiDestinationSurfacePlacementProjection) });
+            const catalog = resolveCompactAppDestinations({ pages, builtins: {
+                externalSessions: false, inbox: false, workflows: false, friends: false,
+            } });
+            pluginSurfaceViewport.publish(1280, 900);
+            const { JSDOM } = await import('jsdom');
+            const studioHref = buildPluginAppPageRoutePath({
+                pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID,
+                subPath: kind === 'repository'
+                    ? `repo-work/checkout/${fixture.materialization.machineId}/.happier/designs/launch/work.json`
+                    : `work/${fixture.workArtifactId}`,
+            });
+            const browser = new JSDOM('', { url: new URL(studioHref, 'https://host.happier.test/').href });
+            onTestFinished(() => browser.window.close());
+            const { history, location } = browser.window;
+            const performance = { getEntriesByType: (type: string) => type === 'navigation' ? [{ type: 'navigate' }] : [] };
+            vi.stubGlobal('window', Object.assign(new EventTarget(), { history, location, performance }));
+            vi.stubGlobal('location', location);
+            let navigation!: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue;
+            const frameSources: ReturnType<typeof createOpaquePluginFrameSource>[] = [];
+            const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionProvider><WorkspaceProvider enabled phone={false} catalog={catalog}>{value => {
+                navigation = value;
+                return <WorkspaceShell catalog={catalog} />;
+            }}</WorkspaceProvider></AppShellPluginUiProjectionProvider></AppPaneProvider>, {
+                createNodeMock: element => {
+                    if (element.type !== 'iframe') return null;
+                    const proxy = createOpaquePluginFrameSource();
+                    frameSources.push(proxy);
+                    return { contentWindow: proxy };
+                },
+            });
+            try {
+                const group = () => navigation.state.groups[navigation.state.focusedGroupId]!;
+                await act(async () => {
+                    invokeTestInstanceHandler(screen.findByTestId('split-canvas-host'), 'onLayout', {
+                        nativeEvent: { layout: { x: 0, y: 0, width: 1280, height: 900 } },
+                    });
+                    invokeTestInstanceHandler(screen.findByTestId(`split-canvas-content-slot-${group().id}`), 'onLayout', {
+                        nativeEvent: { layout: { x: 0, y: 40, width: 1280, height: 860 } },
+                    });
+                });
+                const studioTab = group().activeTabId;
+                const studio = () => screen.findByTestId(`workspace-retained-${studioTab}`);
+                const frames = () => studio()?.findAllByType('iframe');
+                const pane = () => studio()?.findAllByType(PluginHostedWebPane).at(-1);
+                await vi.waitFor(() => {
+                    expect(pane()?.props.launch).toEqual({ kind: 'explicit' });
+                    expect(frames(), surfaceFixtureDiagnostics(screen, fixture.pluginId)).toHaveLength(1);
+                });
+                const document = await prepareHostedSurfaceDocument(studio()!, frameSources.at(-1)!);
+                expect(document.html).toContain('<section id="work"');
+                const guest = await startHostedArtifactSdkGuest({ root: studio()!, frameSources }, document);
+                await document.load();
+                const client = await guest.client();
+                await client.context();
+                const focusEligible = () => studio()?.findAllByType(PluginHostedWebPane)[0]?.props.focusEligible;
+                expect(focusEligible()).toBe(true);
+
+                await act(async () => {
+                    expect(navigation.openHref(buildPluginAppPageRoutePath({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_HOME_ID }), { mode: 'newTab' })).toBe(true);
+                });
+                const homeTab = group().activeTabId;
+                expect(studioTab).not.toBe(homeTab);
+                await vi.waitFor(() => expect(group().activeTabId).toBe(homeTab));
+                await vi.waitFor(() => expect(focusEligible()).toBe(false));
+                expect(frames()?.[0] === document.frame).toBe(true);
+                await screen.pressByTestIdAsync(`workspace-tab-${studioTab}`);
+                await vi.waitFor(() => expect(group().activeTabId).toBe(studioTab));
+                await vi.waitFor(() => expect(focusEligible()).toBe(true));
+                expect(frames()?.[0] === document.frame).toBe(true);
+                await screen.pressByTestIdAsync(`workspace-tab-${homeTab}`);
+                await vi.waitFor(() => expect(group().activeTabId).toBe(homeTab));
+                await vi.waitFor(() => expect(focusEligible()).toBe(false));
+                expect(frames()?.[0] === document.frame).toBe(true);
+                expect(guest.channel.port2Close).not.toHaveBeenCalled();
+            } finally { await screen.unmount(); }
+        });
 
         it('replaces the SDK document and nonce when the admitted Machine changes from A to B', async () => {
             const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonAction: true, mountedRender: true });

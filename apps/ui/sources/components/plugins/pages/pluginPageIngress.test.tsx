@@ -180,17 +180,19 @@ async function mountIngress(options: Readonly<{ cold?: boolean; restoreLayout?: 
     admitPages: async () => { admittedPages = pages; await screen.update(render()); } };
 }
 
-it('delivers a fresh open only to the visible physical destination and does not replay it when a retained page returns', async () => {
+it('delivers a fresh open only to the visible physical destination and keeps that delivery when the page is hidden', async () => {
     native.platform = 'web';
     Object.defineProperty(window.performance, 'getEntriesByType', { configurable: true,
         value: vi.fn(() => [{ type: 'navigate' }]) });
     const mounted = await mountIngress({ retained: true });
     expect(mounted.readHidden(), 'A retained hidden page has no renderer to receive this open').toBeNull();
-    expect(mounted.read()).toMatchObject({ pageId: `plugin:${pluginId}:${localId}`, subPath });
+    const delivered = mounted.read();
+    expect(delivered).toMatchObject({ pageId: `plugin:${pluginId}:${localId}`, subPath });
     await mounted.visibility(false);
-    expect(mounted.read()).toBeNull();
+    expect(mounted.read()).toBe(delivered);
     await mounted.visibility(true);
-    expect(mounted.read(), 'Restoring the retained page is not another explicit open').toBeNull();
+    expect(mounted.read()).toBe(delivered);
+    expect(mounted.readHidden()).toBeNull();
 });
 
 it('preserves the router’s Home pairing handoff when observing the same native URL', async () => {
