@@ -1,5 +1,5 @@
 import { t } from '@/text';
-import { classifyPermissionRequestRisk, type AgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import type { AgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { projectLocalActivityAskFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { formatPermissionRequestDisplaySummary } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { readActivityRequestSemanticSummary } from '@/activity/presentation/buildLiveActivitySessionFacts';
@@ -182,10 +182,6 @@ export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
                     nativeChoices: request.nativeChoices, nativeChoiceAvailability: request.nativeChoiceAvailability,
                     source: request.source, suggestions: request.permissionSuggestions, permissionBehavior,
                     mcpTool: request.mcpTool, canWriteCatalog: Boolean(serverId && params.audienceScopes?.has(serverId)) }) : [],
-                ...(semantic && { risk: classifyPermissionRequestRisk({
-                    toolName: request.tool,
-                    toolInput: request.arguments,
-                }) }),
                 subject: semantic ? readPermissionRequestSubject(semantic, request.arguments) : null,
                 directOptions: [],
             });

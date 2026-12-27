@@ -58,7 +58,6 @@ export type DesktopActivityOverlayRequestSnapshot = LocalActivityPresentationFac
     openActionIdentifier: string;
     allowActionIdentifier?: string;
     denyActionIdentifier?: string;
-    risk?: 'low' | 'high';
     permissionChoices?: readonly SessionPermissionChoice[];
     subject?: DesktopActivityOverlayRequestSubject | null;
     directOptions: readonly Readonly<{

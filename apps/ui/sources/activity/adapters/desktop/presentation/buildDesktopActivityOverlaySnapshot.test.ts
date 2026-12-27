@@ -1074,7 +1074,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(snapshot.userQuestions).toEqual([]);
     });
 
-    it('retains risk as presentation metadata without narrowing the Session choices', () => {
+    it('keeps shell and edit summaries and Session choices without projecting risk', () => {
         const snapshot = buildDesktopActivityOverlaySnapshot({
             source: createOverlaySource({
                 sessions: [
@@ -1133,14 +1133,16 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(snapshot.permissionRequests).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 requestId: 'perm-edit',
-                risk: 'high',
             }),
             expect.objectContaining({
                 requestId: 'perm-bash',
-                risk: 'low',
             }),
         ]));
 
+        expect(snapshot.permissionRequests).toHaveLength(2);
+        for (const request of snapshot.permissionRequests) {
+            expect(request).not.toHaveProperty('risk');
+        }
         const cards = model.expanded.cards ?? [];
         const editCard = cards.find((card) => card.id === activityInstanceKey(
             { serverId: 'server-1', sessionId: 'session-edit' },
@@ -1151,9 +1153,12 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             JSON.stringify(['permission_request', 'perm-bash']),
         ));
 
+        expect(editCard?.subject).toMatchObject({ kind: 'edit', text: 'src/auth/middleware.ts' });
+        expect(bashCard?.subject).toMatchObject({ kind: 'command', text: 'git status --short' });
+        expect(editCard).not.toHaveProperty('risk');
+        expect(bashCard).not.toHaveProperty('risk');
         expect(editCard).toEqual(expect.objectContaining({
             kind: 'permission_request',
-            risk: 'high',
             actions: expect.arrayContaining([
                 expect.objectContaining({ id: 'allow' }),
                 expect.objectContaining({ id: 'allow_all_edits' }),
@@ -1168,7 +1173,6 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         }));
         expect(bashCard).toEqual(expect.objectContaining({
             kind: 'permission_request',
-            risk: 'low',
             actions: expect.arrayContaining([
                 expect.objectContaining({ id: 'always_allow' }),
                 expect.objectContaining({ id: 'allow' }),

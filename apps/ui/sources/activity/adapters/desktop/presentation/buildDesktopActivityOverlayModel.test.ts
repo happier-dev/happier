@@ -662,13 +662,13 @@ describe('buildDesktopActivityOverlayModel', () => {
         ]));
     });
 
-    it('preserves the Session choices regardless of permission risk', () => {
+    it('keeps the available Session choices for read and shell requests', () => {
         const model = buildDesktopActivityOverlayModel({
             snapshot: createSnapshot({
                 permissionRequests: [
                     {
                         kind: 'permission_request',
-                        requestId: 'perm-low',
+                        requestId: 'perm-read',
                         serverId: 'server-1',
                         sessionId: 'session-primary',
                         title: 'Read package.json',
@@ -680,11 +680,10 @@ describe('buildDesktopActivityOverlayModel', () => {
                         allowActionIdentifier: 'session.permission.respond',
                         denyActionIdentifier: 'session.permission.respond',
                         directOptions: [],
-                        risk: 'low',
                     },
                     {
                         kind: 'permission_request',
-                        requestId: 'perm-high',
+                        requestId: 'perm-shell',
                         serverId: 'server-1',
                         sessionId: 'session-primary',
                         title: 'Run deploy.sh',
@@ -696,19 +695,17 @@ describe('buildDesktopActivityOverlayModel', () => {
                         allowActionIdentifier: 'session.permission.respond',
                         denyActionIdentifier: 'session.permission.respond',
                         directOptions: [],
-                        risk: 'high',
                     },
                 ],
             }),
             policy: createPolicy(),
         });
 
-        const lowRiskCard = model.expanded.cards?.find((card) => card.kind === 'permission_request' && card.requestId === 'perm-low');
-        const highRiskCard = model.expanded.cards?.find((card) => card.kind === 'permission_request' && card.requestId === 'perm-high');
+        const readCard = model.expanded.cards?.find((card) => card.kind === 'permission_request' && card.requestId === 'perm-read');
+        const shellCard = model.expanded.cards?.find((card) => card.kind === 'permission_request' && card.requestId === 'perm-shell');
 
-        expect(lowRiskCard).toEqual(expect.objectContaining({
+        expect(readCard).toEqual(expect.objectContaining({
             kind: 'permission_request',
-            risk: 'low',
             actions: expect.arrayContaining([
                 expect.objectContaining({
                     id: 'always_allow',
@@ -718,9 +715,8 @@ describe('buildDesktopActivityOverlayModel', () => {
                 }),
             ]),
         }));
-        expect(highRiskCard).toEqual(expect.objectContaining({
+        expect(shellCard).toEqual(expect.objectContaining({
             kind: 'permission_request',
-            risk: 'high',
             actions: expect.arrayContaining([
                 expect.objectContaining({ id: 'allow' }),
                 expect.objectContaining({ id: 'always_allow', data: expect.objectContaining({ allowedTools: ['Bash'] }) }),

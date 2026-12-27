@@ -1114,7 +1114,7 @@ describe('DesktopActivityOverlayRoute', () => {
                     ],
                     cards: [{
                         id: 'permission:rq-1', kind: 'permission_request', requestId: 'rq-1', sessionId: 'bot-flake', serverId: 'server-1',
-                        title: 'Edit a file', summary: 'Edit', toolLabel: 'Edit', questionText: null, count: 1, risk: 'low',
+                        title: 'Edit a file', summary: 'Edit', toolLabel: 'Edit', questionText: null, count: 1,
                         openActionIdentifier: 'open-session:bot-flake', allowActionIdentifier: 'approve-permission', denyActionIdentifier: 'deny-permission',
                         actions: [
                             { id: 'grant-once', label: 'Allow this edit', actionIdentifier: 'approve-permission', data: permission, tone: 'primary' },

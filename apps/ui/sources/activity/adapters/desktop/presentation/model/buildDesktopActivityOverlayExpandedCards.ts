@@ -228,7 +228,6 @@ export function buildDesktopActivityOverlayExpandedCards(
             toolLabel: request.toolLabel,
             questionText: request.questionText,
             count: request.count,
-            risk: request.risk ?? 'low',
             ...(askHeadline && { askHeadline }),
             ...(request.askSinceMs !== undefined && { askSinceMs: request.askSinceMs }),
             openActionIdentifier: request.openActionIdentifier,

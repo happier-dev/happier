@@ -160,7 +160,6 @@ describe('DesktopActivityOverlayExpanded', () => {
             openActionIdentifier: 'open-session:session-1',
             allowActionIdentifier: 'approve-permission',
             denyActionIdentifier: 'deny-permission',
-            risk: 'low',
             actions: [
                 {
                     id: 'deny',
@@ -538,7 +537,6 @@ describe('DesktopActivityOverlayExpanded', () => {
                         cards: [
                             createPermissionRequestCard({
                                 requestId: 'permission-low',
-                                risk: 'low',
                                 toolLabel: 'Read',
                                 actions: [
                                     {
@@ -552,7 +550,6 @@ describe('DesktopActivityOverlayExpanded', () => {
                             }),
                             createPermissionRequestCard({
                                 requestId: 'permission-high',
-                                risk: 'high',
                                 toolLabel: 'Bash',
                                 actions: [
                                     {

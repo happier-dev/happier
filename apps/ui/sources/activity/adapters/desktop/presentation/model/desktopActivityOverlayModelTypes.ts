@@ -78,7 +78,6 @@ export type DesktopActivityOverlayExpandedCard =
         openActionIdentifier: string;
         allowActionIdentifier?: string;
         denyActionIdentifier?: string;
-        risk?: 'low' | 'high';
         subject?: DesktopActivityOverlayRequestSubject | null;
     }> & Pick<LocalActivityPresentationFacts, 'askHeadline' | 'askSinceMs'>)
     | (DesktopActivityOverlayCardBase & Readonly<{

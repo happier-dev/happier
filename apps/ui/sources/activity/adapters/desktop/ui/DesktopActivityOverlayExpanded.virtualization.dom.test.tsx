@@ -99,7 +99,7 @@ describe('DesktopActivityOverlayExpanded viewport mounting', () => {
             id: 'permission-first', kind: 'permission_request', requestId: 'request-first',
             sessionId: faces[0].sessionId, serverId: faces[0].serverId,
             title: 'Edit file', summary: 'Approve edit', toolLabel: 'Agent asks', questionText: null, count: 1,
-            openActionIdentifier: 'open-session', allowActionIdentifier: 'approve-permission', denyActionIdentifier: 'deny-permission', risk: 'low',
+            openActionIdentifier: 'open-session', allowActionIdentifier: 'approve-permission', denyActionIdentifier: 'deny-permission',
             actions: [{ id: 'allow', label: 'Allow', actionIdentifier: 'approve-permission', tone: 'primary' }],
         } satisfies Extract<DesktopActivityOverlayExpandedCard, { kind: 'permission_request' }>;
         const element = (cards: readonly DesktopActivityOverlayExpandedCard[]) => <div id="virtualized-list-host">
@@ -172,7 +172,7 @@ describe('DesktopActivityOverlayExpanded viewport mounting', () => {
         const cards = ['first', 'second'].map(id => ({
             id, kind: 'permission_request', requestId: id, sessionId: 'same-session', serverId: 'home-a',
             title: 'Edit file', summary: 'Approve edit', toolLabel: 'Agent asks', questionText: null, count: 1,
-            openActionIdentifier: 'open-session', allowActionIdentifier: 'approve-permission', denyActionIdentifier: 'deny-permission', risk: 'low',
+            openActionIdentifier: 'open-session', allowActionIdentifier: 'approve-permission', denyActionIdentifier: 'deny-permission',
             actions: [{ id: 'allow', label: 'Allow', actionIdentifier: 'approve-permission', tone: 'primary' }],
         } satisfies Extract<DesktopActivityOverlayExpandedCard, { kind: 'permission_request' }>));
         const element = (inventory: readonly DesktopActivityOverlayExpandedCard[]) => <DesktopActivityOverlayExpandedCards
