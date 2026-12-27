@@ -131,6 +131,28 @@ describe('typing to Direct Voice', () => {
         }
     });
 
+    it('names the offline computer under the field when that became known after the refusal', async () => {
+        const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
+        const storage = await getStorage();
+        const refusals = () => view.findAll(node => node.props?.testID?.endsWith('-composer-refusal'))
+            .map(node => node.props.text).filter(Boolean);
+        try {
+            await act(async () => { await controller.toggle(target); });
+            await act(async () => { changeTextTestInstance(field(), 'Keep this question'); });
+            localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ code: 'session_input_target_update_required' }, { status: 409 }));
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(refusals().length).toBeGreaterThan(0));
+            expect(refusals()).not.toContain(t('settingsProviders.errors.machineOfflineTitle'));
+            await act(async () => {
+                storage.__setState({ machines: { ...storage.getState().machines,
+                    'machine-1': { ...storage.getState().machines['machine-1'], active: false, presenceProtocolVersion: 1 } } });
+            });
+            expect(new Set(refusals())).toEqual(new Set([t('settingsProviders.errors.machineOfflineTitle')]));
+        } finally {
+            await view.unmount();
+        }
+    });
+
     it.each(['automatic', 'always'] as const)('sends one ordinary Session turn with Spoken replies %s', async spokenReplies => {
         const { view, target, field, sendButton, controller } = await renderDirectVoice(spokenReplies);
         const duringCall = spokenReplies === 'always';

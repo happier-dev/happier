@@ -62,6 +62,8 @@ export type DaemonSpeechStreamSenderOptions = Readonly<{
   carrierAdapter?: DaemonSpeechStreamCarrierAdapter;
   transport: DaemonSpeechStreamTransport;
   transportKind?: Extract<DaemonSpeechStreamTransportKind, 'binary_tunnel' | 'json_rpc_compat'>;
+  /** Sees every failure of the stream before its caller does. */
+  noteFailure?: (error: unknown) => unknown;
 }>;
 
 type PendingChunk = {
@@ -100,6 +102,7 @@ export class DaemonSpeechStreamSender {
   private readonly finishTimeoutMs: number;
   private readonly carrierAdapter: DaemonSpeechStreamCarrierAdapter;
   private readonly transport: DaemonSpeechStreamTransport;
+  private readonly noteFailure: (error: unknown) => unknown;
 
   private activeStream: ActiveStream | null = null;
   private closed = false;
@@ -125,6 +128,7 @@ export class DaemonSpeechStreamSender {
     this.finishTimeoutMs = Math.max(1, Math.trunc(options.finishTimeoutMs ?? DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS));
     this.carrierAdapter = options.carrierAdapter ?? createDaemonSpeechStreamRpcCompatibilityCarrierAdapter();
     this.transport = options.transport;
+    this.noteFailure = options.noteFailure ?? (error => error);
   }
 
   async start(): Promise<void> {
@@ -139,7 +143,7 @@ export class DaemonSpeechStreamSender {
       streamingMode: 'runtime',
       format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
       ...(this.diagnostics ? { diagnostics: this.diagnostics } : {}),
-    });
+    }).catch((error: unknown) => { throw this.noteFailure(error); });
     if (ownerGeneration !== this.localOwnerGeneration || this.closed) {
       throw createSenderError('daemon_speech_stream_stale_start');
     }
@@ -250,7 +254,7 @@ export class DaemonSpeechStreamSender {
       if ((error as { code?: unknown } | null)?.code === 'daemon_speech_stream_finish_timeout') {
         await this.cancel();
       }
-      throw error;
+      throw this.noteFailure(error);
     }
   }
 
@@ -334,7 +338,7 @@ export class DaemonSpeechStreamSender {
       this.settlePendingIfComplete();
     } catch (error) {
       if (ownerGeneration === this.localOwnerGeneration && !this.closed) {
-        this.failActiveStream(error);
+        this.failActiveStream(this.noteFailure(error));
       }
     }
   }

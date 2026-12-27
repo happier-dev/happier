@@ -7,6 +7,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { resolveSpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
 import { presentVoiceUsageLimitMessage } from '@/voice/runtime/machine/voiceMachineErrorCopy';
+import { isUnansweredVoiceMachineCall } from '@/voice/runtime/machine/voiceMachineCall';
 import { classifyVoiceMachineError, createVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
@@ -1431,6 +1432,7 @@ async function stopAndSendRecordedTurn(
       transitionVoiceRuntimeToIdle({
         controlSessionId: sessionId,
         reason: resolveRecordedAudioTranscriptionFailureReason(error),
+        ...(isUnansweredVoiceMachineCall(error) ? { cause: error } : {}),
       });
       return;
     } finally {

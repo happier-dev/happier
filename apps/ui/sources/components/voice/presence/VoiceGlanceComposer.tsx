@@ -13,6 +13,7 @@ import { useStorage } from '@/sync/domains/state/storage';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useVoiceConversationRuntimeStore } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
 import { submitVoiceComposerText } from '@/voice/binding/submitVoiceComposerText';
 
 const NO_SUGGESTION_KINDS = [] as const;
@@ -37,6 +38,7 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         localId: string;
         account: ServerAccountScopeLifetime;
     } | null>(null);
+    const computerOffline = useVoiceConversationRuntimeStore(state => state.snapshot.error?.reason === 'machine_offline');
     const sendingRef = React.useRef(false);
     const pending = typeof feedback === 'object' ? feedback : null;
     const pendingSessionId = pending?.target.sessionId;
@@ -49,7 +51,8 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         const reason = getPendingDeliveryBlockedReasonPresentation(row, false, state.sessions[pending.target.sessionId]);
         return reason.message ?? t(reason.labelKey);
     }, pendingSessionId ? { sessionPending: [pendingSessionId], sessions: [pendingSessionId] } : {});
-    const refusal = typeof feedback === 'string' ? feedback : blockedMessage;
+    const refusal = typeof feedback !== 'string' ? blockedMessage
+        : computerOffline ? t('settingsProviders.errors.machineOfflineTitle') : feedback;
 
     React.useEffect(() => {
         if (props.connected) setFeedback(current => typeof current === 'string' ? null : current);

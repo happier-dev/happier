@@ -21,7 +21,7 @@ import type {
     VoiceMachineErrorPresentation,
     VoiceMachineRecoveryAction,
     VoiceMachineRetryPolicy,
-    VoiceSpeechFailureTarget,
+    VoiceMachineFailureTarget,
 } from './voiceConversationRuntimeTypes';
 import { isAbortError } from '@/sync/http/abortError';
 
@@ -33,10 +33,27 @@ export class VoiceMachineFailure extends Error {
         readonly kind: VoiceMachineErrorKind,
         readonly code: string,
         cause: unknown,
-        readonly speechFailureTarget?: VoiceSpeechFailureTarget,
     ) {
         super(code, { cause });
     }
+}
+
+const failedMachines = new WeakMap<object, VoiceMachineFailureTarget>();
+
+export function bindVoiceMachineFailureTarget(error: unknown, target: VoiceMachineFailureTarget): void {
+    if (error && typeof error === 'object') failedMachines.set(error, target);
+}
+
+/** The target stays with the error of the failed call, however often it is wrapped on its way here. */
+function readVoiceMachineFailureTarget(error: unknown): VoiceMachineFailureTarget | undefined {
+    const seen = new Set<object>();
+    for (let current = error; current && typeof current === 'object' && !seen.has(current);
+        current = 'cause' in current ? current.cause : null) {
+        seen.add(current);
+        const target = failedMachines.get(current);
+        if (target) return target;
+    }
+    return undefined;
 }
 
 /**
@@ -153,14 +170,13 @@ export function createVoiceMachineError(params: Readonly<{
             usageLimitRecovery: 'usageLimitRecovery' in cause ? cause.usageLimitRecovery : undefined,
             usageLimitResetAtMs: 'usageLimitResetAtMs' in cause ? cause.usageLimitResetAtMs : undefined,
         }) : null;
+    const machineTarget = readVoiceMachineFailureTarget(params.cause);
     const hostedVoiceStopped = isHostedVoiceConversationStopCause(params.reason);
     return {
         kind: params.kind,
         reason: providerError?.code ?? uxDiagnostic?.code ?? params.reason,
         ...readSafeVoiceRuntimeFailureFacts(params.cause),
-        ...(cause instanceof VoiceMachineFailure && cause.speechFailureTarget
-            ? { speechFailureTarget: cause.speechFailureTarget }
-            : {}),
+        ...(machineTarget ? { machineTarget } : {}),
         ...(providerMessage ? { providerMessage } : {}),
         ...(quota?.success && (quota.data.usageLimitRecovery !== undefined || quota.data.usageLimitResetAtMs !== undefined)
             ? { usageLimit: { usageLimitRecovery: quota.data.usageLimitRecovery,

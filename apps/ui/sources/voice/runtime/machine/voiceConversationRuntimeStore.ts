@@ -4,7 +4,7 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getStorage } from '@/sync/domains/state/storage';
 import { createMachinePresenceSummarySource } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
-import type { VoiceConversationRuntimeSnapshot, VoiceSpeechFailureTarget } from './voiceConversationRuntimeTypes';
+import type { VoiceConversationRuntimeSnapshot, VoiceMachineFailureTarget } from './voiceConversationRuntimeTypes';
 
 type VoiceConversationRuntimeStoreState = Readonly<{
     snapshot: VoiceConversationRuntimeSnapshot;
@@ -38,7 +38,7 @@ function areVoiceMachineErrorsEqual(
         && a.reason === b.reason
         && retainDeep(a.failureCause, b.failureCause) === a.failureCause
         && a.effectAttempted === b.effectAttempted
-        && a.speechFailureTarget === b.speechFailureTarget
+        && a.machineTarget === b.machineTarget
         && a.phase === b.phase
         && a.retryPolicy === b.retryPolicy
         && a.recoveryAction === b.recoveryAction
@@ -86,7 +86,7 @@ export function getVoiceConversationRuntimeSnapshot(): VoiceConversationRuntimeS
     return useVoiceConversationRuntimeStore.getState().snapshot;
 }
 
-let observedSpeechFailure: Readonly<{ target: VoiceSpeechFailureTarget; stop: () => void }> | null = null;
+let observedMachineFailure: Readonly<{ target: VoiceMachineFailureTarget; stop: () => void }> | null = null;
 
 export function setVoiceConversationRuntimeSnapshot(
     next:
@@ -95,13 +95,13 @@ export function setVoiceConversationRuntimeSnapshot(
 ): void {
     const state = useVoiceConversationRuntimeStore.getState();
     const snapshot = typeof next === 'function' ? next(state.snapshot) : next;
-    const target = snapshot.error?.speechFailureTarget;
-    if (observedSpeechFailure && target === observedSpeechFailure.target) {
+    const target = snapshot.error?.machineTarget;
+    if (observedMachineFailure && target === observedMachineFailure.target) {
         state.setSnapshot(snapshot);
         return;
     }
-    observedSpeechFailure?.stop();
-    observedSpeechFailure = null;
+    observedMachineFailure?.stop();
+    observedMachineFailure = null;
     if (!target?.account.isCurrent()) {
         state.setSnapshot(snapshot);
         return;
@@ -112,9 +112,9 @@ export function setVoiceConversationRuntimeSnapshot(
     );
     // Once the computer is known to be offline the cause is settled: its return does not change it.
     const settle = (current: VoiceConversationRuntimeSnapshot): VoiceConversationRuntimeSnapshot => {
-        if (current.error?.speechFailureTarget !== target || !target.account.isCurrent()
+        if (current.error?.machineTarget !== target || !target.account.isCurrent()
             || presence.getSnapshot().reachability !== 'unreachable') return current;
-        const { speechFailureTarget: _target, ...error } = current.error;
+        const { machineTarget: _target, ...error } = current.error;
         return { ...current, error: { ...error, reason: 'machine_offline' } };
     };
     const settled = settle(snapshot);
@@ -122,5 +122,5 @@ export function setVoiceConversationRuntimeSnapshot(
     if (settled !== snapshot) return;
     const stopPresence = presence.subscribe(() => state.setSnapshot(settle));
     const retirement = target.account.onRetire(stopPresence);
-    observedSpeechFailure = { target, stop: () => { retirement.dispose(); stopPresence(); } };
+    observedMachineFailure = { target, stop: () => { retirement.dispose(); stopPresence(); } };
 }

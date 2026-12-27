@@ -6,6 +6,7 @@ import type {
   DaemonVoiceInferenceSttStreamStartResponse,
 } from '@happier-dev/protocol';
 import type { PeerTcpTunnelFrame } from '@happier-dev/peer-transport/duplexFrames';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonVoiceInferenceSttStreamChunkResponseSchema as SttStreamChunkResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import {
   MACHINE_STREAM_KEY_BYTES_V1,
@@ -180,7 +181,10 @@ export function createDaemonSpeechStreamTunnelTransport(
         terminalDisconnect = new DaemonSpeechRelayDisconnectedError(options.waitForRelayReconnect);
         return terminalDisconnect;
       }
-      return new Error(`daemon_voice_inference_substream_aborted:${frame.reasonCode}`);
+      const aborted = new Error(`daemon_voice_inference_substream_aborted:${frame.reasonCode}`);
+      // The Home reports only that the computer's connection ended, so nobody knows what it still did.
+      return frame.reasonCode === 'relay_socket_disconnected'
+        ? Object.assign(aborted, { code: RPC_ERROR_CODES.OUTCOME_UNKNOWN }) : aborted;
     }
     if (frame.kind === 'close' && frame.halfClose !== true) {
       return new Error(`daemon_voice_inference_substream_closed:${frame.reasonCode}`);

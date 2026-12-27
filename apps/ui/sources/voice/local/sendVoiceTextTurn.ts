@@ -12,6 +12,7 @@ import {
 } from '@/voice/transcript/voiceConversationTranscript';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { transitionVoiceRuntimeToIdle } from '@/voice/runtime/machine/voiceConversationRuntimeHelpers';
+import { noteVoiceMachineCallFailure, resolveVoiceSessionMachineId } from '@/voice/runtime/machine/voiceMachineCall';
 import { classifyVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutputStatusStore';
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
@@ -33,10 +34,6 @@ import type {
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import {
-  resolveDisplayIdentityForSessionFromState,
-  resolveMachineTargetForSessionFromState,
-} from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { createMachinePresenceSummarySource } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
@@ -135,16 +132,14 @@ function resolveDirectSubmissionFailure(error: unknown, target: SessionAddress |
   if (code !== 'target_unavailable' && code !== 'session_input_target_update_required'
     && code !== 'session_input_target_unavailable') return error;
   const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
-  let offline = MachineAvailabilityDiagnosticV1Schema.safeParse(details).data?.reason === 'machine_offline';
+  const offline = MachineAvailabilityDiagnosticV1Schema.safeParse(details).data?.reason === 'machine_offline';
   const account = captureActiveServerAccountScopeLifetime();
-  if (!offline && target && account) {
-    const state = storage.getState();
-    const machineId = resolveMachineTargetForSessionFromState(state, target)?.machineId
-      ?? resolveDisplayIdentityForSessionFromState({ state, ...target }).machineId;
-    offline = Boolean(machineId && createMachinePresenceSummarySource(storage, target.serverId, machineId, account.scope)
-      .getSnapshot().reachability === 'unreachable');
+  const machineId = target && resolveVoiceSessionMachineId(target);
+  if (offline || (target && machineId && account && createMachinePresenceSummarySource(
+    storage, target.serverId, machineId, account.scope).getSnapshot().reachability === 'unreachable')) {
+    return new VoiceMachineFailure('provider_error', 'machine_offline', error);
   }
-  return offline ? new VoiceMachineFailure('provider_error', 'machine_offline', error) : error;
+  return noteVoiceMachineCallFailure(error, { account, machineId });
 }
 
 async function dispatchVoiceTextTurn(

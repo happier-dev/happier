@@ -152,6 +152,21 @@ describe('local voice engine recording lifecycle', () => {
         expect(await readRecordedFailureCopy()).toBe('settingsProviders.errors.machineUnavailableDescription');
     });
 
+    it.each([
+        [RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'machine_offline'],
+        ['provider_unavailable', 'stt_provider_unavailable'],
+    ] as const)('names the computer that went offline only after transcription failed with %s', async (errorCode, reason) => {
+        const { toggleLocalVoiceTurn, getLocalVoiceState } = await loadLocalVoiceEngineWithCompatState();
+        await toggleLocalVoiceTurn('s1');
+        machineRpcWithServerScope.mockRejectedValueOnce(createRpcCallError({ error: 'no answer', errorCode }));
+        await toggleLocalVoiceTurn('s1');
+        expect(getLocalVoiceState().error).not.toBe('machine_offline');
+        const storage = await getStorage();
+        storage.__setState({ machines: { ...storage.getState().machines,
+            'machine-1': { ...storage.getState().machines['machine-1'], active: false, presenceProtocolVersion: 1 } } });
+        expect(getLocalVoiceState().error).toBe(reason);
+    });
+
     it('resets to idle when STT request throws (network error)', async () => {
         localVoiceSpeechTranscription.mockRejectedValueOnce(new Error('network down'));
 

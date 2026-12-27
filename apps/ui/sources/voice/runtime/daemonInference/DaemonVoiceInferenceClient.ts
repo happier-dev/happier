@@ -44,7 +44,7 @@ import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestrat
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import type { LocalUploadSource } from '@/sync/runtime/files/localUploadSourceReader';
 import { openLocalUploadSourceReader } from '@/sync/runtime/files/localUploadSourceReader';
-import { createOrderedMachineRpcCaller, machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { createOrderedMachineRpcCaller, type machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { uploadBulkPayloadFromFile } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
 import { randomUUID } from '@/platform/randomUUID';
 import {
@@ -53,6 +53,7 @@ import {
 import {
     resolveVoiceDiagnosticsCaptureContext,
 } from '@/voice/diagnostics/capturePolicy';
+import { noteVoiceMachineCallFailure, voiceMachineRpc } from '@/voice/runtime/machine/voiceMachineCall';
 import { classifyVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import { isVoiceHomeUnreachableFailure } from '@/voice/runtime/voiceHomeUnreachableFailure';
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
@@ -197,7 +198,7 @@ export class DaemonVoiceInferenceClient {
     constructor(deps?: Partial<DaemonVoiceInferenceClientDeps>) {
         this.deps = {
             resolveVoiceHomeDaemonMachineId,
-            machineRpcWithServerScope,
+            machineRpcWithServerScope: voiceMachineRpc,
             isRuntimeFeatureEnabled,
             openLocalUploadSourceReader,
             createRequestId: randomUUID,
@@ -409,7 +410,8 @@ export class DaemonVoiceInferenceClient {
             }
             const reason = code === RPC_ERROR_CODES.OUTCOME_UNKNOWN ? 'tts_failed'
                 : classifyVoiceMachineError(error, { kind: 'tts_failed', reason: 'tts_failed' }).reason;
-            return new VoiceMachineFailure('tts_failed', reason, error, { account, machineId: machineTarget.machineId });
+            return noteVoiceMachineCallFailure(new VoiceMachineFailure('tts_failed', reason, error),
+                { account, machineId: machineTarget.machineId });
         };
         const callTts = async <T extends Readonly<{ ok: boolean }>>(
             schema: Readonly<{ parse: (input: unknown) => T }>,
@@ -706,6 +708,8 @@ export class DaemonVoiceInferenceClient {
         const callSignal = params.callSignal;
         if (callSignal?.aborted) throw createDaemonVoiceInferenceClientError('cancelled');
         const machineTarget = await this.resolveMachineTarget();
+        const account = captureActiveServerAccountScopeLifetime();
+        const noteFailure = (error: unknown) => noteVoiceMachineCallFailure(error, { account, machineId: machineTarget.machineId });
         const compatibilityTransport = this.createStreamingSttControlTransport(machineTarget, params.signal ?? null);
         const previous = this.streamingSttCall;
         const reusableCall = callSignal && previous?.signal === callSignal && previous.machineId === machineTarget.machineId
@@ -728,7 +732,7 @@ export class DaemonVoiceInferenceClient {
                 });
             }
         }
-        const { requestId, selectedTransport, transport } = await admission;
+        const { requestId, selectedTransport, transport } = await admission.catch((error: unknown) => { throw noteFailure(error); });
         const diagnostics = params.sessionId
             ? this.deps.resolveDiagnosticsCaptureContext({
                 machineId: machineTarget.machineId,
@@ -747,6 +751,7 @@ export class DaemonVoiceInferenceClient {
             transport: (callSignal ? selectedTransport?.createStreamTransport?.(compatibilityTransport) : undefined)
                 ?? selectedTransport?.transport ?? compatibilityTransport,
             transportKind: transport,
+            noteFailure,
         });
     }
 

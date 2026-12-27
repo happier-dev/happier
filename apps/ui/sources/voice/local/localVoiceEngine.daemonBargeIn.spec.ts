@@ -7,6 +7,7 @@ import {
     type DaemonVoiceInferenceSttStreamEvent,
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS } from '@/voice/adapters/local/settings';
 import { selectVoiceTranscriptEntriesForConversationSession } from '@/voice/transcript/voiceTranscriptSelectors';
@@ -233,6 +234,29 @@ describe('browser playback interrupted by daemon recognition', () => {
         const transcript = selectVoiceTranscriptEntriesForConversationSession(storage.getState(), 's1');
         expect(transcript.filter(entry => entry.kind === 'assistant').map(entry => entry.text)).toEqual([REPLY]);
         expect(vad.stream).toBe(reply.sharedStream);
+    }, 60_000);
+
+    it.each([
+        ['no answer', 'machine_offline'],
+        ['a recognition refusal', 'daemon_streaming_stt_pcm_chunk_failed'],
+    ] as const)('names the offline computer when recognition ended with %s before it was known', async (failure, reason) => {
+        const reply = await startReply();
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const answer = machineRpcWithServerScope.getMockImplementation();
+        machineRpcWithServerScope.mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK) return answer?.(request);
+            if (failure === 'no answer') throw new RpcError('socket has been disconnected', RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+            return { ok: false, errorCode: 'runtime_unavailable', error: 'daemon_voice_inference_runtime_unavailable' };
+        });
+        reply.context.emitInput(new Float32Array(481).fill(0.25));
+        await vi.waitFor(() => expect(voiceConversationRuntimeMachine.getSnapshot().error)
+            .toMatchObject({ kind: 'provider_error', reason: 'daemon_streaming_stt_pcm_chunk_failed' }), { interval: 1 });
+        const storage = await getStorage();
+        storage.__setState({ machines: { ...storage.getState().machines,
+            'machine-1': { ...storage.getState().machines['machine-1'], active: false, presenceProtocolVersion: 1 } } });
+        expect(voiceConversationRuntimeMachine.getSnapshot().error?.reason).toBe(reason);
+        await reply.engine.stopLocalVoiceSession();
+        await reply.turn.catch(() => {});
     }, 60_000);
 
     it('protects the opening and resumes retained audio when muted', async () => {

@@ -26,6 +26,7 @@ import { openPeerTcpTunnelRelayStream } from '@/sync/domains/machines/peer/media
 import { createVoiceInferenceSpeechStreamManager } from '../../../../../cli/src/daemon/voiceInference/streaming/voiceInferenceSpeechStreamManager';
 import { dispatchDaemonVoiceInferenceSttBinaryAppend } from '../../../../../cli/src/daemon/peer/mediation/tunnel/voiceBinaryAppend';
 import { createDaemonSpeechStreamSender } from './DaemonSpeechStreamSender';
+import { isUnansweredVoiceMachineCall } from '@/voice/runtime/machine/voiceMachineCall';
 import { createDaemonSpeechStreamCarrierAdapter } from './DaemonSpeechStreamCarrier';
 import { createDaemonSpeechStreamTunnelTransport } from './DaemonSpeechStreamTunnelTransport';
 import { createDaemonStreamingSttController } from './DaemonStreamingSttController';
@@ -42,6 +43,8 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
     { contentMode: 'e2ee', holdNativeAdmission: false, nativeFailure: false, slowPhase: 'append' },
     { contentMode: 'e2ee', holdNativeAdmission: false, nativeFailure: false, slowPhase: 'finish' },
     { contentMode: 'e2ee', holdNativeAdmission: false, nativeFailure: false, slowPhase: 'disconnect' },
+    { contentMode: 'e2ee', holdNativeAdmission: false, nativeFailure: false, slowPhase: 'machine_lost' },
+    { contentMode: 'plain', holdNativeAdmission: false, nativeFailure: false, slowPhase: 'machine_lost' },
     { contentMode: 'e2ee', holdNativeAdmission: false, nativeFailure: false, slowPhase: 'response_timeout' },
     { contentMode: 'plain', holdNativeAdmission: false, nativeFailure: false, slowPhase: 'response_timeout' },
   ] as const)('preserves capture and native outcomes in the Account content mode %j', async ({ contentMode, holdNativeAdmission, nativeFailure, slowPhase }) => {
@@ -172,7 +175,7 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
           };
         },
       },
-      ...(!slowPhase || slowPhase === 'disconnect' || slowPhase === 'response_timeout' ? { responseTimeoutMs: 500 } : {}),
+      ...(!slowPhase || slowPhase === 'disconnect' || slowPhase === 'machine_lost' || slowPhase === 'response_timeout' ? { responseTimeoutMs: 500 } : {}),
       controlTransport: {
         // The RPC owner's content mode decides key issuance (registration reads it).
         startWithContentMode: async input => ({ contentMode,
@@ -230,6 +233,18 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
         return;
       }
       await sender.start();
+      if (slowPhase === 'machine_lost') {
+        await expect(sender.pushChunk(new Uint8Array(640))).resolves.toMatchObject([{ type: 'partial', seq: 0 }]);
+        holdReplies = true;
+        const inFlight = sender.pushChunk(new Uint8Array(640)).catch((error: unknown) => error);
+        await waitForTestEvent(subscribe, () => expect(replies.length).toBe(1));
+        // The Home ends the tunnel this way when the computer's own connection is gone.
+        receive?.(PeerTcpTunnelRelayEnvelopeSchema.parse({ v: 1, scopeUserId: binding.accountId,
+          sender: { kind: 'machine', machineId: binding.machineId }, recipient: { kind: 'user', socketId: 'tab' },
+          frame: { v: 1, kind: 'abort', tunnelId: binding.tunnelId, reasonCode: 'relay_socket_disconnected' } }));
+        expect(isUnansweredVoiceMachineCall(await inFlight)).toBe(true);
+        return;
+      }
       if (slowPhase === 'disconnect') {
         await expect(sender.pushChunk(new Uint8Array(640))).resolves.toMatchObject([{ type: 'partial', seq: 0 }]);
         holdReplies = true;
@@ -249,6 +264,7 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
       }
       if (nativeFailure) {
         const failure = await sender.pushChunk(new Uint8Array(640)).then(() => null, (error: unknown) => error);
+        expect(isUnansweredVoiceMachineCall(failure)).toBe(false);
         expect(failure).toMatchObject({ code: 'cancelled', cause: {
           ok: false, errorCode: 'cancelled', diagnostic: { operation: 'appendPcm16', code: null },
           failureCause: { phase: 'voice.inference', errorClass: 'Error', errorCode: null, httpStatus: null },

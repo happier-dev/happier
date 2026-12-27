@@ -24,7 +24,8 @@ export type VoiceMachineErrorPresentation =
     | 'error'
     | 'interrupted';
 
-export type VoiceSpeechFailureTarget = Readonly<{
+/** The computer of a call that ended without an answer. */
+export type VoiceMachineFailureTarget = Readonly<{
     machineId: string;
     account: ServerAccountScopeLifetime;
 }>;
@@ -35,8 +36,8 @@ export type VoiceMachineError = Readonly<{
     /** Producer-authored operation diagnosis, distinct from the presentation policy phase. */
     failureCause?: import('@/voice/runtime/voiceRuntimeFailureCode').VoiceRuntimeFailureCause;
     effectAttempted?: boolean;
-    /** Speech target of an ambiguous RPC failure, until that Machine is known to be offline. */
-    speechFailureTarget?: VoiceSpeechFailureTarget;
+    /** The computer that did not answer, until it is known to be offline. */
+    machineTarget?: VoiceMachineFailureTarget;
     /** Sanitized provider prose admitted by the shared error-copy owner. */
     providerMessage?: string;
     providerError?: import('@happier-dev/protocol/providers/errors').ProviderErrorV1;

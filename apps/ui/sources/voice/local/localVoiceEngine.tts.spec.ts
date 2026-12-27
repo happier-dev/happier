@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
 import type { VoiceSessionSnapshot } from '@/voice/session/types';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -21,6 +21,7 @@ import {
     localVoicePendingEnqueue,
     localVoiceHomeId,
     machineRpcWithServerScope,
+    sessionRpcWithServerScope,
     readLocalVoiceHttpRequests,
     localVoiceSpeechOutputBoundary,
     localVoiceSpeechTranscription,
@@ -54,14 +55,15 @@ describe('local voice engine TTS behavior', () => {
         speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
     }, 180_000);
 
-    async function configureLocalSpeech(ttsProvider: 'device' | 'local_neural' = 'local_neural') {
+    async function configureLocalSpeech(ttsProvider: 'device' | 'local_neural' = 'local_neural',
+        conversationMode: 'direct_session' | 'agent' = 'direct_session') {
         const storage = await getStorage();
         const voice = storage.getState().settings.voice;
         const config = readLocalConversationVoiceSettings(voice);
         storage.__setState({ settings: { ...storage.getState().settings, voice: {
             ...voice, providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId: 'machine-1' },
             providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
-                ...config, conversationMode: 'direct_session', stt: { ...config.stt, provider: 'device' },
+                ...config, conversationMode, stt: { ...config.stt, provider: 'device' },
                 tts: { ...config.tts, provider: ttsProvider, autoSpeakReplies: true,
                     localNeural: { model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
                         voiceId: 'af_heart', speed: 1, execution: 'daemon' } },
@@ -94,6 +96,8 @@ describe('local voice engine TTS behavior', () => {
         ['target_unavailable', true, false, 'settingsProviders.errors.machineOfflineTitle'],
         ['target_unavailable', false, true, 'settingsProviders.errors.machineOfflineTitle'],
         ['session_input_target_update_required', false, true, 'settingsProviders.errors.machineOfflineTitle'],
+        ['session_input_target_update_required', false, 'later', 'settingsProviders.errors.machineOfflineTitle'],
+        ['session_input_target_unavailable', false, 'later', 'settingsProviders.errors.machineOfflineTitle'],
         ['session_input_target_update_required', false, false, 'settingsVoice.local.machineErrors.provider_error'],
     ] as const)('keeps unsent Voice text on %s (diagnostic: %s, offline: %s)', async (code, diagnostic, offline, messageKey) => {
         const takeMachineOffline = await configureLocalSpeech('device');
@@ -113,8 +117,8 @@ describe('local voice engine TTS behavior', () => {
         try {
             await lifecycle.toggle(target);
             expect(lifecycle.getSnapshot(), JSON.stringify(lifecycle.getSnapshot())).toMatchObject({ status: 'connected', sessionId: 's1' });
-            if (offline) takeMachineOffline();
-            if (code === 'session_input_target_update_required') {
+            if (offline === true) takeMachineOffline();
+            if (code !== 'target_unavailable') {
                 localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ code }, { status: 409 }));
             } else setLocalVoiceHttpResponder(request => {
                 if (request.path !== `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}/execution-authorization`) return;
@@ -123,11 +127,13 @@ describe('local voice engine TTS behavior', () => {
                 return Response.json(refusal.payload, { status: refusal.statusCode });
             });
             const result = await submitVoiceComposerText({ text: 'Keep my draft', accountScope: account.scope, isCurrent: account.isCurrent });
+            if (offline === 'later') takeMachineOffline();
             const presentation = await presentFailure(lifecycle.getSnapshot());
             expect(presentation.failureTitle ?? presentation.failureMessage, JSON.stringify(lifecycle.getSnapshot())).toBe(t(messageKey));
             expect(presentation.failureMessage).toBe(t(messageKey));
             expect(result, readLocalVoiceHttpRequests().map(request => request.path).join(', '))
-                .toEqual({ status: 'rejected', errorCode: offline || diagnostic ? 'machine_offline' : code, message: t(messageKey) });
+                .toEqual({ status: 'rejected', errorCode: offline === true || diagnostic ? 'machine_offline' : code,
+                    message: offline === 'later' ? expect.any(String) : t(messageKey) });
             if (code === 'target_unavailable') expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
         } finally {
             unsubscribe();
@@ -217,6 +223,28 @@ describe('local voice engine TTS behavior', () => {
             await localVoiceEngine.stopLocalVoiceSession();
             await sending;
         }
+    });
+
+    it.each([
+        [RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'settingsProviders.errors.machineOfflineTitle'],
+        [RPC_ERROR_CODES.METHOD_NOT_FOUND, null],
+    ] as const)('names the offline computer after the voice agent failed with %s', async (code, messageKey) => {
+        const takeMachineOffline = await configureLocalSpeech('device', 'agent');
+        const { t } = await import('@/text');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const originalRpc = sessionRpcWithServerScope.getMockImplementation();
+        sessionRpcWithServerScope.mockImplementation(async request => {
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START
+                || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) throw new RpcError('no answer', code);
+            return originalRpc?.(request);
+        });
+        const present = () => presentFailure(deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot()));
+        await localVoiceEngine.toggleLocalVoiceTurn('s1');
+        await expect(localVoiceEngine.sendLocalVoiceAgentTextTurn('s1', 'Question')).rejects.toMatchObject({ rpcErrorCode: code });
+        const before = (await present()).failureMessage;
+        expect(before).not.toBe(t('settingsProviders.errors.machineOfflineTitle'));
+        takeMachineOffline();
+        expect((await present()).failureMessage).toBe(messageKey ? t(messageKey) : before);
     });
 
     it.each(['End', 'fresh Start'] as const)('keeps finite synthesis visibly pending and drops its late audio after %s', async recovery => {
