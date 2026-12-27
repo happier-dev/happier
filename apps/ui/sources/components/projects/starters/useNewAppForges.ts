@@ -8,6 +8,7 @@ import type { ScmHostingRepositoryDescribePublishTargetsResponse } from '@happie
 import type { ScmHostingProviderKind } from '@happier-dev/protocol/scm/pullRequests';
 
 import { resolveSourceControlPublishRepositoryRemediation } from '@/components/workspaces/scm/update/resolveSourceControlPublishRepositoryRemediation';
+import { useDaemonScmContributionCatalog } from '@/scm/registry/useDaemonScmContributionCatalog';
 import { readDeploySuggestionCatalog } from '@/execution/llmTasks/suggestDeploySetup';
 import { serverAccountScopedResourceKey, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { machineScmHostingRepositoryDescribePublishTargets } from '@/sync/ops/scm/machineScm';
@@ -33,7 +34,7 @@ export type ForgeOwnerFact =
       targets: readonly PublishTarget[];
       selectedTargetKey: string;
     }>
-  | Readonly<{ kind: 'needsAccount' | 'unavailable'; providerName: string | null; code?: string }>;
+  | Readonly<{ kind: 'needsAccount' | 'unavailable'; providerName: string | null; providerId?: string; code?: string }>;
 
 export type NewAppForge = Readonly<DeploySuggestionCatalogV1['forges'][number]>;
 
@@ -180,7 +181,7 @@ export function useNewAppForges(
           const code = response.success ? undefined
             : typeof response.actionErrorCode === 'string' ? response.actionErrorCode : response.errorCode;
           const kind = verdict.action !== null || (response.success && !verdict.authState) ? 'needsAccount' : 'unavailable';
-          settle({ kind, providerName, ...(code ? { code } : {}) });
+          settle({ kind, providerName, ...(target ? { providerId: target.provider.id } : {}), ...(code ? { code } : {}) });
         })
         .catch(() => settle(UNAVAILABLE));
     },
@@ -243,9 +244,18 @@ export function useNewAppForges(
     [chosen, resolveOwnerFact],
   );
 
+  const scm = useDaemonScmContributionCatalog({
+    machineId: active && owner.kind === 'needsAccount' ? machineId : null,
+    serverId: scope?.serverId,
+  });
+  const hostingProviders = owner.kind !== 'needsAccount' || scm.state !== 'fresh' ? []
+    : scm.hostingProviders.filter(provider => provider.kind === chosen && (!owner.providerId || provider.id === owner.providerId));
+  const setupService = hostingProviders.length === 1 ? hostingProviders[0]?.authService : null;
+
   return {
     forges,
     chosen,
+    setupService,
     catalogFailure: suggestion ? null : ownRead?.code ?? null,
     retryCatalog,
     owner,

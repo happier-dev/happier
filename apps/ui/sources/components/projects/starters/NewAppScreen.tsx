@@ -89,7 +89,7 @@ import { NewAppCodeSources } from './NewAppCodeSources';
 import type { NewAppDeploySource } from './NewAppDeploySteps';
 import type { TransientQuestionAnswerState } from '@/components/appShell/plugins/TransientQuestionForm';
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
-import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { applyDeploySuggestion, openStarterBuildSession, readDeploySuggestionRoute } from './applyDeploySuggestion';
 import type { NewAppProjectCheckoutContext, NewAppStarterReceipt, NewAppSuggestionContext } from './newAppPresentation';
 import { forgePublishTargetKey, useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
@@ -623,21 +623,16 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     router.push(buildPluginsHomeRoute('app', { view: 'kind', kind: 'starter', machine: storeMachine }) as never);
   };
 
-  const connectGithub = React.useCallback(() => {
-    void (async () => {
-      const [{ presentConnectSheet }, { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID }] = await Promise.all([
-        import('@/components/settings/connectedServices/setup/ConnectedServiceSetupModal'),
-        import('@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility'),
-      ]);
-      await presentConnectSheet({
-        scope,
-        service: BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github.service,
-        intent: 'link',
-      });
-      // The SCM owner reads the repaired credential; the starter and writing stay in this screen.
-      forge.recheck();
-    })();
+  const connectForge = React.useCallback(async (service: PluginContributionIdentityV1) => {
+    const { presentConnectSheet } = await import('@/components/settings/connectedServices/setup/ConnectedServiceSetupModal');
+    await presentConnectSheet({ scope, service, intent: 'link' });
+    forge.recheck();
   }, [forge.recheck, scope]);
+  const connectGithub = React.useCallback(() => {
+    void import('@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility')
+      .then(({ BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID }) =>
+        connectForge(BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github.service));
+  }, [connectForge]);
   // Code lives on · <forge> · owner/name · Private (journey-deploy F5). The forge is a choice only when more than one fits.
   const forgeTitle = forge.forges.find((candidate) => candidate.providerKind === forge.chosen)?.title
     ?? (owner.kind === 'ready' ? owner.target.provider.displayName : owner.kind === 'loading' ? null : owner.providerName)
@@ -677,10 +672,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   ) : null;
   const forgeFailure = forge.catalogFailure
     ?? (owner.kind === 'unavailable' || owner.kind === 'needsAccount' ? owner.code : undefined);
-  // The one way on when the chosen forge can't take the repository yet: connect GitHub here, or check again.
-  const forgeRepair = forge.catalogFailure ? null : owner.kind === 'needsAccount' && forge.chosen === DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 ? (
-    <RoundButton testID="newApp.connectGithub" size="small" display="inverted"
-      title={t('newApp.connectGithub')} onPress={connectGithub} />
+  const setupService = forge.setupService;
+  const forgeRepair = forge.catalogFailure ? null : setupService ? (
+    <RoundButton testID="newApp.connectForge" size="small" display="inverted"
+      title={t('connectedServicesSettings.connect')} onPress={() => { void connectForge(setupService); }} />
   ) : (owner.kind === 'needsAccount' || owner.kind === 'unavailable') && machine ? (
     <RoundButton testID="newApp.recheckGithub" size="small" display="inverted"
       title={t('newApp.retry')} onPress={forge.recheck} />

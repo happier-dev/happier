@@ -1343,8 +1343,22 @@ it('F2: canonical answers and adjustment notes each start one checked run with z
   } finally { await screen.unmount(); await fixture.dispose(); }
 });
 
-it('keeps the draft through GitHub setup and rechecks the SCM owner on return', async () => {
-  suggestionBoundary({});
+it.each(['github', 'bitbucket'] as const)('connects the declared %s service, keeps the draft, and rechecks the SCM owner', async (providerKind) => {
+  suggestionBoundary({ deploymentSuggestionForges: async () => [{ providerKind, title: providerKind }] });
+  const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+  const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+  const { DaemonContributionRegistryProjectionDescribeResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+  const service = { pluginId: 'example.forge.accounts', localId: 'publisher' };
+  const id = `example.forge.hosting/${providerKind}`;
+  const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+    protocolVersion: 1,
+    projection: { v: 2, generation: 1, familiesById: {
+      scmBackends: { family: 'scmBackends', entriesById: {} },
+      scmHostingProviders: { family: 'scmHostingProviders', entriesById: {
+        [id]: { id, localId: providerKind, pluginId: 'example.forge.hosting', kind: providerKind, authService: service },
+      } },
+    } },
+  });
   const { storage } = await import('@/sync/domains/state/storageStore');
   const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
   const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -1352,14 +1366,22 @@ it('keeps the draft through GitHub setup and rechecks the SCM owner on return', 
   const { ScmHostingRepositoryDescribePublishTargetsResponseSchema } = await import('@happier-dev/protocol/scm');
   const { Modal } = await import('@/modal');
   const { fixture, screen, onClose } = await openDescribe('new-app-starter-connect');
+  const fallback = vi.mocked(describeTargets).getMockImplementation();
+  const machineRpc = rpc.machineRpcWithServerScope;
+  const describeProjection = vi.spyOn(rpc, 'machineRpcWithServerScope').mockImplementation(request =>
+    request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+      ? Promise.resolve(projection) : machineRpc(request));
   try {
     const scope = storage.getState().settingsScope;
     if (!scope) throw new Error('Expected admitted Home Account');
-    vi.mocked(describeTargets).mockResolvedValueOnce(ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse({
+    const authResponse = ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse({
       success: true, auth: { state: 'authentication_required', profileKind: 'connected_account' },
       defaultRepositoryName: 'rye-orders', targets: [],
-    }));
-    await publishMachineInventoryForTest(scope, [createMachineFixture({ activeAt: Date.now() })]);
+    });
+    vi.mocked(describeTargets).mockImplementation((...args) =>
+      args[1].providerKind === providerKind ? Promise.resolve(authResponse) : fallback!(...args));
+    const machine = createMachineFixture({ activeAt: Date.now() });
+    await publishMachineInventoryForTest(scope, [machine]);
     await searchStarter(screen);
     await screen.pressByTestIdAsync('newApp.starter:website');
     await screen.pressByTestIdAsync('newApp.continue');
@@ -1367,19 +1389,26 @@ it('keeps the draft through GitHub setup and rechecks the SCM owner on return', 
       screen.changeTextByTestId('newApp.description', 'An order page for my bakery.');
       screen.changeTextByTestId('newApp.nameField', 'Rye orders');
     });
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.connectGithub')).toBeTruthy());
-    await screen.pressByTestIdAsync('newApp.connectGithub');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.connectForge')).toBeTruthy());
+    await screen.pressByTestIdAsync('newApp.connectForge');
     expect(onClose).not.toHaveBeenCalled();
     await waitForHomeGovernance(() => expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.chrome).toMatchObject({ testID: 'connect-sheet' }));
     const setup = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+    expect(setup?.props).toMatchObject({ request: { scope, service, intent: 'link' } });
+    expect(describeProjection).toHaveBeenCalledWith(expect.objectContaining({
+      machineId: machine.id, serverId: scope.serverId, accountId: scope.accountId,
+      method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+    }));
     vi.mocked(describeTargets).mockClear();
     await act(async () => setup?.onRequestClose?.());
-    await waitForHomeGovernance(() => expect(describeTargets).toHaveBeenCalled());
+    await waitForHomeGovernance(() => expect(describeTargets).toHaveBeenCalledWith(machine.id, expect.objectContaining({ providerKind }), scope));
     expect(screen.findByTestId('newApp.description')?.props.value).toBe('An order page for my bakery.');
     expect(screen.findByTestId('newApp.nameField')?.props.value).toBe('Rye orders');
   } finally {
     await screen.unmount();
+    if (fallback) vi.mocked(describeTargets).mockImplementation(fallback);
     vi.mocked(describeTargets).mockClear();
+    describeProjection.mockRestore();
     await standardCleanup();
     await fixture.dispose();
   }
