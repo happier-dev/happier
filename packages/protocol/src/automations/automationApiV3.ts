@@ -1152,8 +1152,11 @@ export const AutomationV3SettingsSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type AutomationV3Settings = z.infer<typeof AutomationV3SettingsSchema>;
 
-/** A PUT replaces the complete bounded Automation preference record. */
-export const AutomationV3SettingsUpdateRequestSchema = AutomationV3SettingsSchema;
+/** A PUT changes only the preferences it names, so overlapping saves of different ones both stay. */
+export const AutomationV3SettingsUpdateRequestSchema = lazyZodSchema(() => z.strictObject({
+  maxActiveRunsPerMachine: z.optional(AutomationV3MaxActiveRunsPerMachineSchema),
+  runRetention: z.optional(AutomationV3RunRetentionSchema),
+}).check(z.refine(update => update.maxActiveRunsPerMachine !== undefined || update.runRetention !== undefined)));
 export type AutomationV3SettingsUpdateRequest = z.infer<
   typeof AutomationV3SettingsUpdateRequestSchema
 >;

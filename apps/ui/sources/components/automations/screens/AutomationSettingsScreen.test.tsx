@@ -84,7 +84,7 @@ describe('AutomationSettingsScreen', () => {
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         harness.answer(serverId, '/v3/automations/settings', { select: () => ({ body: record }) });
         harness.answer(serverId, 'PUT /v3/automations/settings', { select: (input) => {
-            record = AutomationV3SettingsSchema.parse(input);
+            record = AutomationV3SettingsSchema.parse({ ...record, ...input as object });
             return { body: record };
         } });
         modalPromptSpy.mockReset();
@@ -235,7 +235,7 @@ describe('AutomationSettingsScreen', () => {
     it('shows the accepted field and keeps sibling settings when reads fail after the save acknowledgement', async () => {
         record = AutomationV3SettingsSchema.parse({ maxActiveRunsPerMachine: 4, runRetention: 'keepForever' });
         harness.answer(serverId, 'PUT /v3/automations/settings', { select: (input) => {
-            record = AutomationV3SettingsSchema.parse({ ...AutomationV3SettingsSchema.parse(input), maxActiveRunsPerMachine: 3 });
+            record = AutomationV3SettingsSchema.parse({ ...record, ...input as object, maxActiveRunsPerMachine: 3 });
             harness.answer(serverId, '/v3/automations/settings', { status: 503, body: { error: 'unavailable' } });
             return { body: record };
         } });
@@ -253,9 +253,10 @@ describe('AutomationSettingsScreen', () => {
         expect(modalAlertSpy).not.toHaveBeenCalled();
         const retentionItem = screen.root.findAll((node) => node.props?.testID === 'automation-settings-run-retention' && node.props?.rightElement)[0]!;
         expect((retentionItem.props.rightElement as React.ReactElement<{ value: boolean }>).props.value).toBe(true);
-        // One initial GET, one Action-owned read and one write; no post-acknowledgement GET.
-        expect(harness.requestsFor('/v3/automations/settings').filter(request => request.input === null)).toHaveLength(2);
-        expect(harness.requestsFor('/v3/automations/settings').filter(request => request.input !== null)).toHaveLength(1);
+        // One initial GET and one write of the changed setting alone; no read before or after it.
+        expect(harness.requestsFor('/v3/automations/settings').filter(request => request.input === null)).toHaveLength(1);
+        expect(harness.requestsFor('/v3/automations/settings').filter(request => request.input !== null).map(request => request.input))
+            .toEqual([{ maxActiveRunsPerMachine: 2 }]);
     });
 
     it('refuses a limit the settings contract rejects, says why in place, and keeps the saved value', async () => {

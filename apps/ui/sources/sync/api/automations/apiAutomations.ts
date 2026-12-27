@@ -296,7 +296,7 @@ export async function setAutomationHostedEscrowSetting(
     return AutomationV3HostedEscrowSettingSchema.parse(await readAutomationJsonOrThrow(response));
 }
 
-/** A complete strict record replaces the server-owned Automation settings projection. */
+/** Changes the named Automation settings on the server and returns the whole record. */
 export async function updateAutomationSettings(
     credentials: AuthCredentials,
     input: AutomationV3SettingsUpdateRequest,

@@ -987,7 +987,12 @@ describe('Automation versioned API schemas', () => {
     expect(Api.AutomationV3WorkerAssignmentsResponseSchema.safeParse({ ...assignments,
       assignments: [{ ...assignments.assignments[0], executionRecipeVersion: 1 }] }).success).toBe(false);
     expect(Api.AutomationV3SettingsSchema.parse(settings)).toEqual(settings);
-    expect(Api.AutomationV3SettingsUpdateRequestSchema.parse(settings)).toEqual(settings);
+    for (const update of [settings, { maxActiveRunsPerMachine: 2 }, { runRetention: 'keepForever' }]) {
+      expect(Api.AutomationV3SettingsUpdateRequestSchema.parse(update)).toEqual(update);
+    }
+    for (const update of [{}, { runRetention: 'invented' }, { runRetention: 'keepForever', extra: true }]) {
+      expect(Api.AutomationV3SettingsUpdateRequestSchema.safeParse(update).success).toBe(false);
+    }
     expect(Api.DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE).toBe(4);
     expect(Api.DEFAULT_AUTOMATION_V3_RUN_RETENTION).toBe('thirtyDays');
 

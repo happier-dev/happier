@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { deriveAutomationOccurrenceKeyV1, serializeAutomationRunExecutionRecipeV1 } from "@happier-dev/protocol";
+import { executeAutomationSettingDeclaration } from "@happier-dev/protocol/actions/settings/automationSettingsDeclarationAction";
+import { AutomationV3SettingsUpdateRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } from "@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1";
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from "@happier-dev/protocol/sessions/follow/changes";
 
@@ -9,6 +11,7 @@ import type {
     AutomationRunState,
 } from "@/app/automations/automationTypes";
 import { clearAutomationRunHistory } from "@/app/automations/automationCrudService";
+import { getAutomationSettings, updateAutomationSettings } from "@/app/automations/automationSettingsService";
 import { deleteWorkflowRun } from "@/app/workflows/workflowRunService";
 import type { RetentionPolicy } from "@/app/retention/config/retentionPolicyTypes";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
@@ -565,6 +568,33 @@ describe("automationRunRetentionRule", () => {
             { id: "run-queued", state: "queued" },
             { id: "run-running", state: "running" },
         ]);
+    });
+
+    it("keeps old Runs when a save of the Run limit overlaps the choice to keep them forever", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const accountId = account.id;
+        const finishedAt = new Date("2026-07-01T00:00:00.000Z");
+        const automation = await db.automation.create({ data: { accountId, name: "Overlapping settings", enabled: true,
+            targetType: "execution_run", templateCiphertext: "retention-fixture", templateVersion: 1 } });
+        const run = await db.automationRun.create({ data: { automationId: automation.id, accountId, linkedAccountId: accountId,
+            state: "failed", causeKind: "manual", causeOccurredAt: finishedAt, scheduledAt: finishedAt, dueAt: finishedAt, finishedAt } });
+        const readBefore = await getAutomationSettings({ accountId });
+        const save = (field: "maxActiveRunsPerMachine" | "runRetention", value: unknown) => executeAutomationSettingDeclaration({
+            actionId: "settings.set", anchor: field, field, value, isCurrent: () => true,
+            owner: {
+                // Both saves began before either was stored.
+                read: async () => readBefore,
+                write: (settings) => updateAutomationSettings({ accountId, settings: AutomationV3SettingsUpdateRequestSchema.parse(settings) }),
+            },
+        });
+
+        expect(await save("runRetention", "keepForever")).toEqual({ anchor: "runRetention", value: "keepForever" });
+        expect(await save("maxActiveRunsPerMachine", 2)).toEqual({ anchor: "maxActiveRunsPerMachine", value: 2 });
+
+        expect(await getAutomationSettings({ accountId })).toEqual({ maxActiveRunsPerMachine: 2, runRetention: "keepForever" });
+        await createAutomationRunRetentionRule().run({ policy: createGloballyDisabledPolicy(), batchSize: 100, dryRun: false,
+            maxDeletesPerRulePerRun: 100, now: new Date("2026-08-12T00:00:00.000Z") });
+        expect(await db.automationRun.count({ where: { id: run.id } })).toBe(1);
     });
 
     it("applies the Account default even when global retention is disabled without erasing newer history content", async () => {

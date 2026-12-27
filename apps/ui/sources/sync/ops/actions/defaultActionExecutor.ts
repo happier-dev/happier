@@ -243,7 +243,7 @@ import { PendingResetStartWaitingReasonV1Schema } from '@happier-dev/protocol/se
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createAccountCertificateIdentityPort } from './accountCertificateIdentityPort';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationV3SettingsUpdateRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { searchDaemonMemory } from '@/sync/domains/memory/searchDaemonMemory';
 import type { MemoryWindowV1, MemoryWindowRequestV1 } from '@happier-dev/protocol/memory/memoryWindow';
@@ -3046,7 +3046,7 @@ function deferActionPort<T>(create: () => T): () => T {
       },
       ...(accountContext ? { automationSettings: {
         read: () => accountContext.runPrepared(() => getAutomationSettings(accountContext.credentials, accountContext)),
-        write: (settings: AutomationV3Settings) => accountContext.runPrepared(() => updateAutomationSettings(accountContext.credentials, settings, accountContext)),
+        write: (settings: AutomationV3SettingsUpdateRequest) => accountContext.runPrepared(() => updateAutomationSettings(accountContext.credentials, settings, accountContext)),
       } } : {}),
     }),
     get workBoardArtifacts() { return readWorkBoardArtifacts(); },

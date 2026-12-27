@@ -1,8 +1,9 @@
-import { AutomationV3SettingsSchema, type AutomationV3Settings } from '../../automations/automationApiV3.js';
+import { AutomationV3SettingsSchema, type AutomationV3Settings, type AutomationV3SettingsUpdateRequest } from '../../automations/automationApiV3.js';
 
 export type AutomationSettingsDeclarationOwner = Readonly<{
     read(): Promise<unknown>;
-    write(settings: AutomationV3Settings): Promise<unknown>;
+    /** Stores the named settings and returns the whole record. */
+    write(settings: AutomationV3SettingsUpdateRequest): Promise<unknown>;
 }>;
 
 function refuse(errorCode: string) {
@@ -26,18 +27,15 @@ export async function executeAutomationSettingDeclaration(input: Readonly<{
         return current;
     };
     if (!await isCurrent()) return refuse('setting_not_bound');
-    const value = input.actionId === 'settings.set'
-        ? AutomationV3SettingsSchema.shape[input.field].safeParse(input.value)
-        : undefined;
-    if (value && !value.success) return refuse('invalid_setting_value');
-    const current = await input.owner.read();
+    let stored: unknown;
+    if (input.actionId === 'settings.get') {
+        stored = await input.owner.read();
+    } else {
+        const value = AutomationV3SettingsSchema.shape[input.field].safeParse(input.value);
+        if (!value.success) return refuse('invalid_setting_value');
+        // Only this setting: writing back the others would undo a save that overlaps this one.
+        stored = await input.owner.write({ [input.field]: value.data });
+    }
     if (!await isCurrent()) return refuse('setting_not_bound');
-    const record = AutomationV3SettingsSchema.parse(current);
-    if (input.actionId === 'settings.get') return { anchor: input.anchor, value: record[input.field] };
-    if (!value?.success) return refuse('invalid_setting_value');
-    const next = AutomationV3SettingsSchema.parse({ ...record, [input.field]: value.data });
-    input.signal?.throwIfAborted();
-    const updated = await input.owner.write(next);
-    if (!await isCurrent()) return refuse('setting_not_bound');
-    return { anchor: input.anchor, value: AutomationV3SettingsSchema.parse(updated)[input.field] };
+    return { anchor: input.anchor, value: AutomationV3SettingsSchema.parse(stored)[input.field] };
 }
