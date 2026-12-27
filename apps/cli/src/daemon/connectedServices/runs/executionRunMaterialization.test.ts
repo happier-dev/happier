@@ -34,7 +34,14 @@ import { createAdoptedExecutionRunRootCleanup } from './createAdoptedExecutionRu
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runnerIdentity';
 import { configuration } from '@/configuration';
 import type { TrackedSession } from '@/daemon/types';
-import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import {
+    clearExecutionRunConnectedServicesCleanupReceipt,
+    listExecutionRunMarkersForRehydration,
+    reconcileRetainedExecutionRunRecords,
+    retainExecutionRunState,
+    writeExecutionRunMarker,
+} from '@/daemon/executionRunRegistry';
+import { rehydrateLiveExecutionRunTargets } from './rehydrateExecutionRunTargets';
 import { mintSessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { resolveConnectedServiceMaterializedRootDir } from '../materialize/resolveConnectedServiceMaterializedRootDir';
 import { logger } from '@/ui/logger';
@@ -281,6 +288,56 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         }));
         if (second.ok) await h.bridge.release({ runId: MATERIALIZE_INPUT.runId, runnerPid: MATERIALIZE_INPUT.runnerPid, activationId: second.activationId });
     });
+    it('reclaims a disposable Run home after its host exits', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-run-host-exit-'));
+        const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+        Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: home });
+        try {
+            const { runId, agentId } = MATERIALIZE_INPUT;
+            const base = join(home, 'materialized');
+            const root = resolveConnectedServiceMaterializedRootDir({ baseDir: base, agentId, materializationKey: runId });
+            await mkdir(root, { recursive: true });
+            const state = {
+                runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'delegate',
+                backendTarget: { kind: 'builtInAgent', agentId }, backendId: agentId, instructions: 'Delegate',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+                status: 'running', startedAtMs: 1,
+            } as const;
+            const receipt = { v: 1 as const, activationId: randomUUID(), runKey: runId, agentId };
+            const { bridge } = createBridge({
+                resolveRunMaterializedRoot: () => root,
+                createAdoptedRootCleanup: input => createAdoptedExecutionRunRootCleanup({
+                    ...input, materializationKey: input.runKey, materializationBaseDir: base,
+                    removeRoot: path => rm(path, { recursive: true }),
+                }),
+            });
+            await retainExecutionRunState(state);
+            await writeExecutionRunMarker({
+                runId, pid: process.pid, happySessionId: state.sessionId, callId: state.callId,
+                sidechainId: state.sidechainId, intent: state.intent, backendTarget: state.backendTarget,
+                status: state.status, startedAtMs: state.startedAtMs, updatedAtMs: 2,
+                executionRunConnectedServicesCleanupReceiptV1: receipt,
+            });
+
+            await reconcileRetainedExecutionRunRecords({ nowMs: 3, isPidAlive: () => false });
+            await rehydrateLiveExecutionRunTargets({
+                markers: listExecutionRunMarkersForRehydration,
+                proveRunnerLive: () => false,
+                adopt: bridge.adoptLiveMaterialization,
+                cleanupTerminal: bridge.cleanupTerminalMaterialization,
+                clearTerminalCleanupReceipt: clearExecutionRunConnectedServicesCleanupReceipt,
+            });
+
+            await expect(stat(root)).rejects.toMatchObject({ code: 'ENOENT' });
+            const [marker] = await listExecutionRunMarkersForRehydration();
+            expect(marker).toMatchObject({ runId, status: 'failed' });
+            expect(marker).not.toHaveProperty('executionRunConnectedServicesCleanupReceiptV1');
+        } finally {
+            Object.defineProperty(configuration, 'happyHomeDir', originalHome);
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
     it.each([true, false])('reports a real terminal root-removal failure at warn and retains cleanup (runner current: %s)', async (runnerCurrent) => {
         const base = await mkdtemp(join(tmpdir(), 'happier-run-cleanup-'));
         const root = resolveConnectedServiceMaterializedRootDir({

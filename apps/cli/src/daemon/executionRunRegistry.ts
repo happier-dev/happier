@@ -784,9 +784,13 @@ async function reconcileRetainedExecutionRunRecordInternal(
         await writeRetainedExecutionRunRecord(next, false, false, true, update ?? undefined, await getStorage());
         const run = next.state;
         const { requestedConfiguration, resolvedSelection } = projectExecutionRunPublicState(run);
+        const previousMarker = await readExecutionRunMarkerFile(resolveExecutionRunMarkerPath(run.runId));
+        const cleanupReceipt = previousMarker?.runId === run.runId && previousMarker.pid === record.ownerPid
+          ? previousMarker.executionRunConnectedServicesCleanupReceiptV1 : undefined;
         await writeExecutionRunMarker({
           pid: record.ownerPid, happySessionId: run.sessionId, runId: run.runId, callId: run.callId,
           ...(next.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: next.requesterWorkAttributionV1 } : {}),
+          ...(cleanupReceipt ? { executionRunConnectedServicesCleanupReceiptV1: cleanupReceipt } : {}),
           sidechainId: run.sidechainId, intent: run.intent, backendTarget: readBackendTargetRefV2(run.backendTarget),
           permissionMode: run.permissionMode, approvalProfileId: run.approvalProfileId ?? null,
           retentionPolicy: run.retentionPolicy, runClass: run.runClass,
