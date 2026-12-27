@@ -1,9 +1,9 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { builtinModules } from 'node:module';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'vite';
+import { build } from 'esbuild';
 
 import { describe, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -53,6 +53,35 @@ function locator(
         },
         ...overrides,
     };
+}
+
+async function compileLocatorsForLayout(repoRoot: string, output: string): Promise<void> {
+    await build({
+        absWorkingDir: join(repoRoot, 'apps', 'cli'),
+        entryPoints: [fileURLToPath(new URL('./locators.ts', import.meta.url))],
+        outdir: dirname(output),
+        outExtension: { '.js': '.mjs' },
+        splitting: true,
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        packages: 'external',
+        plugins: [{
+            name: 'defer-plugin-activation',
+            setup(build) {
+                // Location and admission are synchronous. Leave the unrelated
+                // lazy activation graph to the plugin runtime.
+                build.onResolve({ filter: /.*/ }, ({ kind, path }) => kind === 'dynamic-import' ? { path, external: true } : undefined);
+            },
+        }],
+        tsconfig: 'tsconfig.json',
+    });
+}
+
+async function importCompiledLocators(root: string, entry: string): Promise<typeof import('./locators')> {
+    const loader = join(root, 'native-import.cjs');
+    writeFileSync(loader, 'module.exports = (specifier) => import(specifier);');
+    return createRequire(import.meta.url)(loader)(pathToFileURL(entry).href);
 }
 
 describe('bundled plugin locators', () => {
@@ -192,22 +221,11 @@ describe('bundled plugin locators', () => {
                 diagnostic: { code: 'plugin_manifest_invalid', message: 'Captured source declaration is invalid' },
             }]));
             symlinkSync(join(repoRoot, 'node_modules'), join(root, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
-            await build({
-                configFile: join(repoRoot, 'apps/cli/vitest.config.ts'), logLevel: 'silent',
-                build: {
-                    outDir: join(projectRoot, 'src/chunks'), emptyOutDir: false, minify: false, sourcemap: false,
-                    lib: { entry: fileURLToPath(new URL('./locators.ts', import.meta.url)), formats: ['es'], fileName: () => 'locators.mjs' },
-                    rollupOptions: { external: (id) => id.startsWith('node:') || builtinModules.includes(id)
-                        || (!id.startsWith('.') && !isAbsolute(id) && !id.startsWith('@/') && !id.startsWith('@happier-dev/') && !id.startsWith('#') && !id.startsWith('\0')) },
-                },
-            });
+            await compileLocatorsForLayout(repoRoot, join(projectRoot, 'src/chunks', 'locators.mjs'));
             // Stack remote source commands disable the ambient CLI root hint.
             // The executing src module still owns its adjacent published graph.
             delete process.env.HAPPIER_STACK_CLI_ROOT_DIR;
-            const compiled = await import(/* @vite-ignore */ pathToFileURL(join(projectRoot, 'src/chunks/locators.mjs')).href) as {
-                loadCurrentBundledPluginLocatorResult: () => ReturnType<typeof loadBundledPluginLocatorResult>;
-                loadBundledPluginLocators: typeof loadBundledPluginLocators;
-            };
+            const compiled = await importCompiledLocators(root, join(projectRoot, 'src/chunks', 'locators.mjs'));
             const loaded = compiled.loadCurrentBundledPluginLocatorResult();
             expect(loaded.pluginFailures).toEqual(expect.arrayContaining([expect.objectContaining({
                 pluginId: 'happier.inspector', diagnostic: { code: 'plugin_manifest_invalid', message: 'Captured source declaration is invalid' },
@@ -265,26 +283,9 @@ describe('bundled plugin locators', () => {
                 packageName: '@happier-dev/plugins-inspector', pluginId: 'happier.inspector',
                 diagnostic: { code: 'plugin_package_build_failed', message: 'Current distribution preparation failed' },
             }]));
-            await build({
-                configFile: join(repoRoot, 'apps', 'cli', 'vitest.config.ts'),
-                logLevel: 'silent',
-                build: {
-                    outDir: join(projectRoot, 'dist'),
-                    emptyOutDir: true, minify: false, sourcemap: false,
-                    lib: { entry: fileURLToPath(new URL('./locators.ts', import.meta.url)),
-                        formats: ['es'], fileName: () => 'locators.mjs' },
-                    rollupOptions: {
-                        external: (id) => id.startsWith('node:') || builtinModules.includes(id)
-                            || (!id.startsWith('.') && !isAbsolute(id) && !id.startsWith('@/')
-                                && !id.startsWith('@happier-dev/') && !id.startsWith('#')
-                                && !id.startsWith('\0')),
-                    },
-                },
-            });
+            await compileLocatorsForLayout(repoRoot, join(projectRoot, 'dist', 'locators.mjs'));
             // The emitted module namespace is an actual external loader boundary.
-            const compiled = await import(/* @vite-ignore */ pathToFileURL(join(projectRoot, 'dist', 'locators.mjs')).href) as {
-                loadCurrentBundledPluginLocatorResult: () => ReturnType<typeof loadBundledPluginLocatorResult>;
-            };
+            const compiled = await importCompiledLocators(root, join(projectRoot, 'dist', 'locators.mjs'));
             const loaded = compiled.loadCurrentBundledPluginLocatorResult();
             expect(loaded.pluginFailures).toEqual(expect.arrayContaining([expect.objectContaining({ pluginId: 'happier.inspector' })]));
             expect(loaded.loadedPlugins.some((plugin) => plugin.pluginId === 'happier.inspector')).toBe(false);
