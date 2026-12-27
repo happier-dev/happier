@@ -88,6 +88,8 @@ it.each([
         return;
     }
     seams.execute.mockResolvedValueOnce(started);
-    expect(await startRow()).toMatchObject([{ crewRowId: 'review', manager: { sessionId: 'lead' },
-        executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/work' } }]);
+    const [input] = await startRow();
+    expect(input).toMatchObject({ crewRowId: 'review', manager: { sessionId: 'lead' } });
+    expect(input).not.toHaveProperty('executionTarget');
+    expect(input).not.toHaveProperty('directory');
 });

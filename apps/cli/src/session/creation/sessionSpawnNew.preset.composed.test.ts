@@ -7,7 +7,9 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { executeLegacyDaemonPresetStart } from '@/daemon/startup/executeLegacyDaemonPresetStart';
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
-import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { createActionExecutor, getActionSpec, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { compileActionCliFields } from '@/cli/actions/compiledCommands';
+import { composeActionCliInput, parseActionCliInput } from '@/cli/actions/parseCommandInput';
 import { buildBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
@@ -135,6 +137,62 @@ describe('Session start from a Preset', () => {
             { roleActionExecute }, { surface: 'cli', authority: 'present_user' });
         expect(await open('reviewer')).toMatchObject({ ok: false, errorCode: 'role_runs_as_mismatch', details: { roleId: 'reviewer' } });
         expect(await open('orchestrator')).toMatchObject({ ok: true, documents: { role: { roleId: 'orchestrator', workspaceWrites: 'deny' } } });
+    });
+
+    it('starts a Crew row from terminal input with the computer and folder from its Preset', async () => {
+        const presetTarget = { serverId: 'home', machineId: 'review-machine' };
+        const preset = ProfileRecordV1Schema.parse({
+            v: 1, id: 'my-review', enabled: true, promptStack: [], secretBindings: {}, skillSeeds: [],
+            definition: { kind: 'inline', profile: {
+                v: SESSION_PRESET_BODY_VERSION, id: 'my-review', name: 'My review', createdAt: 1, updatedAt: 1,
+                preferredAgentTargetKey: buildBackendTargetKeyV2(builtin),
+                placement: { fixed: presetTarget, directory: '/review/work' },
+            } },
+        });
+        const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
+        const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
+        vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
+        const births: unknown[] = [];
+        const executor = createActionExecutor({
+            prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({
+                ...home, credentials, token: credentials.token, mode: 'plain', sessionId: '', ctx: null,
+            }, home, { spawnConnectedServicesList: async () => { throw new Error('No service inventory requested'); } }),
+            readPersonSessionCrewStart: async sessionId => sessionId === 'lead-session' ? {
+                roles: { v: 1, crew: { source: { kind: 'session_edit', sessionId }, rows: [
+                    { rowId: 'review', label: 'Review', as: 'session', job: 'Read the diff', setup: { kind: 'preset', presetId: 'my-review', presetName: 'My review' } },
+                ] } },
+                parent: { agentTarget: builtin, executionTarget: { serverId: 'home', machineId: 'lead-machine' },
+                    directory: { kind: 'path', path: '/lead/work' } },
+            } : undefined,
+            profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+                readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
+                    controlRevision: 'absent', records: [{ record: preset, revision: 1 }], diagnostics: [], referenceGuardRevision: 1 }),
+                writeRecord: async () => { throw new Error('Start must not edit the Preset'); },
+                deleteRecord: async () => { throw new Error('Start must not delete the Preset'); },
+            }) }),
+            sessionSpawnNew: async ({ admittedInput }) => {
+                births.push(admittedInput);
+                return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+            },
+        });
+        const spec = getActionSpec('session.spawn_new');
+        const fields = compileActionCliFields(spec);
+        const parsed = parseActionCliInput({ fields: fields.fields, positionals: [] }, ['--input-json', JSON.stringify({
+            creationKey: 'cli-crew-review', crewRowId: 'review', manager: { sessionId: 'lead-session' },
+        })]);
+        if (!parsed.ok) throw new Error(parsed.message);
+        const composed = composeActionCliInput({ parsed, canonicalSchema: spec.inputSchema,
+            callerSchema: fields.callerSchema, wholeInputSchema: fields.wholeInputSchema, bindInput: fields.bindInput,
+            context: { actionId: spec.id, invocationId: 'cli-crew-review', commandPath: ['actions', 'invoke'] } });
+        if (!composed.ok) throw new Error(composed.message);
+        const result = await executor.execute(spec.id, composed.input, {
+            surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home',
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+        expect(births).toEqual([expect.objectContaining({
+            manager: { sessionId: 'lead-session' }, executionTarget: presetTarget,
+            directory: { kind: 'path', path: '/review/work' },
+        })]);
     });
 
     it('receives Preset credential intent only from admission even for the present person', async () => {

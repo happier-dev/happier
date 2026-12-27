@@ -55,6 +55,9 @@ export type StrictSessionSpawnNewInput = SessionSpawnNewTargetedAuthoringInputV2
     creationKey: NonNullable<SessionSpawnNewInputV2['creationKey']>;
 }>;
 
+type CrewRowStartInput = Pick<StrictSessionSpawnNewInput, 'creationKey' | 'useOwnAccountForPurpose'>
+    & Required<Pick<StrictSessionSpawnNewInput, 'crewRowId' | 'manager'>>;
+
 export type SessionSpawnNewActionResult =
     | Readonly<{ ok: true; result: SessionSpawnNewResultV1 }>
     | Extract<ActionExecuteResult, Readonly<{ ok: false }>>;
@@ -160,13 +163,13 @@ export function readCommittedSessionSpawnNewActionResult(action: SessionSpawnNew
 /** The authenticated request qualifies a daemon result; daemon-local Home names are not client routes. */
 function qualifySessionSpawnNewActionResult(
     action: SessionSpawnNewActionResult,
-    executionTarget: SessionSpawnNewInputV2['executionTarget'],
+    route: Readonly<{ serverId: string; machineId?: string }>,
 ): SessionSpawnNewActionResult {
     const committed = readCommittedSessionSpawnNewActionResult(action);
     if (!committed) return action;
-    if (committed.executionTarget.machineId !== executionTarget.machineId) return { ok: false,
+    if (route.machineId !== undefined && committed.executionTarget.machineId !== route.machineId) return { ok: false,
         errorCode: 'action_operation_result_unavailable', error: 'action_operation_result_unavailable' };
-    const result = { ...committed, executionTarget: { ...committed.executionTarget, serverId: executionTarget.serverId } };
+    const result = { ...committed, executionTarget: { ...committed.executionTarget, serverId: route.serverId } };
     if (action.ok) return { ok: true, result };
     return { ...action, details: { ...(typeof action.details === 'object' ? action.details : {}), source: result } };
 }
@@ -217,7 +220,7 @@ export async function captureManualSessionLaunchLifetime(serverId: string, signa
 /**
  * UI's sole public ordinary Session-creation client. The Action executor owns
  * transport, trusted caller stamping, approvals, cancellation, and typed
- * method-unavailable results; callers supply only strict V2 authored input.
+ * method-unavailable results. Callers supply V2 authored input or a Crew row selector on the bound Home.
  */
 export function executeSessionSpawnNewAction(
     input: SessionSpawnNewHomeActionInputV2,
@@ -225,13 +228,19 @@ export function executeSessionSpawnNewAction(
     executor?: Parameters<typeof createFrontDoorActionExecute>[0],
 ): Promise<Readonly<{ ok: true; result: SessionSpawnNewHomeActionSuccessV1 }> | Extract<ActionExecuteResult, Readonly<{ ok: false }>>>;
 export function executeSessionSpawnNewAction(
+    input: CrewRowStartInput,
+    context: UiActionExecutorContext & { serverId: string },
+    executor?: Parameters<typeof createFrontDoorActionExecute>[0],
+): Promise<SessionSpawnNewActionResult>;
+export function executeSessionSpawnNewAction(
     input: StrictSessionSpawnNewInput,
     context: UiActionExecutorContext,
     executor?: Parameters<typeof createFrontDoorActionExecute>[0],
     observation?: SessionSpawnNewActionObservation,
 ): Promise<SessionSpawnNewActionResult>;
 export async function executeSessionSpawnNewAction(
-    input: StrictSessionSpawnNewInput | SessionSpawnNewHomeActionInputV2,
+    input: (Omit<StrictSessionSpawnNewInput, 'executionTarget'> & { executionTarget?: SessionSpawnNewInputV2['executionTarget'] })
+        | SessionSpawnNewHomeActionInputV2,
     context: UiActionExecutorContext,
     executor?: Parameters<typeof createFrontDoorActionExecute>[0],
     observation?: SessionSpawnNewActionObservation,
@@ -242,6 +251,10 @@ export async function executeSessionSpawnNewAction(
         if (!result.ok) return result;
         return { ok: true, result: SessionSpawnNewHomeActionSuccessV1Schema.parse(result.result) };
     }
+    const requestedTarget = input.executionTarget;
+    const serverId = requestedTarget?.serverId ?? context.serverId;
+    if (!serverId) return { ok: false, errorCode: 'machine_target_unavailable', error: 'machine_target_unavailable' };
+    const route = requestedTarget ?? { serverId };
     // Observation belongs to this caller, never a retained recipe or another
     // observer. Strict older daemons must never receive an unnegotiated field.
     const { observeSessionCommit: _previousObservation, ...terminalInput } = input;
@@ -253,17 +266,17 @@ export async function executeSessionSpawnNewAction(
     const result = await dispatch('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2({
         ...terminalInput, ...(observeCommit ? { observeSessionCommit: true } : {}),
     }), context);
-    if (!result.ok) return qualifySessionSpawnNewActionResult(result, input.executionTarget);
+    if (!result.ok) return qualifySessionSpawnNewActionResult(result, route);
     requireActionSuccess(result);
     const spawn = readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(result.result));
     const unavailable = (): SessionSpawnNewActionResult => ({ ok: false,
         errorCode: 'action_operation_result_unavailable', error: 'action_operation_result_unavailable' });
-    if (spawn.type === 'pending' && spawn.operation
-        && spawn.operation.machineId !== input.executionTarget.machineId) return unavailable();
+    if (spawn.type === 'pending' && spawn.operation && requestedTarget
+        && spawn.operation.machineId !== requestedTarget.machineId) return unavailable();
     const announceAccepted = async () => {
         try {
             await observation?.onAccepted?.({ ...(spawn.type === 'pending' && spawn.operation
-                ? { operation: { ...spawn.operation, serverId: input.executionTarget.serverId } } : {}) });
+                ? { operation: { ...spawn.operation, serverId } } : {}) });
         } catch {
             // Presentation cannot change the target's accepted creation verdict.
             recordBugReportUserAction('session.spawn_new.presentation_failure', { metadata: { phase: 'acceptance' } });
@@ -272,10 +285,10 @@ export async function executeSessionSpawnNewAction(
     if (observation?.onAccepted && spawn.type === 'pending' && spawn.outcome === 'accepted' && spawn.operation) await announceAccepted();
     const presentedSessionId = observeCommit && spawn.type === 'pending' && spawn.outcome === 'accepted'
         ? spawn.sessionId : undefined;
-    if (observeCommit && spawn.type === 'pending' && spawn.outcome === 'accepted' && spawn.sessionId) {
+    if (requestedTarget && observeCommit && spawn.type === 'pending' && spawn.outcome === 'accepted' && spawn.sessionId) {
         if (!spawn.operation) return unavailable();
         try {
-            await onCommitted?.({ sessionId: spawn.sessionId, executionTarget: input.executionTarget });
+            await onCommitted?.({ sessionId: spawn.sessionId, executionTarget: requestedTarget });
         } catch {
             // Presentation failure does not retire the original creation or
             // erase a later typed launch refusal. Its owner can retry the route.
@@ -284,11 +297,13 @@ export async function executeSessionSpawnNewAction(
         context.signal?.throwIfAborted();
     }
     if (spawn.type !== 'pending' || !spawn.operation) {
-        const qualified = qualifySessionSpawnNewActionResult({ ok: true, result: spawn }, input.executionTarget);
+        const qualified = qualifySessionSpawnNewActionResult({ ok: true, result: spawn }, route);
         if (observation?.onAccepted && readCommittedSessionSpawnNewActionResult(qualified)) await announceAccepted();
         return qualified;
     }
-    const settled = await joinPendingSessionSpawn({ spawn, operation: spawn.operation, executionTarget: input.executionTarget, execute, context, presentedSessionId });
+    // A row selector's admitted operation receipt names the resolved Machine.
+    const executionTarget = requestedTarget ?? { serverId, machineId: spawn.operation.machineId };
+    const settled = await joinPendingSessionSpawn({ spawn, operation: spawn.operation, executionTarget, execute, context, presentedSessionId });
     if (observation?.onAccepted && spawn.outcome !== 'accepted' && readCommittedSessionSpawnNewActionResult(settled)) await announceAccepted();
     return settled;
 }

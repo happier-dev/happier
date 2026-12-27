@@ -1,5 +1,6 @@
 import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import * as React from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { acknowledgeSessionCrewUpdateV1, applySessionCrewRowEditV1, readSessionRolesV1, snapshotSessionRolesAtSpawnV1,
@@ -13,7 +14,7 @@ import { SessionAgentsLaunchMenu } from '@/components/sessions/agents/launch/Ses
 import { useStartCrewMember } from '@/components/sessions/agents/launch/useStartCrewMember';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -230,6 +231,35 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(openedDraft()?.members).toEqual([builder, scout]);
     });
 
+    it('opens a copy with the latest Crew and the Session edits reviewed in the sheet', async () => {
+        const { store, serverId } = await serveCrew();
+        const panel = await renderPanel(serverId, startedRoles(scout));
+        await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')?.props.disabled).toBeFalsy());
+        const partner: CrewRowV1 = { ...builder, rowId: 'partner', label: 'Release partner' };
+        const updatedCrew = { ...crew, members: [builder, partner] };
+        store.replaceStoredRow({
+            ...store.list()[0]!,
+            header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(updatedCrew)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(updatedCrew) }),
+            headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2,
+        });
+        await panel.screen.pressByTestIdAsync('session-crew-update-open');
+        const { component: Sheet, props } = modal.show.mock.calls[0]![0];
+        const sheet = await renderScreen(<Sheet {...props} onClose={() => {}} />);
+        await vi.waitFor(() => expect(sheet.findByTestId('session-crew-update-changed')).not.toBeNull());
+        await sheet.pressByTestIdAsync('session-crew-update-copy');
+        expect(openedDraft()?.members).toEqual([builder, partner, scout]);
+    });
+
+    it('offers the same copy from the session rows when the Crew is gone', async () => {
+        const { serverId } = await serveCrew('gone');
+        const panel = await renderPanel(serverId, startedRoles(scout));
+        await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-copy-open')).not.toBeNull());
+        expect(panel.screen.getTextContent()).toContain(t('crews.copyWhenGone', { name: crew.name }));
+        await panel.screen.pressByTestIdAsync('session-crew-copy-open');
+        expect(openedDraft()?.members).toEqual([builder, scout]);
+    });
+
     it.each(['update', 'save as new'] as const)('lets the editor resolve a Crew placement cycle reached from %s before writing', async entry => {
         const { store, serverId } = await serveCrew();
         const scope = { serverId, accountId: 'account' };
@@ -287,35 +317,6 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(JSON.parse(store.readPlainBody('release')!).members).toEqual(latest.members);
     });
 
-    it('opens a copy with the latest Crew and the Session edits reviewed in the sheet', async () => {
-        const { store, serverId } = await serveCrew();
-        const panel = await renderPanel(serverId, startedRoles(scout));
-        await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')?.props.disabled).toBeFalsy());
-        const partner: CrewRowV1 = { ...builder, rowId: 'partner', label: 'Release partner' };
-        const updatedCrew = { ...crew, members: [builder, partner] };
-        store.replaceStoredRow({
-            ...store.list()[0]!,
-            header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(updatedCrew)),
-            body: encodePlainArtifactStoredContent({ body: JSON.stringify(updatedCrew) }),
-            headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2,
-        });
-        await panel.screen.pressByTestIdAsync('session-crew-update-open');
-        const { component: Sheet, props } = modal.show.mock.calls[0]![0];
-        const sheet = await renderScreen(<Sheet {...props} onClose={() => {}} />);
-        await vi.waitFor(() => expect(sheet.findByTestId('session-crew-update-changed')).not.toBeNull());
-        await sheet.pressByTestIdAsync('session-crew-update-copy');
-        expect(openedDraft()?.members).toEqual([builder, partner, scout]);
-    });
-
-    it('offers the same copy from the session rows when the Crew is gone', async () => {
-        const { serverId } = await serveCrew('gone');
-        const panel = await renderPanel(serverId, startedRoles(scout));
-        await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-copy-open')).not.toBeNull());
-        expect(panel.screen.getTextContent()).toContain(t('crews.copyWhenGone', { name: crew.name }));
-        await panel.screen.pressByTestIdAsync('session-crew-copy-open');
-        expect(openedDraft()?.members).toEqual([builder, scout]);
-    });
-
     it('clears a saved edit rebased under the lead while retaining a later move', async () => {
         const branch = { ...builder, rowId: 'branch', label: 'Branch' };
         const original = snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
@@ -371,6 +372,8 @@ type LeadReceiver = Readonly<{ machineProjection: Parameters<typeof createHydrat
 async function serveLead(input: Readonly<{ shown: SessionRolesV1; stored: SessionRolesV1; crewStore?: ReturnType<typeof createArtifactStoreBoundary>;
     /** What the lead's Machine answers; a Session start unless given. */
     active?: boolean;
+    startMachineId?: string;
+    startMachineOffline?: boolean;
     receive?: (account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>) => Promise<LeadReceiver> }>) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const lead = (roles: SessionRolesV1) => createSessionFixture({ id: 'lead-session', active: input.active ?? true,
@@ -379,6 +382,11 @@ async function serveLead(input: Readonly<{ shown: SessionRolesV1; stored: Sessio
     } });
     let stored = createPlainSessionByIdResponseFixture(lead(input.stored)).session!;
     let receiver: LeadReceiver | null = null;
+    const startMachineId = input.startMachineId ?? 'machine-1';
+    const otherLead = startMachineId === 'machine-1' ? null : createHydratedPlainMachineFixture({
+        id: 'machine-1', accountId: 'account', machine: { activeAt: Date.now() },
+    });
+    const otherLeadRow = otherLead && createPlainMachineRowFixture({ id: otherLead.id, accountId: 'account', machine: otherLead });
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://session-crew-start.test', accountId: 'account', serverIdentityId: 'srv_crew_start', currentAccount: true }],
         route: async request => {
@@ -396,6 +404,23 @@ async function serveLead(input: Readonly<{ shown: SessionRolesV1; stored: Sessio
                 }));
             }
             const init = { method: request.method, headers: request.headers, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) };
+            if (input.startMachineOffline && request.path === bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new')) {
+                expect(request.body).toMatchObject({ machineId: startMachineId });
+                return Response.json({ error: 'invalid_request', code: 'target_unavailable',
+                    diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }, { status: 409 });
+            }
+            if (receiver && otherLeadRow) {
+                if (request.path === '/v1/machines') {
+                    const selected = await receiver.handle(request.url, init);
+                    return Response.json([otherLeadRow, ...await selected!.json()]);
+                }
+                if (request.path === '/v1/machines/machine-1') return Response.json({ machine: otherLeadRow });
+                if (request.path === '/v1/machines/read-batch') {
+                    const selected = await receiver.handle(new URL(`/v1/machines/${startMachineId}`, request.url), { headers: request.headers });
+                    const row = (await selected!.json()).machine;
+                    return createMachineReadBatchResponseFixture(request.body, id => id === otherLeadRow.id ? otherLeadRow : id === startMachineId ? row : null);
+                }
+            }
             return await receiver?.handle(request.url, init) ?? await input.crewStore?.handle(request.path, init) ?? undefined;
         },
     });
@@ -406,7 +431,8 @@ async function serveLead(input: Readonly<{ shown: SessionRolesV1; stored: Sessio
     const { accountMode } = await account.resolveAccountEncryption();
     const births: unknown[] = [];
     receiver = input.receive ? await input.receive(account) : await createSessionCreationActionHttpBoundary({
-        account, machineId: 'machine-1', tokenEpoch: 0,
+        account, machineId: startMachineId, tokenEpoch: 0,
+        ...(input.startMachineOffline ? { machine: { active: false } } : {}),
         readPersonSessionCrewStart: async () => ({ roles: input.stored,
             parent: { agentTarget: codex, executionTarget: { serverId: 'srv_crew_start', machineId: 'machine-1' } } }),
         prepareSessionSpawnNewInput: createPrepareSessionSpawnInput(
@@ -416,13 +442,13 @@ async function serveLead(input: Readonly<{ shown: SessionRolesV1; stored: Sessio
         // The Machine's own birth is the effect; everything before it is the real admission.
         sessionSpawnNew: async birth => {
             births.push(birth);
-            return { type: 'success', disposition: 'created', sessionId: 'builder-session', executionTarget: { serverId: 'srv_crew_start', machineId: 'machine-1' },
+            return { type: 'success', disposition: 'created', sessionId: 'builder-session', executionTarget: { serverId: 'srv_crew_start', machineId: startMachineId },
                 organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
         },
     });
-    const machine = createHydratedPlainMachineFixture({ id: 'machine-1', accountId: 'account', machine: receiver.machineProjection });
+    const machine = createHydratedPlainMachineFixture({ id: startMachineId, accountId: 'account', machine: receiver.machineProjection });
     act(() => {
-        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        storage.getState().applyMachines(otherLead ? [otherLead, machine] : [machine], true, { sourceServerId: serverId });
         storage.getState().applySessions([{ ...lead(input.shown), serverId }]);
     });
     return { serverId, births, readLead: () => stored, creations: () => served.requests.filter(request => request.path === '/v1/actions/session.spawn_new') };
@@ -463,6 +489,37 @@ describe('starting an agent of this list that nobody started', () => {
             }),
         })]);
         expect(JSON.stringify(navigation.push.mock.calls[0]![0])).toContain('builder-session');
+    });
+
+    it.each(['machine-1', 'review-machine'])('starts in the row Setup folder on %s', async machineId => {
+        const row: CrewRowV1 = { ...builder, setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({
+            preferredAgentTargetKey: buildBackendTargetKeyV2(codex),
+            placement: { fixed: { serverId: 'srv_crew_start', machineId }, directory: '/work/review' },
+        }) } };
+        const roles = startedRoles(row);
+        const { serverId, births } = await serveLead({ shown: roles, stored: roles, startMachineId: machineId });
+        await pressBuilder(serverId);
+        await vi.waitFor(() => expect([navigation.push.mock.calls.length, modal.alert.mock.calls]).toEqual([1, []]), { timeout: 20_000 });
+        expect(births).toEqual([expect.objectContaining({ admittedInput: expect.objectContaining({
+            executionTarget: { serverId: 'srv_crew_start', machineId },
+            directory: { kind: 'path', path: '/work/review' },
+        }) })]);
+    });
+
+    it.each(['removed', 'offline'] as const)('reports a %s Setup computer without starting on the lead computer', async state => {
+        const machineId = state === 'removed' ? 'removed-machine' : 'review-machine';
+        const row: CrewRowV1 = { ...builder, setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({
+            preferredAgentTargetKey: buildBackendTargetKeyV2(codex),
+            placement: { fixed: { serverId: 'srv_crew_start', machineId }, directory: '/work/review' },
+        }) } };
+        const roles = startedRoles(row);
+        const { serverId, births, creations } = await serveLead({ shown: roles, stored: roles,
+            ...(state === 'offline' ? { startMachineId: machineId, startMachineOffline: true } : {}),
+        });
+        await pressBuilder(serverId);
+        await vi.waitFor(() => expect(modal.alert).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+        expect(modal.alert.mock.calls[0]![1]).toContain(state === 'offline' ? 'target_unavailable' : 'machine_unavailable');
+        expect([births, creations(), navigation.push.mock.calls]).toEqual([[], [], []]);
     });
 
     it('says the agent left the list when it was removed elsewhere, and creates nothing', async () => {

@@ -19,8 +19,8 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
- * Starts a Sessions row of this Session's own crew, under this Session and in its Machine and folder. The row decides
- * the Role and Setup, so none is sent. A row whose saved account can't be used offers the person's own for this one start.
+ * Starts a row of this Session's Crew using its saved Role and Setup. The lead supplies the fallback place.
+ * A row whose saved account can't be used offers the person's own for this one start.
  * `null` while this Session's Machine cannot take a start.
  */
 export function useStartCrewMember(sessionId: string, serverId: string | null): ((crewRowId: string) => void) | null {
@@ -48,8 +48,6 @@ export function useStartCrewMember(sessionId: string, serverId: string | null): 
                 onDismissed: () => { dismissed = true; },
                 execute: (executor, signal) => executeSessionSpawnNewAction({
                     creationKey, crewRowId, ...(useOwnAccountForPurpose ? { useOwnAccountForPurpose } : {}), manager: { sessionId },
-                    executionTarget: { serverId: scope.serverId, machineId: target.machineId },
-                    directory: { kind: 'path', path: target.basePath },
                 }, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, actionRequestId: creationKey, signal }, executor),
             });
         } catch (error) {

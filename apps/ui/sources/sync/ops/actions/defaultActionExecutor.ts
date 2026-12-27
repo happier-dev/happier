@@ -3504,6 +3504,7 @@ function deferActionPort<T>(create: () => T): () => T {
         && readSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) || undefined;
       return { roles, parent: { agentTarget, modelSelection, ...(target ? {
         executionTarget: { serverId: accountContext.serverId, machineId: target.machineId },
+        directory: { kind: 'path', path: target.basePath },
       } : {}) } };
     } : undefined,
     readApprovalProfile: accountContext ? async (id, context) => readBoundApprovalProfile(await approvalProfileAccount(context) ?? accountContext, id, context.signal) : undefined,

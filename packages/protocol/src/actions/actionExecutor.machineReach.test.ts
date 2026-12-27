@@ -769,6 +769,47 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(await start()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(starts).toEqual([]);
   });
+  it('admits the effective Crew row Machine under the same reach policy as a named Machine', async () => {
+    const { agentStartContext } = agent;
+    if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+    const rowTarget = { serverId: 'home', machineId: 'review-machine' };
+    const births: unknown[] = [];
+    const executor = createActionExecutor({
+      readSessionStartAgentRouting: key => key === targetKey ? { key, target: startHere.agentTarget } : undefined,
+      sessionSpawnNew: async ({ admittedInput }) => {
+        births.push(admittedInput);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const context: ActionExecutorContext = {
+      ...agent, serverId: 'home', runtimeAccountId: 'account',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+      agentStartContext: {
+        ...agentStartContext,
+        baseline: { ...agentStartContext.baseline, configuration: { agentTarget: startHere.agentTarget } },
+        availableAgentTargetKeys: [targetKey],
+        crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
+          { rowId: 'review', as: 'session', label: 'Review', job: 'Read the diff', setup: { kind: 'custom',
+            setup: SessionSetupBodyV1Schema.parse({ placement: { fixed: rowTarget, directory: '/review/work' } }) } },
+        ] },
+      },
+    };
+    const input = { creationKey: 'agent-crew-review', crewRowId: 'review' };
+    const ownMachine = { ...context, machineDriveReach: { kind: 'own_machine' as const } };
+    expect(await executor.execute('session.spawn_new', input, ownMachine))
+      .toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: { machineId: rowTarget.machineId } });
+    expect(births).toEqual([]);
+
+    const start = await executor.execute('session.spawn_new', input, { ...context, machineDriveReach: { kind: 'any' } });
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true });
+    const explicit = await executor.execute('session.spawn_new', { ...input, ...startHere }, ownMachine);
+    expect(explicit, JSON.stringify(explicit)).toMatchObject({ ok: true });
+    expect(births).toEqual([
+      expect.objectContaining({ executionTarget: rowTarget, directory: { kind: 'path', path: '/review/work' } }),
+      expect.objectContaining(startHere),
+    ]);
+  });
+
   it('names the omitted Role when an Agent starts its Crew member as a Session', async () => {
     const { agentStartContext } = agent;
     if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
