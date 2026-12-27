@@ -221,6 +221,8 @@ export const DesignDiscussionDemand = createContext<Readonly<{
     counted?: boolean;
     /** The same for the resolved ones. */
     resolvedCounted?: boolean;
+    /** Read how many comments are resolved; called when the comment list is shown. */
+    countResolved?: () => void;
     /** Read the guest comments on the Work's preview link; called when the comment list is shown. */
     openLinkReview?: () => void;
     /** Read-only review history from rotated/revoked preview links (`public-review-discussions`). */
@@ -260,6 +262,8 @@ export function DesignCommentsList(props: {
     const demand = useContext(DesignDiscussionDemand);
     const openLinkReview = demand?.openLinkReview;
     useEffect(() => { openLinkReview?.(); }, [openLinkReview]);
+    const countResolved = demand?.countResolved;
+    useEffect(() => { countResolved?.(); }, [countResolved]);
     const resolved = demand?.state === 'archived';
     const shown = props.threads.filter(thread => thread.resolved === resolved);
     const open = shown.filter(thread => !thread.earlier);

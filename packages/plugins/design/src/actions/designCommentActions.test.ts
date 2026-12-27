@@ -27,6 +27,10 @@ it.each([
     expect(projectDesignDiscussionMessage(comment(facts), self).comment?.author.name).toBe(author);
 });
 
+it('draws the reader’s own comment with the initials of their name, not of “You”', () => {
+    expect(projectDesignDiscussionMessage(comment({ accountActor: mika }), 'mika').comment?.author).toMatchObject({ name: 'You', initials: 'MT' });
+});
+
 it.each([
     ['names whose run wrote a review on a shared design', { username: 'mika', firstName: 'Mika', lastName: 'Tanaka', avatarUrl: null }, 'Design review · Mika Tanaka'],
     ['keeps the plain label when that Account has no readable name', null, 'Design review'],

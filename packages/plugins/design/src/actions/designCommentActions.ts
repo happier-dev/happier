@@ -37,6 +37,8 @@ function commentAuthor(message: DiscussionOpenedMessageV1, selfAccountId?: strin
     const avatarUrl = !message.producerV1 && label?.kind !== 'former' ? actor?.profile?.avatarUrl : null;
     return {
         name: name ?? (message.producerV1?.kind === 'workflow' ? 'Workflow' : label?.kind === 'former' ? 'Former member' : 'Happier member'),
+        // Your own comment reads "You"; its circle keeps the initials others see.
+        ...(actor && label?.kind === 'self' ? { initialsOf: classifyAccountActorLabelV1(actor, false) } : {}),
         ...(avatarUrl ? { avatarUrl } : {}),
     };
 }
@@ -56,8 +58,10 @@ export function projectDesignCommentParts(parts: readonly DiscussionMessagePartV
     });
 }
 
-export function designCommentPerson(person: Pick<DesignCommentAuthor, 'name' | 'avatarUrl' | 'relation'>): Omit<DesignCommentAuthor, 'agent'> {
-    return { ...person, initials: person.name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
+export function designCommentPerson({ initialsOf, ...person }: Pick<DesignCommentAuthor, 'name' | 'avatarUrl' | 'relation'> & {
+    initialsOf?: ReturnType<typeof classifyAccountActorLabelV1>;
+}): Omit<DesignCommentAuthor, 'agent'> {
+    return { ...person, initials: (initialsOf?.kind === 'profile' ? initialsOf.label : person.name).split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
         color: 'var(--dce-accent)' };
 }
 

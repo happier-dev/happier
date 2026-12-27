@@ -520,6 +520,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         error: discussionErrors[discussionState],
         locked: lockedDiscussions[discussionState],
         retry: loadMoreDiscussions,
+        countResolved,
         ...(!input.readOnly ? { reopenThread: reopenDiscussion } : {}),
         readPeople,
       } : {}),
@@ -607,6 +608,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         render();
       }
     }
+  }
+
+  /** The first resolved page, read as the comment list opens so its number shows. Opening Resolved reads and reports failures. */
+  function countResolved() {
+    if (!artifact || !root || discussionState === 'archived') return;
+    void readDesignCanvasDiscussions(input.executeAction, artifact.ref, { state: 'archived', cursor: null }, observationSignal).then((page) => {
+      if (!root || observationSignal.aborted || !page) return;
+      for (const thread of page.threads) adoptListedDiscussion(thread);
+      if (cursors.archived === undefined) {
+        lockedDiscussions.archived = page.locked;
+        cursors.archived = page.next;
+      }
+      render();
+    }, () => undefined);
   }
 
   function adoptListedDiscussion(thread: NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['threads'][number]) {
