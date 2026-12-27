@@ -66,6 +66,7 @@ import { useMountedScopeActionCommand } from '@/components/approvals/useMountedS
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { StatusPill, StatusWord } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import {
   useMachineDisplayNamesById,
   useServerScopedMachine,
@@ -1851,6 +1852,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                     machineName={machineLabel}
                     place={props.environmentTitle?.(props.environmentId) ?? detail.content.name}
                     targetLinkId={runtime?.id ?? null}
+                    canDeploy={canDeploy}
                     restart={!canDeploy || machineOnline === false ? null : props.restart ?? null}
                     review={review}
                     list={machineServicesList}
@@ -3075,6 +3077,7 @@ function EnvironmentServiceRows(
     machineName: string;
     place: string;
     targetLinkId: string | null;
+    canDeploy: boolean;
     restart: ReturnType<typeof createDeploymentActions>['restart'] | null;
     review: DeploymentReviewHandle;
     list: ReturnType<typeof useMachineServicesList>;
@@ -3087,6 +3090,8 @@ function EnvironmentServiceRows(
   const { theme } = useUnistyles();
   const router = useRouter();
   const { list } = props;
+  const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
+  const canRunCommand = props.canDeploy && canManage;
   const rows = props.machineId ? list.rows : null;
   const [feedback, setFeedback] = React.useState(NO_RESTART_FEEDBACK);
   const onFeedback = useEventCallback((service: string, next: ServiceRestartFeedback) => setFeedback((current) => {
@@ -3172,8 +3177,7 @@ function EnvironmentServiceRows(
     const generation = row?.generation ?? null;
     const { machineId } = props;
     const machine = openOnMachine(item);
-    // The row's admitted exec capability decides, the same fact the Machine service page reads.
-    const command = row !== null && row.capabilities.exec === true && generation !== null && machineId !== null
+    const command = canRunCommand && row !== null && row.capabilities.exec === true && generation !== null && machineId !== null
       ? { row, generation, machineId } : null;
     const secondaryActions = [
       ...(props.onOpenLogs ? [{ id: 'logs', label: t('projects.deployments.overviewStatus.logsTitle') }] : []),
@@ -3194,7 +3198,7 @@ function EnvironmentServiceRows(
       })();
     } };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bulkRestarting, canRestart, restartService, openOnMachine, props.onOpenLogs, props.machineId, props.machineName, props.serverId,
+  }, [bulkRestarting, canRestart, canRunCommand, restartService, openOnMachine, props.onOpenLogs, props.machineId, props.machineName, props.serverId,
     props.place]);
   return (
     <>

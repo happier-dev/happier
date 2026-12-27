@@ -30,6 +30,7 @@ import {
   createMachineReadBatchResponseFixture,
   createPlainMachineRowFixture,
   createHydratedPlainMachineFixture,
+  createPlainSharedMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import {
@@ -212,7 +213,7 @@ afterEach(async () => {
 });
 
 function environment(declared: Readonly<{ domains?: readonly unknown[]; services?: readonly string[];
-  template?: DeploymentEnvironmentContentV1['template'] }> = {}) {
+  template?: DeploymentEnvironmentContentV1['template']; canDeploy?: boolean }> = {}) {
   const base = createDeploymentEnvironmentDetailV1();
   const detail = {
     ...base,
@@ -220,6 +221,7 @@ function environment(declared: Readonly<{ domains?: readonly unknown[]; services
     environment: createDeploymentEnvironmentHeaderV1({
       ...base.environment,
       serverId,
+      capabilities: { ...base.environment.capabilities, deploy: declared.canDeploy ?? base.environment.capabilities.deploy },
     }),
   };
   const servingId = detail.targetLinks.find(
@@ -346,8 +348,19 @@ describe('Environment service row ⋯ (P1 §3)', () => {
     } finally { await act(async () => controller.retire()); }
   });
 
-  it('restarts the exact serving service through deployments.restart, and opens Run a command on its running container', async () => {
-    const { detail, serving, controller, scope } = environment();
+  it.each([
+    ['manage', true], ['use', true], ['manage', false],
+  ] as const)('offers serving service actions for a shared Machine with %s and deploy=%s', async (role, canDeploy) => {
+    const custodianAccountId = 'machine-owner';
+    const hydrated = createHydratedPlainMachineFixture({ id: machineId, accountId: custodianAccountId,
+      machine: { activeAt: Date.now(), installationId: 'installation-a', presenceProtocolVersion: 1, isShared: true } });
+    const machine = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId, role, machine: hydrated });
+    homes.answer(serverId, 'GET /v1/machines', { body: [machine] });
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({
+      body: await createMachineReadBatchResponseFixture(input, id => id === machineId ? machine : null).json(),
+    }) });
+    await publishMachineInventoryForTest({ serverId, accountId }, [{ ...hydrated, access: machine.access }]);
+    const { detail, serving, controller, scope } = environment({ canDeploy });
     const service =
       serving.content.ownServer?.approvedInputBasis.services[0] ??
       serving.content.images[0]!.service;
@@ -422,6 +435,11 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       /></ModalProvider>,
     );
     try {
+      await waitForHomeGovernance(() => expect(serviceRowMenu(screen, service)).not.toBeNull());
+      if (!canDeploy || role === 'use') {
+        expect(serviceRowMenu(screen, service)?.secondaryActions.map(action => action.id)).not.toContain('command');
+        return;
+      }
       await pressServiceRowAction(screen, service, 'restart');
       const restartCalls = () => [...restarts, ...machineTransport.rpc.mock.calls.map(([call]) => call)
         .filter(call => JSON.stringify(call).includes('deployments.restart'))];

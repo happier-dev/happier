@@ -232,7 +232,7 @@ function MachineServicePresent(props: Readonly<{
   const portOpen = useServicePortOpen(props.offline || service.environmentId ? null : service.port ?? null);
   // A watched Compose project leads with adopting it (lab `services/adopt`); a Machine that isn't answering can't capture it.
   const adoptable = canAdoptMachineService(service);
-  const adopt = adoptable && !props.offline;
+  const adopt = adoptable && controllable;
   const triggerSubject = React.useMemo(() => ({ kind: 'service' as const, machineId: props.machineId, serviceId: service.serviceId }),
     [props.machineId, service.serviceId]);
   const investigateSubject = React.useMemo(() => props.active && !expectedStop && service.identity

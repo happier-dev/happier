@@ -726,13 +726,16 @@ describe('MachineServicesTab rendered production wiring', () => {
     ] as const)('offers bound Service entries only to Manage (%s, %s)', async (role, target) => {
         await shareWith(role);
         const row = service('Web', target === 'deployment' ? { authority: 'project', lifecyclePurpose: 'deployment',
-            environmentId: 'environment-staging', watchId: undefined, watchRevision: undefined } : {});
+            environmentId: 'environment-staging', watchId: undefined, watchRevision: undefined } : {
+            nativeInstance: { adapter: { pluginId: 'happier.machine.services', localId: 'compose' }, nativeResourceId: 'web' },
+        });
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
         machineTransport.rpc.mockResolvedValue({ kind: 'service', service: row });
         const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
         await vi.waitFor(() => expect({ text: screen.getTextContent(), page: screen.findHostByTestId('machine-service-state') !== null })
             .toMatchObject({ page: true }));
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-facts')).not.toBeNull());
+        expect(screen.findHostByTestId('machine-service-adopt') !== null).toBe(role === 'manage' && target === 'watched');
         if (role === 'use') {
             // The Machine refuses Use for control, command, shell and Unwatch alike, so the page offers none of them.
             expect(screen.findHostByTestId('machine-service-restart')).toBeNull();
