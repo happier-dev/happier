@@ -48,6 +48,9 @@ const resolveSavedSecretReference = (ref: string): SavedSecretReferenceResolutio
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
+vi.mock('@/utils/web/radixCjs', async () =>
+  (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+
 const unservedReads = createUnservedHttpReadLedger();
 
 const socketRpcBoundary = vi.hoisted(() => ({
@@ -1644,18 +1647,17 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   });
 
   it('retries a partially uploaded folder and admits its first prompt once', async () => {
+    const { screen } = await renderPostCreateRetryDialog();
     const folder = createPartialFolderAttachmentUpload('approved-note-session');
     const launch = await setupApprovalAttachmentLaunch(false, folder);
     try {
-      await vi.waitFor(() => expect(launch.modalAlertSpy.mock.lastCall?.[2]).toEqual(expect.arrayContaining([
-        expect.objectContaining({ text: 'common.retry' }),
-      ])));
+      await vi.waitFor(() => expect(screen.findByTestId('web-modal-button-0')).not.toBeNull());
       const originalPath = folder.completionAttempts[0]!.path;
       expect([...folder.committed]).toEqual([[originalPath, [11]]]);
       expect(folder.completionAttempts[1]).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
       expect(launch.submittedMessages).toEqual([]);
 
-      await act(async () => { alertRetry(launch.modalAlertSpy)(); });
+      await act(async () => { screen.pressByTestId('web-modal-button-0'); });
       await launch.waitForCreation();
       expect(launch.settlement, JSON.stringify(folder.completionAttempts)).toHaveBeenLastCalledWith({
         status: 'accepted', sessionId: 'approved-note-session',
@@ -4425,8 +4427,18 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
-  it('offers Retry for daemon-unavailable post-create follow-up failures without creating another session', async () => {
+  async function renderPostCreateRetryDialog() {
+    const { Modal } = await import('@/modal');
+    const { Modal: hostedModal, ModalProvider } = await vi.importActual<typeof import('@/modal')>('@/modal');
+    vi.mocked(Modal.alertAsync).mockImplementationOnce(hostedModal.alertAsync);
+    const screen = await renderScreen(React.createElement(ModalProvider));
+    onTestFinished(() => screen.unmount());
+    return { screen, dismiss: hostedModal.hideAll };
+  }
+
+  it.each(['dismiss', 'retry'] as const)('handles %s of daemon-unavailable post-create recovery without creating another session', async (choice) => {
     const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy, storageState } = await setupHarness();
+    const { screen, dismiss } = await renderPostCreateRetryDialog();
 
     harness.storageState.applySessions([createSessionFixture({ id: 'session-created', serverId: 'server-a', encryptionMode: 'plain' })]);
     sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce(spawnSuccess('session-created'));
@@ -4476,30 +4488,28 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       }),
     );
 
-    let createPromise: Promise<void> | void | null = null;
+    const settled = vi.fn();
     await act(async () => {
-      createPromise = hook.getCurrent().handleCreateSession({ afterCreated });
+      void Promise.resolve(hook.getCurrent().handleCreateSession({ afterCreated })).then(settled);
     });
-    await vi.waitFor(() => expect(modalAlertSpy.mock.calls.some((call) => {
-      const buttons = call[2];
-      return Array.isArray(buttons) && buttons.some((button) => button?.text === 'common.retry');
-    })).toBe(true));
-    const retryAlertCall = modalAlertSpy.mock.calls.find((call) => {
-      const buttons = call[2];
-      return Array.isArray(buttons) && buttons.some((button) => button?.text === 'common.retry');
-    });
-    expect(retryAlertCall).toBeTruthy();
+    await vi.waitFor(() => expect(screen.findByTestId('web-modal-button-0')).not.toBeNull());
     expect(modalAlertSpy.mock.calls.some((call) => call[0] === 'common.error')).toBe(false);
-    const buttons = (retryAlertCall?.[2] ?? []) as any[];
-    const retry = buttons.find((button) => button?.text === 'common.retry');
-    expect(typeof retry?.onPress).toBe('function');
+    expect(settled).not.toHaveBeenCalled();
 
     await act(async () => {
-      retry.onPress();
+      if (choice === 'dismiss') dismiss();
+      else screen.pressByTestId('web-modal-button-0');
     });
-    await createPromise;
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1));
 
     expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
+    if (choice === 'dismiss') {
+      expect(afterCreated).toHaveBeenCalledTimes(1);
+      expect(router.replace).not.toHaveBeenCalled();
+      await hook.unmount();
+      return;
+    }
+
     expect(afterCreated).toHaveBeenCalledTimes(2);
     expect(afterCreated).toHaveBeenLastCalledWith(expect.objectContaining({
       sessionId: 'session-created',
@@ -4772,11 +4782,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   });
 
   it('retries post-create follow-up failures against the created session without respawning', async () => {
-    const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy, storageState } = await setupHarness();
+    const { useCreateNewSession, sessionSpawnNewActionBoundarySpy } = await setupHarness();
+    const { screen } = await renderPostCreateRetryDialog();
 
     harness.storageState.applySessions([createSessionFixture({ id: 'session-created', serverId: 'server-a', encryptionMode: 'plain' })]);
-    const retryPresented = createDeferred<void>();
-    modalAlertSpy.mockImplementationOnce(() => retryPresented.resolve(undefined));
     const spawnDispatch = createDeferred<SessionSpawnNewInputV2>();
     sessionSpawnNewActionBoundarySpy.mockImplementationOnce(async (input) => {
       spawnDispatch.resolve(input);
@@ -4829,24 +4838,16 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await act(async () => {
       createPromise = hook.getCurrent().handleCreateSession({ afterCreated });
       await spawnDispatch.promise;
-      await retryPresented.promise;
       await flushHookEffects({ runOnlyPendingTimers: true });
     });
 
     expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
     expect(afterCreated).toHaveBeenCalledTimes(1);
     expect(router.replace).not.toHaveBeenCalled();
-    const retryAlertCall = modalAlertSpy.mock.calls.find((call) => {
-      const buttons = call[2];
-      return Array.isArray(buttons) && buttons.some((button) => button?.text === 'common.retry');
-    });
-    expect(retryAlertCall).toBeTruthy();
-    const retry = ((retryAlertCall?.[2] ?? []) as Array<{ text?: string; onPress?: () => void }>)
-      .find((button) => button?.text === 'common.retry');
-    expect(typeof retry?.onPress).toBe('function');
+    await vi.waitFor(() => expect(screen.findByTestId('web-modal-button-0')).not.toBeNull());
 
     await act(async () => {
-      retry?.onPress?.();
+      screen.pressByTestId('web-modal-button-0');
       await flushHookEffects({ runOnlyPendingTimers: true });
     });
     await createPromise;
@@ -4866,7 +4867,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   });
 
   it('shows the generic follow-up error when retry fails for a non-daemon reason', async () => {
-    const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy, storageState } = await setupHarness();
+    const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy } = await setupHarness();
+    const { screen } = await renderPostCreateRetryDialog();
 
     harness.storageState.applySessions([createSessionFixture({ id: 'session-created', serverId: 'server-a', encryptionMode: 'plain' })]);
     sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce(spawnSuccess('session-created'));
@@ -4919,21 +4921,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await act(async () => {
       createPromise = hook.getCurrent().handleCreateSession({ afterCreated });
     });
-    await vi.waitFor(() => expect(modalAlertSpy.mock.calls.some((call) => {
-      const buttons = call[2];
-      return Array.isArray(buttons) && buttons.some((button) => button?.text === 'common.retry');
-    })).toBe(true));
-
-    const retryAlertCall = modalAlertSpy.mock.calls.find((call) => {
-      const buttons = call[2];
-      return Array.isArray(buttons) && buttons.some((button) => button?.text === 'common.retry');
-    });
-    const buttons = (retryAlertCall?.[2] ?? []) as any[];
-    const retry = buttons.find((button) => button?.text === 'common.retry');
-    expect(typeof retry?.onPress).toBe('function');
+    await vi.waitFor(() => expect(screen.findByTestId('web-modal-button-0')).not.toBeNull());
 
     await act(async () => {
-      retry.onPress();
+      screen.pressByTestId('web-modal-button-0');
     });
     await createPromise;
     await vi.waitFor(() => expect(afterCreated).toHaveBeenCalledTimes(2));

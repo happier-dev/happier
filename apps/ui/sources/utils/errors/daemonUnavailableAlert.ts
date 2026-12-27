@@ -104,19 +104,18 @@ export async function promptDaemonUnavailableRetry(params: Readonly<{
     const statusLine = buildMachineStatusLine(params.machine);
     const message = `${t(params.bodyKey)}\n\n${statusLine}`;
 
-    return await new Promise<'retry' | 'cancel'>((resolve) => {
-        Modal.alert(t(params.titleKey), message, [
-            {
-                text: t('common.retry'),
-                onPress: () => resolve('retry'),
-            },
-            {
-                text: t('common.cancel'),
-                style: 'cancel',
-                onPress: () => resolve('cancel'),
-            },
-        ]);
-    });
+    let retryRequested = false;
+    await Modal.alertAsync(t(params.titleKey), message, [
+        {
+            text: t('common.retry'),
+            onPress: () => { retryRequested = true; },
+        },
+        {
+            text: t('common.cancel'),
+            style: 'cancel',
+        },
+    ]);
+    return retryRequested ? 'retry' : 'cancel';
 }
 
 export function tryShowDaemonUnavailableAlertForRpcError(params: Readonly<{

@@ -25,6 +25,7 @@ vi.mock('react-native-keyboard-controller', async () => {
 const { ModalProvider } = await import('./ModalProvider');
 const { Modal } = await import('./ModalManager');
 const { motionTokens } = await import('@/components/ui/motion/motionTokens');
+const { promptDaemonUnavailableRetry } = await import('@/utils/errors/daemonUnavailableAlert');
 
 /** The page scrim: the fixed layer under the dialog, one z-step below it. */
 function scrims(): HTMLElement[] {
@@ -117,6 +118,38 @@ it('lets an alert leave through the same exit instead of vanishing', async () =>
     } finally {
         await act(async () => root.unmount());
         vi.useRealTimers();
+        container.remove();
+    }
+});
+
+it.each([
+    { action: 'dismiss', expected: 'cancel' },
+    { action: 'retry', expected: 'retry' },
+])('settles daemon recovery as $expected on $action', async ({ action, expected }) => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<ModalProvider><span /></ModalProvider>));
+        const settled = vi.fn<(answer: 'retry' | 'cancel') => void>();
+        await act(async () => {
+            void promptDaemonUnavailableRetry({
+                titleKey: 'errors.daemonUnavailableTitle',
+                bodyKey: 'errors.daemonUnavailableBody',
+            }).then(settled);
+        });
+        const retryButton = document.querySelector<HTMLElement>('[data-testid="web-modal-button-0"]');
+        expect(retryButton).not.toBeNull();
+        expect(settled).not.toHaveBeenCalled();
+
+        await act(async () => {
+            if (action === 'dismiss') Modal.hideAll();
+            else retryButton?.click();
+        });
+
+        expect(settled).toHaveBeenCalledExactlyOnceWith(expected);
+    } finally {
+        await act(async () => root.unmount());
         container.remove();
     }
 });
