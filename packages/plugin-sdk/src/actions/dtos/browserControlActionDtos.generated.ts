@@ -304,7 +304,7 @@ export type BrowserControlActionResultById = {
         sessionId?: string | undefined;
     } | {
         status: 'failed';
-        errorCode: 'adapter_unavailable' | 'permission_denied' | 'tab_not_found' | 'url_scheme_blocked' | 'user_revoked';
+        errorCode: 'adapter_unavailable' | 'debugger_detached' | 'permission_denied' | 'tab_not_found' | 'url_scheme_blocked' | 'user_revoked';
         message: string;
     };
     readonly "browser.bridge.detachAll": {

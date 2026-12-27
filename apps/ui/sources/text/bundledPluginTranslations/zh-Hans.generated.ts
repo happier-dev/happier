@@ -5187,7 +5187,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.runtime-install-docs": "安装容器运行时",
   "plugins.devcontainer.actions.stream": "打开子容器的私有通道",
   "plugins.devcontainer.text.anExistingDevcontainerJson": "现有的 devcontainer.json",
-  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "这台电脑能够拉取的任何镜像，例如 ubuntu:24.04。",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "这台电脑能够拉取的任何镜像，例如 node:24。Workflow 的代码步骤需要镜像中有 Node。",
   "plugins.devcontainer.text.buildFrom": "构建来源",
   "plugins.devcontainer.text.buildThisPreparedContainerImageQuestion": "构建此已准备好的容器镜像？",
   "plugins.devcontainer.text.changeDevcontainerPower": "更改开发容器电源状态",

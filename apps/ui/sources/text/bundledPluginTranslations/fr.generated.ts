@@ -5187,7 +5187,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.runtime-install-docs": "Installer un moteur de conteneurs",
   "plugins.devcontainer.actions.stream": "Ouvrir un canal privé vers l’instance enfant",
   "plugins.devcontainer.text.anExistingDevcontainerJson": "Un devcontainer.json existant",
-  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Toute image que cet ordinateur peut récupérer, par exemple ubuntu:24.04.",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Toute image que cet ordinateur peut récupérer, par exemple node:24. Les étapes de code d’un Workflow ont besoin de Node dans l’image.",
   "plugins.devcontainer.text.buildFrom": "Construire à partir de",
   "plugins.devcontainer.text.buildThisPreparedContainerImageQuestion": "Construire cette image de conteneur préparée ?",
   "plugins.devcontainer.text.changeDevcontainerPower": "Gérer l’alimentation du Devcontainer",
