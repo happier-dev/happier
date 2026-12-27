@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
-import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
+import { lazyActionSpecArray, memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { z } from 'zod/mini';
 import { z as zMini } from 'zod/mini';
 import { BackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -87,6 +87,14 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
   z.strictObject({ kind: z.literal('execution_run.provider.generate_background_task_v1'), prompt: z.string() }),
   z.strictObject({ kind: z.literal('execution_run.provider.release_v1') }),
 ] as const);
+
+const readSnapshotOperationKinds = memoizeActionSpecValue(() => new Set<string>(
+  RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS.flatMap(schema => schema.shape.kind.def.values),
+));
+
+export function isRunnerExecutionRunSnapshotOperationKind(kind: string): boolean {
+  return readSnapshotOperationKinds().has(kind);
+}
 
 export const RunnerExecutionRunSnapshotV1Schema = z.strictObject({
   kind: z.literal('execution_run.snapshot'), snapshotId: z.uuid(),

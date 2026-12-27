@@ -5,13 +5,17 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createAccountConnectionModelProjectionRequest } from '@/providers/broker/applicationProjection';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import * as pinnedHttp from '@/network/pinnedHttp';
+import { createRunnerExecutionRunSnapshotResolver } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 
 it.each([
-  { issuedRequester: false, custodianSelection: false },
-  { issuedRequester: true, custodianSelection: false },
-  { issuedRequester: true, custodianSelection: true },
-])('uses the admitted Voice Provider catalog (separate requester: $issuedRequester, custodian selection: $custodianSelection)', { timeout: 60_000 }, async ({ issuedRequester, custodianSelection }) => {
+  { task: 'voice', issuedRequester: false, custodianSelection: false },
+  { task: 'voice', issuedRequester: true, custodianSelection: false },
+  { task: 'voice', issuedRequester: true, custodianSelection: true },
+  { task: 'commit message', issuedRequester: false, custodianSelection: false },
+])('uses the admitted $task Provider (separate requester: $issuedRequester, custodian selection: $custodianSelection)', { timeout: 60_000 }, async ({ task, issuedRequester, custodianSelection }) => {
   const connectionId = ProviderConnectionIdSchema.parse('custom-voice');
   const modelId = 'models/example';
   const endpointUrl = 'https://1.1.1.1/v1beta/openai';
@@ -62,19 +66,57 @@ it.each([
       expect(sourceProjection).toMatchObject({ status: 'success', groups: [] });
     }
     const backendTarget = { kind: 'backend' as const, backendId: fixture.fixture.agentId };
+    const launch = {
+      selection: { agentTargetKey: fixture.fixture.agentTargetKey,
+        providerConnectionId: custodianSelection ? 'run-gateway' : connectionId,
+        modelId: custodianSelection ? 'example' : modelId },
+      agentId: fixture.fixture.agentId, runId: fixture.proof.executionRunId,
+      controllerOccurrenceId: fixture.proof.executionRunOccurrenceId,
+      expectedAccountSettingsScopeKey: fixture.proof.expectedAccountSettingsScopeKey,
+    };
+    if (task === 'commit message') {
+      const authority = await createSessionDaemonAuthorityFixture({ sessionId: 'parent-session', retainedAgent: fixture.context.retainedAgent,
+        execute: async () => { throw new Error('Unexpected parent Action'); },
+        dispatchService: request => fixture.dispatchRequest(request),
+      });
+      const suggestion = 'Add harbor notes';
+      const transport = vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async request => {
+        expect(request.url).toBe(`${endpointUrl}/responses`);
+        const payload = JSON.parse(Buffer.from(request.body!).toString());
+        expect(payload).toMatchObject({ model: modelId });
+        const limited = payload.input === 'Try another suggestion';
+        if (!limited) expect(payload.input).toBe('Summarize harbor.txt');
+        const body = Buffer.from(JSON.stringify(limited ? {} : { status: 'completed',
+          output: [{ type: 'message', content: [{ type: 'output_text', text: suggestion }] }] }));
+        return { status: limited ? 429 : 200, headers: { 'content-type': 'application/json' }, contentLength: body.length,
+          read: vi.fn<() => Promise<Uint8Array | null>>().mockResolvedValueOnce(body).mockResolvedValue(null), cancel: () => {} };
+      });
+      try {
+        const snapshot = await createRunnerExecutionRunSnapshotResolver({ sessionId: 'parent-session', machineId: fixture.fixture.machineId })(
+          { kind: 'builtInAgent', agentId: fixture.fixture.agentId });
+        try {
+          const provider = await snapshot.providerLaunch!.prepareLaunch({ ...launch, backgroundTaskDirect: true,
+            backendTarget: { kind: 'builtInAgent', agentId: fixture.fixture.agentId } });
+          try {
+            expect(provider.generateBackgroundTaskText).toBeTypeOf('function');
+            const signal = new AbortController().signal;
+            await expect(provider.generateBackgroundTaskText!('Summarize harbor.txt', signal)).resolves.toBe(suggestion);
+            await expect(provider.generateBackgroundTaskText!('Try another suggestion', signal)).rejects.toMatchObject({
+              executionRunErrorCode: 'provider_endpoint_rate_limited',
+              details: { providerError: { code: 'provider_endpoint_rate_limited' } },
+            });
+          } finally { await provider.cleanupOnExit?.(); }
+        } finally { await snapshot.release?.(); }
+      } finally { transport.mockRestore(); await authority.close(); }
+      return;
+    }
     const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget });
     if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Expected Run snapshot');
     const snapshotId = acquired.result.snapshotId;
     try {
       const context = { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId };
       const prepared = await fixture.dispatchRequest({ v: 1, context, operation: {
-        kind: 'execution_run.provider.prepare_v1', backgroundTaskDirect: 'voice_auto', backendTarget,
-        selection: { agentTargetKey: fixture.fixture.agentTargetKey,
-          providerConnectionId: custodianSelection ? 'run-gateway' : connectionId,
-          modelId: custodianSelection ? 'example' : modelId },
-        agentId: fixture.fixture.agentId, runId: fixture.proof.executionRunId,
-        controllerOccurrenceId: fixture.proof.executionRunOccurrenceId,
-        expectedAccountSettingsScopeKey: fixture.proof.expectedAccountSettingsScopeKey,
+        kind: 'execution_run.provider.prepare_v1', backgroundTaskDirect: 'voice_auto', backendTarget, ...launch,
       } });
       expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true, result: custodianSelection
         ? { kind: 'execution_run.provider.prepared', ok: false, providerError: { code: 'provider_connection_not_found' } }

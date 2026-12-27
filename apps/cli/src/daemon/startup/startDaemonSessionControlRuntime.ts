@@ -377,6 +377,7 @@ import {
   COMPOSER_STAGED_MEDIA_ADMISSION_SETTLEMENT_FIELD,
 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { AgentRuntimeDaemonServiceResponseV1Schema, EXECUTION_RUN_REQUESTER_REFUSED_CODE, REQUESTER_ADMITTED_FACTS_UNAVAILABLE, TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { isRunnerExecutionRunSnapshotOperationKind } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import { createRunnerExecutionRunSnapshots } from '../agentRuntime/runnerExecutionRunSnapshots';
 import { RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import {
@@ -15257,16 +15258,7 @@ export async function startDaemonSessionControlRuntime(
               return { ok: true as const, result: { kind: 'connected_account.identity.observed' as const } };
             }), trackedSession.requesterWorkAttributionV1 ?? trackedSession.spawnOptions?.requesterWorkAttributionV1, context.signal);
           }
-          if (request.operation.kind === 'execution_run.snapshot.acquire_v1'
-            || request.operation.kind === 'execution_run.snapshot.release_v1'
-            || request.operation.kind === 'execution_run.native_offered_model.read_v1'
-            || request.operation.kind === 'execution_run.review_scm_scope.resolve_v1'
-            || request.operation.kind === 'execution_run.commit_message_context.resolve_v1'
-            || request.operation.kind === 'execution_run.scm_commit_target.capture_v1'
-            || request.operation.kind === 'execution_run.provider.admit_v1'
-            || request.operation.kind === 'execution_run.provider.prepare_v1'
-            || request.operation.kind === 'execution_run.provider.revalidate_v1'
-            || request.operation.kind === 'execution_run.provider.release_v1') {
+          if (isRunnerExecutionRunSnapshotOperationKind(request.operation.kind)) {
             try {
               return await runnerExecutionRunSnapshots.dispatch(request, context);
             } catch (error) {
