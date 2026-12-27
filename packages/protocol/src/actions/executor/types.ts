@@ -4042,6 +4042,8 @@ export type ActionExecutorDeps = Readonly<{
     actionId: HomeDomainActionIdV1;
     input: unknown;
     preparedRequest?: import('../../account/publicProfilePublication.js').PublicProfilePreparedRequestV1;
+    /** Internal Review metadata lookup for the comment executor’s turn-scope check. */
+    reviewCommentScope?: true;
     /** Section aggregate members re-enter ordinary archive admission. */
     archiveSession?: (sessionId: string) => Promise<ActionExecuteResult>;
     context: ActionExecutorContext;

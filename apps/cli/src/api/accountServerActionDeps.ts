@@ -2015,7 +2015,7 @@ export function createAccountServerActionDeps(input: Readonly<{
      * configured endpoint and the signed Account credential do, and the Home's
      * own transaction remains the authority for every governance decision.
      */
-    homeDomainAction: async ({ actionId, input: actionInput, preparedRequest, context: actionContext, signal, archiveSession }) => {
+    homeDomainAction: async ({ actionId, input: actionInput, preparedRequest, context: actionContext, signal, archiveSession, reviewCommentScope }) => {
       const mismatch = await accountServerTargetMismatch(actionContext);
       if (mismatch) return mismatch;
       if (isCommunityIndexPublisherActionIdV1(actionId)) {
@@ -2067,8 +2067,17 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         const labelActionId = actionContext.presentUserApproval?.actionId
           ?? actionContext.externalActionExecutionAuthorization?.binding.actionId;
+        const binding = actionContext.externalActionExecutionAuthorization?.binding;
+        // The metadata check runs inside the comment Action with the same native Account sign-in.
+        // A signed comment operation is not itself a proof for the public review.get Action.
+        const nativeCommentScopeRead = reviewCommentScope && actionId === 'review.get'
+          && sideEffectClass === 'read' && !actionContext.externalActionCredential
+          && binding && 'authentication' in binding
+          && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+          && binding.sessionActionOrigin && binding.accountId === actionContext.runtimeAccountId
+          && binding.accountId === readAccountIdFromToken(input.token);
         const requestHeaders = resolveRequestHeaders({
-          context: actionContext,
+          context: nativeCommentScopeRead ? { ...actionContext, externalActionExecutionAuthorization: undefined } : actionContext,
           effectActionId: actionId === TEAM_CREDENTIAL_GET_ACTION_ID_V1 && labelActionId
             && isTeamCredentialRetainedLabelActionIdV1(labelActionId) ? labelActionId : actionId,
           method: request.method,

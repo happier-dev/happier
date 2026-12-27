@@ -11,6 +11,7 @@ import { resolveInputOptions } from '../../inputs/inputOptions.js';
 import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
 import { readActionAccountChangeRefusalV1, readActionAccountReadRefusalV1 } from './accountChangeRefusal.js';
 import { readActionNamedMachinesV1 } from '../agentStartActions.js';
+import { ReviewCommentV1Schema } from '../../reviews/comments/v1.js';
 
 /** An Agent's turn in the owner's Session, caused by `requester`. Its host holds this Session's own Project and computer. */
 function turnOf(requester: 'owner' | 'guest' | null, overrides: Partial<ActionExecutorContext> = {}): ActionExecutorContext {
@@ -41,6 +42,14 @@ function home(ports?: Partial<ActionExecutorDeps>) {
 }
 
 const refusal = { ok: false, errorCode: 'permission_denied', error: expect.stringContaining('Ask the Session owner to send this request') };
+const reviewComment = (sessionId: string, reviewId?: string) => ReviewCommentV1Schema.parse({
+  v: 1, id: sessionId, threadId: sessionId, accountId: 'owner', projectId: 'project', sessionId,
+  ...(reviewId ? { reviewId } : {}), anchor: { kind: 'file', filePath: 'work.ts' },
+  snapshot: { kind: 'none', capturedAt: 1 }, body: 'Example', bodyVersion: 1,
+  author: { kind: 'user', userId: 'owner' }, state: 'open', flags: {}, dispositions: {}, edits: [],
+  transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1,
+});
+
 const isRefusal = (result: unknown) => JSON.stringify(result).includes('Ask the Session owner to send this request');
 
 const page = (owner: object) => ({ surface: { serverId: 'home', accountId: 'owner', owner } });
@@ -196,6 +205,105 @@ describe('What a guest\'s work may read', () => {
       homeDomainAction: async () => review(sourceSessionId) }).executor.execute('review.get', { reviewId: 'review' }, turnOf(requester)));
     expect([await read('session', 'guest'), await read('child', 'guest'), await read('private', 'guest'), await read(null, 'guest')]).toEqual([false, false, true, true]);
     expect(await read('private', 'owner')).toBe(false);
+  });
+
+  it("answers a turn another person asked for only from this Session's Reviews", async () => {
+    const anchor = { kind: 'file', filePath: 'work.ts' };
+    const snapshot = { kind: 'none', capturedAt: 1 };
+    const openedReviews: string[] = [];
+    const applyAllowed = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'review.apply': ['agent'] } });
+    const writes: string[] = [];
+    const { executor } = home({
+      readActionsSettings: () => applyAllowed,
+      homeDomainAction: async ({ input }) => {
+        const { reviewId } = input as { reviewId: string };
+        openedReviews.push(reviewId);
+        return { review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'comparison',
+          sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
+          sourceSessionId: reviewId, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
+          human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: null } };
+      },
+      reviewCommentAction: async ({ actionId, input }) => {
+        const { reviewId, commentId, sessionId } = input as Record<string, string | undefined>;
+        if (actionId === 'reviews.comments.get') {
+          return { comment: reviewComment(commentId ?? 'session', reviewId ?? (commentId === 'private' ? 'private' : undefined)) };
+        }
+        if (actionId === 'reviews.comments.list') {
+          const listed = (input as { commentIds?: string[] }).commentIds?.[0] ?? reviewId ?? sessionId ?? 'session';
+          return { items: [reviewComment(listed, reviewId)], cursor: null };
+        }
+        writes.push(actionId);
+        const row = reviewComment(reviewId ?? 'private', reviewId);
+        if (actionId === 'reviews.comments.reply') return { parent: row, comment: row };
+        if (actionId === 'reviews.comments.create') return { comment: row, replayed: false };
+        return { comment: row };
+      },
+    });
+    const principal: ActionExecutorContext['reviewCommentPrincipal'] = {
+      actor: { kind: 'agent', agentId: 'happier.agent.claude/claude', sessionId: 'session' },
+    };
+    const asked = turnOf('guest', { reviewCommentPrincipal: principal });
+    const unknown = turnOf(null, { reviewCommentPrincipal: principal,
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ ...asked.actionRequestAttributionV1, requester: null, fromAnotherPerson: true }) });
+    expect(await executor.execute('review.get', { reviewId: 'private' }, asked)).toMatchObject(refusal);
+    for (const context of [asked, unknown]) {
+      expect.soft(await executor.execute('reviews.comments.list', { reviewId: 'private' }, context)).toMatchObject(refusal);
+      expect.soft(await executor.execute('reviews.comments.get', { reviewId: 'private', commentId: 'private' }, context)).toMatchObject(refusal);
+      expect.soft(await executor.execute('reviews.comments.get', { commentId: 'private' }, context)).toMatchObject(refusal);
+      expect.soft(await executor.execute('reviews.comments.list', { sessionId: 'private' }, context)).toMatchObject(refusal);
+      expect.soft(await executor.execute('reviews.comments.list', { commentIds: ['private'], allPages: true }, context)).toMatchObject(refusal);
+    }
+    for (const reviewId of ['session', 'child']) {
+      expect(await executor.execute('reviews.comments.list', { reviewId }, asked)).toMatchObject({ ok: true });
+    }
+    expect(await executor.execute('reviews.comments.get', { commentId: 'session' }, asked)).toMatchObject({ ok: true });
+    expect(await executor.execute('reviews.comments.list', { sessionId: 'session' }, asked)).toMatchObject({ ok: true });
+    // Home answers these two from their own Session and Workflow.
+    expect.soft(await executor.execute('reviews.comments.list', {}, asked)).toMatchObject({ ok: true });
+    expect.soft(await executor.execute('reviews.comments.list', {}, { ...asked, reviewCommentPrincipal: undefined, defaultSessionId: undefined,
+      actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } } }))
+      .toMatchObject({ ok: true });
+    const finding = { id: 'f1', title: 'Example', severity: 'low', category: 'correctness', summary: 'Example',
+      comment: { id: 'private', state: 'open', serverRevision: 1, projectId: 'project' } };
+    expect.soft(await executor.execute('review.apply', { sessionId: 'session', reviews: [{ runId: 'run', findings: [finding] }] }, asked)).toMatchObject(refusal);
+    const target = { reviewId: 'private', commentId: 'private', expectedServerRevision: 1, clientMutationId: 'change' };
+    const evidence = [{ kind: 'reasoning', message: 'Checked' }];
+    const changes: readonly [ActionId, object][] = [
+      ['reviews.comments.transition', { ...target, toState: 'resolved', expectedState: 'open', reason: 'Done' }],
+      ['reviews.comments.reply', { reviewId: 'private', parentCommentId: 'private', body: 'Checked', expectedParentServerRevision: 1, clientMutationId: 'reply' }],
+      ['reviews.comments.create', { reviewId: 'private', anchor, snapshot, body: 'Checked', clientMutationId: 'create' }],
+      ['reviews.comments.attachEvidence', { ...target, evidence }],
+      ['reviews.comments.attachEvidence', { commentId: 'private', projectId: 'project', expectedServerRevision: 1, clientMutationId: 'evidence', evidence }],
+    ];
+    for (const [actionId, input] of changes) {
+      expect.soft(await executor.execute(actionId, input, asked), actionId).toMatchObject(refusal);
+    }
+    expect.soft(writes).toEqual([]);
+    expect(await executor.execute('reviews.comments.attachEvidence', { ...target, reviewId: 'child', commentId: 'child', evidence }, asked))
+      .toMatchObject({ ok: true });
+    const before = openedReviews.length;
+    const own = turnOf('owner', { reviewCommentPrincipal: principal });
+    expect(await executor.execute('reviews.comments.get', { reviewId: 'private', commentId: 'private' }, own)).toMatchObject({ ok: true });
+    expect(await executor.execute('reviews.comments.attachEvidence', { ...target, evidence }, own)).toMatchObject({ ok: true });
+    expect(openedReviews).toHaveLength(before);
+  });
+
+  it('refuses a targeted comment list when one of the named comments belongs to another Session', async () => {
+    const { executor } = home({
+      reviewCommentAction: async ({ actionId, input }) => {
+        if (actionId === 'reviews.comments.get') {
+          const { commentId } = input as { commentId: string };
+          return { comment: reviewComment(commentId) };
+        }
+        // The first page in this Session can contain only the first target.
+        return { items: [reviewComment('session')], cursor: null };
+      },
+    });
+    const context = turnOf('guest', { reviewCommentPrincipal: {
+      actor: { kind: 'agent', agentId: 'happier.agent.claude/claude', sessionId: 'session' },
+    } });
+    expect(await executor.execute('reviews.comments.list', { commentIds: ['session'], limit: 1 }, context)).toMatchObject({ ok: true });
+    expect(await executor.execute('reviews.comments.list', { commentIds: ['session', 'private'], limit: 1 }, context)).toMatchObject(refusal);
   });
 
   it('reads Project memory, never the Account memory, and lists none', async () => {

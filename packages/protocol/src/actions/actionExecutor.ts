@@ -86,7 +86,7 @@ export { readTeamCredentialApprovalSources } from './specs/teamCredentialApprova
 import { dispatchMachineControls1, dispatchMachineControls2, dispatchMachineControls3 } from './executor/machine/controls.js';
 import { dispatchMachineManaged } from './executor/machine/managed.js';
 import { dispatchAgentsSubagents1, dispatchAgentsSubagents2 } from './executor/agents/subagents.js';
-import { dispatchReviewDispatch1, dispatchReviewDispatch2, reviewScopeForInput } from './executor/review/dispatch.js';
+import { dispatchReviewDispatch1, dispatchReviewDispatch2, readOtherPersonReviewRefusal, reviewScopeForInput } from './executor/review/dispatch.js';
 import { prepareReviewEngineAdmissionV1 } from './executor/review/engineAdmission.js';
 import { readAcceptedReviewReplayScmTargetV1 } from './executor/review/rounds.js';
 export { readAcceptedReviewReplayScmTargetV1 };
@@ -439,10 +439,8 @@ import {
 import {
   resolveActionCurrentSessionScopeFailure,
   resolveActionSessionListAccessFailure,
-  readOtherPersonRecordRefusal,
   resolveOtherPersonSessionScopeFailure,
 } from './executor/sessionListAccess.js';
-import { ReviewGetResponseV1Schema } from '../reviews/reviewListV1.js';
 import { resolveActionWorkflowSessionScopeV1 } from './executor/workflowSessionScope.js';
 import { parseSessionFollowActionResponse } from '../sessions/follow/actionTransport.js';
 import { parseSessionReadStateActionResponse } from '../sessions/readState/actionTransport.js';
@@ -8287,7 +8285,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
         });
         const failure = readActionFailureEnvelope(result)
-          ?? (actionId === 'review.get' ? await readOtherPersonRecordRefusal(ReviewGetResponseV1Schema.shape.review.safeParse(readRecord(result).review).data?.sourceSessionId, ctx, deps) : null);
+          ?? (actionId === 'review.get' ? await readOtherPersonReviewRefusal(result, ctx, deps) : null);
         return failure ?? { ok: true, result };
       }
 

@@ -1,5 +1,11 @@
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewCommentActionOutputSchemasV1 } from '@happier-dev/protocol/reviews/comments/actions';
+import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
+import { registerReviewCommentRoutes } from '../../../../server/sources/app/reviews/comments/routes';
+import { registerReviewReadRoutes } from '../../../../server/sources/app/reviews/readRoutes';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -152,7 +158,7 @@ function unmounted<T>(name: string): T {
 const computerRuns = { externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] },
   sessionInputAdmission: { protocolVersions: [1, 2, 3] } } satisfies MachineOperationProtocolCapabilitiesV1;
 
-async function openHome(startTransport?: { drop: 'before' | 'after' | null }) {
+async function openHome(startTransport?: { drop: 'before' | 'after' | null }, configureReviewComments = false) {
   const signatures: string[] = [];
   const home = await createDeploymentSocketHome({ configureApp: async app => {
     accessKeysRoutes(app);
@@ -161,6 +167,10 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }) {
     registerDiscussionRoutes(app);
     registerQualifiedConnectedAccountCredentialRoutesV4(app);
     registerAutomationActionIndexRoutes(app);
+    if (configureReviewComments) {
+      registerReviewCommentRoutes(app);
+      registerReviewReadRoutes(app);
+    }
     app.addHook('onRequest', async request => {
       if (request.method === 'POST' && request.url.endsWith('/execution-authorization')) signatures.push(request.url);
     });
@@ -1332,6 +1342,61 @@ it("starts an encrypted guest's Run in their own Session on the account they nam
   expect(await command(['run', 'send', sessionId, 'run-1', 'No'], ownersCredentials)).toMatchObject({ ok: false });
   expect(await waiting(sessionId)).toEqual([{ authorAccountId: guest.accountId, targetExecutionRunId: 'run-1', content: { t: 'encrypted', c: expect.any(String) } }]);
   expect(await waiting(unsharedId)).toEqual([]);
+}, 180_000);
+
+const startCommentFixtureReview = (home: Home['home'], credentials: StoredCredentials, reviewId: string, sourceSessionId: string) =>
+  runWithServerHttpBaseUrl(home.baseUrl, async () => {
+    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(credentials)));
+    await records.start({ reviewId, title: 'Calculation review', subjectKind: 'repository', sourceKind: 'direct',
+      sourceSessionId, reviewerIds: ['reviewer'], startedAt: 1, initialState: 'completed' });
+  });
+
+const addCommentFixture = (home: Home['home'], credentials: StoredCredentials, reviewId: string, sessionId: string, body: string) =>
+  runWithServerHttpBaseUrl(home.baseUrl, async () => {
+    const comments = createCliReviewCommentActionExecutorFromCredentials({ credentials });
+    const created = await comments('reviews.comments.create', { reviewId, sessionId, roundOrdinal: 1,
+      anchor: { kind: 'file', filePath: 'calculation.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      body, authorIntent: 'open', clientMutationId: randomUUID() });
+    return ReviewCommentActionOutputSchemasV1['reviews.comments.create'].parse(created).comment;
+  });
+
+const runReviewActionAsAgent = (
+  home: Home['home'],
+  { execute, sessionId }: Pick<Awaited<ReturnType<typeof openSessionActions>>, 'execute' | 'sessionId'>,
+  actionId: ActionId,
+  input: unknown,
+  askedBy?: string,
+) => runWithServerHttpBaseUrl(home.baseUrl, () => execute({
+  kind: 'action.execute', actionId, input: StrictJsonValueSchema.parse(input), requestId: randomUUID(), surface: 'agent',
+  reviewCommentPrincipal: { actor: { kind: 'agent', agentId: 'happier.agent.claude/claude', sessionId } },
+  witness: projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: randomUUID(), inputId: randomUUID(), userMessageSeq: 1, userMessageSeqs: [1],
+    callerPermissionMode: 'yolo', agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+    ...(askedBy ? { actionRequestAttributionV1: { requestRef: 'asked', requester: { serverId: home.serverId, accountId: askedBy },
+      persona: { serverId: home.serverId, sessionId }, origin: null } } : {}),
+    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } }),
+}, { sessionId, isCurrent: async () => true }));
+
+it("answers a turn another person asked for only from this Session's Reviews", async () => {
+  const fixture = await openHome(undefined, true);
+  const { home, ownerCredentials } = fixture;
+  await ensureLocalMachineId({ accountId: home.accountId, initialMachineId: home.machineId });
+  await updateMachineRegistration(current => ({ ...current, confirmedByServer: true }));
+  const requester = await addGuest(fixture, 'plain');
+  const ownerSession = await openSessionActions(fixture);
+  const otherSession = await openSessionActions(fixture);
+  const ownReviewId = randomUUID();
+  const otherReviewId = randomUUID();
+  await startCommentFixtureReview(home, ownerCredentials, ownReviewId, ownerSession.sessionId);
+  await startCommentFixtureReview(home, ownerCredentials, otherReviewId, otherSession.sessionId);
+  const ownComment = await addCommentFixture(home, ownerCredentials, ownReviewId, ownerSession.sessionId, 'Review this calculation');
+  const otherComment = await addCommentFixture(home, ownerCredentials, otherReviewId, otherSession.sessionId, 'Check this other calculation');
+  const list = (reviewId: string, askedBy?: string) =>
+    runReviewActionAsAgent(home, ownerSession, 'reviews.comments.list', { reviewId }, askedBy);
+  await expect(list(otherReviewId, requester.accountId)).resolves.toMatchObject({
+    ok: false, errorCode: 'permission_denied', error: expect.stringContaining('Ask the Session owner to send this request'),
+  });
+  await expect(list(ownReviewId, requester.accountId)).resolves.toMatchObject({ ok: true, result: { items: [{ id: ownComment.id }] } });
+  await expect(list(otherReviewId)).resolves.toMatchObject({ ok: true, result: { items: [{ id: otherComment.id }] } });
 }, 180_000);
 
 it("starts a Review in an encrypted guest's Session from their own device, with the engines of the owner's computer", async () => {

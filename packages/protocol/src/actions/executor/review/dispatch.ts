@@ -1,5 +1,5 @@
 import { isActionFamilyId } from '../actionFamilies.js';
-import { deriveActionRequestActorV1 } from '../../actionRequestAttributionV1.js';
+import { deriveActionRequestActorV1, readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
 import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListResponseV1 } from '../../../reviews/comments/actions.js';
 import type { WorkflowSessionScopeV1 } from '../../../workflows/workflowSessionScopeV1.js';
 import { normalizeId } from '../inputReading.js';
@@ -7,12 +7,14 @@ import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import { publishesReviewDecisionV1, type ReviewCommentV1 } from '../../../reviews/comments/v1.js';
 import { reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingIdentity.js';
 import { reviewTriageNeedsDecisionV1 } from '../../../reviews/reviewTriageStatus.js';
+import { ReviewGetResponseV1Schema } from '../../../reviews/reviewListV1.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorThrownError.js';
 import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/actions.js';
 import { buildAcceptedReviewFindingsForVerifyV1, buildReviewFindingsForgeEvidenceV1, REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../../../reviews/reviewNarration.js';
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
+import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
 import { deriveAdmittedDetachedReviewIdV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
@@ -45,6 +47,55 @@ import { takeReviewSessionSetupV1 } from './sessionSetup.js';
 import { readReviewStartEngineInventoryV1, selectReviewEngineItemV1, type ReviewEngineAdmissionV1 } from './engineAdmission.js';
 
 export { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
+
+export async function readOtherPersonReviewRefusal(result: unknown, ctx: ActionExecutorContext, deps: ActionExecutorDeps) {
+  const review = ReviewGetResponseV1Schema.shape.review.safeParse(readRecord(result).review);
+  return readOtherPersonRecordRefusal(review.data?.sourceSessionId, ctx, deps);
+}
+
+// Answer a turn another person asked for only from this Session's Reviews.
+async function readOtherPersonReviewCommentRefusal(
+  input: Record<string, unknown>,
+  ctx: ActionExecutorContext,
+  deps: ActionExecutorDeps,
+  readComment: (commentId: string) => Promise<unknown>,
+  listsOwnScope: boolean,
+) {
+  const otherPerson = readAccountChangeRefusalV1(ctx);
+  if (!otherPerson) return null;
+  const readReview = async (reviewId: string) => {
+    if (!deps.homeDomainAction) return otherPerson;
+    const result = await deps.homeDomainAction({
+      actionId: 'review.get', input: { reviewId }, context: ctx, reviewCommentScope: true,
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+    });
+    return readActionFailureEnvelope(result) ?? await readOtherPersonReviewRefusal(result, ctx, deps);
+  };
+  // Home restricts supplied comment targets to the named Review.
+  if (typeof input.reviewId === 'string') return readReview(input.reviewId);
+
+  const commentIds = [
+    ...(Array.isArray(input.commentIds) ? input.commentIds : []),
+    ...(Array.isArray(input.entries) ? input.entries.map(entry => readRecord(entry).happierCommentId) : []),
+    ...(Array.isArray(input.reviews) ? input.reviews.flatMap(review => readRecord(review).findings)
+      .map(finding => readRecord(readRecord(finding).comment).id) : []),
+    input.commentId, input.parentCommentId,
+  ].filter((id): id is string => typeof id === 'string');
+  // Home answers a list that names nothing from the asking Session or Workflow only.
+  if (listsOwnScope && commentIds.length === 0 && input.sessionId === undefined) return null;
+  if (commentIds.length === 0) {
+    return readOtherPersonRecordRefusal(typeof input.sessionId === 'string' ? input.sessionId : undefined, ctx, deps);
+  }
+  for (const commentId of new Set(commentIds)) {
+    const result = await readComment(commentId);
+    const failure = readActionFailureEnvelope(result);
+    if (failure) return failure;
+    const { comment } = ReviewCommentGetResponseV1Schema.parse(result);
+    const refusal = comment.reviewId ? await readReview(comment.reviewId) : await readOtherPersonRecordRefusal(comment.sessionId, ctx, deps);
+    if (refusal) return refusal;
+  }
+  return null;
+}
 
 async function readReviewTranscriptInput(sourceSession: NonNullable<ReviewStartInput['sourceSession']>,
   execute: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
@@ -92,7 +143,8 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
 
       const reviewCommentActionId = isActionFamilyId(actionId, ReviewCommentActionIdV1Schema) ? actionId : null;
       if (reviewCommentActionId !== null || actionId === 'review.apply') {
-        if (!deps.reviewCommentAction) {
+        const reviewCommentAction = deps.reviewCommentAction;
+        if (!reviewCommentAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
         let reviewCommentPrincipal = ctx.reviewCommentPrincipal ?? null;
@@ -183,6 +235,10 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           ...(ctx.externalActionCredential ? { context: ctx } : {}),
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         };
+        const refusal = await readOtherPersonReviewCommentRefusal(data, ctx, deps, commentId =>
+          reviewCommentAction({ actionId: 'reviews.comments.get', input: { commentId, includeHistory: false }, ...requestContext }),
+          actionId === 'reviews.comments.list' && ['agent', 'workflow'].includes(reviewCommentPrincipal?.actor.kind ?? ''));
+        if (refusal) return refusal;
         if (actionId === 'review.apply') {
           const apply = parsed.data as AdmittedActionInputById[typeof actionId];
           // SessionTarget preparation owns selector resolution; leaves accept only its exact address.
@@ -190,7 +246,6 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const comments: ReviewCommentV1[] = [];
           const scopes = 'reviewId' in apply ? [{ reviewId: apply.reviewId }]
             : [...new Set(apply.reviews.map(review => review.runId))].map(runId => ({ sessionId: apply.sessionId, runId }));
-          const reviewCommentAction = deps.reviewCommentAction;
           const listComments = async (scope: (typeof scopes)[number] | { commentIds: string[] }): Promise<
             Readonly<{ ok: true; comments: ReviewCommentV1[] }> | Extract<ActionExecuteResult, { ok: false }>> => {
             const comments: ReviewCommentV1[] = [];
