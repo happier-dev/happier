@@ -728,7 +728,7 @@ describe('createOpenCodeServerRuntime', () => {
     { finite: true, finish: 'length', output: '', terminal: 'run-failed' },
     { finite: true, finish: 'stop', output: 'native partial output', terminal: 'run-complete' },
     { finite: false, finish: 'length', output: 'native partial output', terminal: 'turn-complete' },
-    { finite: false, finish: 'length', output: '', terminal: 'turn-failed' },
+    { finite: false, finish: 'length', output: '', terminal: 'turn-complete' },
   ] as const)('settles native output limits according to the finite contract ($finite, $finish, $output)', async ({ finite, finish, output, terminal }) => {
     const client = createClientFixture();
     let parentID = '';
@@ -759,15 +759,14 @@ describe('createOpenCodeServerRuntime', () => {
           kind: finite ? 'output-message-committed' : 'transcript-message-committed', text: output,
         }));
       }
-      if (terminal === 'run-failed') {
-        expect(events).toContainEqual(expect.objectContaining({ kind: 'run-failed', diagnostic: expect.objectContaining({
-          code: output ? 'opencode_provider_session_error' : 'opencode_empty_provider_response',
-        }) }));
-        expect(events.some(event => event.kind === 'run-complete')).toBe(false);
-      } else if (terminal === 'turn-failed') {
-        expect(events).toContainEqual(expect.objectContaining({
-          kind: 'turn-failed', diagnostic: expect.objectContaining({ code: 'opencode_empty_provider_response' }),
-        }));
+      if (finish === 'length') {
+        const outputLimit = expect.objectContaining({ code: 'opencode_output_limit' });
+        if (finite) {
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'run-failed', diagnostic: outputLimit }));
+          expect(events.some(event => event.kind === 'run-complete')).toBe(false);
+        } else {
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', lengthStop: outputLimit }));
+        }
       }
       if (!finite && terminal === 'turn-complete') {
         const previousParent = parentID;
@@ -844,7 +843,7 @@ describe('createOpenCodeServerRuntime', () => {
       expect(events.some(event => event.kind === 'run-complete' || event.kind === 'run-failed')).toBe(false);
       await operations.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'ses-1' } });
       await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
-        kind: 'run-failed', diagnostic: { code: 'opencode_provider_session_error' },
+        kind: 'run-failed', diagnostic: { code: 'opencode_output_limit' },
       }));
     } finally { await runtime.dispose(); }
   });
