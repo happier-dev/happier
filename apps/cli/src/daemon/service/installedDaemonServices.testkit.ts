@@ -11,8 +11,9 @@ export function writeInstalledLinuxDaemonService(params: Readonly<{
   userHomeDir: string;
   happierHomeDir: string;
   targetMode: DaemonServiceTargetMode;
-  /** The pinned server id; ignored for a default-following service. */
+  /** The pinned instance id. */
   serverId?: string;
+  activeServerId?: string;
   serverUrl?: string;
 }>): string {
   const serverUrl = params.serverUrl ?? 'https://relay.example.test';
@@ -22,7 +23,7 @@ export function writeInstalledLinuxDaemonService(params: Readonly<{
     channel: 'stable',
     targetMode: params.targetMode,
     instanceId: params.serverId ?? 'default',
-    activeServerId: params.targetMode === 'pinned' ? params.serverId ?? null : null,
+    activeServerId: params.targetMode === 'pinned' ? params.activeServerId ?? params.serverId ?? null : null,
     userHomeDir: params.userHomeDir,
     happierHomeDir: params.happierHomeDir,
     serverUrl,

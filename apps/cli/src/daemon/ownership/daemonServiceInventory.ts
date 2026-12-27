@@ -159,6 +159,10 @@ async function resolveDefaultFollowingRelayMatchForInstalledService(
   return resolveDefaultFollowingRelayMatchFromSettings(serviceSettings, runtime);
 }
 
+function isPinnedServiceForRelay(entry: DaemonServiceListEntry, activeServerId: string): boolean {
+  return entry.targetMode === 'pinned' && (entry.activeServerId ?? entry.serverId) === activeServerId;
+}
+
 export async function resolveInstalledDaemonServiceInventoryForCurrentRelay(
   runtime: DaemonServiceCliRuntime,
   deadlineMs?: number,
@@ -169,7 +173,7 @@ export async function resolveInstalledDaemonServiceInventoryForCurrentRelay(
   const matchingEntries: InstalledDaemonServiceEntry[] = [];
   for (const entry of entries.flat()) {
     if (entry.targetMode !== 'default-following') {
-      if (entry.serverId === runtime.instanceId) {
+      if (isPinnedServiceForRelay(entry, runtime.activeServerId)) {
         matchingEntries.push(entry);
       }
       continue;
@@ -265,7 +269,6 @@ export async function evaluateDaemonStartupServiceConflict(params: Readonly<{
 export function selectPinnedServicesServingServer(params: Readonly<{
   services: readonly DaemonServiceListEntry[];
   runtime: DaemonServiceCliRuntime;
-  serverId: string;
   readActivity?: (service: DaemonServiceListEntry) => BackgroundServiceActivity;
   deadlineMs?: number;
 }>): readonly DaemonServiceListEntry[] {
@@ -277,8 +280,7 @@ export function selectPinnedServicesServingServer(params: Readonly<{
     deadlineMs: params.deadlineMs,
   }));
   return params.services.filter((service) => (
-    service.targetMode === 'pinned'
-    && service.serverId === params.serverId
+    isPinnedServiceForRelay(service, params.runtime.activeServerId)
     && hasInstalledBackgroundServiceConflictForCurrentInstallation({ services: [service], runtime: params.runtime })
     && readActivity(service) !== 'inactive'
   ));
@@ -293,7 +295,6 @@ export async function resolveDefaultFollowingStandBy(
   return selectPinnedServicesServingServer({
     services: await resolveInstalledDaemonServiceInventoryForCurrentRelay(runtime, deadlineMs),
     runtime,
-    serverId: runtime.instanceId,
     deadlineMs,
   });
 }

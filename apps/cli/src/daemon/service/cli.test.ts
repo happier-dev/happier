@@ -4735,7 +4735,7 @@ describe('runDaemonServiceCliCommand', () => {
               ...actual,
               spawnSync: vi.fn((command: string, args: readonly string[] = []) => {
                 if (command === 'systemctl') serviceCommands.push([...args]);
-                if (command === 'systemctl' && args.includes('show') && args.includes('happier-daemon.home.service')) {
+                if (command === 'systemctl' && args.includes('show') && args.includes('happier-daemon.office.service')) {
                   return { status: 0, stdout: 'ActiveState=active\nSubState=running\n', stderr: '' };
                 }
                 return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
@@ -4752,18 +4752,19 @@ describe('runDaemonServiceCliCommand', () => {
             startedAt: Date.now(),
             startedWithCliVersion: 'set-below',
             startupSource: 'background-service',
-            serviceLabel: 'happier-daemon.home',
+            serviceLabel: 'happier-daemon.office',
           };
           vi.doMock('@/daemon/controlClient', async (importOriginal) => ({
             ...await importOriginal<typeof import('@/daemon/controlClient')>(),
             inspectDaemonRunningStateAndCleanupStaleState: vi.fn(async () => ({ status: 'running', state: pinnedDaemonState })),
           }));
 
-          const [{ runDaemonServiceCliCommand }, { writeSettings }, { reloadConfiguration, configuration }, { writeInstalledLinuxDaemonService }] = await Promise.all([
+          const [{ runDaemonServiceCliCommand, resolveDaemonServiceCliRuntimeFromEnv }, { writeSettings }, { reloadConfiguration, configuration }, { writeInstalledLinuxDaemonService }, { resolveDefaultFollowingStandBy }] = await Promise.all([
             loadCliModule(),
             import('@/persistence'),
             import('@/configuration'),
             import('./installedDaemonServices.testkit'),
+            import('@/daemon/ownership/daemonServiceInventory'),
           ]);
           const profile = (id: string) => ({
             id,
@@ -4782,18 +4783,20 @@ describe('runDaemonServiceCliCommand', () => {
           });
           reloadConfiguration();
           writeInstalledLinuxDaemonService({ userHomeDir: homeDir, happierHomeDir, targetMode: 'default-following' });
-          writeInstalledLinuxDaemonService({ userHomeDir: homeDir, happierHomeDir, targetMode: 'pinned', serverId: 'home', serverUrl: 'https://home.example.test' });
+          writeInstalledLinuxDaemonService({ userHomeDir: homeDir, happierHomeDir, targetMode: 'pinned', serverId: 'office', activeServerId: 'home', serverUrl: 'https://home.example.test' });
           pinnedDaemonState.startedWithCliVersion = configuration.currentCliVersion;
 
           const output = captureStdoutJsonOutput<{ ok: boolean; standingBy?: { servedByPinnedService: string } }>();
           try {
             await runDaemonServiceCliCommand({ argv: [action, '--json'] });
-            expect(output.json()).toMatchObject({ ok: true, standingBy: { servedByPinnedService: 'happier-daemon.home' } });
+            expect(output.json()).toMatchObject({ ok: true, standingBy: { servedByPinnedService: 'happier-daemon.office' } });
           } finally {
             output.restore();
           }
           // The lifecycle still ran: the default service stops serving the relay the terminal left.
           expect(serviceCommands.some((args) => (args.includes('start') || args.includes('restart')) && args.includes('happier-daemon.default.service'))).toBe(true);
+          const otherRelay = resolveDaemonServiceCliRuntimeFromEnv({ activeServerId: 'work' });
+          expect(await resolveDefaultFollowingStandBy(otherRelay)).toEqual([]);
         } finally {
           serverScope.restore();
         }
