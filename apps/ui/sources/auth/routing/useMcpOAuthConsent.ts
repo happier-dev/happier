@@ -134,7 +134,8 @@ export function useMcpOAuthConsent(params: Readonly<{
             showProblem(reason ? { kind: 'home_unreachable', reason } : { kind: 'home_unreachable' });
         };
         const original = new URL(href);
-        const resume = new URL(transportEndpoint);
+        const authorizeEndpoint = transportEndpoint;
+        const resume = new URL(authorizeEndpoint);
         resume.search = original.search;
         resume.searchParams.set('resume', '1');
         const request = createServerFetchAtEndpoint({
@@ -230,7 +231,7 @@ export function useMcpOAuthConsent(params: Readonly<{
                     }
                     if (!isCurrent()) return;
                     const decision = await request(
-                        transportEndpoint,
+                        authorizeEndpoint,
                         {
                             method: 'POST',
                             headers: { accept: 'application/json', 'content-type': 'application/json' },
