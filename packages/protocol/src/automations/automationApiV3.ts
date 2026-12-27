@@ -321,6 +321,8 @@ export const AutomationCloudSeoCrawlTargetSchema = lazyZodSchema(() => z.strictO
   jobKind: z.literal('seo_crawl'),
   baseUrl: z.url({ protocol: /^https?$/ }),
   maxPages: z.number().check(z.int(), z.positive()),
+  // Saved definitions with one ceiling use maxPages for both discovery modes.
+  noSitemapPageLimit: z.optional(z.number().check(z.int(), z.positive())),
   indexNowKey: z.optional(z.string().check(z.regex(GROWTH_INDEXNOW_KEY_PATTERN))),
 }));
 export const AutomationCloudGrowthLearningTargetSchema = lazyZodSchema(() => z.strictObject({

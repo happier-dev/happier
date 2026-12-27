@@ -9,13 +9,15 @@ export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHost
     invokeHostedGscCredential } from './gscAccount.js';
 
 /** Hosted crawls always use the crawler's public-address, connection-pinned transport. */
-export function crawlSite(input: { baseUrl: string; maxPages: number; signal: AbortSignal; onPage?: (current: number) => void | Promise<void> }) {
+export function crawlSite(input: { baseUrl: string; maxPages: number; noSitemapPageLimit?: number;
+    signal: AbortSignal; onPage?: (current: number) => void | Promise<void> }) {
     const url = httpUrl(input.baseUrl);
-    if (!url || !Number.isSafeInteger(input.maxPages) || input.maxPages < 1) {
+    const noSitemapPageLimit = input.noSitemapPageLimit ?? input.maxPages;
+    if (!url || ![input.maxPages, noSitemapPageLimit].every(limit => Number.isSafeInteger(limit) && limit >= 1)) {
         throw new PluginError({ code: 'invalid_input' });
     }
-    return crawlHtml({ baseUrl: url.href, noSitemapPageLimit: input.maxPages }, undefined, input.signal,
-        input.onPage, { maxPages: input.maxPages });
+    return crawlHtml({ baseUrl: url.href, sitemapPageLimit: input.maxPages, noSitemapPageLimit }, undefined, input.signal,
+        input.onPage, { maxPages: Math.max(input.maxPages, noSitemapPageLimit) });
 }
 
 export { cloudCrawlRows, createCrawlRecord } from './crawlRepository.js';

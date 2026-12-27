@@ -4,7 +4,7 @@ import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contribution
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolUnion,
     growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId, growthGscWindowEndingAt,
     growthGscWindowV1Schema, growthPlacementHasCloudHistory, previousGrowthGscWindow,
-    type GrowthGscRowV1, type GrowthGscWindow } from '@happier-dev/plugin-sdk/protocol';
+    type GrowthGscRowV1, type GrowthGscWindow, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseReadTransaction, type DaemonDatabaseTransaction } from '@happier-dev/plugin-sdk/storage';
 import { bingAccountRef, fetchBing } from './bing.js';
 import { listCloudHistory, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
@@ -194,12 +194,41 @@ function mergeCloudSearchDimensions(imported: readonly SearchDimension[], window
     return [...rows.values()];
 }
 
-function transferredDimension(item: Awaited<ReturnType<typeof listCloudHistory>>[number]) {
+function transferredDimension(item: GrowthRow) {
     if (item.kind !== 'seoHistory' || item.value.table !== 'search_dimensions') throw new PluginError({ code: 'seo_history_row_invalid' });
     const { site_id, source, property, synced_at: _syncedAt, window_start, window_end, incomplete, ...row } =
         transferDimension.parse(item.value.row);
     return { siteId: site_id, source, property,
         dimension: { ...row, windowStart: window_start || null, windowEnd: window_end || null, incomplete: incomplete === 1 } };
+}
+
+export async function cloudSearchTransferFilter(
+    service: CloudHistoryReader, site: Pick<Site, 'id' | 'gscProperty'>, signal: AbortSignal,
+) {
+    const property = site.gscProperty;
+    const window = property ? await readNativeGscWindow(service, site.id, property, signal) : null;
+    return (item: GrowthRow) => {
+        if (!window || item.kind !== 'seoHistory' || item.value.table !== 'search_dimensions') return true;
+        const row = transferredDimension(item);
+        return row.siteId !== site.id || row.source !== 'gsc' || (row.property !== property && row.property !== '')
+            || !isSupersededByNativeGscWindow(row.dimension, window);
+    };
+}
+
+function transferredDay(item: Awaited<ReturnType<typeof listCloudHistory>>[number]) {
+    if (item.kind !== 'seoHistory' || item.value.table !== 'search_daily') throw new PluginError({ code: 'seo_history_row_invalid' });
+    return transferDay.parse(item.value.row);
+}
+
+export async function readTransferredGscCutoff(service: CloudHistoryReader, siteId: string, property: string,
+    signal: AbortSignal): Promise<string | undefined> {
+    const rows = await listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('search_daily', siteId, 'gsc', property));
+    let cutoff: string | undefined;
+    for (const item of rows) {
+        const row = transferredDay(item);
+        if (row.site_id === siteId && row.source === 'gsc' && row.property === property && (!cutoff || row.date > cutoff)) cutoff = row.date;
+    }
+    return cutoff;
 }
 
 export async function readTransferredSearchDimensions(
@@ -236,10 +265,7 @@ export async function readCloudSearchHistory(
         source === 'gsc' ? listNativeGscRows(service, site.id, 'gscDay', signal) : [],
         source === 'gsc' && includeDimensions ? readNativeReportDimensions(service, site, signal) : { window: null, rows: [] },
     ]);
-    const importedDays = dayRows.map(item => {
-        if (item.kind !== 'seoHistory' || item.value.table !== 'search_daily') throw new PluginError({ code: 'seo_history_row_invalid' });
-        return transferDay.parse(item.value.row);
-    });
+    const importedDays = dayRows.map(transferredDay);
     const storageProperty = source === 'gsc' && !importedDays.some(row => row.property === property)
         && importedDays.some(row => row.property === '') ? '' : property ?? '';
     const daily = new Map<string, Daily>();
@@ -252,7 +278,7 @@ export async function readCloudSearchHistory(
         daily.set(row.date, row);
     }
     const compare = (a: string | null, b: string | null) => a === b ? 0 : (a ?? '') < (b ?? '') ? -1 : 1;
-    return { source, property, daily: [...daily.values()].sort((a, b) => compare(a.date, b.date)),
+    return { source, property, window: nativeDimensions.window, daily: [...daily.values()].sort((a, b) => compare(a.date, b.date)),
         dimensions: dimensions.sort((a, b) => compare(a.dimension, b.dimension) || compare(a.key, b.key)
             || compare(a.windowStart, b.windowStart) || compare(a.windowEnd, b.windowEnd)) };
 }
@@ -330,7 +356,7 @@ export async function reportPlacedSearchPerformance(input: SearchReportInput, co
     if (growthPlacementHasCloudHistory(placement)) {
         const report = await readCloudSearchHistory(service, site, input.source, context.signal);
         const { startDate, endDate } = input;
-        return { ...report,
+        return { source: report.source, property: report.property,
             daily: report.daily.filter(row => (!startDate || row.date >= startDate) && (!endDate || row.date <= endDate)),
             dimensions: report.dimensions.filter(row => (!startDate || (row.windowEnd ?? '') >= startDate)
                 && (!endDate || (row.windowStart ?? '') <= endDate)),

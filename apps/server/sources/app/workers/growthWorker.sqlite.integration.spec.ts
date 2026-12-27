@@ -49,6 +49,7 @@ import * as social from '@happier-dev/plugins-social/manifest';
 import { scheduledPosts } from '@happier-dev/plugins-social/scheduled-posts';
 import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { seoHistoryRowId } from '../../../../../packages/plugins/seo/src/crawlRepository';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { reconcileAutomationDefinition } from '@/app/automations/automationCrudService';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -880,14 +881,20 @@ describe('Growth worker SQLite execution', () => {
         });
     });
 
-    it('runs a scheduled Cloud SEO Automation on demand and exposes its stored rows', async () => {
+    it.each([false, true])('runs a scheduled Cloud SEO Automation on demand with its discovery limit (sitemap: %s)', async sitemap => {
         const owner = await account('pro');
         const other = await account('pro');
         const { siteId } = await cloudSite(owner.id);
-        const network = siteNetwork(path => path === '/' ? { status: 200, body: '<title>Hosted route</title>' } : { status: 404 });
+        const network = siteNetwork(path => {
+            if (path === '/') return { status: 200, body: '<title>Hosted route</title><a href="/two">Two</a>' };
+            if (path === '/sitemap.xml' && sitemap) return { status: 200,
+                body: '<urlset><url><loc>http://93.184.216.34/</loc></url><url><loc>http://93.184.216.34/two</loc></url></urlset>' };
+            if (path === '/two') return { status: 200, body: '<title>Two</title>' };
+            return { status: 404 };
+        });
         await withAuthenticatedTestApp(app => { growthPlacementRoutes(app); automationRoutes(app); }, async app => {
             const automationId = randomUUID();
-            const cloudGrowth = seoTarget(siteId);
+            const cloudGrowth = { ...seoTarget(siteId), noSitemapPageLimit: 1 };
             const saved = await app.inject({
                 method: 'POST', url: '/v3/automations', headers: { 'x-test-user-id': owner.id },
                 payload: { automationId, name: 'Automation', enabled: true, assignments: [], cloudGrowth,
@@ -902,17 +909,21 @@ describe('Growth worker SQLite execution', () => {
             });
             expect(saved.statusCode, saved.body).toBeLessThan(300);
             const key = randomUUID();
-            const payload = { automationId, baseUrl: cloudGrowth.baseUrl, maxPages: cloudGrowth.maxPages };
-            const start = (accountId: string, requestedSiteId = siteId) => app.inject({
+            const { baseUrl, maxPages, noSitemapPageLimit } = cloudGrowth;
+            const payload = { automationId, baseUrl, maxPages, noSitemapPageLimit };
+            const start = (accountId: string, requestedSiteId = siteId,
+                body: Omit<typeof payload, 'noSitemapPageLimit'> & { noSitemapPageLimit?: number } = payload,
+                requestKey = key) => app.inject({
                 method: 'POST', url: `/v1/growth/sites/${requestedSiteId}/seo-crawl`,
-                headers: { 'x-test-user-id': accountId, 'idempotency-key': key }, payload,
+                headers: { 'x-test-user-id': accountId, 'idempotency-key': requestKey }, payload: body,
             });
             const otherSite = await cloudSite(owner.id);
             expect((await start(other.id)).statusCode).toBe(409);
             expect(await usage(other.id, 'growth_crawl_pages')).toBeNull();
             expect((await start(owner.id, otherSite.siteId)).statusCode).toBe(409);
+            expect((await start(owner.id, siteId, { ...payload, noSitemapPageLimit: 2 }, randomUUID())).statusCode).toBe(409);
             expect(network).not.toHaveBeenCalled();
-            const started = await start(owner.id);
+            const started = await start(owner.id, siteId, sitemap ? payload : { automationId, baseUrl, maxPages });
             expect(started.statusCode, started.body).toBe(202);
             const { runId: crawlId } = started.json();
             const repeat = await start(owner.id);
@@ -928,8 +939,11 @@ describe('Growth worker SQLite execution', () => {
                 headers: { 'x-test-user-id': owner.id },
             });
             expect(stored.json()).toMatchObject({
-                rows: [{ kind: 'crawlPage', value: { crawlId, page: { title: 'Hosted route' } } }],
+                rows: expect.arrayContaining([{ kind: 'crawlPage', id: expect.any(String),
+                    value: expect.objectContaining({ crawlId, page: expect.objectContaining({ title: 'Hosted route' }) }) }]),
             });
+            expect(stored.json().rows).toHaveLength(sitemap ? 2 : 1);
+            expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: sitemap ? 2 : 1 });
             await db.automation.update({ where: { id: automationId },
                 data: { cloudGrowthTarget: { ...cloudGrowth, maxPages: cloudGrowth.maxPages + 1 } } });
             const replayAfterEdit = await start(owner.id);
@@ -990,13 +1004,14 @@ describe('Growth worker SQLite execution', () => {
         const automation = await db.automation.create({ data: {
             accountId: owner.id, name: 'Scheduled Cloud SEO crawl', templateCiphertext: 'opaque-seo-definition',
             templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
-            cloudGrowthTarget: { siteId, jobKind: 'seo_crawl', baseUrl: 'https://example.com', maxPages: 3 },
+            cloudGrowthTarget: { siteId, jobKind: 'seo_crawl', baseUrl: 'https://example.com', maxPages: 2, noSitemapPageLimit: 3 },
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: due, nextRunAt: due } },
         } });
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         const before = await claimNextCloudAutomationRun({ workerId: 'original' });
-        expect(before).toMatchObject({ automationId: automation.id, jobKind: 'seo_crawl', attempt: 1 });
+        expect(before).toMatchObject({ automationId: automation.id, jobKind: 'seo_crawl', attempt: 1,
+            seoTarget: { maxPages: 2, noSitemapPageLimit: 3 } });
         if (!before) throw new Error('Expected scheduled Cloud SEO claim');
         const identity = { runId: before.runId, accountId: owner.id };
         const firstAttempt = { ...identity, workerId: 'original', attempt: before.attempt };
@@ -1298,16 +1313,29 @@ describe('Growth worker SQLite execution', () => {
             String(request).includes('oauth2.googleapis.com/token'))).toHaveLength(tokenRequestsBeforeOauth + 1);
     });
 
-    it.each(['initial sync', 'finalized decline'] as const)('settles a Broker-bound Search Console occurrence for %s without opening its Home credential', async scenario => {
+    it.each(['initial sync', 'finalized decline after a move'] as const)('settles a Broker-bound Search Console occurrence for %s without opening its Home credential', async scenario => {
         const requester = await account('pro');
-        const { store, siteId } = await cloudSite(requester.id);
+        const store = createHostedGrowthStore(requester.id);
+        const siteId = randomUUID();
         const property = 'sc-domain:example.com';
         const previousFinalDate = '2025-01-07';
         const currentFinalDate = '2025-01-08';
         const day = (offset: number) => new Date(Date.parse(previousFinalDate) + offset * 86_400_000).toISOString().slice(0, 10);
-        if (scenario === 'finalized decline') {
-            expect(await store.writeSiteRows(siteId, 1, [{ kind: 'site', id: `gsc-sync-state:${property}`,
-                value: { property, latestFinalDate: previousFinalDate } }])).toEqual({ ok: true });
+        if (scenario === 'finalized decline after a move') {
+            await store.createPlacement(siteId, { kind: 'machine', machineId: 'offline' });
+            await expect(store.beginMove(siteId, 1, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 2 });
+            const movedDay = (observedProperty: string, date: string): GrowthRow => ({
+                kind: 'seoHistory', id: seoHistoryRowId('search_daily', siteId, 'gsc', observedProperty, date),
+                value: { table: 'search_daily', row: { site_id: siteId, source: 'gsc', property: observedProperty, date,
+                    synced_at: 100, clicks: 33, impressions: 100, ctr: 0.33, position: 9 } },
+            });
+            await expect(store.importCloudPage(siteId, 2, [
+                movedDay(property, previousFinalDate), movedDay('sc-domain:other.example', currentFinalDate),
+            ])).resolves.toEqual({ ok: true });
+            await expect(store.finishCloudImport(siteId, 2)).resolves.toMatchObject({ ok: true });
+            await expect(store.finishMove(siteId, 2)).resolves.toMatchObject({ ok: true });
+        } else {
+            await store.createPlacement(siteId, { kind: 'cloud' });
         }
         const resourceId = `broker:${randomUUID()}`;
         const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -1386,12 +1414,12 @@ describe('Growth worker SQLite execution', () => {
                     }
                     if (dimension !== 'date') return Response.json({ rows: [] });
                     const row = (date: string, clicks: number) => ({ keys: [date], clicks, impressions: 100, ctr: clicks / 100, position: 9 });
-                    if (scenario === 'finalized decline' && startDate === day(-55)) {
+                    if (scenario === 'finalized decline after a move' && startDate === day(-55)) {
                         expect(endDate).toBe(currentFinalDate);
                         return Response.json({ rows: [row(day(-54), 50), row(day(-27), 10),
                             row(previousFinalDate, 33), row(currentFinalDate, 2)] });
                     }
-                    latestFinalDate ??= scenario === 'finalized decline' ? currentFinalDate : endDate;
+                    latestFinalDate ??= scenario === 'finalized decline after a move' ? currentFinalDate : endDate;
                     return Response.json({ rows: latestFinalDate >= startDate ? [row(latestFinalDate, 2)] : [] });
                 },
             });
@@ -1442,17 +1470,17 @@ describe('Growth worker SQLite execution', () => {
                 property: target.gscProperty, connectedAccountId: target.connectedAccountId,
                 scheduledFor: due.getTime(),
             }))));
-            if (scenario === 'finalized decline') expect(requests[0]).toMatchObject({ latestFinalDate: previousFinalDate });
+            if (scenario === 'finalized decline after a move') expect(requests[0]).toMatchObject({ latestFinalDate: previousFinalDate });
             else expect(requests[0]).not.toHaveProperty('latestFinalDate');
             expect(fetch).toHaveBeenCalledTimes(2);
             expect(grants).toEqual(['authorization_code', 'refresh_token']);
-            expect(queries.sort()).toEqual(scenario === 'finalized decline' ? ['date', 'date', 'page', 'query'] : ['date', 'page', 'query']);
+            expect(queries.sort()).toEqual(scenario === 'finalized decline after a move' ? ['date', 'date', 'page', 'query'] : ['date', 'page', 'query']);
             expect(latestFinalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
             expect((await store.readSiteRow(siteId, 'site', `gsc-sync-state:${property}`))?.value)
                 .toMatchObject({ latestFinalDate });
             const artifacts = await db.artifact.findMany({ where: { accountId: requester.id }, select: { kind: true } });
             const notices = artifacts.filter(row => decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1);
-            expect(notices).toHaveLength(scenario === 'finalized decline' ? 1 : 0);
+            expect(notices).toHaveLength(scenario === 'finalized decline after a move' ? 1 : 0);
 
             if (scenario === 'initial sync') {
                 const dayMs = 86_400_000;

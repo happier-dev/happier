@@ -7,6 +7,7 @@ import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, de
     type GrowthPlacementDestination, type GrowthPlacementResult, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_HISTORY_ORDER } from './database.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { cloudSearchTransferFilter } from './searchPerformance.js';
 import { enrollMovedSiteTriggers } from './siteTriggerEnrollment.js';
 import { cloudGscSecret, matchesSiteTriggerPlacement, mutateHistory, readSite, readSiteAndPlacement, requireCloudDailySyncSecret,
     retireSavedSiteTriggers, siteCollection, siteTriggersNeedRebinding, wantsTrigger } from './sites.js';
@@ -109,6 +110,7 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
         if (!finished.ok) throw new PluginError({ code: finished.error });
     }
     if (destination.kind === 'machine' && !current.placement.imported) {
+        const keep = await cloudSearchTransferFilter(placement, site, context.signal);
         await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportBegin,
             { siteId: site.id, expectedMachineId: site.homeMachineId });
         for (const kind of growthRowKindSchema.options) {
@@ -118,11 +120,11 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
                 const page = await placement.listSiteRows(site.id, kind, { take, ...(afterId ? { afterId } : {}) },
                     { signal: context.signal });
                 if (!page.length) break;
-                const rows: GrowthRow[] = page.map(row => growthRowSchema.parse(row));
-                await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImport,
+                const rows: GrowthRow[] = page.map(row => growthRowSchema.parse(row)).filter(keep);
+                if (rows.length) await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImport,
                     { siteId: site.id, expectedMachineId: site.homeMachineId, rows });
-                if (rows.length < take) break;
-                afterId = rows.at(-1)!.id;
+                if (page.length < take) break;
+                afterId = page.at(-1)!.id;
             }
         }
         await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportFinish,

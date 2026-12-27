@@ -644,7 +644,9 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 && params.request.homeDeploymentEnvironmentId !== undefined
                 && automation.deploymentEnvironmentId === params.request.homeDeploymentEnvironmentId;
             if (expected && (!target || target.siteId !== expected.siteId
-                || target.baseUrl !== expected.baseUrl || target.maxPages !== expected.maxPages)) {
+                || target.baseUrl !== expected.baseUrl || target.maxPages !== expected.maxPages
+                || (expected.noSitemapPageLimit !== undefined
+                    && (target.noSitemapPageLimit ?? target.maxPages) !== expected.noSitemapPageLimit))) {
                 return { kind: 'ineligible', reason: 'seo_crawl_definition_changed' };
             }
             if (!(scheduled || deployed || cause.kind === 'manual') || !target || target.siteId !== automation.cloudSiteId

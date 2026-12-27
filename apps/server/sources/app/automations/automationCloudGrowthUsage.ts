@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { readCloudSeoCrawlTarget, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
+import { cloudSeoCrawlPageCeiling, readCloudSeoCrawlTarget, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { reserveHostedGrowthUsageInTx, type HostedGrowthMetric } from '@/app/plans/accountPlanEntitlement';
 import { addSettledHostedUsageBucketInTx, MAX_HOSTED_USAGE_BUCKET_UNITS, settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
@@ -45,20 +45,21 @@ export async function reserveCloudGrowthOccurrenceUsage(
         }
         const target = run.cloudJobKind === 'seo_crawl' ? readCloudSeoCrawlTarget(run.cloudGrowthTarget) : null;
         if (run.cloudJobKind === 'seo_crawl' && !target) return { ok: false as const, error: 'invalid_input' };
+        const reservedPages = target === null ? null : cloudSeoCrawlPageCeiling(target);
         if (run.cloudGrowthUsageReservation !== null) {
-            if (target && crawlReservation.parse(run.cloudGrowthUsageReservation).reservedPages !== target.maxPages) {
+            if (reservedPages !== null && crawlReservation.parse(run.cloudGrowthUsageReservation).reservedPages !== reservedPages) {
                 throw new Error('Cloud crawl reservation does not match the frozen page ceiling');
             }
             return { ok: true as const };
         }
         const reservation = await reserveHostedGrowthUsageInTx(tx, {
             accountId: attempt.accountId, teamId: run.cloudTeamId, env, now: new Date(),
-            metric: selectVerifiedCloudGrowthJob(run.cloudJobKind).metric, units: target?.maxPages ?? 1,
+            metric: selectVerifiedCloudGrowthJob(run.cloudJobKind).metric, units: reservedPages ?? 1,
         });
         if (!reservation.ok) return reservation;
         const { ownerKind, ownerId, period } = reservation.bucket;
         await tx.automationRun.update({ where: { id: attempt.runId }, data: {
-            cloudGrowthUsageReservation: { ownerKind, ownerId, period, ...(target ? { reservedPages: target.maxPages, usedPages: 0 } : {}) },
+            cloudGrowthUsageReservation: { ownerKind, ownerId, period, ...(reservedPages === null ? {} : { reservedPages, usedPages: 0 }) },
         }, select: { id: true } });
         return { ok: true as const };
     }, { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
@@ -89,7 +90,7 @@ export async function reconcileStoppedCloudSeoCrawlPages(attempt: CloudGrowthAtt
         if (!run?.cloudGrowthUsageReservation) return false;
         const reservation = crawlReservation.parse(run.cloudGrowthUsageReservation);
         const target = readCloudSeoCrawlTarget(run.cloudGrowthTarget);
-        if (!target || target.maxPages !== reservation.reservedPages || !Number.isSafeInteger(observedPages)
+        if (!target || cloudSeoCrawlPageCeiling(target) !== reservation.reservedPages || !Number.isSafeInteger(observedPages)
             || observedPages < 0 || observedPages > reservation.reservedPages) return false;
         const event = await tx.automationRunEvent.findFirst({ where: {
             runId: attempt.runId, type: 'seo_crawl_progress',

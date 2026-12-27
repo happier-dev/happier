@@ -9,15 +9,20 @@ import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { MAX_HOSTED_USAGE_BUCKET_UNITS } from '@/app/plans/hostedUsageBucket';
 
+export function cloudSeoCrawlPageCeiling(target: { maxPages: number; noSitemapPageLimit?: number }) {
+    return Math.max(target.maxPages, target.noSitemapPageLimit ?? target.maxPages);
+}
+
 export function readCloudSeoCrawlTarget(input: unknown) {
     const target = AutomationCloudSeoCrawlTargetSchema.safeParse(input);
-    return target.success && target.data.maxPages <= MAX_HOSTED_USAGE_BUCKET_UNITS ? target.data : null;
+    return target.success && cloudSeoCrawlPageCeiling(target.data) <= MAX_HOSTED_USAGE_BUCKET_UNITS ? target.data : null;
 }
 
 const seoCrawlInput = z.strictObject({
     kind: z.literal('seo_crawl'),
     baseUrl: z.url({ protocol: /^https?$/ }),
     maxPages: z.number().int().min(1).max(MAX_HOSTED_USAGE_BUCKET_UNITS),
+    noSitemapPageLimit: z.number().int().min(1).max(MAX_HOSTED_USAGE_BUCKET_UNITS).optional(),
 });
 const gscSyncInput = z.strictObject({
     kind: z.literal('gsc_sync'),

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationV3RunDetailSchema,
@@ -90,7 +91,7 @@ async function waitForCrawlRun(
 export async function runGrowthSeoCrawl(
     requester: GrowthPlacementAccount,
     siteId: string,
-    input: { baseUrl: string; maxPages: number; displayName: string },
+    input: Parameters<NonNullable<NonNullable<PluginServices['growthPlacement']>['runSeoCrawl']>>[1],
     idempotencyKey: string,
     signal: AbortSignal,
 ): Promise<GrowthSeoCrawlResponse> {
@@ -109,6 +110,7 @@ export async function runGrowthSeoCrawl(
     const admissionRequest = { ...request, headers: { ...request.headers, 'idempotency-key': digest([idempotencyKey]) } };
     const cloudGrowth: Extract<AutomationCloudGrowthTarget, { jobKind: 'seo_crawl' }> = {
         siteId, jobKind: 'seo_crawl', baseUrl: input.baseUrl, maxPages: input.maxPages,
+        noSitemapPageLimit: input.noSitemapPageLimit,
     };
     const onHome = async <T>(run: () => Promise<T>): Promise<T> => {
         signal.throwIfAborted();
@@ -151,7 +153,7 @@ export async function runGrowthSeoCrawl(
         const sitePath = `${serverHttpBaseUrl}/v1/growth/sites/${encodeURIComponent(siteId)}`;
         const admit = () => reconnect(async () => {
             const response = await axios.post(`${sitePath}/seo-crawl`, { automationId,
-                baseUrl: cloudGrowth.baseUrl, maxPages: cloudGrowth.maxPages }, admissionRequest);
+                baseUrl: cloudGrowth.baseUrl, maxPages: cloudGrowth.maxPages, noSitemapPageLimit: cloudGrowth.noSitemapPageLimit }, admissionRequest);
             if (response.status >= 500) throw createHttpStatusError(response.status, 'Cloud SEO admission unavailable');
             return response;
         });

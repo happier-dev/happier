@@ -188,7 +188,8 @@ describe('admitted deployment settlement', () => {
             }) },
             inputs: { serverId, environmentId: f.environment.id }, trigger,
         } as const;
-        const cloud = { cloudGrowth: { jobKind: 'seo_crawl', siteId, baseUrl: 'https://site.example', maxPages: 2 },
+        const cloud = { cloudGrowth: { jobKind: 'seo_crawl', siteId, baseUrl: 'https://site.example',
+            maxPages: 2, noSitemapPageLimit: 3 },
             deploymentEnvironment: { serverId, projectSourceId: f.source.id, environmentId: f.environment.id } } as const;
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const unused = async (): Promise<never> => { throw new Error('Unexpected Automation operation'); };
@@ -258,6 +259,7 @@ describe('admitted deployment settlement', () => {
                 .toEqual([{ automationId }]);
             await expect(claimNextCloudAutomationRun({ workerId: randomUUID() })).resolves.toMatchObject({
                 automationId, requesterAccountId: f.requester.id, jobKind: 'seo_crawl', siteId,
+                seoTarget: { maxPages: 2, noSitemapPageLimit: 3 },
                 deployment: { environmentId: f.environment.id, deploymentId: admitted.deploymentId, receiptRevision: 3 },
             });
         });

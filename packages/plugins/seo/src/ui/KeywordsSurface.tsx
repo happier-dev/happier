@@ -24,11 +24,13 @@ import type { Site } from '../sites.js';
 import type { KeywordTracking } from '../keywordSearchEvidence.js';
 import type { readPlacedSiteKeywordTracking } from '../searchPerformance.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
+import { keywordLists } from '../keywords.js';
 import { useDataForSeoOffered } from './useDataForSeoResearch.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
 import { KeywordGapSheet } from './KeywordGapSheet.js';
 import { BrokenBacklinksSheet } from './BrokenBacklinksSheet.js';
+import { useSeoAccountDataChanges } from './historyReads.js';
 import {
   libraryRows,
   siteKeywordRows,
@@ -44,6 +46,7 @@ import type { SeoWords } from './words.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
+const keywordListChanges = { kind: 'collection', collectionId: keywordLists.id } as const;
 
 type Page<T> = Readonly<{ items: readonly T[]; nextCursor: string | null }>;
 
@@ -87,6 +90,7 @@ export function SeoKeywordLibrarySurface(
     (signal) => readAll<SeoKeywordList>(exec(SEO_ACTION_IDS.keywordsList), signal),
     [exec],
   );
+  useSeoAccountDataChanges(keywordListChanges, retry);
   const { value: siteInventory, refresh: refreshSites } = useSeoSites();
   const wasActive = React.useRef(active);
   React.useEffect(() => {
@@ -166,7 +170,7 @@ export function SeoKeywordLibrarySurface(
                   skills: ['seo-growth'],
                 });
               },
-              added,
+              added: added?.length ? added : null,
               undoing,
               onUndo: async () => {
                 if (!addition || !added?.length) return;
@@ -295,8 +299,9 @@ export function SeoSiteKeywordsSurface(
       host.executeAction(action(SEO_ACTION_IDS.keywordsList), { siteId: site.id, includeTracking: true } as never, {
         signal,
       }) as Promise<Page<SeoKeywordList> & { tracking?: Tracking }>,
-    [host, site.id, site.gscProperty, site.bingProperty, props.searchSyncedAt],
+    [host, site.id, site.gscProperty, site.bingProperty, site.keywordAttachments, props.searchSyncedAt],
   );
+  useSeoAccountDataChanges(site.keywordAttachments?.length ? keywordListChanges : null, retry);
   if (read.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingKeywords', 'Reading keywords')} rows={4} />;
   if (read.kind === 'failed') {
     return (

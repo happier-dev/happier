@@ -1,14 +1,14 @@
 import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlHeader, readCloudCrawlPageRows, readMachineDeployCrawlHeader, transferPrefix, type CloudHistoryReader, type DeployCrawlHeader } from './crawlRepository.js';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { growthGscDimensionRowPrefix, growthGscWindowEndingAt, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
+import { growthGscDimensionRowPrefix, growthGscWindowEndingAt, growthPlacementHasCloudHistory, type GrowthGscWindow } from '@happier-dev/plugin-sdk/protocol';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { CRITICAL_NOTIFICATION } from './history.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscContract.js';
 import { collectPages, GSC_DAILY_SQL, GSC_DEPLOYS_SQL, GSC_DIMENSION_SQL, GSC_LATEST_FINAL_SQL, GSC_UNOBSERVED_SQL, openSeoDatabase, readJsonPage } from './database.js';
 import { keywordCannibalization, trackedKeywords } from './keywords.js';
-import { gscStorageProperty, readCloudSearchHistory, readNativeGscPageWindow, readNativeGscSyncState, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
+import { gscStorageProperty, readCloudSearchHistory, readNativeGscPageWindow, readNativeGscSyncState, readTransferredGscCutoff, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
 import { noindex } from './robots.js';
 import { httpUrl, readHistoryPlacement, readSite, sites, text, writeSiteHistory, type Site } from './sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
@@ -284,7 +284,8 @@ export async function readHostedGscSyncBasis(history: CloudHistoryReader, siteId
         readHostedGscDeployDays(history, siteId, now, signal),
     ]);
     const latestFinalDate = state && typeof state === 'object' && 'latestFinalDate' in state
-        && typeof state.latestFinalDate === 'string' ? state.latestFinalDate : undefined;
+        && typeof state.latestFinalDate === 'string' ? state.latestFinalDate
+        : state === undefined ? await readTransferredGscCutoff(history, siteId, property, signal) : undefined;
     const covered = await Promise.all(deployPageWindows(deployDays, californiaDate(now)).map(async period => {
         const idPrefix = growthGscDimensionRowPrefix(property, 'page', { windowStart: period.startDate, windowEnd: period.endDate });
         const [row] = await history.listSiteRows(siteId, 'gscDimension', { take: 1, idPrefix }, { signal });
@@ -482,8 +483,10 @@ function deploySearchEvidence(latestFinalDate: string | null, search: Parameters
     };
 }
 
-function readDimension(db: DaemonDatabase, siteId: string, property: string, dimension: 'query' | 'page', signal: AbortSignal) {
-    return collectPages<DimensionRow>(last => readJsonPage(db, GSC_DIMENSION_SQL, [siteId, property, dimension, last?.key ?? null, last?.key ?? null], 'key', signal));
+function readDimension(db: DaemonDatabase, siteId: string, property: string, dimension: 'query' | 'page',
+    window: GrowthGscWindow | null, signal: AbortSignal) {
+    return collectPages<DimensionRow>(last => readJsonPage(db, GSC_DIMENSION_SQL,
+        [siteId, property, dimension, window?.windowStart ?? null, window?.windowEnd ?? null, last?.key ?? null], 'key', signal));
 }
 
 function reportFilters(deviceInput: string | undefined, countryInput: string | undefined): SearchFilter[] {
@@ -607,15 +610,11 @@ function cloudSearchCrawls(crawlHeaders: Awaited<ReturnType<typeof cloudCrawlHea
     return crawlHeaders.map(({ row }) => ({ ...projectDeployHeader(row), state: row.state }));
 }
 
-function projectCloudSearchCrawls(dimensions: Awaited<ReturnType<typeof readCloudSearchHistory>>['dimensions'],
+function projectCloudSearchCrawls(pageDimensions: DimensionRow[],
     crawls: ReturnType<typeof cloudSearchCrawls>,
     latestPages: Awaited<ReturnType<typeof readCloudCrawlPageRows>>) {
     const latestCrawl = crawls.find(crawl => crawl.state === 'succeeded');
-    const pageDimensions = dimensions.filter(row => row.dimension === 'page');
-    const latestWindow = pageDimensions.reduce<string | null>((latest, row) =>
-        row.windowEnd && (latest === null || row.windowEnd > latest) ? row.windowEnd : latest, null);
-    const impressionsByUrl = new Map(pageDimensions.filter(row => row.windowEnd === latestWindow)
-        .map(row => [row.key, row.impressions]));
+    const impressionsByUrl = new Map(pageDimensions.map(row => [row.key, row.impressions]));
     const unobserved = latestCrawl && pageDimensions.length ? latestPages.filter(page =>
         page.status_code !== null && page.status_code >= 200 && page.status_code < 300
         && (page.canonical_url === null || page.canonical_url === page.url)
@@ -677,7 +676,6 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
     const allDaily = history.daily.map(row => ({ ...row, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) }));
     const latest = crawlHeaders.find(({ row }) => row.state === 'succeeded');
     const latestPages = latest ? await readCloudCrawlPageRows(service, site.id, latest, context.signal) : [];
-    const { unobserved, deploys } = projectCloudSearchCrawls(history.dimensions, crawls, latestPages);
     let daily: DailyRow[];
     if (filters.length) {
         const endDate = end ?? latestFinalDate ?? californiaDate(Date.now());
@@ -688,17 +686,20 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
     } else {
         daily = allDaily.filter(row => (!start || row.date >= start) && (!end || row.date <= end));
     }
+    const window = history.window ?? (latestFinalDate ? growthGscWindowEndingAt(latestFinalDate) : null);
     const projectDimension = (dimension: 'query' | 'page'): DimensionRow[] => {
         const dimensions = history.dimensions.filter(row => row.dimension === dimension);
-        const latestWindow = dimensions.reduce<string | null>((latest, row) =>
+        const windowEnd = window?.windowEnd ?? dimensions.reduce<string | null>((latest, row) =>
             row.windowEnd && (latest === null || row.windowEnd > latest) ? row.windowEnd : latest, null);
-        const selected = dimensions.filter(row => row.windowEnd === latestWindow);
+        const selected = dimensions.filter(row => row.windowEnd === windowEnd && (!window || row.windowStart === window.windowStart));
         const incomplete = selected.length === SEARCH_ANALYTICS_ROW_LIMIT;
         return selected.map(row => ({ key: row.key, windowStart: cloudString(row.windowStart), windowEnd: cloudString(row.windowEnd),
             clicks: row.clicks, impressions: row.impressions, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position),
             incomplete: incomplete || row.incomplete }));
     };
-    return projectSearchReport(input, { daily, queries: projectDimension('query'), pages: projectDimension('page'),
+    const pages = projectDimension('page');
+    const { unobserved, deploys } = projectCloudSearchCrawls(pages, crawls, latestPages);
+    return projectSearchReport(input, { daily, queries: projectDimension('query'), pages,
         unobserved, deploys, latestFinalDate }, search);
 }
 
@@ -734,11 +735,13 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
     } else {
         dailyPromise = collectPages<DailyRow>(last => readJsonPage(db, GSC_DAILY_SQL, [site.id, property, start, start, end, end, last?.date ?? null, last?.date ?? null], 'date DESC', signal));
     }
+    const window = latestFinalDate ? growthGscWindowEndingAt(latestFinalDate) : null;
     const [daily, queries, pages, unobserved, deploys] = await Promise.all([
         dailyPromise,
-        readDimension(db, site.id, property, 'query', signal),
-        readDimension(db, site.id, property, 'page', signal),
-        collectPages<{ url: string; robotsMeta: string | null; impressions: number | null }>(last => readJsonPage(db, GSC_UNOBSERVED_SQL, [site.id, property, site.id, site.id, property, last?.url ?? ''], 'url', signal)),
+        readDimension(db, site.id, property, 'query', window, signal),
+        readDimension(db, site.id, property, 'page', window, signal),
+        collectPages<{ url: string; robotsMeta: string | null; impressions: number | null }>(last => readJsonPage(db,
+            GSC_UNOBSERVED_SQL, [site.id, property, window?.windowStart ?? null, window?.windowEnd ?? null, last?.url ?? ''], 'url', signal)),
         readDeploys(),
     ]);
     return projectSearchReport(input, { daily, queries, pages, unobserved, deploys, latestFinalDate }, search);

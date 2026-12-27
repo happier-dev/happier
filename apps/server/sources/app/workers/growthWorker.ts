@@ -170,9 +170,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     if (!reservation.ok) return reservation;
                     crawlProgress.current = { attempt, usedPages: 0, persistedPages: 0 };
                     try {
-                        const { baseUrl, maxPages, indexNowKey } = claim.seoTarget;
+                        const { baseUrl, maxPages, noSitemapPageLimit, indexNowKey } = claim.seoTarget;
                         const startedAt = Date.now();
-                        const input = { kind: 'seo_crawl' as const, baseUrl, maxPages };
+                        const input = { kind: 'seo_crawl' as const, baseUrl, maxPages, noSitemapPageLimit };
                         const value = await selectVerifiedCloudGrowthJob('seo_crawl').execute(input, attemptSignal, total => {
                             const progress = crawlProgress.current;
                             if (progress) progress.usedPages = Math.max(progress.usedPages, total);

@@ -1,5 +1,6 @@
 import { fetchHostedGscSync, readHostedGscSyncBasis } from '@happier-dev/plugins-seo/hosted';
 import { readCloudDeploySearchEvidence } from '../../../../../packages/plugins/seo/src/gsc';
+import { seoHistoryRowId } from '../../../../../packages/plugins/seo/src/crawlRepository';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { growthGscDimensionRowPrefix, growthGscSyncStateRowId } from '@happier-dev/protocol/growth/gscRowsV1';
@@ -398,6 +399,37 @@ it.each(['queued', 'running'] as const)('keeps Cloud history in place while a ho
         .toMatchObject({ ok: true, revision: 2, placement: { kind: 'moving' } });
 });
 
+
+it('resumes scheduled Search Console sync from the last final day moved from a Machine', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const siteId = randomUUID();
+    const property = 'https://example.test/';
+    const store = createHostedGrowthStore(owner.id);
+    await store.createPlacement(siteId, { kind: 'machine', machineId: 'source' });
+    await expect(store.beginMove(siteId, 1, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 2 });
+    const day = (property: string, date: string) => ({
+        kind: 'seoHistory' as const, id: seoHistoryRowId('search_daily', siteId, 'gsc', property, date),
+        value: { table: 'search_daily', row: { site_id: siteId, source: 'gsc', property, date, synced_at: 100,
+            clicks: 1, impressions: 10, ctr: 0.1, position: 11 } },
+    });
+    await expect(store.importCloudPage(siteId, 2, [
+        day(property, '2026-10-10'), day(property, '2026-10-11'), day('https://other.example.test/', '2026-10-14'),
+    ])).resolves.toEqual({ ok: true });
+    await expect(store.finishCloudImport(siteId, 2)).resolves.toMatchObject({ ok: true });
+    await expect(store.finishMove(siteId, 2)).resolves.toMatchObject({ ok: true });
+    const signal = new AbortController().signal;
+    const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, property, Date.now(), signal);
+    const dateRequests: string[] = [];
+    const observation = await fetchHostedGscSync({ gscProperty: property, accessToken: 'fixture', signal, ...basis,
+        http: { async request(input) {
+            const request = JSON.parse(Buffer.from(input.body ?? '').toString());
+            if (request.dimensions[0] === 'date') dateRequests.push(request.startDate);
+            return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ rows: [] })) };
+        } },
+    });
+    expect(dateRequests).toEqual(['2026-10-12']);
+    expect(observation).toMatchObject({ latestFinalDate: '2026-10-11', queries: [], pages: [] });
+});
 
 it('backfills final page evidence when Home first sees a deploy after the daily sync', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

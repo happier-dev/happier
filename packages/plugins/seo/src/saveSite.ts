@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '@happier-dev/plugin-sdk/protocol';
-import { hasSiteTriggerWork, httpUrl, matchesSiteTriggerPlacement, mutateHistory, readHistoryPlacement, readSite,
+import { cloudCrawlLimits, hasSiteTriggerWork, httpUrl, matchesSiteTriggerPlacement, mutateHistory, readHistoryPlacement, readSite,
     retireSiteTriggers, saveSiteInput, siteCollection, SITE_PAGE_LIMIT, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { enrollMissingSiteTriggers, prepareDeployWatcher, triggerProject } from './siteTriggerEnrollment.js';
 
 function triggerScope(site: Site, kind: TriggerKind, cloud: boolean) {
     return kind === 'deploy' ? [site.serverId, site.environmentId, Boolean(site.indexNowKey),
-        ...(cloud ? [site.baseUrl, site.sitemapPageLimit ?? site.noSitemapPageLimit, site.indexNowKey ?? null] : [])]
+        ...(cloud ? [site.baseUrl, cloudCrawlLimits(site), site.indexNowKey ?? null] : [])]
         : [site.gscConnectedAccountId, site.gscProperty, site.cloudGscSecret];
 }
 
@@ -51,7 +51,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         environmentId: input.environmentId ?? null, gscProperty: input.gscProperty ?? null,
         gscConnectedAccountId,
         ...(cloudGscSecret === undefined ? {} : { cloudGscSecret }),
-        noSitemapPageLimit: input.noSitemapPageLimit ?? SITE_PAGE_LIMIT,
+        noSitemapPageLimit: input.noSitemapPageLimit ?? old?.noSitemapPageLimit ?? SITE_PAGE_LIMIT,
         ...(sitemapPageLimit === undefined ? {} : { sitemapPageLimit }),
         ...(checkPolicy === undefined ? {} : { checkPolicy }),
         ...(crawlAfterDeploy === undefined ? {} : { crawlAfterDeploy }),

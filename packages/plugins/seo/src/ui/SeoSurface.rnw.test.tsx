@@ -20,7 +20,6 @@ import { saveSiteInput, sites } from '../sites.js';
 import { plugin } from '../manifest.js';
 import { plugin as dataForSeoPlugin } from '../../../seo-dataforseo/src/manifest.js';
 import { keywordLists } from '../keywords.js';
-import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
 import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { mountSeo, mountSeoSurface, type MountedSeo } from './mount.test-support.js';
@@ -2978,8 +2977,27 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const sessions: Array<{ prompt?: string }> = [];
     const boundary = handlers(false, sessions);
     let active = true;
-    let terms: Array<{ id: string; keyword: string; priority: number; source: 'agent' }> = [];
-    const readLibrary = vi.fn(async () => json({ items: [{ id: 'core', name: 'Core product', terms }], nextCursor: null }));
+    let notify: (() => void) | undefined;
+    const watchAccountData = async (selection: { kind: string; collectionId?: string }, listener: () => void) => {
+      if (selection.kind === 'collection' && selection.collectionId === keywordLists.id) notify = listener;
+      return { dispose() { if (notify === listener) notify = undefined; } };
+    };
+    type KeywordList = ReturnType<typeof keywordLists.schema.parse>;
+    const manual = { id: 'retained', keyword: 'manual term', priority: 1, source: 'manual' } as const;
+    let stored = { rowId: 'core', revision: 1, value: { id: 'core', name: 'Core product', terms: [manual] } as KeywordList };
+    const services = { storage: { account: { collection: (definition: { id: string }) => ({
+      async query() { return { rows: definition.id === keywordLists.id ? [stored] : [], changeCursor: 0 }; },
+      async get(id: string) { return id === stored.rowId ? stored : null; },
+      async put(value: KeywordList, options: { expectedRevision: number }) {
+        expect(definition.id).toBe(keywordLists.id);
+        expect(options.expectedRevision).toBe(stored.revision);
+        stored = { rowId: value.id, revision: stored.revision + 1, value };
+        notify?.();
+        return stored;
+      },
+    }) } } } as unknown as PluginTestServicesFixture;
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services });
+    const readLibrary = vi.fn(() => owner.invokeAction(SEO_ACTION_IDS.keywordsList, {}, { surface: 'ui' }));
     const directSiteRead = vi.fn(boundary.executeAction);
     const inventory = vi.fn(async () => {
       const bytes = new TextEncoder().encode(JSON.stringify({ items: SITES }));
@@ -2995,14 +3013,24 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     try {
       await settle(rail, 'docs.fathom.dev');
       expect(rail.text()).toContain('docs.fathom.dev');
-      mounted = await mountSeoSurface((context) => renderSeoSurface({ ...context, activity: { active } }), {
+      const openLibrary = () => mountSeoSurface((context) => {
+        const entry = renderSeoSurface({ ...context, activity: { active } });
+        if (!entry) throw new Error('Expected the SEO entry provider');
+        return cloneElement(entry as unknown as ReactElement<{ dataClient?: unknown }>, {
+          dataClient: { watchAccountData },
+        }) as typeof entry;
+      }, {
         ...boundary,
         readSitesResource,
         executeAction: async (call) => {
           if (call.action === 'action.spec.get') throw new PluginError({ code: 'plugin_action_unavailable' });
-          return (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList ? readLibrary() : directSiteRead(call);
+          const localId = (call.action as { localId?: string }).localId;
+          if (localId === SEO_ACTION_IDS.keywordsList) return readLibrary();
+          if (localId === SEO_ACTION_IDS.keywordsSave) return owner.invokeAction(localId, call.input as JsonValue, { surface: 'ui' });
+          return directSiteRead(call);
         },
       }, { view: 'keywords' });
+      mounted = await openLibrary();
       await settle(mounted, 'Search & add keywords with AI');
       await act(async () => {
         const field = document.querySelector<HTMLInputElement>('input[aria-label="What to look for"]');
@@ -3021,18 +3049,30 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect(readLibrary).toHaveBeenCalledTimes(1);
       const addition = /"kind":"append","id":"([^"]+)"/.exec(sessions[0]!.prompt!)?.[1];
       expect(addition).toBeDefined();
-      terms = [{ id: `${keywordAdditionTermPrefix(addition!)}1`, keyword: 'pricing optimization', priority: 1, source: 'agent' }];
       active = true;
       await act(async () => mounted!.kit.updateSurface(surface));
       await vi.waitFor(() => expect(readLibrary).toHaveBeenCalledTimes(2));
+      expect(mounted.text()).not.toContain('pricing optimization');
+      await act(async () => {
+        await owner.invokeAction(SEO_ACTION_IDS.keywordsSave, { listId: 'core', operation: { kind: 'append', id: addition! },
+          terms: [{ id: 'proposed', keyword: 'pricing optimization', priority: 1, source: 'agent' }] }, { surface: 'agent' });
+      });
+      await vi.waitFor(() => expect(mounted!.text()).toContain('pricing optimization'));
+      await mounted.pressByName('Undo');
+      await vi.waitFor(() => expect(mounted!.text()).not.toContain('pricing optimization'));
+      expect(stored.value.terms).toEqual([manual]);
+      await mounted.dispose();
+      mounted = await openLibrary();
+      await settle(mounted, 'manual term');
+      expect(mounted.text()).not.toContain('pricing optimization');
       expect.soft(directSiteRead).not.toHaveBeenCalled();
       expect.soft(inventory).toHaveBeenCalledTimes(1);
-      expect(mounted.text()).toContain('pricing optimization');
     } finally {
       await mounted?.dispose();
       mounted = undefined;
       await rail.dispose();
       store.dispose();
+      await owner.dispose();
     }
   });
 

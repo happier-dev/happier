@@ -177,6 +177,72 @@ export async function crawlSite(
     }
     const failed = (failureCode: string) => ({ state: 'failed' as const, failureCode,
         pages: [...pages.values()], discovery: null, sitemapStatus: 'inconclusive' as const, truncated, robots: robotsResult(), llms, links });
+    async function discoverSitemap() {
+        let sitemapStatus: DocumentStatus = 'absent';
+        const sitemapUrls = new Map<string, number>();
+        const sitemapPages = new Set<string>();
+        const sitemapPageLimit = Math.min(MAX_SITEMAP_PAGES, site.sitemapPageLimit ?? MAX_SITEMAP_PAGES);
+        let sitemapFiles = 0;
+        const takeSitemapRequest = () => {
+            if (sitemapFiles === MAX_SITEMAP_FILES) {
+                truncated = true;
+                return false;
+            }
+            sitemapFiles++;
+            return true;
+        };
+        function queueSitemap(url: URL, depth: number) {
+            if (url.origin !== base.origin || sitemapUrls.has(url.href)) return;
+            if (!robots.allows(CRAWLER_AGENT, url)) {
+                sitemapStatus = 'inconclusive';
+                return;
+            }
+            if (depth > MAX_SITEMAP_DEPTH || sitemapUrls.size === MAX_SITEMAP_FILES) {
+                truncated = true;
+                return;
+            }
+            sitemapUrls.set(url.href, depth);
+        }
+        for (const address of robots.sitemaps.length ? robots.sitemaps : ['/sitemap.xml']) {
+            const url = httpUrl(address, base.href);
+            if (url) queueSitemap(url, 0);
+        }
+        sitemapDiscovery: for (const [address, depth] of sitemapUrls) {
+            const document = await readDocument(new URL(address), 'xml', mayFetch, { takeRequest: takeSitemapRequest });
+            if (document.status !== 'present') {
+                if (document.status === 'inconclusive') sitemapStatus = 'inconclusive';
+                continue;
+            }
+            const xml = load(document.body, { xml: true });
+            if (xml('sitemapindex').length) {
+                for (const entry of xml('sitemapindex > sitemap > loc')) {
+                    const nested = httpUrl(xml(entry).text().trim(), document.url.href);
+                    if (nested) queueSitemap(nested, depth + 1);
+                }
+            } else if (xml('urlset').length) {
+                if (sitemapStatus !== 'inconclusive') sitemapStatus = 'present';
+                for (const entry of xml('urlset > url > loc')) {
+                    const target = httpUrl(xml(entry).text().trim(), document.url.href);
+                    if (!target || target.origin !== base.origin || sitemapPages.has(target.href)) continue;
+                    if (!mayFetch(target)) { truncated = true; continue; }
+                    if (sitemapPages.size === sitemapPageLimit) {
+                        truncated = true;
+                        break sitemapDiscovery;
+                    }
+                    sitemapPages.add(target.href);
+                }
+            } else sitemapStatus = 'inconclusive';
+        }
+        return { status: sitemapStatus, pages: sitemapPages };
+    }
+
+    type Sitemap = Awaited<ReturnType<typeof discoverSitemap>>;
+    const usesSitemap = (sitemap: Sitemap) => sitemap.status === 'present' || sitemap.pages.size > 0;
+    const maxPages = options.maxPages ?? Infinity;
+    const sitemapLimit = Math.min(maxPages, site.sitemapPageLimit ?? Infinity);
+    const fallbackLimit = Math.min(maxPages, site.noSitemapPageLimit);
+    const pageLimitFor = (sitemap: Sitemap) => usesSitemap(sitemap) ? sitemapLimit : fallbackLimit;
+    let sitemap: Sitemap | undefined;
     for (;;) {
         if (robotDocument.status === 'inconclusive') return failed('inconclusive');
         if (!mayFetch(base)) return failed('robots_disallowed');
@@ -189,7 +255,7 @@ export async function crawlSite(
         const sameSite = next.hostname.replace(/^www\./, '') === base.hostname.replace(/^www\./, '')
             && next.port === base.port && (next.protocol === base.protocol || next.protocol === 'https:');
         if (!sameSite || pages.has(next.href)) return failed('homepage_redirect_unresolved');
-        if (options.maxPages !== undefined && pages.size >= options.maxPages) {
+        if (pages.size >= maxPages) {
             truncated = true;
             break;
         }
@@ -198,64 +264,22 @@ export async function crawlSite(
         if (changedOrigin) {
             robotDocument = await readRobots();
             robots = applyRobots(robotDocument.body);
+            sitemap = undefined;
+        }
+        // Redirect responses are content pages too. When the discovery mode can change
+        // whether the next page fits, resolve it before following the redirect.
+        if (pages.size >= Math.min(sitemapLimit, fallbackLimit)
+            && robotDocument.status !== 'inconclusive' && mayFetch(base)) {
+            sitemap ??= await discoverSitemap();
+            if (pages.size >= pageLimitFor(sitemap)) {
+                truncated = true;
+                break;
+            }
         }
     }
 
-    let sitemapStatus: DocumentStatus = 'absent';
-    const sitemapUrls = new Map<string, number>();
-    const sitemapPages = new Set<string>();
-    const sitemapPageLimit = Math.min(MAX_SITEMAP_PAGES, site.sitemapPageLimit ?? MAX_SITEMAP_PAGES);
-    let sitemapFiles = 0;
-    const takeSitemapRequest = () => {
-        if (sitemapFiles === MAX_SITEMAP_FILES) {
-            truncated = true;
-            return false;
-        }
-        sitemapFiles++;
-        return true;
-    };
-    function queueSitemap(url: URL, depth: number) {
-        if (url.origin !== base.origin || sitemapUrls.has(url.href)) return;
-        if (!robots.allows(CRAWLER_AGENT, url)) {
-            sitemapStatus = 'inconclusive';
-            return;
-        }
-        if (depth > MAX_SITEMAP_DEPTH || sitemapUrls.size === MAX_SITEMAP_FILES) {
-            truncated = true;
-            return;
-        }
-        sitemapUrls.set(url.href, depth);
-    }
-    for (const address of robots.sitemaps.length ? robots.sitemaps : ['/sitemap.xml']) {
-        const url = httpUrl(address, base.href);
-        if (url) queueSitemap(url, 0);
-    }
-    sitemapDiscovery: for (const [address, depth] of sitemapUrls) {
-        const document = await readDocument(new URL(address), 'xml', mayFetch, { takeRequest: takeSitemapRequest });
-        if (document.status !== 'present') {
-            if (document.status === 'inconclusive') sitemapStatus = 'inconclusive';
-            continue;
-        }
-        const xml = load(document.body, { xml: true });
-        if (xml('sitemapindex').length) {
-            for (const entry of xml('sitemapindex > sitemap > loc')) {
-                const nested = httpUrl(xml(entry).text().trim(), document.url.href);
-                if (nested) queueSitemap(nested, depth + 1);
-            }
-        } else if (xml('urlset').length) {
-            if (sitemapStatus !== 'inconclusive') sitemapStatus = 'present';
-            for (const entry of xml('urlset > url > loc')) {
-                const target = httpUrl(xml(entry).text().trim(), document.url.href);
-                if (!target || target.origin !== base.origin || sitemapPages.has(target.href)) continue;
-                if (!mayFetch(target)) { truncated = true; continue; }
-                if (sitemapPages.size === sitemapPageLimit) {
-                    truncated = true;
-                    break sitemapDiscovery;
-                }
-                sitemapPages.add(target.href);
-            }
-        } else sitemapStatus = 'inconclusive';
-    }
+    sitemap ??= await discoverSitemap();
+    const { status: sitemapStatus, pages: sitemapPages } = sitemap;
 
     const llmsDocument = await readDocument(new URL('/llms.txt', base), 'text', mayFetch);
     llms.status = llmsDocument.status;
@@ -266,11 +290,11 @@ export async function crawlSite(
             if (target && mayFetch(target)) llmsLinks.add(target.href);
         }
     }
-    const useSitemap = sitemapStatus === 'present' || sitemapPages.size > 0;
+    const useSitemap = usesSitemap(sitemap);
     const queued = new Set([...sitemapPages, base.href]);
     const queue = [...queued];
     const claimed = new Set<string>(pages.keys());
-    const pageLimit = Math.min(options.maxPages ?? Infinity, useSitemap ? Infinity : site.noSitemapPageLimit);
+    const pageLimit = pageLimitFor(sitemap);
     let cursor = 0;
     let stopped = false;
     const inFlight = new Set<Promise<void>>();

@@ -103,8 +103,8 @@ export const seoDatabase = {
         await readJsonPage(tx, DIFF_PAGE_SQL, [previous, crawl, '', crawl, previous, ''], 'url', signal);
         await tx.query(GSC_LATEST_FINAL_SQL, [site, ''], { signal });
         await readJsonPage(tx, GSC_DAILY_SQL, [site, '', null, null, null, null, null, null], 'date DESC', signal);
-        await readJsonPage(tx, GSC_DIMENSION_SQL, [site, '', 'query', null, null], 'key', signal);
-        await readJsonPage(tx, GSC_UNOBSERVED_SQL, [site, '', site, site, '', ''], 'url', signal);
+        await readJsonPage(tx, GSC_DIMENSION_SQL, [site, '', 'query', null, null, null], 'key', signal);
+        await readJsonPage(tx, GSC_UNOBSERVED_SQL, [site, '', null, null, ''], 'url', signal);
         await readJsonPage(tx, GSC_DEPLOYS_SQL, [site, null, null, null], 'started_at, id', signal);
     } },
     retention: [{ table: 'crawl_pages', timeColumn: 'fetched_at', changeKeyColumn: 'crawl_id' }],
@@ -255,22 +255,28 @@ export const DIFF_PAGE_SQL = `
 export const GSC_DIMENSION_SQL = `
     SELECT key, json_object('key', key, ${jsonMetrics}, 'windowStart', window_start,
         'windowEnd', window_end, 'incomplete', json(CASE WHEN incomplete=1 THEN 'true' ELSE 'false' END)) AS value
-    FROM search_dimensions own WHERE site_id=? AND source='gsc' AND property=? AND dimension=? AND (? IS NULL OR key>?)
-    AND window_end=(SELECT max(window_end) FROM search_dimensions recent WHERE
-        recent.site_id=own.site_id AND recent.source=own.source AND recent.property=own.property AND recent.dimension=own.dimension)
+    FROM search_dimensions WHERE site_id=?1 AND source='gsc' AND property=?2 AND dimension=?3 AND (?6 IS NULL OR key>?6)
+    AND (?4 IS NULL OR window_start=?4)
+    AND window_end=COALESCE(?5, (SELECT max(window_end) FROM search_dimensions
+        WHERE site_id=?1 AND source='gsc' AND property=?2 AND dimension=?3))
 `;
 export const GSC_DAILY_SQL = `
     SELECT date, json_object('date', date, ${jsonMetrics}) AS value FROM search_daily WHERE site_id=? AND source='gsc' AND property=?
     AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) AND (? IS NULL OR date<?)
 `;
 export const GSC_UNOBSERVED_SQL = `
+    WITH current_window AS (
+        SELECT ?3 AS start, COALESCE(?4, (SELECT max(window_end) FROM search_dimensions
+            WHERE site_id=?1 AND property=?2 AND source='gsc' AND dimension='page')) AS end
+    )
     SELECT p.url, json_object('url', p.url, 'robotsMeta', p.robots_meta, 'impressions', k.impressions) AS value
-    FROM crawl_pages p LEFT JOIN search_dimensions k ON k.site_id=? AND k.property=? AND k.source='gsc' AND k.dimension='page' AND k.key=p.url
-        AND k.window_end=(SELECT max(window_end) FROM search_dimensions recent WHERE recent.site_id=k.site_id
-            AND recent.source=k.source AND recent.property=k.property AND recent.dimension=k.dimension)
-    WHERE p.crawl_id=(SELECT id FROM crawls WHERE site_id=? AND state='succeeded' ORDER BY started_at DESC, id DESC LIMIT 1)
-    AND EXISTS (SELECT 1 FROM search_dimensions WHERE site_id=? AND property=? AND source='gsc' AND dimension='page')
-    AND p.url>? AND p.status_code BETWEEN 200 AND 299
+    FROM current_window w CROSS JOIN crawl_pages p
+    LEFT JOIN search_dimensions k ON k.site_id=?1 AND k.property=?2 AND k.source='gsc' AND k.dimension='page'
+        AND k.key=p.url AND k.window_end=w.end AND (w.start IS NULL OR k.window_start=w.start)
+    WHERE p.crawl_id=(SELECT id FROM crawls WHERE site_id=?1 AND state='succeeded' ORDER BY started_at DESC, id DESC LIMIT 1)
+    AND EXISTS (SELECT 1 FROM search_dimensions WHERE site_id=?1 AND property=?2 AND source='gsc' AND dimension='page'
+        AND window_end=w.end AND (w.start IS NULL OR window_start=w.start))
+    AND p.url>?5 AND p.status_code BETWEEN 200 AND 299
     AND (p.canonical_url IS NULL OR p.canonical_url=p.url) AND COALESCE(k.impressions,0)=0
 `;
 export const GSC_DEPLOYS_SQL = `

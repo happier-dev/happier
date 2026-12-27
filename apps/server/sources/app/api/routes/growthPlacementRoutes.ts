@@ -64,7 +64,7 @@ export function growthPlacementRoutes(app: Fastify): void {
             const run = await runAutomationNow({
                 accountId: request.userId, automationId: request.body.automationId,
                 expectedCloudSeoTarget: { siteId: request.params.siteId, jobKind: 'seo_crawl',
-                    baseUrl: request.body.baseUrl, maxPages: request.body.maxPages },
+                    baseUrl: request.body.baseUrl, maxPages: request.body.maxPages, noSitemapPageLimit: request.body.noSitemapPageLimit },
                 idempotencyKey: request.headers['idempotency-key'],
             });
             if (!run) return reply.code(409).send({ ok: false, error: 'placement_conflict' });

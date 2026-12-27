@@ -125,6 +125,22 @@ it('reports a partial crawl when the homepage redirect reaches the page allowanc
     expect(request.mock.calls.map(([input]) => input.url)).not.toContain(destination);
 });
 
+it.each([false, true])('uses the discovery limit for a redirected homepage (sitemap: %s)', async sitemap => {
+    const root = site.baseUrl + '/';
+    const destination = root + 'landing';
+    const request = vi.fn<HttpService['request']>(async ({ url }) => {
+        if (url === root) return reply(url, 301, { location: destination });
+        if (url.endsWith('/sitemap.xml') && sitemap) {
+            return { ...reply(url), body: Buffer.from(`<urlset><url><loc>${destination}</loc></url></urlset>`) };
+        }
+        return reply(url, url === destination ? 200 : 404);
+    });
+    const result = await crawlSite({ ...site, sitemapPageLimit: 2, noSitemapPageLimit: 1 }, { request },
+        new AbortController().signal, undefined, { minHostDelayMs: 0, maxPages: 2 });
+    expect(result.pages.map(page => page.url)).toEqual(sitemap ? [root, destination] : [root]);
+    if (!sitemap) expect(result.truncated).toBe(true);
+});
+
 it('follows navigation and redirects alongside sitemap entries without marking them as sitemap members', async () => {
     const bodyForPath = new Map([
         ['/sitemap.xml', '<urlset><url><loc>/listed</loc></url></urlset>'],

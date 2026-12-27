@@ -4,7 +4,7 @@ import { defineProtocolJsonValue, defineProtocolObject } from '@happier-dev/plug
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1,
     PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { GSC_SERVICE, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { readSite, requireCloudDailySyncSecret, text, triggerKinds, updateSavedSiteTriggers, wantsTrigger, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
+import { cloudCrawlLimits, readSite, requireCloudDailySyncSecret, text, triggerKinds, updateSavedSiteTriggers, wantsTrigger, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { crawlAfterDeploy, dailySearchSync } from './workflow.js';
 import type { historyLocalInput } from './siteHistoryActions.js';
 
@@ -57,7 +57,7 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
             hosted = {
                 deploymentEnvironment: { serverId: site.serverId, projectSourceId: environment.environment.projectSourceId, environmentId },
                 cloudGrowth: { jobKind: 'seo_crawl', siteId: site.id, baseUrl: site.baseUrl,
-                    maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit,
+                    ...cloudCrawlLimits(site),
                     ...(site.indexNowKey ? { indexNowKey: site.indexNowKey } : {}) },
             };
         }

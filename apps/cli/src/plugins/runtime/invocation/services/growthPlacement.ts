@@ -84,8 +84,7 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
             { revision }, options?.signal ?? seed.signal));
         if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
         return parsed.data;
-    }, async runSeoCrawl(siteId: string, input: { baseUrl: string; maxPages: number; displayName: string },
-        options: { idempotencyKey: string; signal?: AbortSignal }) {
+    }, async runSeoCrawl(siteId, input, options) {
         assertMayUseAccount(seed);
         return runGrowthSeoCrawl(captured, siteId, input, options.idempotencyKey, options.signal ?? seed.signal);
     }, async measureSpeed(siteId: string, input: GrowthSpeedInput, options?: { signal?: AbortSignal }) {

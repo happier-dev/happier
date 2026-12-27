@@ -5,7 +5,7 @@ import { createMachineCrawlLookup } from './crawlTransport.js';
 import type { crawlSite } from './crawler.js';
 import { openSeoDatabase } from './database.js';
 import { notifyCriticalRegression } from './history.js';
-import { integer, readHistoryPlacement, readSite, text, writeSiteHistory } from './sites.js';
+import { cloudCrawlLimits, integer, readHistoryPlacement, readSite, text, writeSiteHistory } from './sites.js';
 
 export const crawlInput = defineProtocolObject({ siteId: text, deploymentId: text.optional(),
     receiptRevision: integer.optional(), deploymentObservedAt: integer.optional(), trigger: text.optional() }, { policy: 'closed' });
@@ -25,7 +25,7 @@ export async function runCrawl(
     if (placement?.placement.kind === 'cloud') {
         if (input.deploymentId || !service.runSeoCrawl) throw new PluginError({ code: 'seo_cloud_crawl_unavailable' });
         const result = await service.runSeoCrawl(site.id, {
-            baseUrl: site.baseUrl, maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit, displayName: site.displayName,
+            baseUrl: site.baseUrl, ...cloudCrawlLimits(site), displayName: site.displayName,
         }, { idempotencyKey: context.invocationId ?? globalThis.crypto.randomUUID(), signal: context.signal });
         if (!result.ok) throw new PluginError({ code: result.error });
         const { ok: _ok, ...crawl } = result;

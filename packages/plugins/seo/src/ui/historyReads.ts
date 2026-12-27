@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { SEO_PLUGIN_ID } from '../seoActionIds.js';
@@ -18,23 +18,30 @@ export function parseSeoHistory(content: Readonly<{ bytes: Uint8Array }> | undef
   }
 }
 
-// The Site operand selects the placed reads. A legacy full SEO dataKv hint also matches it.
-export function useSeoHomeRevision(siteId: string | undefined) {
+type AccountDataSelection = Parameters<NonNullable<ReturnType<typeof usePluginUiDataClientOrNull>>['watchAccountData']>[0];
+
+export function useSeoAccountDataChanges(selection: AccountDataSelection | null, onChange: () => void) {
   const { active } = usePluginSurfaceActivity();
   const data = usePluginUiDataClientOrNull();
-  const [revision, setRevision] = useState(0);
   useEffect(() => {
-    if (!active || !siteId || !data) return;
+    if (!active || !selection || !data) return;
     const controller = new AbortController();
     let watch: Readonly<{ dispose(): void }> | undefined;
-    void data.watchAccountData({ kind: 'kv', key: siteId }, () => {
-      if (!controller.signal.aborted) setRevision(current => current + 1);
+    void data.watchAccountData(selection, () => {
+      if (!controller.signal.aborted) onChange();
     }, { signal: controller.signal }).then(opened => {
       if (controller.signal.aborted) opened.dispose();
       else watch = opened;
-    }).catch(() => { /* The placed reads still have their ordinary recovery actions. */ });
+    }).catch(() => { /* Reads still have their ordinary recovery actions. */ });
     return () => { controller.abort(); watch?.dispose(); };
-  }, [active, data, siteId]);
+  }, [active, data, onChange, selection]);
+}
+
+// The Site operand selects the placed reads. A legacy full SEO dataKv hint also matches it.
+export function useSeoHomeRevision(siteId: string | undefined) {
+  const [revision, setRevision] = useState(0);
+  const selection = useMemo(() => siteId ? { kind: 'kv' as const, key: siteId } : null, [siteId]);
+  useSeoAccountDataChanges(selection, useCallback(() => setRevision(current => current + 1), []));
   return revision;
 }
 
