@@ -9,6 +9,12 @@ packages/protocol/src/**/*.generated.json text eol=lf
 packages/plugins/**/*.generated.ts text eol=lf
 packages/plugins/**/*.generated.go text eol=lf
 
+# Every Home records a checksum of the database steps it ran, and the upgrade fixtures check theirs.
+apps/server/prisma/**/*.prisma text eol=lf
+apps/server/prisma/**/*.sql text eol=lf
+apps/server/scripts/**/*.prisma text eol=lf
+apps/server/scripts/**/*.sql text eol=lf
+
 # Generated minified WebView runtimes shipped as packaged assets: byte-exact (freshness checks and
 # the runtime compare bytes), and their string literals keep whitespace that diff checks would flag.
 apps/ui/sources/components/markdown/*.generated.bundle binary
