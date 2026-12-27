@@ -1183,6 +1183,60 @@ it.each(['agent_start_context_unavailable', 'role_source_incomplete'] as const)(
   expect(deps.executionRunStart).not.toHaveBeenCalled();
 });
 
+it.each(['execution.run.start', 'subagents.plan.start', 'subagents.delegate.start', 'review.start'] as const)(
+  'carries the Session’s named Account default through %s when overrides are allowed', async (actionId) => {
+    const deps = createDeps({
+      reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
+    });
+    const connectedServices = 'openai-codex';
+    const input = actionId === 'execution.run.start' ? { ...RUN_START_BASE, connectedServices }
+      : actionId === 'review.start' ? { sessionId: 's1', scope: 'repository', instructions: 'Review',
+          reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY, connectedServices }] }
+      : { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Plan',
+          connectedServicesByBackendTargetKey: { [START_TARGET_KEY]: connectedServices } };
+    const outcome = await createActionExecutor(deps).execute(actionId, input, {
+      ...RUN_DISPATCHER_CALLER, actionCaller: START_CONTEXT.caller, agentStartContext: START_CONTEXT,
+    });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+    expect(deps.executionRunStart).toHaveBeenCalledWith('s1', expect.objectContaining({
+      connectedServicesDefaultServiceIds: ['happier.agent.codex/openai-codex'],
+    }), expect.anything());
+  },
+);
+
+it.each(['person', 'automation'] as const)('carries a named Account default for a Role Run started by %s', async initiator => {
+  const role = { roleId: 'scout', name: 'Scout', instructions: 'Inspect', enabled: true,
+    engine: { agentTargetKey: START_TARGET_KEY }, runsAs: { kind: 'background_run', intent: 'task' },
+    workspaceWrites: 'deny', secondOpinion: 'off' } as const;
+  const deps = createDeps({ executionRunCheckProtocolV2: async () => ({ ok: true }) });
+  const connectedServicesDefaultServiceIds = ['happier.agent.codex/openai-codex'];
+  const { backendTarget: _backendTarget, ...start } = RUN_START_BASE;
+  const outcome = await createActionExecutor(deps).execute('execution.run.start', {
+    ...start, roleId: role.roleId, connectedServicesDefaultServiceIds,
+  }, {
+    surface: initiator === 'person' ? 'ui' : 'rpc',
+    authority: initiator === 'person' ? 'present_user' : 'account_automation',
+    defaultSessionId: 's1', agentStartContext: { ...START_CONTEXT, roles: { [role.roleId]: role } },
+  });
+  expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+  expect(deps.executionRunStart).toHaveBeenCalledWith('s1', expect.objectContaining({
+    roleId: role.roleId, connectedServicesDefaultServiceIds,
+  }), expect.anything());
+});
+
+it('admits a named Account default as an override before dispatch from a Session', async () => {
+  const deps = createDeps();
+  const result = await createActionExecutor(deps).execute('execution.run.start', {
+    ...RUN_START_BASE, connectedServices: 'openai-codex',
+  }, { ...RUN_DISPATCHER_CALLER, sessionAgentSpawnPolicyV1: { allowConnectedServicesOverride: false } });
+  expect(result).toMatchObject({
+    ok: false,
+    errorCode: 'policy_denied_field',
+    details: { agentStartRefusal: { field: 'connectedServices' } },
+  });
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+});
+
 it('admits the actual per-engine connected-service selections before fan-out dispatch', async () => {
   const deps = createDeps();
   const result = await createActionExecutor(deps).execute('subagents.plan.start', {

@@ -1096,6 +1096,9 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
             ? Object.fromEntries(Object.entries(shorthandOptions.data).map(([key, value]) => [key, { value, updatedAtMs: baseline.configuration?.configOptions?.[key]?.updatedAtMs ?? 0 }]))
             : unresolved : undefined;
     const connected = input.connectedServices === undefined ? undefined : normalizeConnectedServiceSelectionInput(input.connectedServices);
+    const connectedServices = connected && !connected.ok ? unresolved : connected?.bindings;
+    const hasNamedDefault = (Array.isArray(input.connectedServicesDefaultServiceIds) && input.connectedServicesDefaultServiceIds.length > 0)
+        || (connected?.ok === true && connected.defaultServiceIds.length > 0);
     const runMachineId = context.executionRunTargetMachineId
         ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined);
     return {
@@ -1109,7 +1112,8 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
         ...(input.agentModeId !== undefined || input.acpSessionModeId !== undefined ? { agentModeId: selection(z.string().check(z.minLength(1)), input.agentModeId ?? input.acpSessionModeId) } : {}),
         ...(configOptions !== undefined ? { configOptions } : {}),
         ...(input.launchProfileId !== undefined ? { profileId: selection(SessionSpawnNewInputV2Schema.shape.profileId._zod.def.innerType, input.launchProfileId) } : {}),
-        ...(connected !== undefined ? { connectedServices: connected.ok && connected.defaultServiceIds.length === 0 ? connected.bindings : unresolved } : {}),
+        ...(connectedServices !== undefined ? { connectedServices } : {}),
+        ...(hasNamedDefault ? { requestsConnectedServiceDefaults: true } : {}),
         ...(input.capabilitySelection !== undefined ? { capabilitySelection: selection(SessionSpawnNewInputV2Schema.shape.capabilitySelection._zod.def.innerType, input.capabilitySelection) } : {}),
         ...(input.transcriptStorage !== undefined ? { transcriptStorage: selection(SessionSpawnNewInputV2Schema.shape.transcriptStorage._zod.def.innerType, input.transcriptStorage) } : {}),
     };

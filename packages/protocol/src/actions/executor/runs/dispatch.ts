@@ -3,8 +3,6 @@ import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/run
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
-import { normalizeConnectedServiceSelectionInput } from '../../../connect/normalizeConnectedServiceSelectionInput.js';
-import { actionInputIssueFailure } from '../actionInputValidation.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
 import { normalizeActionExecutorThrownError, completeActionResult, completeExecutionRunServiceActionResult } from '../resultProjection.js';
@@ -58,6 +56,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
               || data.modelSelection !== undefined
               || data.sessionConfigOptionOverrides !== undefined
               || data.connectedServices !== undefined
+              || (Array.isArray(data.connectedServicesDefaultServiceIds) && data.connectedServicesDefaultServiceIds.length > 0)
             )
           );
           const secretReferenceOverlay = data.secretReferenceOverlay !== undefined;
@@ -110,25 +109,6 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             request.sessionConfigOptionOverrides = runOptions.options.sessionConfigOptionOverrides;
           } else {
             delete request.sessionConfigOptionOverrides;
-          }
-          // Normalize the agent-friendly connected-services selection at the ONE boundary; malformed
-          // input fails closed with invalid_parameters (the run is never started on a bad selection).
-          if (request.connectedServices !== undefined) {
-            const normalized = normalizeConnectedServiceSelectionInput(request.connectedServices);
-            if (!normalized.ok) {
-              return classifyExecutionRunStartFailure(
-                actionInputIssueFailure({ code: 'invalid_selection', path: ['connectedServices'] }),
-                'noRunCreated',
-              );
-            }
-            request.connectedServices = normalized.bindings;
-            // Preserve bare per-service defaults (RO-F5) alongside explicit pins; the run-start owner
-            // resolves each named service's stored default and merges it UNDER explicit selections.
-            if (normalized.defaultServiceIds.length > 0) {
-              request.connectedServicesDefaultServiceIds = normalized.defaultServiceIds;
-            } else {
-              delete request.connectedServicesDefaultServiceIds;
-            }
           }
           const executionRunPermission = resolveAgentExecutionRunPermission(
             ctx,
@@ -395,7 +375,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
               || start.teamCredentialModel !== undefined || (start.intent === 'agent' && (
                 start.cwd !== undefined || start.capabilitySelection !== undefined || start.modelId !== undefined
                 || start.modelSelection !== undefined || start.sessionConfigOptionOverrides !== undefined
-                || start.connectedServices !== undefined));
+                || start.connectedServices !== undefined || (Array.isArray(start.connectedServicesDefaultServiceIds) && start.connectedServicesDefaultServiceIds.length > 0)));
             const secretReferenceOverlay = start.secretReferenceOverlay !== undefined;
             const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, dispatchOpts, {
               startAndWait: false, exactInputResults, runScopedAgentBindings, secretReferenceOverlay,

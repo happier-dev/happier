@@ -137,6 +137,65 @@ it.each(['owner', 'hosted member'] as const)('resolves the %s’s saved Muse pro
   }
 });
 
+it.each([true, false])('opens only the named saved sign-in for a detached Codex Run (saved=%s)', async (saved) => {
+  const serverHttpBaseUrl = 'https://requester.example';
+  const serverId = 'fixture-home';
+  const credentials = bindRequesterSessionCredentialScope({
+    token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`,
+    encryption: null,
+  }, { serverId, serverHttpBaseUrl, requesterSession: {
+    sessionId: 'requester-session',
+    attribution: { accountId: 'requester', serverId, machineId: 'fixture-machine', installationId: 'fixture-installation' },
+    machineAdmission: { custodianAccountId: 'machine-owner', role: 'use' },
+  } });
+  const contributions = getResolvedContributionRegistry();
+  const authorized = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId: 'codex', contributions })?.authorizedPurposes;
+  const subscription = authorized?.find(purpose => purpose.serviceRefs[0]?.localId === 'openai-codex');
+  const apiKey = authorized?.find(purpose => purpose.serviceRefs[0]?.localId === 'openai');
+  if (!subscription?.serviceRefs[0] || !apiKey?.serviceRefs[0]) throw new Error('Missing bundled Codex account choices');
+  const serviceId = `${subscription.serviceRefs[0].pluginId}/${subscription.serviceRefs[0].localId}`;
+  const selectedIds = [serviceId];
+  const home = vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe(serverHttpBaseUrl);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    if (url.pathname === '/v2/account/settings') return { status: 200,
+      data: { content: { t: 'plain', v: {} }, version: 9 } };
+    if (url.pathname === '/v1/account/encryption/currentness') return { status: 200,
+      data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 9 }) };
+    if (url.pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) {
+      return { status: 200, data: { status: 'present', revision: 3,
+        content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [
+          ...(saved ? [{ purpose: subscription.purpose, target: { kind: 'account', account: { service: subscription.serviceRefs[0], accountId: 'saved-subscription' } } }] : []),
+          { purpose: apiKey.purpose, target: { kind: 'account', account: { service: apiKey.serviceRefs[0], accountId: 'saved-api-key' } } },
+        ] } } } } };
+    }
+    return { status: 404, data: { error: 'unsupported' } };
+  });
+  onTestFinished(() => { home.mockRestore(); });
+
+  const defaults = await resolveDetachedRunManagedDefaults({
+    sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    connectedServicesDefaultServiceIds: selectedIds, permissionMode: 'read_only',
+    retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', promptCredentials: credentials,
+  }, { machineId: 'fixture-machine', agentSandbox: {
+    machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false,
+  } });
+  const selected = resolveExecutionRunConnectedServicesSelection({
+    launchAuthority: 'requester', backendId: 'codex', backendSourceKind: 'built_in',
+    agentCatalogEntry: findCatalogEntry('codex'), contributions,
+    connectedServices: defaults?.connectedServices, connectedServicesDefaultServiceIds: selectedIds,
+  });
+  if (!saved) {
+    await expect(selected).rejects.toMatchObject({ code: 'execution_run_connected_services_failed' });
+    return;
+  }
+  const result = await selected;
+  expect(Object.fromEntries(Object.entries(result?.bindings.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source !== 'native'))).toEqual({
+    [serviceId]: { source: 'connected', selection: 'profile', profileId: 'saved-subscription' },
+  });
+});
+
 it('reads a local child Run’s defaults from its admitted requester Home, not the installed Home', async () => {
   onTestFinished(() => { vi.restoreAllMocks(); });
   const requesterHome = 'https://requester-home.test';

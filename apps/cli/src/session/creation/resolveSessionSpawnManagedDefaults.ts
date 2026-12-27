@@ -31,7 +31,10 @@ import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults
 
 type SpawnDefaultSelections = Pick<SessionSpawnNewInputV2,
   'executionTarget' | 'agentTarget' | 'projectContext' | 'approvalProfileId' | 'primaryTeamId' | 'initialAccess' | 'permissionMode' | 'modelSelection' | 'configuration' | 'teamCredentialBindings' | 'identity' | 'attestedContext' | 'isolationOverride' | 'sourceContext' | 'sessionPlacement'>
-  & Readonly<{ connectedServices?: SessionSpawnNewInputV2['connectedServices'] | null }>;
+  & Readonly<{
+    connectedServices?: SessionSpawnNewInputV2['connectedServices'] | null;
+    connectedServicesDefaultServiceIds?: readonly string[];
+  }>;
 
 export type SessionSpawnIsolationDecision = Readonly<{
   policy: MachineIsolationPolicyV1;
@@ -204,7 +207,9 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     explicitPurposes.push({ purpose: entry.purpose, service: entry.service, target, teamResource: null });
     explicitPurposeKeys.add(purposeKey);
   }
-  if (explicitPurposes.length > 0 || teamCredentialModel) {
+  const namedDefaultServices = new Set(input.connectedServicesDefaultServiceIds);
+  if (explicitPurposes.length > 0 || teamCredentialModel || namedDefaultServices.size > 0) {
+    // A Run naming defaults chooses which saved sign-ins participate.
     // An exact Team model settles the optional Agent authentication purposes.
     // An explicit authentication choice retains required defaults and distinct Cloud credentials.
     // Submit both through managed precedence so purpose locks still apply.
@@ -215,9 +220,10 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
       agentId: params.agentId, contributions: readCurrentContributionRegistry(), sessionSource: params.sessionSource ?? 'local',
     })?.declarations.filter(entry => entry.required || entry.sessionSource === 'cloud').map(entry => entry.purpose));
     for (let i = 0; i < indexedDeclarations.length; i += 1) {
-      const { entry, purposeKey } = indexedDeclarations[i]!;
-      const allowDefaults = optionalAgentPurposes ? !optionalAgentPurposes.has(purposeKey)
-        : defaultedAgentPurposes?.has(entry.purpose.purpose);
+      const { entry, purposeKey, serviceKey } = indexedDeclarations[i]!;
+      const allowDefaults = namedDefaultServices.size > 0 ? namedDefaultServices.has(serviceKey)
+        : optionalAgentPurposes ? !optionalAgentPurposes.has(purposeKey)
+          : defaultedAgentPurposes?.has(entry.purpose.purpose);
       if (explicitPurposeKeys.has(purposeKey) || allowDefaults) continue;
       explicitPurposes.push({ ...entry, target: null, teamResource: null });
       explicitPurposeKeys.add(purposeKey);

@@ -153,7 +153,12 @@ export function preprocessRunStartConnectedServicesInput(raw: ExecutionRunStartA
   if (typeof selection !== 'string' && !Array.isArray(selection)) return raw;
   const normalized = normalizeConnectedServiceSelectionInput(selection);
   if (!normalized.ok) return raw;
-  return { ...record, connectedServices: normalized.bindings };
+  return {
+    ...record,
+    connectedServices: normalized.bindings,
+    ...(normalized.defaultServiceIds.length > 0
+      ? { connectedServicesDefaultServiceIds: normalized.defaultServiceIds } : {}),
+  };
 }
 
 function preprocessExecutionRunStartInput(raw: ExecutionRunStartActionRawInput): unknown {
@@ -511,7 +516,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         {
           path: 'connectedServices',
           title: 'Connected services (json)',
-          description: 'Optional connected-services selection for the run backend. Accepts "native", a per-service string ("<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.',
+          description: 'Optional connected-services selection for the run backend. Accepts "native", a per-service string ("<service>" for its saved Account default, "<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.',
           widget: 'textarea',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },

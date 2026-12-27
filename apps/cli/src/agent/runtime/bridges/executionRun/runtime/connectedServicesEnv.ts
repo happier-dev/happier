@@ -194,7 +194,14 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
         });
     }
     const hadExplicit = Object.keys(explicitBindingsByServiceId).length > 0;
-    const defaultServiceIdsToResolve = (params.connectedServicesDefaultServiceIds ?? []).filter(
+    const namedDefaultServiceIds = params.connectedServicesDefaultServiceIds ?? [];
+    const missingNamedDefault = (serviceId: string) => new ExecutionRunConnectedServicesError(
+        `No stored connected-service default for '${serviceId}' on backend '${backendId}'`,
+    );
+    for (const serviceId of namedDefaultServiceIds) {
+        if (explicitBindingsByServiceId[serviceId]?.source === 'native') throw missingNamedDefault(serviceId);
+    }
+    const defaultServiceIdsToResolve = namedDefaultServiceIds.filter(
         (serviceId) => !Object.prototype.hasOwnProperty.call(explicitBindingsByServiceId, serviceId),
     );
 
@@ -250,9 +257,7 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
     for (const serviceId of defaultServiceIdsToResolve) {
         const binding = resolvedDefaults?.connectedServices.bindingsByServiceId[serviceId];
         if (!binding || binding.source === 'native') {
-            throw new ExecutionRunConnectedServicesError(
-                `No stored connected-service default for '${serviceId}' on backend '${backendId}'`,
-            );
+            throw missingNamedDefault(serviceId);
         }
         merged[serviceId] = binding;
     }

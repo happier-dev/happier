@@ -51,8 +51,10 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
   const accountSettingsContext = bootstrap?.accountSettingsContext ?? requester?.accountSettingsContext;
   const operationContext = bootstrap?.savedSecretOperationContext ?? requester?.savedSecretOperationContext;
   // The person's own device names the account of a Run on another person's computer, which can't look up their default.
-  const connectedServices = readBackgroundRunAccountsV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
-    connectedServices: params.connectedServices }, requester?.runSignIns);
+  const connectedServices = params.connectedServices === undefined && params.connectedServicesDefaultServiceIds?.length
+    ? undefined
+    : readBackgroundRunAccountsV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+      connectedServices: params.connectedServices }, requester?.runSignIns);
   const requesterHome = bootstrap?.homeServerIdentityId && bootstrap.readHomeSessionDefaults
     ? { homeId: bootstrap.homeServerIdentityId, read: bootstrap.readHomeSessionDefaults,
         isCurrent: () => bootstrap.isCurrent(params.signal) }
@@ -84,6 +86,7 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       permissionMode: parseAgentPermissionIntentV1Alias(params.permissionMode) ?? undefined,
       ...(explicitModel ? { modelSelection: explicitModel } : {}),
       ...(connectedServices !== undefined ? { connectedServices } : {}),
+      connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds,
       configuration: withSessionNativeSandbox(params.modelSelection === null || params.teamCredentialModel ? {
         mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0, selectionSource: 'explicit' },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
