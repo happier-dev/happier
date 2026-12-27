@@ -39,15 +39,16 @@ import { workflowActionTranslationsEnglish as workflowActionTranslations } from 
 const preExecutionProblemCopy = {
     machineCheckFailed: 'Happier couldn’t check the machine this workflow uses.',
     agentProbeFailed: 'Happier couldn’t check whether the selected agent can start.',
-    selectionUnavailable: 'The workflow’s selected target is unavailable.',
+    selectionUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'selection_unavailable' }).text,
     actionUnavailable: 'This action is unavailable for the workflow’s target.',
     sessionWorkspaceRequired: 'This command can only run from a Session with a managed workspace.',
     sessionCreationUnavailable: 'The selected agent cannot start a session for this workflow.',
     detachedExecutionUnavailable: 'The selected agent cannot run this workflow step in the background.',
     materializationUnavailable: 'Happier couldn’t prepare this workflow to start.',
     connectedAccountPreparationBlocked: "Happier couldn’t prepare the Connected Account for this Run.",
-    profileUnavailable: 'The preset selected by this workflow is unavailable.',
-    engineUnavailable: 'The agent selected for this role is unavailable.',
+    profileUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'profile_unavailable' }).text,
+    engineUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'engine_unavailable' }).text,
+    savedSecretUnavailable: readWorkflowOperationProblemCopyV1('saved_secret_unavailable').text,
 };
 
 const prAdmissionReviewCopy = {
@@ -1293,7 +1294,7 @@ export const en = {
         title: 'That did not work',
         waitingTitle: 'Not possible yet',
         subtreeDenied: 'An agent can only start work in its own session or in sessions it leads.',
-        roleTargetUnavailable: 'This role cannot be used here.',
+        roleTargetUnavailable: WORKFLOW_OPERATION_PROBLEM_COPY_V1.role_target_unavailable.text,
         accountRolesUnavailableTitle: 'Account roles unavailable',
         // The Protocol owns the English copy; localized values use the string type.
         accountRolesUnavailable: ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1['read-failed'] as string,

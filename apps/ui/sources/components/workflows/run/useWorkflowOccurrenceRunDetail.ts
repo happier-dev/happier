@@ -134,10 +134,11 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
     const run = directDetailIsCurrent
         ? directDetail.detail
         : cachedRun;
-    const runProblem = run ? resolveWorkflowRunProblemPresentation(run) : null;
     const privateContent = directDetailIsCurrent
         ? directDetail.privateContent
         : null;
+    const runProblem = run ? resolveWorkflowRunProblemPresentation(run,
+        privateContent?.failureDetail.kind === 'available' ? privateContent.failureDetail.failureCause : undefined) : null;
     // The occurrence's start is immutable: a newer cached status never makes it stale, so it keeps its
     // last opened value instead of falling back to the bare cause between direct reads.
     const conversationTrigger = readAutomationRunDetailConversationTrigger(directDetail?.privateContent);

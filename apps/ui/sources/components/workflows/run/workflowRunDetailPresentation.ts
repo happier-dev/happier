@@ -15,7 +15,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeKnownWorkflowRunFailure, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowConversationProblem, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowWorkspaceProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -37,7 +37,6 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import type { WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
-import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import {
     describeWorkflowRunState,
     isTerminalWorkflowRunState,
@@ -493,14 +492,6 @@ const RECORDED_TRANSPORT_FAILURE_KEYS = {
     // The stored Session reply was altered by secret masking; the decode reason stays in Technical details.
     [WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE]: 'workflows.recovery.replySecretMasked',
 } as const satisfies Readonly<Record<string, TranslationKeyNoParams>>;
-
-export function describeWorkflowPreExecutionFailure(cause: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1 | undefined): WorkflowProblemPresentation | null {
-    if (cause?.errorCode === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && cause.phase === WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1)
-        return { code: null, title: t('workflows.problem.title'), message: t('errors.workflowPreviewSaveRequired'),
-            repair: 'none', repairLabel: null, accessibilitySemantics: 'alert' };
-    if (cause?.errorCode !== 'target_unavailable') return null;
-    return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined);
-}
 
 function describeRecordedTransportFailure(code: string): string | null {
     const key = Object.hasOwn(RECORDED_TRANSPORT_FAILURE_KEYS, code)

@@ -35,7 +35,8 @@ import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readWorkflowStepRefusedNameV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import {
@@ -240,8 +241,8 @@ const WORKFLOW_TARGET_REASON_SHAPES = {
     publisher_machine_unavailable: UNAVAILABLE_TARGET,
     requester_runtime_unavailable: UNAVAILABLE_TARGET,
     credentialed_factory_failed: UNAVAILABLE_TARGET,
-    profile_unavailable: { messageKey: 'workflows.problem.preExecution.profileUnavailable', repair: 'none' },
-    engine_unavailable: { messageKey: 'workflows.problem.preExecution.engineUnavailable', repair: 'none' },
+    profile_unavailable: { repair: 'none' },
+    engine_unavailable: { repair: 'none' },
     machine_check_failed: { messageKey: 'workflows.problem.preExecution.machineCheckFailed', repair: 'retry' },
     agent_probe_failed: { messageKey: 'workflows.problem.preExecution.agentProbeFailed', repair: 'retry' },
     agent_not_installed: { messageKey: 'machineAgents.notInstalled', repair: 'none' },
@@ -249,12 +250,12 @@ const WORKFLOW_TARGET_REASON_SHAPES = {
     dependency_not_installed: { messageKey: 'machineAgents.blockSetUpToStart', repair: 'none' },
     session_unavailable: { messageKey: 'workflows.problem.conversationChecks.session_unavailable', repair: 'none' },
     action_unavailable: { messageKey: 'workflows.problem.preExecution.actionUnavailable', repair: 'none' },
-    selection_unavailable: { messageKey: 'workflows.problem.preExecution.selectionUnavailable', repair: 'none' },
+    selection_unavailable: { repair: 'none' },
     session_creation_unavailable: { messageKey: 'workflows.problem.preExecution.sessionCreationUnavailable', repair: 'none' },
     detached_execution_unavailable: { messageKey: 'workflows.problem.preExecution.detachedExecutionUnavailable', repair: 'none' },
     workspace_unavailable: { messageKey: 'workflows.problem.workspaceUnavailable', repair: 'none' },
     team_key_own_start_only: { messageKey: 'session.startFailure.teamCredentialBinding.ownStartRequired', repair: 'none' },
-} as const satisfies Readonly<Record<WorkflowTargetUnavailableReasonV1, Pick<WorkflowProblemShape, 'messageKey' | 'repair'>>>;
+} as const satisfies Readonly<Record<WorkflowTargetUnavailableReasonV1, Pick<WorkflowProblemShape, 'repair'> & Partial<Pick<WorkflowProblemShape, 'messageKey'>>>>;
 
 export function formatWorkflowDefinitionContentUnavailableReason(reason: WorkflowDefinitionContentUnavailableReasonV1): string {
     return t(WORKFLOW_CONTENT_REASON_KEYS[reason]);
@@ -567,7 +568,8 @@ export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
     roleId?: string;
 }> & RoleEngineUnavailableDisplayV1): WorkflowProblemPresentation {
     const reason = diagnostic?.reason;
-    const presentation = present('target_unavailable', { ...UNAVAILABLE_TARGET,
+    const copy = readWorkflowOperationProblemCopyV1('target_unavailable', diagnostic);
+    const presentation = present('target_unavailable', { ...UNAVAILABLE_TARGET, messageKey: copy.key,
         ...(reason === undefined ? {} : WORKFLOW_TARGET_REASON_SHAPES[reason]),
         ...(reason === 'platform_unsupported' && diagnostic?.platformReason === 'arch'
             ? { messageKey: 'machineAgents.unsupportedArch' } : {}) });
@@ -614,6 +616,7 @@ const GENERIC_RUN_FAILURE: WorkflowProblemShape = {
 /** A Run can fail before it has an invocation that could carry its cause. */
 export function resolveWorkflowRunProblemPresentation(
     run: Pick<WorkflowRunSummaryV1, 'state' | 'errorCode'>,
+    cause?: ActionFailureCauseV1,
 ): WorkflowProblemPresentation | null {
     const code = run.errorCode ?? null;
     if (run.state === 'missed') return present(null, {
@@ -623,6 +626,14 @@ export function resolveWorkflowRunProblemPresentation(
         repair: 'none', accessibilitySemantics: 'status',
     });
     if (code === null || (run.state !== 'failed' && run.state !== 'interrupted' && run.state !== 'dispatch_failed')) return null;
+    if (cause?.errorCode === code) {
+        if (code === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && cause.phase === WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1) {
+            return present(null, { ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowPreviewSaveRequired' });
+        }
+        if (code === 'target_unavailable') {
+            return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined);
+        }
+    }
     return describeKnownWorkflowRunFailure(code) ?? present(null, GENERIC_RUN_FAILURE);
 }
 
@@ -646,6 +657,9 @@ export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: 
     if (code === 'plugin_action_execution_placement_unavailable') {
         return describeWorkflowTargetUnavailableProblem({ reason: 'action_unavailable' });
     }
+    if (code === 'saved_secret_unavailable') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: readWorkflowOperationProblemCopyV1(code).key,
+    });
     if (isWorkflowOperationErrorCode(code)) return describeWorkflowOperationProblem(code);
     if (code === WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1) return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.requesterMachineAccessReduced',

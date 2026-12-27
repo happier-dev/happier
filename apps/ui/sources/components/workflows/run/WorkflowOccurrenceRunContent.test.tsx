@@ -1,4 +1,5 @@
 import React from 'react';
+import { en as workflowEnglish } from '@/text/translations/workflowTranslations.shared';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
@@ -79,6 +80,7 @@ installAutomationScreensCommonModuleMocks({
     },
     text: {
         translate: (key: string, params?: Record<string, unknown>) => {
+            if (key === 'workflows.problem.preExecution.profileUnavailable') return workflowEnglish.problem.preExecution.profileUnavailable;
             if (key === 'runs.runLabel') return `run ${String(params?.runId ?? '')}`;
             if (key === 'workflows.run.outcomeLine') return `${String(params?.word ?? '')} — ${String(params?.sentence ?? '')}`;
             if (key === 'automations.detail.runMeta.scheduled') return 'Scheduled';
@@ -1864,6 +1866,24 @@ describe('canonical Run page occurrence target', () => {
         await waitForHomeGovernance(() => expect(screen.findByProps({
             title: 'workflows.problem.preExecution.detachedExecutionUnavailable',
         })).toBeTruthy());
+    });
+
+    it('uses the same Preset remedy for the failed Run and its Activity entry', async () => {
+        const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12 });
+        const screen = await respond(row, {
+            events: [{ at: 11, type: 'run_failed', machineId: null, errorCode: row.errorCode,
+                executionAttempt: null, outcome: null, reason: null }],
+            errorDetailEnvelope: JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
+                mode: 'plain',
+                correspondence: { automationId: 'a1', runId: row.id },
+                detail: 'The workflow’s selected target is unavailable.',
+                failureCause: { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable',
+                    httpStatus: null, diagnostic: { reason: 'profile_unavailable' } },
+            })),
+        });
+        const remedy = 'The Preset this step uses is no longer available. Open the Workflow and choose another Preset.';
+        await waitForHomeGovernance(() => expect(screen.findByProps({ title: remedy })).toBeTruthy());
+        expect(screen.findByProps({ title: 'automations.detail.runMeta.historyEvent.run_failed' })?.props.subtitle).toBe(remedy);
     });
 
     it('names the computer a missing Agent belongs on and opens its Agents page', async () => {

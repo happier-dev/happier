@@ -45,6 +45,19 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it.each([
+        ['target_unavailable', 'engine_unavailable', 'workflows.problem.preExecution.engineUnavailable'],
+        ['machine_access_withdrawn', undefined, 'session.machineNoLongerAvailable'],
+        ['saved_secret_unavailable', undefined, 'workflows.problem.preExecution.savedSecretUnavailable'],
+        ['role_target_unavailable', undefined, 'workflows.problem.roleTargetUnavailable'],
+    ] as const)('uses the recorded %s / %s cause when it is available', (errorCode, reason, message) => {
+        const cause = reason === undefined ? undefined : {
+            phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable' as const,
+            httpStatus: null, diagnostic: { reason },
+        };
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode }, cause)?.message).toBe(message);
+    });
+
     it('names the Role and both installed Agents when schedule admission cannot choose one', () => {
         const code = 'target_unavailable';
         const failure = normalizeWorkflowActionThrownError(Object.assign(new Error(code), { code,

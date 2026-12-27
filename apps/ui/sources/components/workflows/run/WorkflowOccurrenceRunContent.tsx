@@ -2,7 +2,7 @@ import { findLast } from '@/utils/findLast';
 import { AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE } from '@happier-dev/protocol/automations/event';
 import { describeWorkflowReplyHandoffProblem, nameMissingAgentProblem, resolveWorkflowRunProblemPresentation } from '../presentation/workflowProblemPresentation';
 import * as React from 'react';
-import { describeWorkflowPreExecutionFailure, formatWorkflowRunStateLabel } from './workflowRunDetailPresentation';
+import { formatWorkflowRunStateLabel } from './workflowRunDetailPresentation';
 import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -535,8 +535,6 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const { automationId, runId } = props.target;
     const detail = useWorkflowOccurrenceRunDetail(props);
     const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, readinessHold, loading, loadFailed, loadFailureCode, cancelling, refresh, handleCancel } = detail;
-    const preExecutionFailure = privateContent?.failureDetail.kind === 'available'
-        ? describeWorkflowPreExecutionFailure(privateContent.failureDetail.failureCause) : null;
     const unknownDate = t('automations.detail.unknownDate');
     const title = runId ? t('runs.runLabel', { runId }) : t('runs.title');
     const canCancel = run?.state === 'queued' || run?.state === 'claimed' || run?.state === 'running';
@@ -558,7 +556,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
             runCreatedAt: run.createdAt, reason: hostedRenewalReason } : undefined;
     const claimedByMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', run?.claimedByMachineId ?? '');
     const claimedByLabel = claimedByMachine ? getMachineDisplayName(claimedByMachine) : null;
-    const problem = nameMissingAgentProblem(preExecutionFailure ?? runProblem,
+    const problem = nameMissingAgentProblem(runProblem,
         { name: claimedByLabel, canManage: canManageMachine(claimedByMachine) });
     const openAgentSetup = problem?.repair === 'agent_setup' && claimedByMachine && accountLifetime ? () => router.push(machinePageHref({
         door: 'rail', target: { machineId: claimedByMachine.id, serverId: accountLifetime.scope.serverId }, page: 'agents' }) as never) : undefined;
@@ -794,7 +792,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                             ) : null}
                         </ItemGroup>
                         <WorkflowOccurrenceCauseAndHistory run={run} events={runHistory} accountLifetime={accountLifetime} active={props.active}
-                            conversationTrigger={detail.conversationTrigger} />
+                            conversationTrigger={detail.conversationTrigger} failureMessage={problem?.message} />
                         {privateContent ? (
                             <AutomationRunDetailPrivateContent content={privateContent} accountLifetime={accountLifetime} />
                         ) : null}
@@ -913,7 +911,7 @@ function SkippedAttentionSourceItem({ sessionId, serverId }: Readonly<{ sessionI
 }
 
 function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, showsPreset = false,
-    managedRunState }: Readonly<{
+    managedRunState, failureMessage }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
     conversationTrigger: OccurrenceDetail['conversationTrigger'];
     events: AutomationV3RunDetail['events'];
@@ -922,6 +920,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
     active: boolean;
     showsPreset?: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
+    failureMessage?: string;
 }>): React.ReactElement {
     const triggerSets = useHeldWorkflowTriggerSets(showsPreset ? [run.automationId] : [], accountLifetime, active);
     const triggerSet = triggerSets.get(run.automationId);
@@ -1033,11 +1032,13 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                             formatAutomationRunHistoryReasonLabel(event.reason),
                                             event.errorCode === null
                                                 ? null
-                                                : resolveWorkflowRunProblemPresentation({
-                                                    state: event.type === 'run_skipped' ? 'skipped'
-                                                        : run.workflowRunState === 'missed' ? 'missed' : 'failed',
-                                                    errorCode: event.errorCode,
-                                                })?.message ?? null,
+                                                : event.type === 'run_failed' && event.errorCode === run.errorCode && failureMessage
+                                                    ? failureMessage
+                                                    : resolveWorkflowRunProblemPresentation({
+                                                        state: event.type === 'run_skipped' ? 'skipped'
+                                                            : run.workflowRunState === 'missed' ? 'missed' : 'failed',
+                                                        errorCode: event.errorCode,
+                                                    })?.message ?? null,
                                             event.executionAttempt === null
                                                 ? null
                                                 : t('automations.detail.runMeta.dispatchAttempt', {
@@ -1090,7 +1091,8 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, showsPres
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
             <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
-                conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} managedRunState={managedRunState} />
+                conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} managedRunState={managedRunState}
+                failureMessage={detail.runProblem?.message} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
                     <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />

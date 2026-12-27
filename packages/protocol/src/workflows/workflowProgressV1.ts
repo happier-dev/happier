@@ -1130,7 +1130,7 @@ const workflowProblemCopy = {
   authenticationFailed: { key: 'errors.authenticationFailed', text: "Authentication failed. Sign in to the Home again." },
   admission_unavailable: { key: 'session.startFailure.cause.admission_unavailable', text: "The requested work cannot be admitted right now." },
   subtreeDenied: { key: 'workflows.problem.subtreeDenied', text: "An agent can only start work in its own session or in sessions it leads." },
-  roleTargetUnavailable: { key: 'workflows.problem.roleTargetUnavailable', text: "This role cannot be used here." },
+  roleTargetUnavailable: { key: 'workflows.problem.roleTargetUnavailable', text: "The selected Role is unavailable. Choose an available Role." },
   rolePolicyUnenforceable: { key: 'errors.rolePolicyUnenforceable', text: "This Agent can’t be limited to reading files. Choose another Agent." },
   roleRunsAsMismatch: { key: 'workflows.problem.roleRunsAsMismatch', text: "This role runs in a way this step cannot use. Choose another role or change how the step runs." },
   policyDeniedField: { key: 'workflows.problem.policyDeniedField', text: "Your agent settings do not allow the requested setting for work an agent starts." },
@@ -1297,7 +1297,23 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   hosted_sql_concurrency_unavailable: workflowProblemCopy.hostedSqlUnavailable,
 } as const satisfies Record<WorkflowOperationErrorCodeV1, { key: string; text: string }>;
 
-export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorCodeV1 | typeof PQ_ACCOUNT_FOREIGN_MACHINE, details?: unknown) {
+const workflowSelectionProblemCopy = {
+  profile_unavailable: { key: 'workflows.problem.preExecution.profileUnavailable', text: "The Preset this step uses is no longer available. Open the Workflow and choose another Preset." },
+  engine_unavailable: { key: 'workflows.problem.preExecution.engineUnavailable', text: "The Agent this step uses is unavailable. Open the Workflow and choose an available Agent." },
+  selection_unavailable: { key: 'workflows.problem.preExecution.selectionUnavailable', text: "A selection this Workflow needs is unavailable. Open the Workflow and check its step settings." },
+  savedSecretUnavailable: { key: 'workflows.problem.preExecution.savedSecretUnavailable', text: "A Saved Secret this step uses is unavailable. Update the Saved Secret in the Workflow or its Preset." },
+} as const;
+
+export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorCodeV1 | typeof PQ_ACCOUNT_FOREIGN_MACHINE | 'saved_secret_unavailable', details?: unknown) {
+  if (code === 'saved_secret_unavailable') return workflowSelectionProblemCopy.savedSecretUnavailable;
+  if (code === 'target_unavailable' && details && typeof details === 'object' && 'reason' in details) {
+    switch (details.reason) {
+      case 'profile_unavailable':
+      case 'engine_unavailable':
+      case 'selection_unavailable':
+        return workflowSelectionProblemCopy[details.reason];
+    }
+  }
   if (code === PQ_ACCOUNT_FOREIGN_MACHINE) {
     return { key: 'errors.pqAccountForeignMachine', text: PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } as const;
   }
