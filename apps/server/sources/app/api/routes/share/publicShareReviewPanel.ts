@@ -402,7 +402,11 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 const people = listButton('Reactions', () => showReactors(comment, people), { 'aria-haspopup': 'dialog' });
                 row.append(people);
             }
-            if (root) row.append(listButton('Reply', () => { replying = { id: comment.id, text: '' }; render(); }));
+            if (root) row.append(listButton('Reply', () => {
+                replying = { id: comment.id, text: '' };
+                render();
+                list.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.focus();
+            }));
             if (comment.mine && comment.opened) {
                 row.append(listButton('Edit', () => { editing = { id: comment.id, text: comment.opened?.text ?? '' }; render(); }),
                     listButton('Delete', () => { deleting = comment.id; render(); }));
@@ -411,6 +415,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         return node;
     }
     function render() {
+        const activeDraft = editing || replying ? list.querySelector<HTMLTextAreaElement>('textarea:focus') : null;
         listRenderAbort?.abort();
         listRenderAbort = new AbortController();
         if (signal.aborted) listRenderAbort.abort();
@@ -453,12 +458,19 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     }, { 'data-primary': '' }));
                     row.append(listButton('Cancel', () => { replying = null; render(); }));
                     item.append(area, row);
-                    queueMicrotask(() => { if (area.isConnected && document.activeElement !== area) area.focus(); });
                 }
                 onList(item, 'click', () => select(root, item));
                 onList(item, 'keydown', event => { if (event.key === 'Enter' && event.target === item) select(root, item); });
                 return item;
             })));
+        if (activeDraft) {
+            const field = [...list.querySelectorAll('textarea')]
+                .find(area => area.getAttribute('aria-label') === activeDraft.getAttribute('aria-label'));
+            if (field) {
+                field.focus({ preventScroll: true });
+                field.setSelectionRange(activeDraft.selectionStart, activeDraft.selectionEnd, activeDraft.selectionDirection);
+            }
+        }
         if (nextBeforeSeq !== null) list.append(listButton('Load earlier comments', () => { void load(nextBeforeSeq!); }, { 'data-comments-more': '' }));
         if (!client.readable) footer.replaceChildren(element('p', { 'data-comments-note': '' }, 'Comments on this link can’t be opened with this key.'));
         else if (review?.commentMode === 'open') {
@@ -489,13 +501,15 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (signal.aborted || review !== reviewAtRequest) return;
         if (!result.ok) fail(result.failure);
         else if (beforeSeq === undefined) acceptNewest(result.value, reviewAtRequest);
-        else if (reviewAtRequest?.commentVisibility === result.value.review.commentVisibility) {
+        else if (reviewAtRequest?.commentVisibility === result.value.review.commentVisibility
+            && reviewAtRequest.commentMode === result.value.review.commentMode
+            && reviewAtRequest.email.mode === result.value.review.email.mode) {
+            // Paging extends the rows and cursor. Only the newest page replaces the review policy.
             const known = new Set(comments.map(comment => comment.id));
             comments = [...comments, ...result.value.comments.filter(comment => !known.has(comment.id))];
             nextBeforeSeq = result.value.nextBeforeSeq;
-            review = result.value.review;
         } else {
-            // This page belongs to a different audience. Start from the first page Home now admits.
+            // Start from the first page Home admits under the changed policy.
             await load();
             return;
         }
@@ -515,6 +529,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             comments = [...newest.comments];
             nextBeforeSeq = newest.nextBeforeSeq;
         }
+        if (editing && !comments.some(comment => comment.id === editing?.id)) editing = null;
+        if (replying && !comments.some(comment => comment.id === replying?.id)) replying = null;
         review = newest.review;
         if (notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
     }
@@ -531,9 +547,6 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (result.failure !== 'unavailable' && result.failure !== 'comments_disabled') return;
             fail(result.failure);
         } else {
-            // Leave an in-progress edit's cursor alone when the review rules still permit the same interaction.
-            if (editing && previous?.commentMode === result.value.review.commentMode
-                && previous.commentVisibility === result.value.review.commentVisibility) return;
             acceptNewest(result.value, previous);
         }
         render();

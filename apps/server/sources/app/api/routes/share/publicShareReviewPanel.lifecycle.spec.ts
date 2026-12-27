@@ -303,6 +303,140 @@ it.each(["off", "ended"] as const)("reconciles an open guest review when its aud
   }
 });
 
+describe.each(["earlier first", "newest first"] as const)("guest review with %s", order => {
+  it.each(["narrowed", "view only", "off", "withdrawn"] as const)("applies the newest %s review with an edit open", async change => {
+    const earlier = createDeferred<Response>();
+    const newest = createDeferred<Response>();
+    const pin = { frameId: "frame", nodeId: "node", x: 0.25, y: 0.5 };
+    const pinned = (id: string, createdAt: number, mine: boolean) => {
+      const row = plainComment(id, id, createdAt);
+      return { ...row, mine, content: { ...row.content, v: {
+        ...row.content.v, publicReview: { ...row.content.v.publicReview, pin },
+      } } };
+    };
+    const mine = pinned("mine", 3, true);
+    const theirs = pinned("theirs", 2, false);
+    const oldest = pinned("oldest", 1, false);
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: 2, comments: [mine, theirs] }))
+      .mockReturnValueOnce(earlier.promise)
+      .mockReturnValueOnce(newest.promise);
+    const response = {
+      narrowed: () => Response.json({
+        ...openReview, commentVisibility: "own_and_replies", nextBeforeSeq: null, comments: [mine],
+      }),
+      "view only": () => Response.json({
+        ...openReview, commentMode: "view_only", nextBeforeSeq: 2, comments: [mine, theirs],
+      }),
+      off: () => Response.json({ error: "public_share_comments_disabled" }, { status: 403 }),
+      withdrawn: () => Response.json({ error: "public_share_unavailable" }, { status: 404 }),
+    }[change];
+    const expected = change === "narrowed" ? ["mine"]
+      : change === "view only" ? (order === "earlier first" ? ["oldest", "theirs", "mine"] : ["theirs", "mine"])
+      : [];
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    const rows = () => [...panel.querySelectorAll("[data-comment-thread]")].map(row => row.getAttribute("data-comment-thread"));
+    const edit = () => panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit comment"]');
+    try {
+      const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+        encrypted: false, storage: null, signal: controller.signal });
+      let pinIds: readonly string[] = [];
+      layer.observePins(pins => { pinIds = pins.map(pin => pin.id); });
+      await vi.waitFor(() => expect(rows()).toEqual(["theirs", "mine"]));
+      expect(pinIds).toEqual(["theirs", "mine"]);
+      const draft = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+      draft.value = "Unsent comment";
+      clickButton(panel, "Edit");
+      edit()!.value = "Unsent edit";
+      edit()!.dispatchEvent(new Event("input", { bubbles: true }));
+      clickButton(panel, "Load earlier comments");
+      document.dispatchEvent(new Event("visibilitychange"));
+
+      const earlierPage = Response.json({ ...openReview, nextBeforeSeq: null, comments: [oldest] });
+      if (order === "earlier first") {
+        earlier.resolve(earlierPage);
+        await vi.waitFor(() => expect(rows()).toEqual(["oldest", "theirs", "mine"]));
+      }
+      newest.resolve(response());
+      await vi.waitFor(() => {
+        expect(rows()).toEqual(expected);
+        expect(panel.querySelector("[data-comments-composer]") !== null).toBe(change === "narrowed");
+      });
+      if (order === "newest first") {
+        earlier.resolve(earlierPage);
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(rows()).toEqual(expected);
+      expect(pinIds).toEqual(expected);
+      expect(draft.value).toBe("Unsent comment");
+      if (change === "narrowed" || change === "view only") {
+        expect(edit()?.value).toBe("Unsent edit");
+        expect(panel.querySelector("[data-comment-thread=mine] [data-primary]") !== null).toBe(change === "narrowed");
+        clickButton(panel, "Cancel");
+      } else {
+        expect(edit()).toBeNull();
+        expect(panel.querySelector<HTMLElement>("[data-comments-status]")?.hidden).toBe(false);
+      }
+    } finally {
+      controller.abort();
+    }
+  });
+});
+
+it.each(["retained", "moderated"] as const)("applies new replies while the edited row is %s", async state => {
+  const pin = { frameId: "frame", nodeId: "node", x: 0.25, y: 0.5 };
+  const row = plainComment("mine", "My comment", 2);
+  const mine = { ...row, content: { ...row.content, v: {
+    ...row.content.v, publicReview: { ...row.content.v.publicReview, pin },
+  } } };
+  const theirs = { ...plainComment("theirs", "Another guest", 1), mine: false };
+  const answer = { ...plainComment("answer", "Owner answer", 3), author: "owner", mine: false, replyTo: theirs.id };
+  const page = (comments: readonly unknown[]) => Response.json({ ...openReview, nextBeforeSeq: null, comments });
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page([mine, theirs]))
+    .mockResolvedValueOnce(page([theirs, answer, ...(state === "retained" ? [mine] : [])]))
+    .mockResolvedValueOnce(page([theirs, answer, mine]));
+  const panel = document.createElement("aside");
+  document.body.append(panel);
+  const controller = new AbortController();
+  const edit = () => panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit comment"]');
+  try {
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    let pinIds: readonly string[] = [];
+    layer.observePins(pins => { pinIds = pins.map(pin => pin.id); });
+    await vi.waitFor(() => expect(pinIds).toEqual(["mine"]));
+    const draft = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    draft.value = "Unsent comment";
+    clickButton(panel, "Edit");
+    edit()!.value = "Unsent edit";
+    edit()!.dispatchEvent(new Event("input", { bubbles: true }));
+    edit()!.focus();
+    edit()!.setSelectionRange(2, 6, "backward");
+
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(panel.querySelector("[data-comment-reply]")?.textContent ?? "").toContain("Owner answer"));
+    if (state === "retained") {
+      expect(pinIds).toEqual(["mine"]);
+      expect(edit()?.value).toBe("Unsent edit");
+      expect(document.activeElement).toBe(edit());
+      expect([edit()?.selectionStart, edit()?.selectionEnd, edit()?.selectionDirection]).toEqual([2, 6, "backward"]);
+    } else {
+      expect(panel.querySelector("[data-comment-thread=mine]")).toBeNull();
+      expect(edit()).toBeNull();
+      expect(pinIds).toEqual([]);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => expect(pinIds).toEqual(["mine"]));
+      expect(edit()).toBeNull();
+    }
+    expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe("Unsent comment");
+  } finally {
+    controller.abort();
+    panel.remove();
+  }
+});
+
 it("keeps retained replies visible after deleting their parent", async () => {
   const review = { commentMode: "open" as const, commentVisibility: "everyone" as const, sealedDiscussionKey: null, email: { mode: "hidden" as const } };
   const comment = (id: string, replyTo: string | null, mine: boolean) => ({
