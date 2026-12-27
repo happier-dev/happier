@@ -1,24 +1,22 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import {
   ExecutionRunGetResponseSchema,
   ExecutionRunStartResponseSchema,
+  ExecutionRunWaitResultSchema,
 } from '@happier-dev/protocol';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { waitFor } from '../../src/testkit/timing';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
-import { callLegacyEncryptedSessionRpc as callSessionRpc } from '../../src/testkit/sessionRpc';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -35,7 +33,7 @@ describe('core e2e: execution runs (plan/delegate) produce structured meta', () 
     intent: 'plan' | 'delegate';
     expectedKind: 'plan_output.v1' | 'delegate_output.v1';
   }): Promise<void> {
-    let ui: ReturnType<typeof createUserScopedSocketCollector> | null = null;
+    let ui: Awaited<ReturnType<typeof connectUiPersonActionClient>> | null = null;
     let localServer: StartedServer | null = null;
     let localDaemon: StartedDaemon | null = null;
     const testDir = run.testDir(`execution-runs-plan-delegate-${randomUUID()}`);
@@ -50,7 +48,6 @@ describe('core e2e: execution runs (plan/delegate) produce structured meta', () 
       await mkdir(daemonHomeDir, { recursive: true });
       await mkdir(workspaceDir, { recursive: true });
 
-      const secret = Uint8Array.from(randomBytes(32));
       await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
 
       const fakeClaudePath = fakeClaudeFixturePath();
@@ -72,11 +69,9 @@ describe('core e2e: execution runs (plan/delegate) produce structured meta', () 
         },
       });
       daemon = localDaemon;
-      const controlToken = (localDaemon.state as any)?.controlToken as string | undefined;
-
-      ui = createUserScopedSocketCollector(serverBaseUrl, auth.token);
-      ui.connect();
-      await waitFor(() => ui!.isConnected(), { timeoutMs: 20_000 });
+      const { controlToken } = localDaemon.state;
+      const actions = await connectUiPersonActionClient({ serverUrl: serverBaseUrl, accountSecret: auth.accountSigningSeed });
+      ui = actions;
 
       const spawnSession = async (scenario: 'plan-json' | 'delegate-json'): Promise<string> => {
         const spawnRes = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
@@ -111,42 +106,35 @@ describe('core e2e: execution runs (plan/delegate) produce structured meta', () 
         intent: 'plan' | 'delegate';
         expectedKind: 'plan_output.v1' | 'delegate_output.v1';
       }): Promise<void> => {
-        const started = await callSessionRpc({
-          ui: ui!,
-          sessionId: params.sessionId,
-          method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
-          req: {
-            intent: params.intent,
-            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-            instructions: `Run ${params.intent}.`,
-            permissionMode: 'read_only',
-            retentionPolicy: 'ephemeral',
-            runClass: 'bounded',
-            ioMode: 'request_response',
-          },
-          secret,
-          schema: ExecutionRunStartResponseSchema,
-          timeoutMs: 40_000,
-        });
+        const { sessionId } = params;
+        const execute = async (
+          actionId: 'execution.run.start' | 'execution.run.wait' | 'execution.run.get',
+          input: unknown,
+        ) => {
+          const outcome = await actions.execute(actionId, input, { defaultSessionId: sessionId });
+          if (!outcome.ok) throw new Error(`${actionId} refused: ${outcome.errorCode}`);
+          return outcome.result;
+        };
+        const { runId } = ExecutionRunStartResponseSchema.parse(await execute('execution.run.start', {
+          sessionId,
+          intent: params.intent,
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          instructions: `Run ${params.intent}.`,
+          permissionMode: 'read_only',
+          retentionPolicy: 'ephemeral',
+          runClass: 'bounded',
+          ioMode: 'request_response',
+        }));
+        const settled = ExecutionRunWaitResultSchema.parse(await execute('execution.run.wait', {
+          sessionId, runId, condition: 'terminal', timeoutSeconds: 60,
+        }));
+        expect(settled).toMatchObject({ ok: true, status: 'succeeded' });
 
-        let finished: any = null;
-        await waitFor(async () => {
-          const res = await callSessionRpc({
-            ui: ui!,
-            sessionId: params.sessionId,
-            method: SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-            req: { runId: started.runId, includeStructured: true },
-            secret,
-            schema: ExecutionRunGetResponseSchema,
-            timeoutMs: 40_000,
-          });
-          if (res.run.status === 'running') return false;
-          finished = res;
-          return true;
-        }, { timeoutMs: 60_000, intervalMs: 250 });
-
-        expect(finished?.run?.status).toBe('succeeded');
-        expect(finished?.structuredMeta?.kind).toBe(params.expectedKind);
+        const finished = ExecutionRunGetResponseSchema.parse(await execute('execution.run.get', {
+          sessionId, runId, includeStructured: true,
+        }));
+        expect(finished.run.status).toBe('succeeded');
+        expect(finished.structuredMeta?.kind).toBe(params.expectedKind);
       };
 
       const sessionId = await spawnSession(`${params.intent}-json`);
@@ -156,7 +144,7 @@ describe('core e2e: execution runs (plan/delegate) produce structured meta', () 
         expectedKind: params.expectedKind,
       });
     } finally {
-      ui?.disconnect();
+      await ui?.close();
       await localDaemon?.stop().catch(() => {});
       await localServer?.stop().catch(() => {});
       if (daemon === localDaemon) daemon = null;
