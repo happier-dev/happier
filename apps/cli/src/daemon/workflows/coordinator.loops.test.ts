@@ -4,6 +4,10 @@ import { validateWorkflowDefinition, type WorkflowDefinitionV1, type WorkflowCon
 import type { WorkflowCoordinatorStore, WorkflowStepExecutor } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { materializeWorkflowStepInput, WorkflowInputResolutionError } from './input';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
@@ -75,6 +79,64 @@ describe('workflow loop outcomes', () => {
     expect(conversations).toEqual(['fresh', expect.stringContaining('from_step'), expect.stringContaining('from_step')]);
     expect(conversations[1]).toContain('revise');
     expect(conversations[2]).not.toBe(conversations[1]);
+  });
+
+  it.each([
+    { order: 'consumer first', producerFirst: false, roleIds: ['background', 'standing', 'standing'] },
+    { order: 'producer first', producerFirst: true, roleIds: ['background', 'standing', 'standing'] },
+    { order: 'matching items', producerFirst: false, roleIds: ['standing', 'standing', 'standing'] },
+  ])('continues the preceding item after restart ($order)', async ({ producerFirst, roleIds }) => {
+    const engine = { kind: 'item', field: 'value' } as const;
+    const produce = { ...step('produce'), execution: { conversation: { kind: 'fresh' as const }, engine } };
+    const consume = { ...step('consume'), execution: { engine, conversation: { kind: 'from_step' as const,
+      producer: { blockId: 'produce', scope: { kind: 'previous_iteration' as const, loopBlockId: 'rounds' } } } } };
+    const definition = { ...workflow([{ kind: 'loop', id: 'rounds',
+      repetition: { kind: 'items', items: { kind: 'input', name: 'items' }, execution: 'sequential', failurePolicy: 'fail_stop' },
+      body: producerFirst ? [produce, consume] : [consume, produce],
+    }]), inputs: [{ name: 'items', valueType: 'json', required: true }], roles: [
+      { roleId: 'background', name: 'Background', runsAs: { kind: 'background_run', intent: 'task' } },
+      { roleId: 'standing', name: 'Standing', runsAs: { kind: 'session' } },
+    ].map(role => ({ ...role, instructions: roleInstructionsFromTextV1('Work'),
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } })) };
+    const inputs = { items: roleIds.map(role => ({ role })) };
+    const initial = run(workflow([]));
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+      context: { source: { kind: 'inline' }, inputs, machineId: workspace.machineId, workspaceTarget: { project: workspace },
+        origin: { kind: 'direct' }, executionTarget: initial.executionTarget, authorization: initial.authorization },
+      effects: { resolveTargetAvailability: async () => true } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    const input = { ...snapshot, runId: initial.runId };
+    const first = createInMemoryWorkflowCoordinatorStore();
+    const seen: unknown[] = [];
+    const execute = (restart: boolean): WorkflowStepExecutor => async params => {
+      const index = params.item!.index;
+      if (!restart && index === 2) throw new Error('restart before third item');
+      const binding = params.conversationBinding;
+      const producer = binding?.kind === 'from_step' ? await params.producerBinding?.resolve(binding.producer) : undefined;
+      const target = params.executionTarget!.kind;
+      const targetId = producer?.execution?.kind === 'detached_run' ? producer.execution.runId
+        : producer?.execution?.kind === 'session' ? producer.execution.sessionId : undefined;
+      seen.push([params.step.id, index, target, targetId]);
+      if (params.step.id === 'produce') expect(params.role?.roleId).toBe(roleIds[index]);
+      await params.beforeInputAdmission();
+      const id = targetId ?? `${params.step.id}-${index}`;
+      const localInputId = `${params.step.id}-input-${index}`;
+      await params.onInputAccepted(target === 'detached_run'
+        ? { kind: 'detached_run', runId: id, localInputId }
+        : { kind: 'session', sessionId: id, localInputId });
+      return { kind: 'completed', result: 'worked' };
+    };
+    await expect(createWorkflowCoordinator(deps(first, execute(false))).run(input)).rejects.toThrow('restart before third item');
+    const restarted = createInMemoryWorkflowCoordinatorStore();
+    for (const [key, row] of first.records) restarted.records.set(key, row);
+    await expect(createWorkflowCoordinator(deps(restarted, execute(true))).run(input)).resolves.toMatchObject({ state: 'succeeded' });
+    const firstTarget = roleIds[0] === 'background' ? 'detached_run' : 'session';
+    expect(seen).toEqual(roleIds.flatMap((_, index) => {
+      const produced = ['produce', index, index === 0 ? firstTarget : 'session', undefined];
+      const consumed = ['consume', index, index <= 1 ? firstTarget : 'session', index === 0 ? undefined : `produce-${index - 1}`];
+      return producerFirst ? [produced, consumed] : [consumed, produced];
+    }));
   });
 
   it('includes Code and Session results in the next Agent prompt after a Parallel', async () => {

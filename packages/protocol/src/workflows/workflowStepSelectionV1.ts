@@ -157,13 +157,18 @@ const bindingLookupIndexCache = new WeakMap<readonly unknown[], ReadonlyMap<stri
 function getOrBuildBindingLookupIndex<T>(
   entries: readonly T[],
   keyOf: (entry: T) => unknown,
+  alternateKeysOf?: (entry: T) => readonly unknown[],
 ): ReadonlyMap<string, T> {
   const cached = bindingLookupIndexCache.get(entries);
   if (cached !== undefined) return cached as ReadonlyMap<string, T>;
   const index = new Map<string, T>();
-  for (const entry of entries) {
-    const key = createCanonicalJsonSigningInput(keyOf(entry));
+  const add = (value: unknown, entry: T) => {
+    const key = createCanonicalJsonSigningInput(value);
     if (!index.has(key)) index.set(key, entry);
+  };
+  for (const entry of entries) {
+    add(keyOf(entry), entry);
+    for (const value of alternateKeysOf?.(entry) ?? []) add(value, entry);
   }
   bindingLookupIndexCache.set(entries, index);
   return index;
@@ -171,7 +176,10 @@ function getOrBuildBindingLookupIndex<T>(
 
 /** Resolve the current lexical value without consulting a mutable catalog or role default. */
 export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterializedLeafV1, itemValue?: JsonValue,
-  inputs?: Readonly<Record<string, JsonValue>>): WorkflowMaterializedLeafV1 {
+  inputs?: Readonly<Record<string, JsonValue>>, continued?: Readonly<{
+    target: WorkflowMaterializedLeafV1['executionTarget']['kind'];
+    inheritedEngineBinding: boolean;
+  }>): WorkflowMaterializedLeafV1 {
   if (leaf.participantBindings) {
     const reference = leaf.participantBindings.reference;
     const raw = reference.kind === 'item' ? itemValue : inputs?.[reference.name];
@@ -201,10 +209,15 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
   const raw = reference.kind === 'item' ? itemValue : inputs?.[reference.name];
   const value = raw === undefined ? undefined : readWorkflowValuePathV1(raw, reference.path ?? []);
   const parsed = parseWorkflowLiteralEngineSelectionV1(value);
-  const selected = parsed.success
-    ? getOrBuildBindingLookupIndex(leaf.engineBindings.selections, candidate => candidate.value)
-      .get(createCanonicalJsonSigningInput(parsed.data))
-    : undefined;
+  const conversation = leaf.selection.conversation;
+  const index = getOrBuildBindingLookupIndex(leaf.engineBindings.selections, candidate => candidate.value,
+    conversation?.kind === 'from_step' && conversation.producer.scope.kind === 'previous_iteration'
+      ? candidate => [[candidate.value, candidate.executionTarget.kind], [candidate.executionTarget.kind]] : undefined);
+  // Identical engine choices may continue different target classes in different rounds.
+  const continuedKey = continued?.inheritedEngineBinding ? [continued.target]
+    : continued && parsed.success ? [parsed.data, continued.target] : undefined;
+  const selected = (continuedKey ? index.get(createCanonicalJsonSigningInput(continuedKey)) : undefined)
+    ?? (parsed.success ? index.get(createCanonicalJsonSigningInput(parsed.data)) : undefined);
   if (!selected) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
   return { ...leaf, selection: { ...selected.selection,
     ...(leaf.sessionBindings ? { conversation: leaf.selection.conversation } : {}) }, executionTarget: selected.executionTarget, role: selected.role,

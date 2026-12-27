@@ -362,7 +362,15 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
   return { leaves: requested.requests.flatMap(projectRequest), effectiveInput: effectiveInput.data };
 }
 
-type WorkflowBoundItem = Readonly<{ value: JsonValue; index: number; position: number; count: number }>;
+type WorkflowBoundItem = Readonly<{ value: JsonValue; index: number; position: number; count: number;
+  loopBlockId?: string; parentItem?: WorkflowBoundItem; previousItem?: WorkflowBoundItem }>;
+
+function readWorkflowBoundLoopItem(item: WorkflowBoundItem | undefined, loopBlockId: string): WorkflowBoundItem | undefined {
+  for (let current = item; current; current = current.parentItem) {
+    if (current.loopBlockId === loopBlockId) return current;
+  }
+  return undefined;
+}
 type WorkflowBindingContext = Pick<WorkflowMaterializationContextV1, 'inputs' | 'origin'>;
 
 /** Enumerate only items already frozen in Run inputs, never future result choices. */
@@ -386,7 +394,13 @@ function actionItemContexts(definition: WorkflowDefinitionV1, blockId: string, c
               && definition.inputs.some(field => field.name === source.name && !field.required)) continue;
             const values = boundValue(source, context, block.id, 'run', item);
             if (!Array.isArray(values)) { bodyItems = null; break; }
-            values.forEach((value, index) => expanded.push({ value, index, position: index + 1, count: values.length }));
+            let previousItem: WorkflowBoundItem | undefined;
+            values.forEach((value, index) => {
+              const current = { value, index, position: index + 1, count: values.length,
+                loopBlockId: block.id, parentItem: item, previousItem };
+              expanded.push(current);
+              previousItem = current;
+            });
           }
         }
         pending.push({ blocks: block.body, items: bodyItems });
@@ -1136,7 +1150,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         const producer = conversation?.kind === 'from_step'
           ? materializedLeafByKey.get(`${sourceKey}\u0000${conversation.producer.blockId}`)
           : undefined;
-        const binding = participantBinding ? undefined : engine && 'kind' in engine ? engine : producer?.engineBindings?.reference;
+        const ownBinding = engine && 'kind' in engine ? engine : undefined;
+        const binding = participantBinding ? undefined : ownBinding ?? producer?.engineBindings?.reference;
+        const previousLoopId = conversation?.kind === 'from_step' && conversation.producer.scope.kind === 'previous_iteration'
+          ? conversation.producer.scope.loopBlockId : undefined;
         const frameInputs = sourceInputs.get(sourceKey) ?? [];
         if (participantBinding && purpose === 'run') {
           // A chosen participant owns its existing Session setup or complete fresh launch;
@@ -1346,7 +1363,30 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             ...(declaration.defaultFrom ? { defaultFrom: declaration.defaultFrom } : {}) };
         }
         const sessionTargets = boundSessions;
-        const resolveSelection = async (itemValue?: JsonValue, inputs = frameInputs[0] ?? {}) => {
+        const readProducerItem = (item: WorkflowBoundItem | undefined) => {
+          const loopItem = previousLoopId === undefined ? undefined : readWorkflowBoundLoopItem(item, previousLoopId);
+          return loopItem?.previousItem ?? loopItem ?? item;
+        };
+        const readProducerTarget = (producer: WorkflowMaterializedLeafV1, item: WorkflowBoundItem | undefined,
+          inputs: WorkflowResolvedInputsV1) => {
+          // A producer may itself continue an earlier round. Follow only the frozen
+          // earlier items until the target is selected by that occurrence.
+          let selected = producer;
+          let selectedItem = item;
+          while (true) {
+            const inherited = selected.selection.conversation;
+            if (inherited?.kind !== 'from_step' || inherited.producer.scope.kind !== 'previous_iteration') break;
+            const earlierItem = readWorkflowBoundLoopItem(selectedItem, inherited.producer.scope.loopBlockId)?.previousItem;
+            if (!earlierItem) break;
+            const earlierProducer = materializedLeafByKey.get(`${sourceKey}\u0000${inherited.producer.blockId}`);
+            if (!earlierProducer) break;
+            selected = earlierProducer;
+            selectedItem = earlierItem;
+          }
+          return resolveWorkflowAcceptedStepSelectionV1(selected, selectedItem?.value, inputs).executionTarget;
+        };
+        const resolveSelection = async (item?: WorkflowBoundItem, inputs = frameInputs[0] ?? {}) => {
+          const itemValue = item?.value;
           const selectionInput: ResolveWorkflowStepSelectionV1Input = {
             defaults: definition.defaults, step: sessionTargets ? { ...leaf.execution, conversation: (() => {
               const target = sessionTargets.targets.find(target => sameStrictJsonValue(target.address, inputs[sessionTargets.inputName]));
@@ -1357,7 +1397,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             ...(itemValue === undefined ? {} : { itemValue }),
             runExecutionTarget: input.context.executionTarget,
             ...(conversation?.kind === 'from_step' ? { producerExecutionTarget: producer
-              ? resolveWorkflowAcceptedStepSelectionV1(producer, itemValue, inputs).executionTarget
+              ? readProducerTarget(producer, readProducerItem(item), inputs)
               : targetById.get(conversation.producer.blockId)
                 // Two steps that continue each other across rounds share the kind the first one starts with.
                 ?? (conversation.producer.scope.kind === 'previous_iteration'
@@ -1375,16 +1415,19 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             { workflowRoles: definition.roles, runOverrides: overrides.data }, useScheduledRoleAgentDefaults && startsAgent, profileId) });
         };
         if (frozen?.engineBindings && !agentOverride) boundEngines = structuredClone(frozen.engineBindings);
-        else if (!frozen && binding && (binding.kind === 'item' || sourceKey !== '$root')) {
+        else if (!frozen && binding && (binding.kind === 'item' || sourceKey !== '$root'
+          || (previousLoopId !== undefined && producer?.engineBindings?.reference.kind === 'item'))) {
           boundEngines = { reference: binding, selections: [] };
           for (const inputs of frameInputs) {
-            const items = binding.kind === 'item' ? actionItemContexts(authored, leaf.id, { inputs, origin: input.context.origin }) : [undefined];
+            const bindItems = binding.kind === 'item' || (previousLoopId !== undefined && producer?.engineBindings?.reference.kind === 'item');
+            const items = bindItems ? actionItemContexts(authored, leaf.id, { inputs, origin: input.context.origin }) : [undefined];
             if (items === null || binding.kind === 'item' && items.some(item => item === undefined)) return invalidInput(leaf.id);
             for (const item of items) {
-              const raw = binding.kind === 'item' ? item!.value : inputs[binding.name];
+              const bindingItem = ownBinding ? item : readProducerItem(item);
+              const raw = binding.kind === 'item' ? bindingItem!.value : inputs[binding.name];
               const value = parseWorkflowLiteralEngineSelectionV1(raw === undefined ? undefined : readWorkflowValuePathV1(raw, binding.path ?? []));
               if (!value.success) return invalidInput(leaf.id);
-              const selected = await resolveSelection(item?.value, inputs);
+              const selected = await resolveSelection(item, inputs);
               boundEngines.selections.push({ value: value.data, selection: selected.selection,
                 executionTarget: selected.executionTarget ?? input.context.executionTarget,
                 ...(selected.role ? { role: selected.role } : {}) });

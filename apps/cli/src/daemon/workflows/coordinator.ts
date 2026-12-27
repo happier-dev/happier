@@ -7,7 +7,7 @@ import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, wo
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { freezeWorkflowLoopLimitsV1, hasUnresolvedWorkflowValueV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { resolveWorkflowAcceptedStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { isAgentStartActionV1, resolveActionAgentStartRequestsV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -585,7 +585,7 @@ function childFrame(parent: Frame, overrides: Partial<Pick<Frame, 'item' | 'iter
 type HeldOriginSession = Readonly<{ sessionId: string; machineId: string }>;
 
 /** Frozen sidecars own runtime selection/placement; authored fields retain lexical intent. */
-function effectiveLeaf(input: Readonly<{
+function prepareEffectiveLeaf(input: Readonly<{
   definition: WorkflowDefinitionV1;
   authoredDefinition: WorkflowDefinitionV1;
   executionTarget: WorkflowRunExecutionTargetV1;
@@ -601,21 +601,55 @@ function effectiveLeaf(input: Readonly<{
   const leaf = input.materializedLeaves.find((candidate) => candidate.sourceKey === (input.sourceKey ?? '$root')
     && candidate.blockId === step.id && candidate.kind === 'step');
   if (!leaf) return undefined;
-  const selected = resolveWorkflowAcceptedStepSelectionV1(leaf, input.itemValue, input.inputs);
-  const selection = input.heldOrigin && selected.selection.conversation?.kind === 'origin_session'
-    ? { ...selected.selection, conversation: { kind: 'existing_session' as const, ...input.heldOrigin } } : selected.selection;
-  // Flattened defaults cannot establish explicit workspace intent. Keep every
-  // frozen runtime field, while explicit inheritance stays lazy scope inheritance.
-  const workspace = leaf.authoredWorkspace;
-  return { selection: { ...selection, workspace },
-    participant: selected.participant,
-    role: selected.role,
-    approvalProfileSource: leaf.approvalProfileSource,
-    admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1,
-    initialTriggers: selected.initialTriggers,
-    unavailableEngine: selected.unavailableEngine,
-    executionTarget: selected.executionTarget, authoredDefinition,
-    authoredStep: { ...authoredStep, execution: { ...authoredStep.execution, workspace } } };
+  const conversation = leaf.selection.conversation;
+  const previous = leaf.engineBindings && conversation?.kind === 'from_step' && conversation.producer.scope.kind === 'previous_iteration'
+    ? { blockId: conversation.producer.blockId, scope: conversation.producer.scope } : undefined;
+  const engine = previous ? readWorkflowEngineChoiceV1(authoredDefinition.defaults, authoredStep.execution) : undefined;
+  const inheritedEngineBinding = previous !== undefined && !(engine && 'kind' in engine);
+  return { previous, select: (target?: WorkflowRunExecutionTargetV1['kind'], itemValue = input.itemValue) => {
+    const selected = resolveWorkflowAcceptedStepSelectionV1(leaf, itemValue, input.inputs,
+      target === undefined ? undefined : { target, inheritedEngineBinding });
+    const selection = input.heldOrigin && selected.selection.conversation?.kind === 'origin_session'
+      ? { ...selected.selection, conversation: { kind: 'existing_session' as const, ...input.heldOrigin } } : selected.selection;
+    // Flattened defaults cannot establish explicit workspace intent. Keep every
+    // frozen runtime field, while explicit inheritance stays lazy scope inheritance.
+    const workspace = leaf.authoredWorkspace;
+    return { selection: { ...selection, workspace },
+      participant: selected.participant,
+      role: selected.role,
+      approvalProfileSource: leaf.approvalProfileSource,
+      admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1,
+      initialTriggers: selected.initialTriggers,
+      unavailableEngine: selected.unavailableEngine,
+      executionTarget: selected.executionTarget, authoredDefinition,
+      authoredStep: { ...authoredStep, execution: { ...authoredStep.execution, workspace } } };
+  }, inheritedEngineBinding };
+}
+
+async function resolveInvocationLeaf(
+  input: Parameters<typeof prepareEffectiveLeaf>[0],
+  step: WorkflowStep,
+  frame: WorkflowScopeFrame,
+  binding: WorkflowProducerBinding,
+  execution?: WorkflowCoordinatorInvocation['execution'],
+) {
+  const prepared = prepareEffectiveLeaf(input, step);
+  if (!prepared) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
+  const previous = prepared.previous;
+  if (!previous) return { leaf: prepared.select(), producerBinding: binding };
+
+  let loopFrame: WorkflowScopeFrame | undefined = frame;
+  while (loopFrame && loopFrame.loop?.blockId !== previous.scope.loopBlockId) loopFrame = loopFrame.parent;
+  const retained = execution?.kind === 'detached_run' || execution?.kind === 'session' || execution?.kind === 'session_ready';
+  const resolved = !retained && loopFrame?.loop?.index !== 0 ? binding.resolve(previous) : undefined;
+  const native = retained ? execution : (await resolved)?.execution;
+  const target = native?.kind === 'detached_run' ? 'detached_run'
+    : native?.kind === 'session' || native?.kind === 'session_ready' ? 'session' : undefined;
+  return {
+    leaf: prepared.select(target, prepared.inheritedEngineBinding ? loopFrame?.item?.value : undefined),
+    producerBinding: resolved ? { resolve: ref => ref.blockId === previous.blockId && ref.scope.kind === 'previous_iteration'
+      && ref.scope.loopBlockId === previous.scope.loopBlockId ? resolved : binding.resolve(ref) } : binding,
+  };
 }
 
 /**
@@ -636,7 +670,7 @@ export function doesWorkflowImmediateEligibleStepTargetSession(input: Readonly<{
   if (input.checkpoint?.frontier.paused) return false;
   const block = input.definition.blocks[input.checkpoint?.frontier.nextBlockOrdinal ?? 0];
   if (!block || block.kind !== 'step' || block.onlyWhen || block.runWhen === 'failure') return false;
-  const leaf = effectiveLeaf({ ...input, authoredDefinition: input.definition }, block);
+  const leaf = prepareEffectiveLeaf({ ...input, authoredDefinition: input.definition }, block)?.select();
   if (!leaf || leaf.executionTarget.kind !== 'session') return false;
   const conversation = leaf.selection.conversation;
   return conversation?.kind === 'origin_session' ? input.originSessionId === input.sessionId
@@ -2553,7 +2587,8 @@ function blocksOf(branch: { blocks: readonly WorkflowBlock[] }): readonly Workfl
 }
 
 async function reserveOwnedNativeInputs(context: ExecutionContext, run: Frame['resultContext']): Promise<void> {
-  if (!context.materializedLeaves.some((leaf) => leaf.kind === 'step' && leaf.executionTarget.kind === 'detached_run')) return;
+  if (!context.materializedLeaves.some(leaf => leaf.kind === 'step' && (leaf.executionTarget.kind === 'detached_run'
+    || leaf.engineBindings?.selections.some(choice => choice.executionTarget.kind === 'detached_run')))) return;
   const store = context.deps.store;
   const candidates = await store.listByLifecycle({ runId: context.runId,
     lifecycles: [...CAPACITY_OCCUPYING_LIFECYCLES, 'outcome_uncertain'] });
@@ -2569,7 +2604,7 @@ async function reserveOwnedNativeInputs(context: ExecutionContext, run: Frame['r
       scope: admitted.path.scope, memberOrdinal: row.index.memberOrdinal,
       ...(admitted.parentKey ? { parentKey: admitted.parentKey } : {}) });
     if (current?.recordId !== admitted.recordId) continue;
-    const recorded = await resolveRecordedConversationBinding(row, context, run);
+    const recorded = await resolveRecordedConversationBinding(row, context, run, admitted.execution);
     if (!recorded) continue;
     const key = await resolveConversationAdmissionKey({ ...recorded, admitted, context, run });
     if (key) await context.admissionGate.reserve(key, admitted.recordId);
@@ -2580,6 +2615,7 @@ async function resolveRecordedConversationBinding(
   invocation: NonNullable<Awaited<ReturnType<WorkflowCoordinatorStore['readInvocationBindingRow']>>>,
   context: ExecutionContext,
   run: Frame['resultContext'],
+  execution?: WorkflowCoordinatorInvocation['execution'],
 ) {
   const store = context.deps.store;
   const structure = await resolveWorkflowInvocationStructure({ definition: run.definition,
@@ -2589,9 +2625,11 @@ async function resolveRecordedConversationBinding(
       blockId: progress.invocationPath.blockId, scope: progress.invocationPath.scope, attempt: Number(index.attempt) }),
   });
   if (!structure) throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
-  const leaf = effectiveLeaf({ ...context, definition: structure.definition, authoredDefinition: structure.definition,
-    sourceKey: structure.sourceKey, itemValue: structure.frame.item?.value, inputs: structure.inputs }, structure.step);
-  if (!leaf) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
+  const binding = createWorkflowProducerBinding({ runId: context.runId, store, frame: structure.frame, inputs: structure.inputs });
+  const { leaf, producerBinding } = await resolveInvocationLeaf({
+    ...context, definition: structure.definition, authoredDefinition: structure.definition,
+    sourceKey: structure.sourceKey, itemValue: structure.frame.item?.value, inputs: structure.inputs,
+  }, structure.step, structure.frame, binding, execution);
   if (leaf.executionTarget.kind !== 'detached_run') return undefined;
   return {
     conversationBinding: resolveWorkflowConversationBinding({
@@ -2600,7 +2638,7 @@ async function resolveRecordedConversationBinding(
       inheritedOwnerKey: structure.inheritedConversationOwnerRecordId,
       rootOwnerKey: structure.rootConversationOwnerRecordId, targetClass: 'detached_run', frame: structure.frame,
     }),
-    producerBinding: createWorkflowProducerBinding({ runId: context.runId, store, frame: structure.frame, inputs: structure.inputs }),
+    producerBinding,
   };
 }
 
@@ -2623,7 +2661,7 @@ async function resolveConversationAdmissionKey(params: Readonly<{
   // A producer keeps its recorded owner when a recovery moves the shared pointer.
   if (producer?.execution?.kind === 'detached_run' && producer.execution.runId === execution.runId) {
     const row = await store.readInvocationBindingRow(producer.recordId);
-    const recorded = row && await resolveRecordedConversationBinding(row, context, run);
+    const recorded = row && await resolveRecordedConversationBinding(row, context, run, producer.execution);
     if (recorded) return await resolveConversationAdmissionKey({ ...recorded, admitted: producer, context, run });
   }
   return `retained:${execution.runId}`;
@@ -4167,8 +4205,11 @@ async function executeStepBlock(
     }
     return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
   }
-  const selectedLeaf = effectiveLeaf({ ...context, itemValue: frame.item?.value }, step);
-  if (!selectedLeaf) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
+  const valueRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
+  const binding = context.seed ? createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame,
+    resolveIndex: reference => resolveWorkflowValueReference(reference, valueRuntime) }) : valueRuntime.producerBinding;
+  const { leaf: selectedLeaf, producerBinding } = await resolveInvocationLeaf({ ...context, itemValue: frame.item?.value },
+    step, frame, binding, existing?.execution);
   if (selectedLeaf.unavailableEngine) throw new WorkflowLeafFailure('failed', selectedLeaf.unavailableEngine.reason);
   const { selection: selectedExecution, executionTarget } = selectedLeaf;
   const conversationBinding = selectedLeaf.participant?.kind === 'session'
@@ -4208,9 +4249,6 @@ async function executeStepBlock(
     }
   }
   const path = { blockId: step.id, scope };
-  const valueRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
-  const producerBinding = createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame,
-    resolveIndex: reference => resolveWorkflowValueReference(reference, valueRuntime) });
   if (context.seed && conversationBinding.kind === 'from_step') {
     const seeded = await valueRuntime.producerBinding.resolve(conversationBinding.producer);
     if (seeded && context.seed.isSeeded(seeded.recordId)) throw new WorkflowExecutionSeedError('workflow_seed_custody_unavailable');

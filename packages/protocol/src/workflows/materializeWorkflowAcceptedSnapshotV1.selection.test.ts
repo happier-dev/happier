@@ -103,6 +103,52 @@ describe('accepted Workflow selection bindings', () => {
       .toEqual([['first', target], ['later', target]]);
   });
 
+  it.each([false, true])('admits each previous item target with the producer first: %s', async producerFirst => {
+    const engine = { kind: 'item', field: 'value' };
+    const produce = { ...definition.blocks[0], id: 'produce', execution: { engine, conversation: { kind: 'fresh' } } };
+    const consume = { ...definition.blocks[0], id: 'consume', execution: { engine, conversation: { kind: 'from_step',
+      producer: { blockId: 'produce', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } } } } };
+    const items = [{ role: 'background' }, { role: 'standing' }, { role: 'standing' }];
+    const roles = [
+      { roleId: 'background', name: 'Background', runsAs: { kind: 'background_run', intent: 'task' } },
+      { roleId: 'standing', name: 'Standing', runsAs: { kind: 'session' } },
+    ].map(role => ({ ...role, instructions: roleInstructionsFromTextV1('Work'),
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } }));
+    const accepted = await materialize({ definition: { ...definition, roles, blocks: [{ kind: 'loop', id: 'rounds',
+      repetition: { kind: 'items', items: { kind: 'literal', value: items }, execution: 'sequential', failurePolicy: 'fail_stop' },
+      body: producerFirst ? [produce, consume] : [consume, produce],
+    }] } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const leaf = accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === 'consume');
+    expect(leaf?.engineBindings?.selections.map(choice => [choice.value, choice.executionTarget.kind]))
+      .toEqual([[items[0], 'detached_run'], [items[1], 'detached_run'], [items[2], 'session']]);
+  });
+
+  it('admits a chain of previous item conversations for the original target', async () => {
+    const engine = { kind: 'item', field: 'value' };
+    const previous = (blockId: string) => ({ kind: 'from_step',
+      producer: { blockId, scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } } });
+    const blocks = [
+      { ...definition.blocks[0], id: 'produce', execution: { engine, conversation: { kind: 'fresh' } } },
+      { ...definition.blocks[0], id: 'review', execution: { engine, conversation: previous('produce') } },
+      { ...definition.blocks[0], id: 'respond', execution: { engine, conversation: previous('review') } },
+    ];
+    const items = ['background', 'standing', 'standing', 'standing'].map(role => ({ role }));
+    const roles = [
+      { roleId: 'background', name: 'Background', runsAs: { kind: 'background_run', intent: 'task' } },
+      { roleId: 'standing', name: 'Standing', runsAs: { kind: 'session' } },
+    ].map(role => ({ ...role, instructions: roleInstructionsFromTextV1('Work'),
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } }));
+    const accepted = await materialize({ definition: { ...definition, roles, blocks: [{ kind: 'loop', id: 'rounds',
+      repetition: { kind: 'items', items: { kind: 'literal', value: items }, execution: 'sequential', failurePolicy: 'fail_stop' },
+      body: blocks,
+    }] } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const leaf = accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === 'respond');
+    expect(leaf?.engineBindings?.selections.map(choice => choice.executionTarget.kind))
+      .toEqual(['detached_run', 'detached_run', 'detached_run', 'session']);
+  });
+
   it('leaves a composed Review starter to its concrete child materialization', async () => {
     const address = { serverId: 'home', sessionId: 'origin' };
     const result = await materialize({ definition: REVIEW_AND_CONVERGE_WORKFLOW_V1,
