@@ -39,11 +39,12 @@ function encodeKey(bytes: Uint8Array): string {
  */
 export async function createMaterializedEphemeralRunnerFixture(
     options: Readonly<{
+        accountId?: string;
         sessionActive?: boolean;
         sessionLastActiveAt?: Date;
     }> = {},
 ): Promise<MaterializedEphemeralRunnerFixture> {
-    const account = await db.account.create({
+    const account = options.accountId ? await db.account.findUniqueOrThrow({ where: { id: options.accountId } }) : await db.account.create({
         data: { publicKey: `runner-fixture-${randomUUID()}`, encryptionMode: "plain" },
     });
     const activationId = randomUUID();

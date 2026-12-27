@@ -356,7 +356,9 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             actorAccountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             request: openRequest,
-            readCurrentPresence,
+            readCurrentPresence: sessionRuntimePrincipal
+                ? createTeamCredentialBrokerPresenceReader(app.machineDaemonPresence, sessionRuntimePrincipal)
+                : readCurrentPresence,
             nowMs: Date.now(),
             grantId: crypto.randomUUID(),
             signingKey: { keyId: signing.keyId, secretKey: signing.secretKey },
@@ -384,10 +386,10 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
                 return rpcResult.result;
             },
         };
-        const result = await (request.sessionRuntimePrincipal
+        const result = await (sessionRuntimePrincipal
             ? openRunnerTeamCredentialProviderBroker({
                 ...openInput,
-                principal: request.sessionRuntimePrincipal!,
+                principal: sessionRuntimePrincipal,
             })
             : openTeamCredentialProviderBroker(openInput));
         return reply.code(!result.ok && result.reasonCode === 'team_seat_required' ? 403 : 200)

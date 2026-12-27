@@ -1,3 +1,7 @@
+import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/protocol/ephemeralRunner/principal';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+
+import type { RestrictedSocketAdmission } from '@/app/api/socket/restrictedSocketAdmission';
 import { getMachineSocketRoom, getUserMachinesSocketRoom } from "@/app/api/socketRooms";
 import { readSocketRoomSnapshot, type SocketRoomDiscoveryServer, type SocketRoomSnapshot } from '@/app/api/socket/socketRoomDiscovery';
 
@@ -66,6 +70,29 @@ export async function getMachineDaemonPresenceInventory(params: Readonly<{
     io: MachineDaemonPresenceSocketServer;
     machineIds?: readonly string[];
 }>): Promise<MachineDaemonPresenceInventory> {
+    return readMachineRoomPresence(params, readMachineDaemonSocketIdentity);
+}
+
+/** A reviewed Runner open uses the exact verified admission already stored by the Socket. */
+export async function getRunnerMachineRuntimePresence(params: Readonly<{
+    io: MachineDaemonPresenceSocketServer;
+    principal: VerifiedEphemeralSessionRunnerPrincipal;
+}>): Promise<MachineDaemonPresenceInventory> {
+    const { io, principal } = params;
+    return readMachineRoomPresence({ io, accountId: principal.accountId, machineIds: [principal.machineId] }, data => {
+        const identity = readMachineScopedSocketIdentity(data);
+        if (!identity) return null;
+        const { ephemeralRunnerAdmission } = data as { ephemeralRunnerAdmission?: RestrictedSocketAdmission };
+        return ephemeralRunnerAdmission?.kind === 'machine-runtime'
+            && pluginJsonValuesEqual(ephemeralRunnerAdmission.principal, principal) ? identity : null;
+    });
+}
+
+async function readMachineRoomPresence(params: Readonly<{
+    accountId: string;
+    io: MachineDaemonPresenceSocketServer;
+    machineIds?: readonly string[];
+}>, readIdentity: (data: unknown) => MachineScopedSocketIdentity | null): Promise<MachineDaemonPresenceInventory> {
     const queriedMachineIds = params.machineIds === undefined ? undefined : new Set(params.machineIds);
     if (queriedMachineIds?.size === 0) return { state: 'known', machineIds: new Set(), queriedMachineIds };
     let snapshot: SocketRoomSnapshot;
@@ -81,7 +108,7 @@ export async function getMachineDaemonPresenceInventory(params: Readonly<{
 
     const machineIds = new Set<string>();
     for (const socket of snapshot.sockets) {
-        const identity = readMachineDaemonSocketIdentity(socket.data);
+        const identity = readIdentity(socket.data);
         if (identity?.accountId === params.accountId && (!queriedMachineIds || queriedMachineIds.has(identity.machineId))) {
             machineIds.add(identity.machineId);
         }

@@ -291,6 +291,7 @@ export async function materializationFixture(
     verifyVerifierWritePolicy = false,
     /** Enroll the creator before review when the test later acts as that person. */
     creator?: Readonly<{ recoverySecret: Uint8Array; content: tweetnacl.BoxKeyPair }>,
+    brokerCustodianAccountId?: string,
 ) {
     const { account, draftId, draft, request: activationRequest, options, activationKey, accountSigningKey, contentPublicKey } = await activationFixture(mode,
         creator?.content.publicKey, creator && tweetnacl.sign.keyPair.fromSeed(creator.recoverySecret));
@@ -350,9 +351,12 @@ export async function materializationFixture(
         { homeServerIdentityId: options.homeServerIdentityId },
     )).toMatchObject({ status: 'stored' });
     const { team, resource, brokerMachine, brokerEndpointId } = await materializationCredentialFixture(
-        account.id,
+        brokerCustodianAccountId ?? account.id,
         activationRequest.activationId,
     );
+    if (brokerCustodianAccountId) {
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+    }
     if (authorizeRestrictedTeamAccess) {
         await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
             v: 1,
