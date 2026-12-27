@@ -707,6 +707,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const candidatePreset = { presetId: candidate.presetId, presetRevision: candidate.presetRevision };
     const sources = [candidate, { kind: 'accountPresetOpaque' as const, presetId: retained.presetId,
       presetRevision: retained.presetRevision, setupRevision: retained.setupRevision, contentEncryptionMode: retained.contentEncryptionMode }, direct];
+    let candidateAdvanced = false;
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       expect(new URL(String(url)).pathname).toBe('/v1/machines/setup/resolve');
       if (typeof body === 'object' && body !== null && 'purpose' in body) {
@@ -715,6 +716,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
         return { status: 200, data: { purpose: 'creationOrigin' } };
       }
       expect(body).toEqual({ homeId: 'srv_home', machineId: fixture.machine.id, candidatePreset });
+      if (candidateAdvanced) return { status: 409, data: { code: 'request_conflict' } };
       return { status: 200, data: { sources: [{ ...candidate, presetContent: {
         content: { t: 'plain', v: { v: 1, name: 'Candidate', setup: { scripts: candidateScripts } } },
         recipientEnvelope: null } }, direct] } };
@@ -757,6 +759,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
       const authorization = retry.externalActionExecutionAuthorization!;
       nativeTerminal.onLaunch = () => queueMicrotask(() => nativeTerminal.exit?.(0));
       if (scenario === 'stopped-run retry') {
+        candidateAdvanced = true;
         const recovery = await fixture.machineSetupPlan({ input: { ...target, mode: 'effects', candidatePreset },
           context: fixture.context('machines.setup.plan', 'review-candidate-recovery') });
         expect(recovery).toMatchObject({ candidatePreset, review: { presetUpdateEffects: { toolchain: false,

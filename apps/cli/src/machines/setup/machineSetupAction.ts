@@ -267,23 +267,25 @@ export function createMachineSetupPlanAction(params: Readonly<{
     };
     if (candidatePreset !== undefined) {
       if (current.status !== 'ready') return fail(`machine_setup_content_${current.status}`);
-      if (!params.installation || !params.apiMachine.resolveMachineSetupRuntime) return fail('admission_unavailable');
       const scope = readMachineSetupCandidateScope(current.policy, candidatePreset);
       if (!scope) return fail('plan_changed');
-      try {
-        const opened = await resolveHomeSources({ candidatePreset });
-        if ('failure' in opened) return opened.failure;
-        const candidate = opened.sources.find(source => source.kind === 'accountPreset'
-          && source.presetId === candidatePreset.presetId && source.presetRevision === candidatePreset.presetRevision);
-        if (!candidate || opened.sources.length !== 2) return fail('machine_setup_response_invalid');
-        if (scope.mode === 'recovery' && !sameStrictJsonValue(scope.attached, candidate)) return fail('plan_changed');
-        candidateScope = scope;
-        localInput = { ...inputWithoutSources, sources: scope.mode === 'recovery' ? current.policy.sources
-          : current.policy.sources.map((source, index) => index === scope.index ? candidate : source) };
-      } catch (error) {
-        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-          ? error.code : (signal ?? context.signal)?.aborted ? 'cancelled' : 'machine_setup_request_failed';
-        return { ok: false, ...normalizeActionExecutorThrownError(error, 'machines.setup.plan'), errorCode: code };
+      candidateScope = scope;
+      if (scope.mode === 'recovery') {
+        localInput = { ...inputWithoutSources, sources: current.policy.sources };
+      } else {
+        if (!params.installation || !params.apiMachine.resolveMachineSetupRuntime) return fail('admission_unavailable');
+        try {
+          const opened = await resolveHomeSources({ candidatePreset });
+          if ('failure' in opened) return opened.failure;
+          const candidate = opened.sources.find(source => source.kind === 'accountPreset'
+            && source.presetId === candidatePreset.presetId && source.presetRevision === candidatePreset.presetRevision);
+          if (!candidate || opened.sources.length !== 2) return fail('machine_setup_response_invalid');
+          localInput = { ...inputWithoutSources, sources: current.policy.sources.map((source, index) => index === scope.index ? candidate : source) };
+        } catch (error) {
+          const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+            ? error.code : (signal ?? context.signal)?.aborted ? 'cancelled' : 'machine_setup_request_failed';
+          return { ok: false, ...normalizeActionExecutorThrownError(error, 'machines.setup.plan'), errorCode: code };
+        }
       }
     } else if (wireSources !== undefined) {
       const managedContinuation = context.externalActionExecutionAuthorization?.binding.managedContinuation;
