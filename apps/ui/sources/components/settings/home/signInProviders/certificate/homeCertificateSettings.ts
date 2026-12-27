@@ -176,9 +176,10 @@ export type HomeCertificateState =
  * certificate details. A proxy list alone does not: it serves every forwarded header, not only certificates.
  */
 export function isHomeCertificateConfigured(entries: HomeCertificateEntries): boolean {
-  if (entries.trustForwardedHeaders?.value === true) return true;
+  if (entries.trustForwardedHeaders?.value === true || entries.trustForwardedHeaders?.source === 'home') return true;
   const own = [
     entries.identitySource,
+    entries.forwardedFormat,
     entries.allowedIssuers,
     entries.allowedEmailDomains,
     entries.autoProvision,
@@ -187,9 +188,18 @@ export function isHomeCertificateConfigured(entries: HomeCertificateEntries): bo
   return own.some((entry) => entry !== undefined && (entry.source === 'home' || entry.fixed));
 }
 
-export function resolveHomeCertificateState(
+export function resolveHomeCertificateStatus(entries: HomeCertificateEntries, method: HomeCertificateMethod): Readonly<{
+  state: HomeCertificateState;
+  restartPending: boolean;
+}> {
+  const restartPending = entries.trustedProxies?.applied?.pending === true;
+  return { state: resolveHomeCertificateState(entries, method, restartPending), restartPending };
+}
+
+function resolveHomeCertificateState(
   entries: HomeCertificateEntries,
   method: HomeCertificateMethod,
+  restartPending: boolean,
 ): HomeCertificateState {
   if (method.fixed) return { kind: 'locked', on: method.on };
   const proxies = readHomeTrustedProxies(text(entries.trustedProxies?.value));
@@ -197,7 +207,7 @@ export function resolveHomeCertificateState(
   if (!configured) return { kind: 'not_set_up' };
   if (proxies.kind === 'all') return { kind: 'trusts_every_address' };
   if (!isDedicatedCertificateGatewayList(proxies)) return { kind: 'needs_address' };
-  if (entries.trustedProxies?.applied?.pending === true) return { kind: 'restart_needed' };
+  if (restartPending) return { kind: 'restart_needed' };
   return method.on ? { kind: 'on' } : { kind: 'off' };
 }
 

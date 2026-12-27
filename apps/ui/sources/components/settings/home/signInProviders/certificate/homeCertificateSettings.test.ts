@@ -17,7 +17,7 @@ const {
     homeCertificateDirtySections,
     homeCertificateSetupKey,
     readHomeCertificateMethod,
-    resolveHomeCertificateState,
+    resolveHomeCertificateStatus,
     selectHomeCertificateEntries,
     stageHomeCertificateAutomatic,
     stageTrustedProxies,
@@ -64,7 +64,7 @@ function projectionWithMethod(method?: Readonly<{ on: boolean; fixedBy?: string 
 describe('Certificate state line', () => {
     it('is not set up until the Home holds a certificate choice of its own, whatever the proxy list says', () => {
         const { entries } = certificateSettings({ HAPPIER_SERVER_TRUST_PROXY: { value: '10.0.0.4', source: 'home' } });
-        expect(resolveHomeCertificateState(entries, readHomeCertificateMethod(projectionWithMethod()))).toEqual({ kind: 'not_set_up' });
+        expect(resolveHomeCertificateStatus(entries, readHomeCertificateMethod(projectionWithMethod())).state).toEqual({ kind: 'not_set_up' });
     });
 
     it('never calls a configured certificate ready while the server trusts every address or none is listed', () => {
@@ -73,15 +73,15 @@ describe('Certificate state line', () => {
             [`${MTLS}IDENTITY_SOURCE`]: { value: 'san_email', source: 'home' },
             HAPPIER_SERVER_TRUST_PROXY: { value: 'true', source: 'home' },
         });
-        expect(homeCertificateStateLine(resolveHomeCertificateState(trustsAll.entries, method))).toBe('homeGovernance.certificate.stateTrustsEveryAddress');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(trustsAll.entries, method).state)).toBe('homeGovernance.certificate.stateTrustsEveryAddress');
         const none = certificateSettings({ [`${MTLS}IDENTITY_SOURCE`]: { value: 'san_email', source: 'home' } });
-        expect(homeCertificateStateLine(resolveHomeCertificateState(none.entries, method))).toBe('homeGovernance.certificate.stateNeedsAddress');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(none.entries, method).state)).toBe('homeGovernance.certificate.stateNeedsAddress');
         // A network range is a proxy list the server refuses for certificates: "off, turn it on" would never work.
         const range = certificateSettings({
             [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
             HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.0/16', source: 'home', applied: { value: '10.20.0.0/16', pending: false } },
         });
-        expect(homeCertificateStateLine(resolveHomeCertificateState(range.entries, method))).toBe('homeGovernance.certificate.stateNeedsAddress');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(range.entries, method).state)).toBe('homeGovernance.certificate.stateNeedsAddress');
         expect(homeCertificateSectionValue('gateway', { entries: range.entries, draft: {}, projection: projectionWithMethod(), dirty: false }))
             .toBe('homeGovernance.certificate.needsSetup');
     });
@@ -91,18 +91,18 @@ describe('Certificate state line', () => {
             [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
             HAPPIER_SERVER_TRUST_PROXY: { value: '10.0.0.4', source: 'home', applied: { value: null, pending: true } },
         });
-        expect(resolveHomeCertificateState(pending.entries, readHomeCertificateMethod(projectionWithMethod({ on: true })))).toEqual({ kind: 'restart_needed' });
+        expect(resolveHomeCertificateStatus(pending.entries, readHomeCertificateMethod(projectionWithMethod({ on: true }))).state).toEqual({ kind: 'restart_needed' });
         const running = certificateSettings({
             [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
             HAPPIER_SERVER_TRUST_PROXY: { value: '10.0.0.4', source: 'home', applied: { value: '10.0.0.4', pending: false } },
         });
-        expect(homeCertificateStateLine(resolveHomeCertificateState(running.entries, readHomeCertificateMethod(projectionWithMethod({ on: true }))))).toBe('homeGovernance.certificate.stateOn');
-        expect(homeCertificateStateLine(resolveHomeCertificateState(running.entries, readHomeCertificateMethod(projectionWithMethod({ on: false }))))).toBe('homeGovernance.certificate.stateOff');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(running.entries, readHomeCertificateMethod(projectionWithMethod({ on: true }))).state)).toBe('homeGovernance.certificate.stateOn');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(running.entries, readHomeCertificateMethod(projectionWithMethod({ on: false }))).state)).toBe('homeGovernance.certificate.stateOff');
     });
 
     it('says the deployment decides when it fixes the method, before any readiness fact', () => {
         const { entries } = certificateSettings();
-        const state = resolveHomeCertificateState(entries, readHomeCertificateMethod(projectionWithMethod({ on: true, fixedBy: 'HAPPIER_FEATURE_AUTH_MTLS__ENABLED' })));
+        const state = resolveHomeCertificateStatus(entries, readHomeCertificateMethod(projectionWithMethod({ on: true, fixedBy: 'HAPPIER_FEATURE_AUTH_MTLS__ENABLED' }))).state;
         expect(homeCertificateStateLine(state)).toBe('homeGovernance.certificate.stateLockedOn');
     });
 });

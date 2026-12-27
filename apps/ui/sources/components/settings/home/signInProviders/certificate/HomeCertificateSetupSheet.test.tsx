@@ -163,6 +163,65 @@ describe('Certificate first setup', () => {
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.testRestartFirst');
     });
 
+    it('explains why a fixed certificate method cannot be tested until its saved proxy change applies', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-fixed-certificate.example', accountId: 'owner-1' });
+        const projection = governanceWithCertificate();
+        projection.authenticationOptions = {
+            ...projection.authenticationOptions,
+            methods: projection.authenticationOptions.methods.map(method => method.id === 'mtls' ? {
+                ...method,
+                fixedBy: `${MTLS}ENABLED`,
+                actions: [{ id: 'connect', enabled: true, mode: 'keyed' }],
+            } : method),
+        };
+        harness.answer(serverId, '/v1/home/governance/get', { body: projection });
+        function answerSettings(pending: boolean) {
+            harness.answer(serverId, '/v1/home/settings/get', {
+                body: homeSettingsProjectionFixture({ revision: 3, entries: notSetUp({
+                    [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+                    HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: {
+                        value: pending ? '10.20.0.3' : '10.20.0.4', pending,
+                    } },
+                }) }),
+            });
+        }
+        async function reopen() {
+            const screen = await renderScreen(<ModalProvider><HomeAdministrationSignInProvidersScreen serverId={serverId} /></ModalProvider>);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${ROW}.header`);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.test`)).not.toBeNull());
+            return screen;
+        }
+        answerSettings(true);
+        const pending = await reopen();
+        expect(pending.findByTestId(`${ROW}.test`)?.props.disabled).toBe(true);
+        expect(pending.getTextContent()).toContain('homeGovernance.certificate.testRestartFirst');
+
+        await pending.unmount();
+        resetHomeSettingsEngineForTests();
+        resetHomeSettingsSnapshotsForTests();
+        answerSettings(false);
+        const running = await reopen();
+        expect(running.findByTestId(`${ROW}.test`)?.props.disabled).not.toBe(true);
+        expect(running.getTextContent()).not.toContain('homeGovernance.certificate.testRestartFirst');
+    });
+
+    it('reopens the gateway settings after forwarded certificate trust is saved off', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-trust-off.example', accountId: 'owner-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', {
+            body: homeSettingsProjectionFixture({ revision: 3, entries: notSetUp({
+                [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: false, source: 'home' },
+                HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: '10.20.0.4', pending: false } },
+            }) }),
+        });
+        const screen = await renderScreen(<ModalProvider><HomeAdministrationSignInProvidersScreen serverId={serverId} /></ModalProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        expect(screen.findByTestId(`${ROW}.section:gateway`)).not.toBeNull();
+        expect(screen.findByTestId(`${ROW}.set-up`)).toBeNull();
+    });
+
     it('stops at the gateway step when the deployment turns forwarded certificates off', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-setup-fixed.example', accountId: 'owner-1' });
         harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });

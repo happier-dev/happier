@@ -31,7 +31,7 @@ type ReviewProps = Readonly<{
     startsFingerprints: boolean;
     viewerAccountId: string;
     review: HomeMtlsMappingReviewV1;
-    onPage: (cursor: string) => Promise<HomeMtlsMappingReviewV1 | null>;
+    onPage: (cursor: string) => Promise<HomeMtlsMappingReviewV1 | 'revision_conflict' | null>;
     onDecision: (confirmation: string | null) => void;
 }>;
 
@@ -81,7 +81,8 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
                 setPageFailed(true);
                 return;
             }
-            if (page.confirmation !== confirmation
+            if (page === 'revision_conflict'
+                || page.confirmation !== confirmation
                 || !sameStrictJsonValue(page.impact.counts, counts)
                 || page.impact.teamRequiresCertificate !== impact.teamRequiresCertificate) {
                 setImpactChanged(true);

@@ -21,7 +21,7 @@ import {
 import {
     homeCertificateDirtySections,
     readHomeCertificateMethod,
-    resolveHomeCertificateState,
+    resolveHomeCertificateStatus,
     selectHomeCertificateEntries,
     type HomeCertificateEntries,
     type HomeCertificateMethod,
@@ -39,6 +39,7 @@ export type HomeCertificateEditor = Readonly<{
     entries: HomeCertificateEntries | null;
     method: HomeCertificateMethod;
     state: HomeCertificateState | null;
+    restartPending: boolean;
     values: HomeCertificateDraftState['values'];
     errors: HomeCertificateDraftState['errors'];
     failure: string | null;
@@ -72,7 +73,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
     const entries = React.useMemo(() => (settings ? selectHomeCertificateEntries(settings) : null), [settings]);
     const projection = context.projection;
     const method = React.useMemo(() => readHomeCertificateMethod(projection), [projection]);
-    const state = React.useMemo(() => (entries ? resolveHomeCertificateState(entries, method) : null), [entries, method]);
+    const status = React.useMemo(() => (entries ? resolveHomeCertificateStatus(entries, method) : null), [entries, method]);
     const dirty = Object.keys(values).length > 0;
     const dirtySections = React.useMemo(
         () => (entries && dirty ? homeCertificateDirtySections(entries, values) : NO_SECTIONS),
@@ -131,12 +132,16 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
         };
         const reviewChange = async (mtlsMappingCursor?: string): Promise<Readonly<{
             saved: boolean;
-            review: HomeMtlsMappingReviewV1 | null;
+            review: HomeMtlsMappingReviewV1 | 'revision_conflict' | null;
         }>> => {
-            let review: HomeMtlsMappingReviewV1 | null = null;
+            let review: HomeMtlsMappingReviewV1 | 'revision_conflict' | null = null;
             const saved = await write({
                 ...request,
                 ...(mtlsMappingCursor === undefined ? {} : { mtlsMappingCursor }),
+                onRevisionConflict: () => {
+                    request.onRevisionConflict();
+                    review = 'revision_conflict';
+                },
                 onMappingReview: (result) => { review = result; },
             });
             return { saved, review };
@@ -146,6 +151,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
         try {
             const proposed = await reviewChange();
             if (mountedStore.current !== store) return false;
+            if (proposed.review === 'revision_conflict') return false;
             if (proposed.review) {
                 const confirmation = await confirmHomeCertificateMapping({
                     serverId: context.scope.serverId,
@@ -173,7 +179,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
 
     const editable = context.projection.capabilities.manageHomeSettings && context.mutationsAvailable;
     return React.useMemo(
-        () => ({ store, entries, method, state, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save }),
-        [store, entries, method, state, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save],
+        () => ({ store, entries, method, state: status?.state ?? null, restartPending: status?.restartPending ?? false, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save }),
+        [store, entries, method, status, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save],
     );
 }

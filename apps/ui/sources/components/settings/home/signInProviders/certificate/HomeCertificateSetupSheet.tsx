@@ -112,7 +112,7 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
     const [step, setStep] = React.useState<SheetStep>('ready');
     const entries = editor.entries;
     const index = STEPS.indexOf(step);
-    const restart = editor.state?.kind === 'restart_needed';
+    const restart = editor.restartPending;
     const { title, subtitle } = heading(step, restart);
 
     const { save, writing, editable } = editor;

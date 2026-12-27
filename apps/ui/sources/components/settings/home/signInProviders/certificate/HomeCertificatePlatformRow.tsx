@@ -295,7 +295,7 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                                 <HomeCertificateTest
                                     context={context}
                                     entries={entries}
-                                    restartPending={state.kind === 'restart_needed'}
+                                    restartPending={editor.restartPending}
                                     onOpenSection={openSection}
                                     onLastFailure={recordTestFailure}
                                     testID={TESTID}

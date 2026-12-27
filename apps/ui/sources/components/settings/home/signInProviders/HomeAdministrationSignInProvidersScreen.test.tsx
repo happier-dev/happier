@@ -792,6 +792,41 @@ describe('Certificate on Sign-in platforms', () => {
         expect(harness.requestsFor('/v1/home/governance/set')).toHaveLength(0);
     });
 
+    it('withdraws confirmation when the next page of a mapping review has a stale revision', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-review-refresh.example', accountId: 'owner-1' });
+        const settingsPath = '/v1/home/settings/set';
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries() }) });
+        harness.answer(serverId, settingsPath, { status: 409, body: {
+            error: 'home_mtls_mapping_review',
+            confirmation: 'a'.repeat(64),
+            impact: {
+                counts: { automatic: 2, needsAttention: 0, blocked: 0 },
+                items: [{ accountId: 'member-1', displayName: 'Maya Chen', status: 'automatic', reason: null }],
+                nextCursor: 'member-1',
+            },
+        } });
+        const screen = await renderScreen(<ModalProvider><HomeAdministrationSignInProvidersScreen serverId={serverId} /></ModalProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Maya Chen'));
+
+        harness.answer(serverId, settingsPath, { status: 409, body: { error: 'home_settings_revision_conflict' } });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 8, entries: certificateEntries() }) });
+        await screen.pressByTestIdAsync('home-certificate-mapping-review-load-more');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-certificate-mapping-review-failure')).not.toBeNull());
+        expect(screen.findHostByTestId('home-certificate-mapping-review-confirm')?.props.accessibilityState).toMatchObject({ disabled: true });
+        await screen.pressByTestIdAsync('home-certificate-mapping-review-back');
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSavedFooter');
+        expect(harness.requestsFor(settingsPath).map(({ input }) => input)).toEqual([
+            { expectedRevision: 7, values: { [`${MTLS}IDENTITY_SOURCE`]: 'fingerprint' } },
+            { expectedRevision: 7, values: { [`${MTLS}IDENTITY_SOURCE`]: 'fingerprint' }, mtlsMappingCursor: 'member-1' },
+        ]);
+    });
+
     it.each([
         { source: 'fingerprint', relink: 'relinkFingerprint', lastLogin: 'lastLoginFingerprint', instead: false },
         { source: 'san_upn', relink: 'relinkRequired', lastLogin: 'lastLogin', instead: true },
