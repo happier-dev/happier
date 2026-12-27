@@ -1382,7 +1382,7 @@ function BulkEditor(
     const result = stageBulk(text, undefined, label);
     setError(result.ok ? null : result.error);
     setFailure(null);
-    if (result.ok) for (const [name, kind] of Object.entries(kinds)) classifyBulk(name, kind);
+    if (result.ok) for (const [key, kind] of Object.entries(kinds)) classifyBulk(key, kind);
     // Re-read only when the text or a choice changes, not on the editor's own echo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, kinds]);
@@ -1400,7 +1400,7 @@ function BulkEditor(
   const apply = async () => {
     setFailure(null);
     // Saved Secrets are reached only when a new secret value must be saved first.
-    const creates = rows.some((row) => row.source === null && row.classification === 'secret' && !Object.hasOwn(created, row.name));
+    const creates = rows.some((row) => row.source === null && row.classification === 'secret' && !Object.hasOwn(created, row.key));
     const result = creates ? await saved.applyBulk(created) : { ...editor.applyBulk(created), sources: created };
     if (result.ok) {
       props.onSave();
@@ -1441,25 +1441,25 @@ function BulkEditor(
           >
             {literals.map((row) => (
               <Item
-                key={`${row.name}:${row.phase}`}
-                testID={`project-deployments.environment.variables.bulk.${row.name}`}
-                title={row.name}
+                key={row.key}
+                testID={`project-deployments.environment.variables.bulk.${row.key}`}
+                title={`${row.name} · ${phaseLabel(row.phase)}`}
                 titleStyle={styles.mono}
-                subtitle={Object.hasOwn(created, row.name)
+                subtitle={Object.hasOwn(created, row.key)
                   ? t('projects.deployments.bulkSecretSaved')
                   : row.classification === 'plain' ? row.value : MASK.slice(0, Math.max(8, Math.min(MASK.length, row.value.length)))}
                 subtitleStyle={styles.mono}
                 mode="info"
                 rightElement={(
                   <SegmentedTabBar<'secret' | 'plain'>
-                    testIDPrefix={`project-deployments.environment.variables.bulk.${row.name}.kind`}
-                    accessibilityLabel={row.name}
+                    testIDPrefix={`project-deployments.environment.variables.bulk.${row.key}.kind`}
+                    accessibilityLabel={`${row.name} · ${phaseLabel(row.phase)}`}
                     compact
                     segmentSizing="content"
                     role="radiogroup"
-                    disabled={busy || Object.hasOwn(created, row.name)}
+                    disabled={busy || Object.hasOwn(created, row.key)}
                     activeTabId={row.classification}
-                    onSelectTab={(next) => editor.setBulkInput({ ...input, kinds: { ...kinds, [row.name]: next } })}
+                    onSelectTab={(next) => editor.setBulkInput({ ...input, kinds: { ...kinds, [row.key]: next } })}
                     tabs={[
                       { id: 'secret', label: t('projects.deployments.bulkSecret') },
                       { id: 'plain', label: t('projects.deployments.bulkPlain') },

@@ -97,10 +97,10 @@ export function useEnvironmentSavedSecretBindings(options: EnvironmentSavedSecre
             const checked = editor.validateBulk(selections);
             if (!checked.ok) return checked;
             for (const row of editor.bulk ?? []) {
-                if (row.source !== null || row.classification === 'plain' || Object.hasOwn(sources, row.name)) continue;
+                if (row.source !== null || row.classification === 'plain' || Object.hasOwn(sources, row.key)) continue;
                 const source = await create(row.name, row.value);
                 if (!source) return { ok: false, error: 'creation_failed' };
-                sources[row.name] = source;
+                sources[row.key] = source;
                 if (signal.aborted || !isCurrent()) return { ok: false, error: 'unavailable' };
             }
             if (signal.aborted || !isCurrent()) return { ok: false, error: 'unavailable' };

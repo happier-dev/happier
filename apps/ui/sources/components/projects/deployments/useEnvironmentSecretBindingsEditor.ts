@@ -22,6 +22,7 @@ type BulkPhase = 'build' | 'runtime' | 'both';
  * is classified `secret` (never bound raw) or as a plain value.
  */
 type BulkRow = Readonly<{
+    key: string;
     name: string;
     phase: BulkPhase;
     change: 'added' | 'changed';
@@ -243,7 +244,6 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
         }
         const parsed: BulkRow[] = [];
         const desired = new Set<string>();
-        const secretLiterals = new Set<string>();
         for (const line of text.split(/\r?\n/u)) {
             if (!line.trim() || line.trimStart().startsWith('#')) continue;
             const separator = line.indexOf('=');
@@ -284,7 +284,7 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
                 if (desired.has(identity)) return { ok: false, error: 'duplicate_identity' };
                 desired.add(identity);
             }
-            parsed.push({ name, phase: entryPhase, value, source, change: previous ? 'changed' : 'added',
+            parsed.push({ key: `${name}:${entryPhase}`, name, phase: entryPhase, value, source, change: previous ? 'changed' : 'added',
                 classification, defaultPhase: explicit === undefined && source === null });
         }
         const names = new Set(parsed.map(entry => entry.name));
@@ -305,10 +305,6 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
             const unchanged = desiredSource !== null && was.every(binding => binding && sameSource(binding.source, desiredSource))
                 && !lostNames.has(entry.name);
             if (unchanged) continue;
-            if (classification === 'secret' && !entry.source) {
-                if (secretLiterals.has(entry.name)) return { ok: false, error: 'duplicate_identity' };
-                secretLiterals.add(entry.name);
-            }
             for (const identity of identities) {
                 if (currentById.has(identity) && !replacedSet.has(identity)) {
                     replacedSet.add(identity);
@@ -332,7 +328,7 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
         if (!staged || currentBulk.current !== bulkState) return { ok: false, error: 'no_draft' };
         const set: EnvironmentSecretBindingInputV1[] = [];
         for (const row of staged.rows) {
-            const selected = Object.hasOwn(selections, row.name) ? selections[row.name] : undefined;
+            const selected = Object.hasOwn(selections, row.key) ? selections[row.key] : undefined;
             const source = row.source ?? (row.classification === 'plain' ? { kind: 'value' as const, value: row.value }
                 : selected ?? (!commit ? { kind: 'value' as const, value: row.value } : undefined));
             if (!source) return { ok: false, error: 'selection_required' };
@@ -363,12 +359,12 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
         cancelBulk: () => {
             if (current.current.scopeKey === scopeKey) { publishBulk(null); setInput(null); }
         },
-        classifyBulk: (name: string, classification: BulkRow['classification']) => {
+        classifyBulk: (key: string, classification: BulkRow['classification']) => {
             if (!canWrite()) return;
             const previous = currentBulk.current;
             if (previous !== null && previous.scopeKey === scopeKey
-                && previous.rows.some(row => row.name === name && row.source === null && row.classification !== classification)) {
-                publishBulk({ ...previous, rows: previous.rows.map(row => row.name === name && row.source === null
+                && previous.rows.some(row => row.key === key && row.source === null && row.classification !== classification)) {
+                publishBulk({ ...previous, rows: previous.rows.map(row => row.key === key && row.source === null
                     ? { ...row, classification, phase: row.defaultPhase ? literalBulkPhase(classification) : row.phase } : row) });
             }
         },

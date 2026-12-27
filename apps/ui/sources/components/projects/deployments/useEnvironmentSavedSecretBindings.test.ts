@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { act, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -39,7 +41,7 @@ describe('Environment Saved Secret creation through the existing owner', () => {
         home = await createSecretSettingsTestHarness({ mode, settings: settingsParse({ secrets: [] }) });
         const hook = await mount();
         await act(async () => { hook.getCurrent().editor.stageBulk('TOKEN=local-secret-sentinel\nPORT=3000', 'runtime'); });
-        await act(async () => { hook.getCurrent().editor.classifyBulk('PORT', 'plain'); });
+        await act(async () => { hook.getCurrent().editor.classifyBulk(hook.getCurrent().editor.bulk!.find(row => row.name === 'PORT')!.key, 'plain'); });
         await act(async () => { expect(await hook.getCurrent().creation.applyBulk()).toMatchObject({ ok: true }); });
         expect(home.creations).toHaveLength(1);
         const resource = home.resources.find(row => 'resourceId' in row);
@@ -70,7 +72,7 @@ describe('Environment Saved Secret creation through the existing owner', () => {
         home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
         const hook = await mount();
         await act(async () => { expect(hook.getCurrent().editor.stageBulk(`${name}=local-variable`, 'runtime')).toEqual({ ok: true }); });
-        await act(async () => { hook.getCurrent().editor.classifyBulk(name, 'secret'); });
+        await act(async () => { hook.getCurrent().editor.classifyBulk(hook.getCurrent().editor.bulk!.find(row => row.name === name)!.key, 'secret'); });
         await act(async () => { expect(await hook.getCurrent().creation.applyBulk()).toMatchObject({ ok: true }); });
         expect(home.creations).toHaveLength(1);
         const resource = home.resources.find(row => 'resourceId' in row);
@@ -94,6 +96,7 @@ describe('Environment Saved Secret creation through the existing owner', () => {
         });
         const hook = await mount();
         await act(async () => { hook.getCurrent().editor.stageBulk('TOKEN=local-draft', 'runtime'); });
+        const originalKey = hook.getCurrent().editor.bulk![0]!.key;
         const applying = hook.getCurrent().creation.applyBulk();
         try {
             await started.promise;
@@ -101,7 +104,7 @@ describe('Environment Saved Secret creation through the existing owner', () => {
             await act(async () => { release.resolve(); });
             const result = await applying;
             expect(result).toMatchObject({ ok: false, error: 'no_draft' });
-            expect(Object.keys(result.sources)).toEqual(['TOKEN']);
+            expect(Object.keys(result.sources)).toEqual([originalKey]);
             expect(hook.getCurrent().bindings).toEqual([]);
             expect(hook.getCurrent().editor.bulk?.map(row => row.name)).toEqual(['NEXT']);
         } finally { release.resolve(); }
@@ -118,7 +121,7 @@ describe('Environment Saved Secret creation through the existing owner', () => {
         expect(hook.getCurrent().editor.bulk).toHaveLength(2);
     });
 
-    it('returns completed references when a later creation fails and allows explicit reuse without recreating them', async () => {
+    it('reuses a completed build secret when retrying a runtime secret with the same name', async () => {
         home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
         const request = home.request.getMockImplementation()!;
         let attempts = 0;
@@ -129,21 +132,31 @@ describe('Environment Saved Secret creation through the existing owner', () => {
             return request(url, init);
         });
         const hook = await mount();
-        await act(async () => { hook.getCurrent().editor.stageBulk('FIRST=first-local\nSECOND=second-local', 'build'); });
-        await act(async () => { hook.getCurrent().editor.classifyBulk('FIRST', 'secret'); hook.getCurrent().editor.classifyBulk('SECOND', 'secret'); });
+        await act(async () => {
+            expect(hook.getCurrent().editor.stageBulk('TOKEN=first-local # build\nTOKEN=second-local # runtime'))
+                .toEqual({ ok: true });
+        });
         let recovery: Parameters<ReturnType<typeof useEnvironmentSavedSecretBindings>['applyBulk']>[0] = {};
         await act(async () => {
             const failed = await hook.getCurrent().creation.applyBulk();
             expect(failed).toMatchObject({ ok: false });
-            expect(Object.keys(failed.sources)).toEqual(['FIRST']);
+            expect(Object.values(failed.sources)).toHaveLength(1);
             recovery = failed.sources;
         });
         expect(hook.getCurrent().bindings).toEqual([]);
         expect(hook.getCurrent().editor.bulk).toHaveLength(2);
         expect(hook.getCurrent().creation.busy).toBe(false);
         await act(async () => { expect(await hook.getCurrent().creation.applyBulk(recovery)).toMatchObject({ ok: true }); });
-        expect(home.creations).toHaveLength(2);
-        expect(hook.getCurrent().bindings).toHaveLength(2);
+        expect(attempts).toBe(3);
+        expect(home.creations.map(({ resourceId, storedContent }) =>
+            openSavedSecretResourceStoredContentV1({ resourceId, storedContent, mode: 'plain' })))
+            .toMatchObject([{ value: 'first-local' }, { value: 'second-local' }]);
+        const [build, runtime] = home.creations.map(({ resourceId }) => formatSharedSavedSecretRefV1(resourceId));
+        expect(build).not.toBe(runtime);
+        expect(hook.getCurrent().bindings).toMatchObject([
+            { name: 'TOKEN', phase: 'build', source: { kind: 'secret', ref: build } },
+            { name: 'TOKEN', phase: 'runtime', source: { kind: 'secret', ref: runtime } },
+        ]);
     });
 
     it('retires an Environment creation and releases local busy state on cancellation without changing bindings', async () => {

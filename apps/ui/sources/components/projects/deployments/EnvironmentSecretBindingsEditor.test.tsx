@@ -93,7 +93,7 @@ describe('Environment secret binding editor data', () => {
         await act(async () => { hook.getCurrent().stageBulk('TOKEN=next-owner-draft', 'runtime'); });
         await act(async () => {
             expect(stale.stageBulk('TOKEN=stale-owner-draft', 'runtime')).toEqual({ ok: false, error: 'unavailable' });
-            stale.classifyBulk('TOKEN', 'plain');
+            stale.classifyBulk(stale.bulk![0]!.key, 'plain');
             expect(stale.setVariable({ name: 'STALE', phase: 'runtime', source: { kind: 'value', value: 'wrong-owner' } }))
                 .toEqual({ ok: false, error: 'unavailable' });
         });
@@ -150,10 +150,11 @@ describe('Environment secret binding editor data', () => {
         // Happier guesses from the name; the person decides before Save.
         expect(hook.getCurrent().bulk?.map(row => row.classification)).toEqual(['secret', 'plain']);
         expect(changed).not.toHaveBeenCalled();
-        await act(async () => { hook.getCurrent().classifyBulk('PORT', 'plain'); });
+        await act(async () => { hook.getCurrent().classifyBulk(hook.getCurrent().bulk!.find(row => row.name === 'PORT')!.key, 'plain'); });
         expect(hook.getCurrent().applyBulk({})).toEqual({ ok: false, error: 'selection_required' });
         expect(changed).not.toHaveBeenCalled();
-        await act(async () => { expect(hook.getCurrent().applyBulk({ TOKEN: secret })).toEqual({ ok: true }); });
+        const tokenKey = hook.getCurrent().bulk!.find(row => row.name === 'TOKEN')!.key;
+        await act(async () => { expect(hook.getCurrent().applyBulk({ [tokenKey]: secret })).toEqual({ ok: true }); });
         const next = changed.mock.calls[0]?.[0] as readonly EnvironmentSecretBindingV1[];
         expect(next[0]).toBe(runtime);
         expect(next[1]).toBe(registry);
@@ -171,18 +172,19 @@ describe('Environment secret binding editor data', () => {
             const changed = vi.fn();
             const hook = await renderHook(() => owner.useEnvironmentSecretBindingsEditor({ bindings: [runtime], onChangeBindings: changed }));
             await act(async () => { hook.getCurrent().stageBulk(`${hook.getCurrent().bulkText()}\nTOKEN=first-local-draft`, 'runtime'); });
-            if (change === 'cancel') await act(async () => { hook.getCurrent().classifyBulk('TOKEN', 'plain'); });
+            const tokenKey = hook.getCurrent().bulk!.find(row => row.name === 'TOKEN')!.key;
+            if (change === 'cancel') await act(async () => { hook.getCurrent().classifyBulk(tokenKey, 'plain'); });
             const staleApply = hook.getCurrent().applyBulk;
             await act(async () => {
                 if (change === 'cancel') hook.getCurrent().cancelBulk();
                 else if (change === 'replacement') hook.getCurrent().stageBulk(`${hook.getCurrent().bulkText()}\nTOKEN=replacement-local-draft`, 'runtime');
-                else hook.getCurrent().classifyBulk('TOKEN', 'plain');
-                expect(staleApply(change === 'cancel' ? {} : { TOKEN: secret })).toEqual({ ok: false, error: 'no_draft' });
+                else hook.getCurrent().classifyBulk(tokenKey, 'plain');
+                expect(staleApply(change === 'cancel' ? {} : { [tokenKey]: secret })).toEqual({ ok: false, error: 'no_draft' });
             });
-            expect(staleApply(change === 'cancel' ? {} : { TOKEN: secret })).toEqual({ ok: false, error: 'no_draft' });
+            expect(staleApply(change === 'cancel' ? {} : { [tokenKey]: secret })).toEqual({ ok: false, error: 'no_draft' });
             expect(changed).not.toHaveBeenCalled();
             if (change === 'cancel') await act(async () => { hook.getCurrent().stageBulk(`${hook.getCurrent().bulkText()}\nTOKEN=new-local-draft`, 'runtime'); });
-            await act(async () => { hook.getCurrent().classifyBulk('TOKEN', 'plain'); });
+            await act(async () => { hook.getCurrent().classifyBulk(tokenKey, 'plain'); });
             await act(async () => { expect(hook.getCurrent().applyBulk({})).toEqual({ ok: true }); });
             const value = change === 'replacement' ? 'replacement-local-draft'
                 : change === 'cancel' ? 'new-local-draft' : 'first-local-draft';
@@ -217,7 +219,7 @@ describe('Environment secret binding editor data', () => {
         expect(hook.getCurrent().bulkRemoved).toEqual(['OLD_FLAG']);
         expect(changed).not.toHaveBeenCalled();
         const dsn = { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('sentry-dsn'), resourceRevision: 1 };
-        await act(async () => { expect(hook.getCurrent().applyBulk({ SENTRY_DSN: dsn })).toEqual({ ok: true }); });
+        await act(async () => { expect(hook.getCurrent().applyBulk({ [hook.getCurrent().bulk!.find(row => row.name === 'SENTRY_DSN')!.key]: dsn })).toEqual({ ok: true }); });
         expect(changed).toHaveBeenCalledTimes(1);
         const next = changed.mock.calls[0]![0] as readonly EnvironmentSecretBindingV1[];
         expect(next[0]).toBe(runtime);
@@ -285,8 +287,9 @@ describe('Environment secret binding editor data', () => {
         expect(hook.getCurrent().put(runtime)).toEqual({ ok: false, error: 'duplicate_identity' });
         await act(async () => { expect(hook.getCurrent().stageBulk('A=one\nA=two', 'runtime')).toEqual({ ok: false, error: 'duplicate_identity' }); });
         await act(async () => { hook.getCurrent().stageBulk('TEMP=local-only', 'build'); });
+        const tempKey = hook.getCurrent().bulk!.find(row => row.name === 'TEMP')!.key;
         await act(async () => { hook.getCurrent().cancelBulk(); });
-        await act(async () => { hook.getCurrent().classifyBulk('TEMP', 'plain'); });
+        await act(async () => { hook.getCurrent().classifyBulk(tempKey, 'plain'); });
         expect(hook.getCurrent().bulk).toBeNull();
         expect(changed).not.toHaveBeenCalled();
     });
