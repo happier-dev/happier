@@ -56,6 +56,7 @@ export function useScmReviewedMarks(params: Readonly<{
     const { readDemand } = params;
     const credentials = useOptionalAuth()?.credentials ?? null;
     const server = useActiveServerSnapshot(credentials !== null);
+    const { runtimeOrigin, homeCarrier, certificateEndpoint } = readActiveServerTransportFields();
     const execution = useMountedActionExecution(params.serverId ?? server.serverId, { retainInvocation: true });
     const selection: ScmReviewedMarksSelection | null = params.comparison ? { comparison: params.comparison }
         : params.source ? { source: params.source } : null;
@@ -85,14 +86,13 @@ export function useScmReviewedMarks(params: Readonly<{
             setPublished(null);
             return;
         }
-        const transport = readActiveServerTransportFields();
         let stopped = false;
         const shouldContinue = () => {
             const current = getActiveServerSnapshot();
+            const transport = readActiveServerTransportFields();
             return !stopped && lifetime.isCurrent() && current.serverId === server.serverId
                 && current.serverUrl === server.serverUrl && current.generation === server.generation
-                && readActiveServerTransportFields().homeCarrier === transport.homeCarrier
-                && readActiveServerTransportFields().certificateEndpoint === transport.certificateEndpoint;
+                && transport.homeCarrier === homeCarrier && transport.certificateEndpoint === certificateEndpoint;
         };
         const accountEncryptionObservation = captureAccountEncryptionObservationForHome({
             serverId: server.serverId,
@@ -103,7 +103,7 @@ export function useScmReviewedMarks(params: Readonly<{
         const request = createServerFetchAtEndpoint({
             endpointUrl: server.serverUrl,
             serverId: server.serverId,
-            ...transport,
+            runtimeOrigin, homeCarrier, certificateEndpoint,
             credentials,
             isCurrent: shouldContinue,
             ...(accountEncryptionObservation ? { accountEncryptionObservation } : {}),
@@ -166,8 +166,8 @@ export function useScmReviewedMarks(params: Readonly<{
             unsubscribe();
             operations.retire();
         };
-        // Evidence changes update the intent ref; only scope or Account/Home changes retire observation.
-    }, [scopeId, credentials, sameHome, server.carrier, server.generation, server.runtimeOrigin, server.serverId, server.serverUrl, params.observation, readDemand]);
+        // Evidence changes update the intent ref; scope, Account, Home and transport changes retire observation.
+    }, [scopeId, credentials, homeCarrier, certificateEndpoint, sameHome, server.carrier, server.generation, server.runtimeOrigin, server.serverId, server.serverUrl, params.observation, readDemand]);
 
     const observed = published && sameHome && published.scopeId === scopeId && published.credentials === credentials
         && published.serverId === server.serverId && published.serverUrl === server.serverUrl

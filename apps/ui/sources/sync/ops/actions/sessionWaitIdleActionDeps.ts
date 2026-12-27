@@ -5,7 +5,7 @@ import {
 } from '@happier-dev/session-core/transcript';
 import { fetchSessionMessagesPage, openSessionStoredContent, type SessionStoredContentContext } from '@happier-dev/sync-client';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -26,8 +26,9 @@ export function createUiSessionWaitIdleActionDep(account: LazyActionAccountConte
                 timeoutMs: resolveSessionIdleWaitDurationMs(timeoutSeconds),
                 signal,
                 readTarget: async ({ signal, remainingTimeoutMs }) => {
+                    let readAuthority = authority;
                     const readSnapshot = async () => (await readSessionSnapshotForAuthority({
-                        authority, sessionId, signal, isCurrent: account.accountLifetime.isCurrent,
+                        authority: readAuthority, sessionId, signal, isCurrent: account.accountLifetime.isCurrent,
                         includeTurns: false, includeMetadataTupleMutationSnapshot: false,
                     })).session;
                     const session = await readSnapshot().catch((error: unknown) => {
@@ -47,26 +48,48 @@ export function createUiSessionWaitIdleActionDep(account: LazyActionAccountConte
                     const observe: IdleSocketObserver = handlers => {
                         let dispose = () => {};
                         let disposed = false;
-                        const ready = createEphemeralServerSocketClient({
-                            ...createScopedSocketConnectParams(authority.context, authority.transferCarrierCustody),
-                            sessionId, signal, timeoutMs: remainingTimeoutMs(),
-                        }).then(socket => {
-                            if (disposed) { socket.disconnect(); return; }
+                        let ready: Promise<void>;
+                        const attach = async (active: ServerAccountRequestAuthority) => {
+                            if (disposed) return;
+                            let retired = false;
+                            const current = () => !disposed && !retired;
+                            const socket = await createEphemeralServerSocketClient({
+                                ...createScopedSocketConnectParams(active.context, active.transferCarrierCustody),
+                                sessionId, signal, timeoutMs: remainingTimeoutMs(),
+                                onCertificateRetired: () => {
+                                    if (!current()) return;
+                                    retired = true;
+                                    dispose();
+                                    ready = runWithServerRequestAuthorityForServerAccountScope({
+                                        scope: account.accountLifetime.scope, activeRequest: account.request, signal,
+                                    }, attach).catch(error => { if (!disposed) handlers.onError(error); });
+                                },
+                            }).catch((error: unknown) => {
+                                if (current()) throw error;
+                                return null;
+                            });
+                            if (!socket) return;
+                            if (!current()) { socket.disconnect(); return; }
+                            readAuthority = active;
                             // Keep delivery order while the platform opens encrypted payloads.
                             let delivered = Promise.resolve();
                             const onUpdate = (value: unknown) => {
-                                delivered = delivered.then(() => handlers.onUpdate(value)).catch(handlers.onError);
+                                delivered = delivered.then(async () => {
+                                    if (current()) await handlers.onUpdate(value);
+                                }).catch(error => { if (current()) handlers.onError(error); });
                             };
-                            const onConnected = () => { void delivered.then(handlers.onConnected); };
+                            const onConnected = () => { void delivered.then(() => { if (current()) handlers.onConnected(); }); };
                             socket.on('update', onUpdate);
                             socket.on('connect', onConnected);
                             dispose = () => {
+                                dispose = () => {};
                                 socket.off('update', onUpdate);
                                 socket.off('connect', onConnected);
                                 socket.disconnect();
                             };
                             onConnected();
-                        }).catch(handlers.onError);
+                        };
+                        ready = attach(authority).catch(error => { if (!disposed) handlers.onError(error); });
                         return { dispose: async () => { disposed = true; dispose(); await ready; } };
                     };
 
@@ -79,7 +102,7 @@ export function createUiSessionWaitIdleActionDep(account: LazyActionAccountConte
                                 const page = await fetchSessionMessagesPage({
                                     sessionId, scope: 'main', projection: 'activity', ...pagination, signal,
                                     requestJson: async (path, signal) => {
-                                        const response = await authority.request(path, { signal });
+                                        const response = await readAuthority.request(path, { signal });
                                         if (!response.ok) throw new Error('Session activity unavailable');
                                         return await response.json();
                                     },

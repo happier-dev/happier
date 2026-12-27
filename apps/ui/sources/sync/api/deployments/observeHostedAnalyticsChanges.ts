@@ -2,7 +2,6 @@ import { bindHostedAnalyticsChanges } from '@happier-dev/sync-client';
 import type { HostedAnalyticsSourceAddressV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 
 import { randomUUID } from '@/platform/randomUUID';
-import { apiSocket } from '@/sync/api/session/apiSocket';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { serverFetch } from '@/sync/http/client';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
@@ -29,24 +28,37 @@ export function observeHostedAnalyticsChanges(input: Readonly<HostedAnalyticsSou
   const retirement = lifetime.onRetire(close);
   if (input.signal?.aborted) close();
   else input.signal?.addEventListener('abort', close, { once: true });
-  fireAndForget(runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch, signal }, async authority => {
+  const attach = () => fireAndForget(runWithServerRequestAuthorityForServerAccountScope({
+    scope, activeRequest: serverFetch, signal,
+  }, async authority => {
+    let retired = false;
     const connection = createScopedSocketConnectParams(authority.context, authority.transferCarrierCustody);
-    const socket = await createEphemeralServerSocketClient({ ...connection, signal });
-    if (!current()) { socket.disconnect(); return; }
+    const socket = await createEphemeralServerSocketClient({
+      ...connection, signal,
+      onCertificateRetired: () => {
+        if (retired || !current()) return;
+        retired = true;
+        release?.();
+        attach();
+      },
+    }).catch((error: unknown) => {
+      if (!retired) throw error;
+      return null;
+    });
+    if (!socket) return;
+    if (retired || !current()) { socket.disconnect(); return; }
     const watch = bindHostedAnalyticsChanges({
       socket, socketId: () => socket.getSocketId(), source: { serverId, environmentId },
       subscriptionId: randomUUID(), signal, timeoutMs: connection.timeoutMs, isCurrent: current, invalidate,
     });
-    const { declare } = watch;
-    const offFocused = apiSocket.onStatusChange(status => { if (status === 'connected') declare(); });
     release = () => {
-      offFocused();
       release = undefined;
       try { watch.dispose(); }
       finally { socket.disconnect(); }
     };
-    declare();
+    watch.declare();
   }), { onError: () => { if (current()) invalidate(); } });
+  if (current()) attach();
   return () => {
     retirement.dispose();
     input.signal?.removeEventListener('abort', close);

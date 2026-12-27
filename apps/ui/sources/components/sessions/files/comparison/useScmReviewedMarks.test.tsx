@@ -19,6 +19,18 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
+const certificateStore = vi.hoisted(() => ({ bindingId: '' }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({ homeClientCertificateNative: {
+    async prepareBinding() {
+        return certificateStore.bindingId ? { status: 'ready', bindingId: certificateStore.bindingId } : { status: 'unbound' };
+    },
+    async startEndpoint(_origin: string, bindingId: string) {
+        return { handle: bindingId, capability: bindingId, port: 0, direct: true };
+    },
+    async stopEndpoint() {},
+    async isEndpointListening() { return true; },
+} }));
+
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { renderHook, act, createRenderCommitCounter, useRenderCommitCounter } = await import('@/dev/testkit');
@@ -29,10 +41,14 @@ const { apiSocket } = await import('@/sync/api/session/apiSocket');
 const { useScmReviewedMarks } = await import('./useScmReviewedMarks');
 
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
-afterEach(async () => { await connection?.dispose(); connection = undefined; });
+afterEach(async () => {
+    await connection?.dispose();
+    connection = undefined;
+    certificateStore.bindingId = '';
+});
 
 describe('mounted reviewed marks Account identity', () => {
-    it.each(['hostless', 'offline', 'disabled', 'keyed'] as const)('keeps pushed Account marks readable while %s, refuses writes, and fences retired callbacks', async state => {
+    it.each(['hostless', 'offline', 'disabled', 'keyed', 'certificate'] as const)('keeps pushed Account marks readable while %s, refuses writes, and fences retired callbacks', async state => {
         const source = { repositoryRootPath: '/repo', source: { kind: 'workingTree' as const }, changeKeys: ['change-a', 'change-b'] };
         const scopeId = buildScmReviewScopeId(source);
         const key = buildScmReviewedMarksKey(scopeId);
@@ -41,6 +57,7 @@ describe('mounted reviewed marks Account identity', () => {
         let currentnessReads = 0;
         let kvReads = 0;
         let kvWrites = 0;
+        const kvCertificates: Array<string | null> = [];
         let connectedSocket: Socket | undefined;
         let releaseFirstRead!: () => void;
         const firstReadReleased = new Promise<void>(resolve => { releaseFirstRead = resolve; });
@@ -88,6 +105,7 @@ describe('mounted reviewed marks Account identity', () => {
                 }
                 if (path === '/v1/kv/bulk') {
                     if (kvReads === 0) await firstReadReleased;
+                    kvCertificates.push(new Headers(init?.headers).get('x-happier-home-client-certificate-admission'));
                     kvReads++;
                     return Response.json({ values: [{ key, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: record }), version }] });
                 }
@@ -101,6 +119,18 @@ describe('mounted reviewed marks Account identity', () => {
             expect(storage.getState().isDataReady).toBe(true);
             expect(apiSocket.getAccountEncryptionObservationBinding(credentials)?.peek()?.mode).toBe('plain');
         });
+        const { prepareHomeClientCertificateEndpoint } = await import('@/sync/runtime/homeClientCertificates/runtime');
+        const { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin } = await import('@/sync/domains/server/serverRuntime');
+        const certificateEndpoints: Array<NonNullable<Awaited<ReturnType<typeof prepareHomeClientCertificateEndpoint>>>> = [];
+        const publishCertificate = async (bindingId: string) => {
+            certificateStore.bindingId = bindingId;
+            const prepared = await prepareHomeClientCertificateEndpoint(serverUrl, null);
+            if (!prepared) throw new Error('Expected a prepared certificate');
+            certificateEndpoints.push(prepared);
+            expect(publishActiveServerRuntimeOrigin({ target: captureActiveServerRuntimeTarget(),
+                leaseId: prepared.endpoint.leaseId, runtimeOrigin: serverUrl, carrier: 'https', certificateEndpoint: prepared })).toBe(true);
+        };
+        if (state === 'certificate') await publishCertificate('original');
         const warmReads = currentnessReads;
         const counter = createRenderCommitCounter();
         const hook = await renderHook(() => {
@@ -118,6 +148,14 @@ describe('mounted reviewed marks Account identity', () => {
             releaseFirstRead();
             await expect.poll(() => hook.getCurrent().record).toEqual(record);
             expect(hook.getCurrent().pending).toBe(false);
+            if (state === 'certificate') {
+                record = applyScmReviewedKeysIntent(scopeId, null, ['change-b'], true);
+                version++;
+                await act(async () => { await publishCertificate('replacement'); });
+                await expect.poll(() => hook.getCurrent().record).toEqual(record);
+                expect(kvCertificates).toEqual(['original', 'replacement']);
+                return;
+            }
             counter.reset();
             for (const changeKeys of [['change-a'], ['change-a', 'change-b']]) {
                 record = applyScmReviewedKeysIntent(scopeId, null, changeKeys, true);
@@ -149,6 +187,9 @@ describe('mounted reviewed marks Account identity', () => {
             expect({ currentnessReads, kvReads, kvWrites }).toEqual(retiredCounts);
             expect(readOnlyCurrentness).toBe(0);
             expect(writeCurrentness).toBe(0);
-        } finally { await hook.unmount(); }
+        } finally {
+            await hook.unmount();
+            await Promise.all(certificateEndpoints.map(prepared => prepared.endpoint.release()));
+        }
     });
 });
