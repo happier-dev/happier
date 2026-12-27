@@ -16,6 +16,7 @@ import {
   HappierPressable,
 } from '@happier-dev/plugin-ui/presentation';
 
+import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { findUnicodeEmoji } from '@/components/expressions/unicodeEmojiCatalog';
 import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
@@ -63,8 +64,8 @@ function presentReactionFailureNotice(
   const admissionLabel = getSessionInputFailureLabelKey({ code });
   const message = outcome.message
     ?? (admissionLabel ? t(admissionLabel)
-      : code === 'discussion_content_unavailable' || code === 'session_content_unavailable'
-      ? t('errors.operationFailed')
+      : code === 'discussion_content_unavailable' ? discussionFailureLabel(code)
+      : code === 'session_content_unavailable' ? t('session.access.unavailable')
       : t('committedMessageActions.reactionFailed'));
   return {
     key: `message-reaction-failed:${messageId}`,

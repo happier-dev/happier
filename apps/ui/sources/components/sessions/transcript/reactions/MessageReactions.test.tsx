@@ -151,6 +151,18 @@ describe('MessageReactions', () => {
     ]);
   });
 
+  it.each([
+    ['discussion_content_unavailable', 'common.unavailable'],
+    ['session_content_unavailable', 'session.access.unavailable'],
+  ])('shows the existing unavailable label for %s when a reaction is refused', async (errorCode, message) => {
+    const screen = await renderReactions(async () => ({ kind: 'failed', errorCode }));
+    await act(async () => {
+      await pill(screen, 'unicode:🚀')?.props.onPress();
+    });
+    expect(pressed(screen, 'unicode:🚀')).toBe(false);
+    expect(notices).toEqual([expect.objectContaining({ severity: 'error', code: errorCode, message })]);
+  });
+
   it('renders an authorized custom-emoji glyph payload when resolved and falls back to label otherwise (E-R-04)', async () => {
     const { MessageReactions } = await import('./MessageReactions');
     const screen = await renderScreen(
