@@ -20900,7 +20900,7 @@ settingsSession: {
     exportCsv: 'CSV をダウンロード',
     efficiency: {
         cacheHitRate: 'キャッシュヒット率',
-        cacheHitCaption: 'キャッシュから提供された入力トークンの割合',
+        cacheHitCaption: '計測済み入力トークンのうちキャッシュから提供された割合',
         costPerMtok: '100万トークンあたりのコスト',
         costPerMtokCaption: '100万トークンあたりの実効ブレンドレート',
     },

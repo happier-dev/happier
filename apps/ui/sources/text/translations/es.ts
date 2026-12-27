@@ -20612,7 +20612,7 @@ settingsSession: {
     exportCsv: 'Descargar CSV',
     efficiency: {
         cacheHitRate: 'Tasa de aciertos de caché',
-        cacheHitCaption: 'Proporción de tokens de entrada servidos desde la caché',
+        cacheHitCaption: 'Proporción de tokens de entrada medidos servidos desde la caché',
         costPerMtok: 'Coste por Mtok',
         costPerMtokCaption: 'Tarifa efectiva combinada por millón de tokens',
     },

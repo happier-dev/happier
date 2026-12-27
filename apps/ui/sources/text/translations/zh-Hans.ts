@@ -20266,7 +20266,7 @@ settingsSession: {
     exportCsv: '下载 CSV',
     efficiency: {
         cacheHitRate: '缓存命中率',
-        cacheHitCaption: '来自缓存的输入 token 占比',
+        cacheHitCaption: '已计量输入 token 中来自缓存的占比',
         costPerMtok: '每百万 token 成本',
         costPerMtokCaption: '每百万 token 的实际综合费率',
     },

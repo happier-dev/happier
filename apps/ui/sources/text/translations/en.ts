@@ -23020,7 +23020,7 @@ const enUsage = {
   exportCsv: 'Download CSV',
   efficiency: {
     cacheHitRate: 'Cache hit rate',
-    cacheHitCaption: 'Share of input tokens served from cache',
+    cacheHitCaption: 'Share of measured input tokens served from cache',
     costPerMtok: 'Cost per Mtok',
     costPerMtokCaption: 'Effective blended rate per million tokens',
   },

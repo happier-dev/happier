@@ -16406,7 +16406,7 @@ settingsSession: {
         exportCsv: '下載 CSV',
         efficiency: {
             cacheHitRate: '快取命中率',
-            cacheHitCaption: '來自快取的輸入 token 佔比',
+            cacheHitCaption: '已計量輸入 token 中來自快取的佔比',
             costPerMtok: '每百萬 token 成本',
             costPerMtokCaption: '每百萬 token 的實際綜合費率',
         },

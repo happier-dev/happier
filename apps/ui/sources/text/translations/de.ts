@@ -20781,7 +20781,7 @@ settingsSession: {
         exportCsv: 'CSV herunterladen',
         efficiency: {
             cacheHitRate: 'Cache-Trefferquote',
-            cacheHitCaption: 'Anteil der Eingabe-Tokens aus dem Cache',
+            cacheHitCaption: 'Anteil der gemessenen Eingabe-Tokens aus dem Cache',
             costPerMtok: 'Kosten pro Mtok',
             costPerMtokCaption: 'Effektiver Mischpreis pro Million Tokens',
         },

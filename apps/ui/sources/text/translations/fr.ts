@@ -20494,7 +20494,7 @@ settingsSession: {
     exportCsv: 'Télécharger le CSV',
     efficiency: {
         cacheHitRate: 'Taux de succès du cache',
-        cacheHitCaption: 'Part des tokens d’entrée servis depuis le cache',
+        cacheHitCaption: 'Part des tokens d’entrée mesurés servis depuis le cache',
         costPerMtok: 'Coût par Mtok',
         costPerMtokCaption: 'Tarif moyen effectif par million de tokens',
     },

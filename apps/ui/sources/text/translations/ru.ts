@@ -20559,7 +20559,7 @@ settingsSession: {
     exportCsv: 'Скачать CSV',
     efficiency: {
         cacheHitRate: 'Доля попаданий в кэш',
-        cacheHitCaption: 'Доля входных токенов, полученных из кэша',
+        cacheHitCaption: 'Доля измеренных входных токенов, полученных из кэша',
         costPerMtok: 'Стоимость за Mtok',
         costPerMtokCaption: 'Эффективная средняя ставка за миллион токенов',
     },

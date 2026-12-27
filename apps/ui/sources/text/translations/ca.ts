@@ -19537,7 +19537,7 @@ La meva pregunta: `,
         exportCsv: 'Baixa CSV',
         efficiency: {
             cacheHitRate: 'Taxa d’encerts de la memòria cau',
-            cacheHitCaption: 'Proporció de tokens d’entrada servits des de la memòria cau',
+            cacheHitCaption: 'Proporció de tokens d’entrada mesurats servits des de la memòria cau',
             costPerMtok: 'Cost per Mtok',
             costPerMtokCaption: 'Tarifa efectiva combinada per milió de tokens',
         },

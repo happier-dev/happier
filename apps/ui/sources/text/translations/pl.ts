@@ -20415,7 +20415,7 @@ settingsSession: {
     exportCsv: 'Pobierz CSV',
     efficiency: {
         cacheHitRate: 'Współczynnik trafień w pamięć podręczną',
-        cacheHitCaption: 'Udział tokenów wejściowych z pamięci podręcznej',
+        cacheHitCaption: 'Udział zmierzonych tokenów wejściowych z pamięci podręcznej',
         costPerMtok: 'Koszt za Mtok',
         costPerMtokCaption: 'Efektywna łączna stawka za milion tokenów',
     },
