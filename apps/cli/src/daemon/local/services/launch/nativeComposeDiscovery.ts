@@ -19,7 +19,7 @@ function readNativeComposeLogTargetForHost(rows: NonNullable<ReturnType<typeof p
     input: Readonly<{ deploymentRoot: string; environmentId: string; environmentInstanceId: string;
         composeService: string }>): NativeComposeLogTarget | null {
     const selected = rows.flatMap(row => {
-        if (row.service !== input.composeService || !row.workingDirectory) return [];
+        if (row.oneOff || row.service !== input.composeService || !row.workingDirectory) return [];
         const identity = readDeploymentSourceIdentityForHost({ deploymentRoot: input.deploymentRoot, sourcePath: row.workingDirectory });
         return identity?.environmentInstanceId === input.environmentInstanceId ? [{ row, identity, sourcePath: row.workingDirectory }] : [];
     });

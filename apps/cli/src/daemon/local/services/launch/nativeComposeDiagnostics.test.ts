@@ -1,13 +1,14 @@
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
-import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
+import { createNativeComposeLifecycle, removeWitnessedContainers } from './nativeComposeLifecycle';
 import { readColdNativeComposeTargetsForHost } from './nativeComposeDiscovery';
 import { readNativeComposeEngine } from './nativeComposeEngine';
 import { createNativeComposeImageIdentity } from './nativeComposeImageIdentity';
 import { createMachineServicesRuntime } from './machineServices';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 
 const target = { deploymentRoot: '/deployments', environmentId: 'environment', environmentInstanceId: 'instance',
     projectName: 'project', composeService: 'web' };
@@ -83,6 +84,54 @@ describe('native Compose local failure diagnostics', () => {
         expect(targets).toEqual([...specs.map(spec => ({ environmentId: 'environment', deploymentId: spec.deploymentId,
             sourcePath: spec.sourcePath, project: 'project', containerIds: [spec.id], configuration: undefined })), null]);
         expect(decode.mock.calls.filter(([value]) => value === inspection)).toHaveLength(1);
+    });
+
+    it('recovers and reads logs for the regular replica while cleanup still sees one-offs', async () => {
+        const deploymentRoot = resolve('deployments');
+        const sourcePath = join(deploymentRoot, 'instance', 'releases', 'release');
+        const specs = [
+            { id: 'a'.repeat(64), status: 'running', oneOff: 'False', text: 'replica output' },
+            { id: 'b'.repeat(64), status: 'exited', oneOff: 'True', text: 'finished one-off output' },
+            { id: 'c'.repeat(64), status: 'running', oneOff: 'True', text: 'running one-off output' },
+        ];
+        let inventory = specs;
+        const run = async (args: readonly string[]) => {
+            if (args[0] === 'container' && args[1] === 'rm') {
+                inventory = inventory.filter(row => !args.includes(row.id));
+            }
+            const stdout = args[0] === 'ps' ? inventory.map(row => row.id).join('\n')
+                : args[0] === 'inspect' ? JSON.stringify(inventory.filter(row => args.includes(row.id)).map(row => ({
+                    Id: row.id, Config: { Labels: { 'com.docker.compose.project': 'project',
+                        'com.docker.compose.service': 'web', 'com.docker.compose.oneoff': row.oneOff,
+                        'com.docker.compose.project.working_dir': sourcePath } },
+                    State: { Status: row.status, ...(row.status === 'running' ? { Health: { Status: 'healthy' } } : {}) },
+                    NetworkSettings: { Ports: {} },
+                }))) : '';
+            return { exitCode: 0, stdout };
+        };
+        const [recovered] = await readColdNativeComposeTargetsForHost({ ...target, deploymentRoot, composeServices: ['web'], run }) ?? [];
+        if (!recovered) throw new Error('Expected a retained replica');
+        const args = ['compose', '--project-name', recovered.project, 'up', 'web'];
+        const capture = createNativeComposeLifecycle({ args, environment: { composeService: 'web', containerIds: recovered.containerIds },
+            io: { async run(request) {
+                if (request.args[0] === 'logs') {
+                    const row = specs.find(row => row.id === request.args.at(-1));
+                    if (!row) throw new Error('Unexpected log target');
+                    request.output?.onChunk('stdout', Buffer.from(row.text));
+                    return { exitCode: 0, stdout: '' };
+                }
+                return run(request.args);
+            } } });
+        const redaction = createProviderRedactionLease({ values: [] });
+        capture.bindLaunch({ command: '/docker', args, cwd: sourcePath, env: {}, secretRedactionLease: redaction, release() {} });
+        try {
+            expect(await capture.lifecycle.inspect()).toMatchObject({ phase: 'running', readiness: 'ready' });
+            expect(await capture.lifecycle.logs?.({ kind: 'read', maxBytes: 100 })).toMatchObject({
+                kind: 'page', page: { text: 'replica output' },
+            });
+            expect(await removeWitnessedContainers({ ids: specs.slice(1).map(row => row.id), project: 'project', services: ['web'], run })).toBe(true);
+            expect(inventory.map(row => row.id)).toEqual([specs[0]!.id]);
+        } finally { redaction.close(); }
     });
 
     it('retains malformed cold inspection causes while keeping observation unavailable and output private', async () => {

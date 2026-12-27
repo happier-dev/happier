@@ -9,6 +9,11 @@ const refuse = (reason: string): never => { throw new PluginError({ code: 'nativ
     message: 'Native Compose operation could not be completed', details: { reason } }); };
 type Container = Record<string, unknown> & { Id: string; RestartCount: number };
 
+/** Compose run containers are inventory members apart from the regular service replicas. */
+export function isNativeComposeOneOff(labels: Readonly<Record<string, unknown>>): boolean {
+    return labels['com.docker.compose.oneoff'] === 'True';
+}
+
 /** Native Compose's successful-init condition is also used when selecting the
  * readiness-only wait after the complete project's dependency start. */
 export function nativeComposeCompletedServices(model: Record<string, unknown>): ReadonlySet<string> {
@@ -84,8 +89,7 @@ export function createNativeComposeGenerationProof(input: Readonly<{
             for (const row of rows) {
                 const labels = record(row.Config) && record(row.Config.Labels) ? row.Config.Labels : {};
                 const service = labels['com.docker.compose.service'];
-                // `docker compose run` adds containers of its own to a service; they are not the deployed app.
-                if (typeof service === 'string' && labels['com.docker.compose.oneoff'] !== 'True') {
+                if (typeof service === 'string' && !isNativeComposeOneOff(labels)) {
                     const group = byService.get(service) ?? [];
                     group.push(row);
                     byService.set(service, group);

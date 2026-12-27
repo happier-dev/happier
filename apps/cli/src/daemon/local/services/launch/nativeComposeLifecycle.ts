@@ -47,7 +47,7 @@ import { assertNativeComposeSharedDataPaths, createNativeComposeIncumbentBindRea
     type NativeComposeSharedDataInput, type NativeComposeSharedDataPlan } from './nativeComposeSharedData';
 import { isDeploymentSourceUnchangedManifestInput, readDeploymentSourceNativeOriginForHost } from '@/deployments/targets/ownServer/exactCommitRelease';
 import { readNativeComposeEngine, readNativeComposeProjectContainers, assertNativeComposeAvailable, retainNativeDockerContainerRemoval, type NativeComposeEngineFacts } from './nativeComposeEngine';
-import { createNativeComposeGenerationProof, nativeComposeCompletedServices } from './nativeComposeGeneration';
+import { createNativeComposeGenerationProof, isNativeComposeOneOff, nativeComposeCompletedServices } from './nativeComposeGeneration';
 import { observeDockerEngine, openDockerEngineEvents, type DockerEngineEventSource } from './dockerEngineObservation';
 import { openNativeDockerStream } from './nativeDockerStream';
 import { createManagedServiceAccountingRead } from '@/plugins/runtime/invocation/services/managedServiceAccountingRead';
@@ -240,7 +240,7 @@ export type NativeComposeEnvironmentProject = Readonly<{
 
 type Container = ProjectNativeContainerObservation & Readonly<{
     state: string; health: string; ports: Readonly<Record<string, unknown>>; workingDirectory?: string;
-    startedAtMs?: number; healthSince?: number;
+    startedAtMs?: number; healthSince?: number; oneOff?: true;
     configurationDetails?: NonNullable<ProjectNativeRuntimeFacts['configurationDetails']>[number];
 }>;
 const unknown: ManagedServiceNativeObservationV1 = { phase: 'unknown', readiness: 'not_reported', endpoint: null };
@@ -430,6 +430,7 @@ export function projectNativeComposeContainers(value: unknown, project?: string)
         result.push({ ...(configurationMatches === undefined ? {} : { configurationMatches }), id: item.Id,
             ...(item.configurationDetails ? { configurationDetails: item.configurationDetails as NonNullable<ProjectNativeRuntimeFacts['configurationDetails']>[number] } : {}),
             composeProject: item.Config.Labels['com.docker.compose.project'], service: item.Config.Labels['com.docker.compose.service'], state: item.State.Status,
+            ...(isNativeComposeOneOff(item.Config.Labels) ? { oneOff: true } : {}),
             ...(Number.isSafeInteger(startedAtMs) && startedAtMs > 0 && item.State.Status === 'running' ? { startedAtMs } : {}),
             ...(typeof healthSince === 'number' && Number.isSafeInteger(healthSince) && healthSince > 0 ? { healthSince } : {}),
             ...(typeof item.Name === 'string' && item.Name.startsWith('/') && item.Name.length > 1
@@ -600,7 +601,8 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         const capture = captureAccounting();
         return capture ? await readNativeComposeAccountingBatches([capture], signal).get(capture)! : unavailableNativeAccounting;
     });
-    const read = async (signal?: AbortSignal) => {
+    const read = async (signal?: AbortSignal, scope: 'observation' | 'removal' = 'observation') => {
+        const replicasOnly = Boolean(input.environment && scope === 'observation');
         const listed = await run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`,
             ...(input.environment ? ['--filter', `label=com.docker.compose.service=${target}`] : []), '--format', '{{.ID}}'], signal);
         if (listed.exitCode !== 0) return null;
@@ -609,16 +611,18 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         // its identities cannot be decoded or belong to a replacement.
         observedEmpty = listedIds.length === 0;
         if (listedIds.some(id => !/^[a-f0-9]{64}$/u.test(id)) || new Set(listedIds).size !== listedIds.length) return null;
-        observedIds = listedIds;
-        if (ids && listedIds.some(id => !ids!.includes(id))) return null;
+        if (scope === 'observation') observedIds = listedIds;
+        if (!replicasOnly && ids && listedIds.some(id => !ids!.includes(id))) return null;
         if (!listedIds.length) return [];
         const result = await run(['inspect', '--type', 'container', ...listedIds], signal);
         const rows = result.exitCode === 0 ? containers(result.stdout, project) : null;
         if (!rows || input.environment && rows.some(row => row.service !== target)) return null;
         if (rows.length !== listedIds.length || rows.some(row => !listedIds.includes(row.id))) return null;
-        if (!ids && rows.length) ids = rows.map(row => row.id);
-        if (ids && rows.some(row => !ids!.includes(row.id))) return null;
-        return rows;
+        const selected = replicasOnly ? rows.filter(row => !row.oneOff) : rows;
+        if (replicasOnly) observedIds = selected.map(row => row.id);
+        if (!ids && selected.length) ids = selected.map(row => row.id);
+        if (ids && selected.some(row => !ids!.includes(row.id))) return null;
+        return selected;
     };
     const unknownObservation = { ...unknown, displayName: project };
     const stoppedObservation = { ...stopped, displayName: project };
@@ -668,7 +672,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
     };
     const readRemoval = async (signal?: AbortSignal) => {
         if (!await hasCapturedEngine(signal)) return null;
-        try { return await read(signal); }
+        try { return await read(signal, 'removal'); }
         catch (error) {
             if (signal?.aborted) throw error;
             logger.warnLocalFile('[Native Compose] Removal observation failed', projectActionFailureCauseV1(error, 'native_compose.removal.observe', { allowUnknownErrorCode: false }));
