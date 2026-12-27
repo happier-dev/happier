@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEnvReset } from "./testkit/env";
+import { createFakeSocketServerEngine } from "./testkit/socketHarness";
 import type { Fastify as AppFastify } from "./types";
 import { startSocket } from "./socket";
 import { REDIS_STREAMS_ADAPTER_BLOCK_TIME_MS } from "@/config/socketAdapter";
@@ -69,6 +70,7 @@ describe("startSocket redis adapter config", () => {
         // Avoid vi.resetModules(): it would re-evaluate modules that register global prom-client metrics.
         vi.clearAllMocks();
         serverCtor.mockReturnValue({
+            engine: createFakeSocketServerEngine(),
             sockets: { adapter: { on: vi.fn(), off: vi.fn() } },
             on: vi.fn(),
             off: vi.fn(),

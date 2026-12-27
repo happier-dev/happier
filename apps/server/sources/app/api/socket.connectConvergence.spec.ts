@@ -73,7 +73,7 @@ describe("startSocket connect convergence", () => {
             data: {} as Record<string, unknown>,
             handshake: { auth: { token, clientType: machine ? "machine-scoped" : "user-scoped", clientPurpose: "stress",
                 ...machineAuth }, address: "127.0.0.1", headers: { "user-agent": "test-agent" } },
-            conn: { transport: { name: "websocket" } },
+            conn: Object.assign(new EventEmitter(), { readyState: "open", transport: { name: "websocket" } }),
             request: { socket: {} },
             join: vi.fn(join),
             use: vi.fn(),
