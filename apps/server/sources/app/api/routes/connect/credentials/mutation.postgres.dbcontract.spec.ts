@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db, initDbPostgres } from "@/storage/db";
+import { waitForBlockedBy } from "@/storage/dbcontract/waitForBlockedBy";
 import { inTx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { mutateConnectedServiceCredential, mutateConnectedServiceCredentialHealth } from "./mutation";
@@ -46,21 +47,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
 
     /** Run `write` while another transaction has bumped Account.seq and not committed yet. */
     async function whileAccountIsBusy<T>(accountId: string, write: () => Promise<T>): Promise<T> {
-        let release!: () => void;
-        let bumped!: () => void;
-        const released = new Promise<void>((resolve) => { release = resolve; });
-        const holding = new Promise<void>((resolve) => { bumped = resolve; });
-        const holder = inTx(async (tx) => {
+        let pending!: Promise<T>;
+        await inTx(async (tx) => {
             await tx.account.update({ where: { id: accountId }, data: { seq: { increment: 1 } } });
-            bumped();
-            await released;
+            pending = write();
+            pending.catch(() => {});
+            await waitForBlockedBy(tx);
         });
-        await holding;
-        const pending = write();
-        pending.catch(() => {});
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        release();
-        await holder;
         return await pending;
     }
 
@@ -112,7 +105,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             await tx.serviceAccountToken.update({ where: where(accountId), data: { refreshLeaseOwnerMachineId: "daemon-b" } });
             write = save(accountId, "late", { expectedCredentialRevision: revision, refreshLeaseOwnerId: "daemon-a" });
             write.catch(() => {});
-            await new Promise((resolve) => setTimeout(resolve, 300));
+            await waitForBlockedBy(tx);
         });
         await expect(write).resolves.toMatchObject({ status: "superseded", reason: "refresh_lease_lost" });
         expect(await storedToken(accountId)).toBe("first");
