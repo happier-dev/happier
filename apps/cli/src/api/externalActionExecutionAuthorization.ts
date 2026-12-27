@@ -1752,6 +1752,7 @@ async function prepareOriginalAccountAction(
   const unavailableAccountRead = (error: unknown): ActionExecuteFailure | undefined => {
     const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
     if (kind === 'server_error' || kind === 'network' || kind === 'timeout') return fail('server_unreachable');
+    return undefined;
   };
   const readAccountMode = async () => {
     try {

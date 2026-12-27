@@ -56,7 +56,6 @@ import type {
   WorkspaceSyncConflictResolveActionInputV1,
   WorkspaceSyncPrepareBetweenRequestV1,
   WorkspaceSyncPrepareBetweenResultV1,
-  MachineWorkspaceRefV1,
   WorkspaceRefV1,
   WorkspaceAddressV1,
   WorkspaceAddressV2,
@@ -74,7 +73,7 @@ import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRout
 import type { WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncTransferRoute, resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { captureRetainedCheckoutTeardown } from '@/workspaces/projectSetup/captureRetainedCheckoutTeardown';
-import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ManagedWorkspaceSyncTarget } from '@/machines/managed/acquire';
 import { resolveManagedWorkspaceEffectLaunch } from '@/machines/managed/workspaceEffectArgv';
