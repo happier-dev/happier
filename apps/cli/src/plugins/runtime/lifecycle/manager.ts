@@ -1167,7 +1167,6 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         mergeMapEntries(envAllowedNamesByPluginId, registry.envAllowedNamesByPluginId);
         mergeMapEntries(filesystemReadAllowedPathsByPluginId, registry.filesystemReadAllowedPathsByPluginId);
         mergeMapEntries(runtimeCapabilitiesByPluginId, registry.runtimeCapabilitiesByPluginId);
-        mergeMapEntries(eventDeclarationsByPluginId, registry.eventDeclarationsByPluginId);
         actions.push(...registry.actions);
         for (const pluginId of Object.keys(registry.pluginDiagnosticsByPluginId)) {
             mergeDiagnosticsFromRegistry(registry, pluginId);

@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { PluginApi, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import type { ResolvedContributionRegistry, ResolvedPluginEnablement } from '@/plugins/projection/registry/types';
 import { createPluginInvocationHostPolicyResolver } from '../hostAccess/resolve';
 import { createPluginInvocationServiceBinding, createUnavailablePluginInvocationServiceBinding } from '../invocation/services/factory';
+import { createPluginInvocationPluginEventsService, createStablePluginEventsBroker } from '../invocation/services/events';
 import { createUnavailablePluginServices } from '../invocation/services/unavailable';
 import type { TargetInvocationServiceOwner } from './contributions/targetHooks';
 import { activatePluginRuntimeRegistry } from './manager';
@@ -116,6 +119,87 @@ describe('plugin Machine roles at the activation owner', () => {
             expect(counts).toEqual({ entryLoads: 0, serviceRuns: 0 });
         } finally {
             await registry.dispose();
+        }
+    });
+
+    it('delivers an Action event from the current publisher after an unrelated role is turned off', async () => {
+        const publisher = 'acme.publisher';
+        const subscriber = 'acme.subscriber';
+        const roleOff = { ...enabled, inactiveMachineRoleIds: [`${pluginId}/intake`] };
+        const initial = createIntakeRegistry(enabled);
+        const roleTarget = initial.activationTargets[0];
+        const makeTarget = (id: string, version: string, contributes: Record<string, unknown>) => {
+            const ingested = ingestCanonicalPluginManifest({
+                schemaVersion: 2, id, version, displayName: id, engines: { happier: '^0.3.0' },
+                runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' }, contributes,
+            }, { sourceProvenance: 'registryCustodied' });
+            if (!ingested.ok) throw new Error(JSON.stringify(ingested.diagnostics));
+            return { ...roleTarget, pluginId: id, manifest: ingested.manifest };
+        };
+        const action = { id: 'run', title: 'Run', scopes: ['session'], surfaces: ['cli'],
+            execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' };
+        const publication = (id: string) => ({ id, kind: 'event', title: 'Changed' });
+        const oldPublisher = makeTarget(publisher, '1.0.0', { events: [publication('before')], actions: [action] });
+        const newPublisher = makeTarget(publisher, '2.0.0', { events: [publication('after')], actions: [action] });
+        const listener = makeTarget(subscriber, '1.0.0', { actions: [action] });
+        const build = (
+            target: typeof oldPublisher, pluginIds: readonly string[],
+            retainedRegistries: Parameters<typeof activatePluginRuntimeRegistry>[0]['retainedRegistries'] = [],
+        ) => activatePluginRuntimeRegistry({
+            contributes: { ...initial, activationTargets: [target, listener, roleTarget],
+                pluginEnablementById: { [publisher]: enabled, [subscriber]: enabled, [pluginId]: roleOff } },
+            generation: ++generation,
+            pluginIds,
+            retainedRegistries,
+            // The component owns only its own registrations.
+            activationComponentMode: pluginIds[0] !== pluginId,
+            adoptActivationComponent: vi.fn(),
+            resolveActivationSource: entry => ({
+                kind: 'bundled', moduleId: `${entry.pluginId}/daemon`,
+                load: async () => ({ activate(api: PluginApi) {
+                    if (entry.pluginId === publisher) {
+                        api.actions.register('run', async (_input, context) => {
+                            await context.services.events.plugin.emit('after', { value: 1 });
+                        });
+                    } else {
+                        api.actions.register('run', () => {});
+                    }
+                } }),
+            }),
+        });
+        const oldListener = await build(oldPublisher, [subscriber]);
+        const replacement = await build(newPublisher, [publisher]);
+        const composed = await build(newPublisher, [pluginId], [replacement, oldListener]);
+        const broker = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const events = (id: string) => createPluginInvocationPluginEventsService({
+            broker, declarationsByPluginId: composed.eventDeclarationsByPluginId, activePluginIds: composed.activatedPluginIds,
+            seed: { plugin: { id, version: '2.0.0' }, contribution: { id: 'run', qualifiedId: `${id}/actions/run` },
+                occurrenceId: '1', correlationId: id, surface: 'cli', signal: controller.signal, isOccurrenceCurrent: () => true },
+        });
+        const received: unknown[] = [];
+        const subscription = broker.subscribe({
+            ref: { pluginId: publisher, localId: 'after' },
+            identity: { pluginId: subscriber, pluginVersion: '1.0.0', contributionId: 'run',
+                contributionQualifiedId: `${subscriber}/actions/run`, occurrenceId: '1', correlationId: subscriber, surface: 'cli' },
+            isCurrent: () => !controller.signal.aborted,
+            listener: event => { received.push(event.payload); },
+        });
+        try {
+            const registration = composed.targetRegistrations.find(entry =>
+                entry.pluginId === publisher && entry.registration.family === 'actions')?.registration;
+            if (registration?.family !== 'actions' || typeof registration.value !== 'function') throw new Error('Action unavailable');
+            const handler = registration.value as Parameters<PluginApi['actions']['register']>[1];
+            const unavailable = createUnavailablePluginServices();
+            const context = { services: { ...unavailable, events: { ...unavailable.events, plugin: events(publisher) } } };
+            await handler({}, context as PluginInvocationContext);
+            await vi.waitFor(() => expect(received).toEqual([{ value: 1 }]));
+        } finally {
+            controller.abort();
+            await subscription.dispose();
+            await composed.dispose();
+            await replacement.dispose();
+            await oldListener.dispose();
         }
     });
 
