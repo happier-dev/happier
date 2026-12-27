@@ -226,7 +226,6 @@ describe('handleMachineCommand', () => {
         readRelaySelection: () => ({
           relayUrl: 'https://relay.example.test',
           webappUrl: 'https://app.example.test',
-          publicRelayUrl: 'https://relay.example.test',
         }),
         promptInput: async () => {
           throw new Error('prompt should not be used');
@@ -255,7 +254,6 @@ describe('handleMachineCommand', () => {
           relay: {
             relayUrl: 'https://relay.example.test',
             webappUrl: 'https://app.example.test',
-            publicRelayUrl: 'https://relay.example.test',
           },
           homeTarget: {
             profileId: null,
@@ -792,7 +790,6 @@ describe('handleMachineCommand', () => {
         readRelaySelection: () => ({
           relayUrl: 'https://stack.example.test',
           webappUrl: 'https://app.example.test',
-          publicRelayUrl: 'https://stack.example.test',
         }),
         promptInput: async () => {
           throw new Error('prompt should not be used');
