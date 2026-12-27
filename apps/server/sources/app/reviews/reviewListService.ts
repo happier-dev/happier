@@ -397,7 +397,7 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
         COUNT(DISTINCT CASE WHEN r.id <> ${input.reviewId} THEN r.id END) AS ${identifier('priorReviewCount')}, MIN(r.observed) AS ${identifier('firstObservedAt')},
         MAX(CASE WHEN r.id = ${input.reviewId} THEN 1 ELSE 0 END) AS ${identifier('inCurrentReview')},
         MAX(CASE WHEN r.id = (SELECT id FROM previous_review) THEN 1 ELSE 0 END) AS ${identifier('inPreviousReview')},
-        COUNT(DISTINCT CASE WHEN ${actionable('c')} THEN r.id END) AS ${identifier('openReviewCount')}
+        COUNT(DISTINCT CASE WHEN r.id <> ${input.reviewId} AND ${actionable('c')} THEN r.id END) AS ${identifier('openReviewCount')}
         FROM relevant r JOIN review_comments c ON ${col('c', 'review_id')} = r.id WHERE ${roots('c')} GROUP BY ${col('c', 'finding_identity')}),
     appearance_facts AS (SELECT ${col('c', 'finding_identity')} AS ${identifier('findingIdentity')},
         ${col('p', 'review_id')}, ${col('p', 'round_ordinal')}, ${col('p', 'run_id')}, ${col('p', 'reviewer_id')}, ${col('p', 'machine_id')}, ${col('p', 'session_id')}

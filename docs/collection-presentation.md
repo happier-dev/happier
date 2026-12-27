@@ -654,10 +654,11 @@ the next authorized read even if its personal association remains. Deleting a
 space removes only that Account's associations; deleting the Artifact cascades
 its associations. The generic `collection.space.membership.set` Action and
 collection definition cleanup consume this organization owner.
-Cleanup runs before the definition's settings CAS. Refusal or pending approval
-keeps the space available to retry. If cleanup succeeds but the settings write
-fails, the space stays visible with no manual members; retry deletion or file
-the resources into it again. This recoverable gap needs no cross-owner transaction.
+The settings CAS removes the definition before membership cleanup. A refused
+settings write leaves the space and its members available. After a successful
+write, the space disappears and any affected local selection moves to the
+default. If cleanup fails, the remaining associations are invisible because
+list membership is resolved through the active space definition.
 
 Session/Run Status consumes the same P4 Work result as each row. Raw states stay
 in their canonical Session or Workflow vocabulary; the registry does not convert

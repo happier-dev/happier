@@ -2019,8 +2019,9 @@ Review panels no longer request or display these grants.
 Review comment proposals retain the canonical comment material without additional
 proposal-only length or collection caps. `reviews.comments.list` accepts independent
 `severity` (comment metadata) and `findingSeverity` (finding classification) filters.
-The shared transport applies both after opening comment content and binds them
-to the continuation cursor; neither filter is forwarded to the Home candidate read.
+The Home applies `findingSeverity` before paging candidates. The shared transport
+applies `severity` after opening comment content and binds both filters to the
+continuation cursor.
 
 Linking or selecting one's own Saved Secret or Connected Account for a plugin or
 Setting is the approval for that plugin's `credentials.materialize.raw` use. The materializer

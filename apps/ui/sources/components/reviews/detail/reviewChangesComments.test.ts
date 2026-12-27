@@ -7,11 +7,26 @@ it('narrows the opened round to the chosen reviewer while All includes personal 
   const codex = buildReviewCommentFixture({ id: 'codex', roundOrdinal: 2, engineId: 'codex' });
   const previous = buildReviewCommentFixture({ id: 'previous', roundOrdinal: 1, engineId: 'claude' });
   const repeated = buildReviewCommentFixture({ id: 'repeated', roundOrdinal: 1, engineId: 'codex',
-    appearances: [{ roundOrdinal: 2, runId: 'run-2', reviewerId: 'step-2-reviewer-1' }] });
+    appearances: [
+      { roundOrdinal: 1, runId: 'run-1', reviewerId: 'reviewer-1' },
+      { roundOrdinal: 2, runId: 'run-2', reviewerId: 'reviewer-1' },
+      { roundOrdinal: 2, runId: 'run-3', reviewerId: 'reviewer-2' },
+    ] });
   const personal = buildReviewCommentFixture({ id: 'personal', roundOrdinal: 2 });
   const comments = [claude, codex, previous, repeated, personal];
-  expect(filterReviewChangesComments(comments, { roundOrdinal: 2, reviewerId: null })).toEqual([claude, codex, repeated, personal]);
-  expect(filterReviewChangesComments(comments, { roundOrdinal: 2, reviewerId: 'claude' })).toEqual([claude]);
-  expect(filterReviewChangesComments(comments, { roundOrdinal: 2, reviewerId: 'codex' })).toEqual([codex, repeated]);
-  expect(filterReviewChangesComments(comments, { roundOrdinal: 1, reviewerId: 'claude' })).toEqual([previous]);
+  const currentRound = { roundOrdinal: 2, reviewerEngineIds: { 'reviewer-1': 'claude', 'reviewer-2': 'claude' } };
+  const earlierRound = { roundOrdinal: 1, reviewerEngineIds: { 'reviewer-1': 'codex' } };
+  expect(filterReviewChangesComments(comments, { ...currentRound, reviewerId: null })).toEqual([claude, codex, repeated, personal]);
+  expect(filterReviewChangesComments(comments, { ...currentRound, reviewerId: 'claude' })).toEqual([claude, repeated]);
+  expect(filterReviewChangesComments(comments, { ...currentRound, reviewerId: 'codex' })).toEqual([codex]);
+  expect(filterReviewChangesComments(comments, { ...earlierRound, reviewerId: 'claude' })).toEqual([previous]);
+  expect(filterReviewChangesComments(comments, { ...earlierRound, reviewerId: 'codex' })).toEqual([repeated]);
+});
+
+it('keeps a finding an Agent reviewer saw again under that Agent', () => {
+  const repeated = buildReviewCommentFixture({ id: 'repeated', roundOrdinal: 1, engineId: 'codex',
+    appearances: [{ roundOrdinal: 2, runId: 'run-2', reviewerId: 'reviewer-1' }] });
+  const round = { roundOrdinal: 2, reviewerAgentIds: { 'reviewer-1': 'happier.agent.codex/codex' } };
+  expect(filterReviewChangesComments([repeated], { ...round, reviewerId: 'codex' })).toEqual([repeated]);
+  expect(filterReviewChangesComments([repeated], { ...round, reviewerAgentIds: { 'reviewer-1': 'happier.agent.claude/claude' }, reviewerId: 'codex' })).toEqual([]);
 });

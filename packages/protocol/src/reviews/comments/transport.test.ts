@@ -238,7 +238,7 @@ describe('canonical Review Comment client transport', () => {
     }).then(result => ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(result));
     const first = await read('high');
     expect(first.items.map(comment => comment.id)).toEqual(['high-error']);
-    expect(queries[0]).not.toHaveProperty('findingSeverity');
+    expect(queries[0]).toHaveProperty('findingSeverity', 'high');
     expect(queries[0]).not.toHaveProperty('severity');
     expect(first.cursor).toEqual(expect.any(String));
     await expect(read('low', first.cursor!)).rejects.toMatchObject({ code: 'review_comment_invalid_filter' });

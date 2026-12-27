@@ -1,3 +1,4 @@
+import { log } from '@/log';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { COLLECTION_ENTITY_KINDS_V1, CollectionSpaceSelectionValueV1Schema, getDefaultCollectionSpaceIdV1, reduceCollectionSpacesV1, resolveCollectionSpacesV1, resolveCollectionSpaceSelectionV1,
     type CollectionEntityKindV1, type CollectionSpacesV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
@@ -18,19 +19,6 @@ export async function invokeCollectionSpaceSetting(entityKind: CollectionEntityK
     if (!context.accountScope || !context.isCurrent()) return { status: 'unavailable' as const, reason: 'setting_not_bound' };
     if (operation?.kind !== 'collection_space' || operation.entityKind !== entityKind) return { status: 'unavailable' as const, reason: 'space_entity_mismatch' };
     const mutation = operation.mutation;
-    if (entityKind === 'review' && mutation.op === 'delete') {
-        const execute = context.services?.executeSettingsOwnerAction;
-        if (!execute || !context.actionContext) return { status: 'unavailable' as const, reason: 'setting_not_bound' };
-        // Clear associations before removing their visible definition. A refused or pending write leaves
-        // the space available to retry; a later CAS failure leaves it without manual members, which can be filed again.
-        const cleanup = await execute({ actionId: 'collection.space.membership.set', input: {
-            resourceKind: 'artifact', operation: 'delete_space', spaceId: mutation.spaceId,
-        }, context: context.actionContext });
-        if (!cleanup.ok) return { status: 'unavailable' as const, reason: cleanup.errorCode };
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(cleanup.result).success) {
-            return { status: 'unavailable' as const, reason: 'approval_required' };
-        }
-    }
     const changesSelection = mutation.op === 'create' || mutation.op === 'delete';
     const defaultId = getDefaultCollectionSpaceIdV1(entityKind);
     const needsDefault = mutation.op === 'resetDefault' || mutation.op === 'edit' && mutation.spaceId === defaultId
@@ -58,6 +46,21 @@ export async function invokeCollectionSpaceSetting(entityKind: CollectionEntityK
         if (nextId !== undefined) {
             // Definition acceptance is the navigation boundary. Never select before CAS or on another device.
             selectCollectionSpace(context.accountScope, entityKind, nextId);
+        }
+    }
+    // Once the definition is gone, its memberships are invisible. Cleanup cannot undo the deletion.
+    const execute = context.services?.executeSettingsOwnerAction;
+    if (accepted && entityKind === 'review' && mutation.op === 'delete' && execute && context.actionContext) {
+        try {
+            const cleanup = await execute({ actionId: 'collection.space.membership.set', input: {
+                resourceKind: 'artifact', operation: 'delete_space', spaceId: mutation.spaceId,
+            }, context: context.actionContext });
+            if (!cleanup.ok) log.log(`Review space membership cleanup failed: ${cleanup.errorCode}`);
+            else if (ActionApprovalRequestCreatedResultSchema.safeParse(cleanup.result).success) {
+                log.log('Review space membership cleanup is pending approval.');
+            }
+        } catch {
+            log.log('Review space membership cleanup failed.');
         }
     }
     return accepted ? { status: 'completed' as const, value: accepted as CollectionSpacesV1 & import('@/components/settings/catalog/settingDeclarations').SettingValue }

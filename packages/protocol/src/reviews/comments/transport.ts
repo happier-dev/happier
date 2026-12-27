@@ -153,7 +153,7 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
             }
             return resolved;
         };
-        const { allPages, filePath: _file, folderPath: _folder, severity: _severity, findingSeverity: _findingSeverity, taxonomyIds: _taxonomy, cursor: _cursor, ...publicFilters } = parsed;
+        const { allPages, filePath: _file, folderPath: _folder, severity: _severity, taxonomyIds: _taxonomy, cursor: _cursor, ...publicFilters } = parsed;
         const readPage = async (serverCursor?: string) =>
             parseClassic(z.strictObject({ items: z.array(sourceSchema), cursor: z.nullable(z.string().check(z.minLength(1))) }), await params.request({ method: 'get', path: '/v1/reviews/comments', query: {
                     ...publicFilters, limit: parsed.limit, stored: true,

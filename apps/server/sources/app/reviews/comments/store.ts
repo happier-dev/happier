@@ -1076,10 +1076,14 @@ function buildWhere(params: ReviewCommentStoreListParams): PrismaTypes.Sql[] {
         if (filters.roundOrdinal) appearanceWhere.push(Prisma.sql`appearance.round_ordinal = ${filters.roundOrdinal}`);
         if (filters.runId) appearanceWhere.push(Prisma.sql`appearance.run_id = ${filters.runId}`);
         if (filters.sessionId) appearanceWhere.push(Prisma.sql`appearance.session_id = ${filters.sessionId}`);
-        if (filters.engineId) appearanceWhere.push(Prisma.sql`appearance.reviewer_id = ${filters.engineId}`);
+        const appearanceRoot = filters.engineId
+            ? Prisma.sql`JOIN review_comments root ON root.id = appearance.comment_id`
+            : Prisma.empty;
+        if (filters.engineId) appearanceWhere.push(Prisma.sql`(appearance.reviewer_id = ${filters.engineId} OR root.engine_id = ${filters.engineId})`);
         if (filters.workspace) appearanceWhere.push(Prisma.sql`appearance.machine_id = ${filters.workspace.machineId}`);
         where.push(Prisma.sql`id IN (SELECT id FROM review_comments WHERE ${Prisma.join(attachedWhere, ' AND ')}
-            UNION SELECT appearance.comment_id FROM review_comment_appearances appearance WHERE ${Prisma.join(appearanceWhere, ' AND ')})`);
+            UNION SELECT appearance.comment_id FROM review_comment_appearances appearance ${appearanceRoot}
+            WHERE ${Prisma.join(appearanceWhere, ' AND ')})`);
     } else {
         if (filters.sessionId) where.push(Prisma.sql`session_id = ${filters.sessionId}`);
         if (filters.runId) where.push(Prisma.sql`run_id = ${filters.runId}`);

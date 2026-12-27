@@ -72,7 +72,7 @@ import type { ReviewSubjectKindV1 } from '@happier-dev/protocol/reviews/reviewAr
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
-import { filterReviewChangesComments } from './reviewChangesComments';
+import { filterReviewChangesComments, reviewChangesCommentEngineIds } from './reviewChangesComments';
 import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsRowSelection } from './ReviewFindingsList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -819,11 +819,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }), [activeTab, comments.comments, human?.verdicts, questionRuns.runs, presentedRecord]);
   const allRoundComments = React.useMemo(() => filterReviewChangesComments(comments.comments,
     { roundOrdinal: selectedRound, reviewerId: null }), [comments.comments, selectedRound]);
+  const changesRound = React.useMemo(() => ({ roundOrdinal: selectedRound, reviewerEngineIds: round?.reviewerEngineIds,
+    reviewerAgentIds: round?.reviewerAgentIds }), [selectedRound, round?.reviewerEngineIds, round?.reviewerAgentIds]);
   const changesReviewers = React.useMemo(() => [...new Set(allRoundComments.flatMap(comment =>
-    comment.engineId ? [comment.engineId] : []))], [allRoundComments]);
+    reviewChangesCommentEngineIds(comment, changesRound)))], [allRoundComments, changesRound]);
   const roundComments = React.useMemo(() => selectedChangesReviewer === null ? allRoundComments
-    : filterReviewChangesComments(allRoundComments, { roundOrdinal: selectedRound, reviewerId: selectedChangesReviewer }),
-  [allRoundComments, selectedChangesReviewer, selectedRound]);
+    : filterReviewChangesComments(allRoundComments, { ...changesRound, reviewerId: selectedChangesReviewer }),
+  [allRoundComments, selectedChangesReviewer, changesRound]);
   const viewCommands = useCurrentUiContextLocalCommands(embedded ? [] : [
     { key: 'review.detail.tab', title: t('runPage.review.findings'), description: 'Open a Review tab with {tab: findings | changes | runs | activity}.', invoke: input => {
       if (!isJsonObject(input)) return false;

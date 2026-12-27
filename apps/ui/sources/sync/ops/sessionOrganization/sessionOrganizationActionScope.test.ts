@@ -78,43 +78,67 @@ describe('Session organization Action scope', () => {
         expect(home.requests.some(request => request.path.startsWith('/v2/session-organization'))).toBe(true);
     });
 
-    it('retains a Review space when association cleanup is refused and deletes it after cleanup succeeds', async () => {
+    it('keeps Review space members on a refused removal and completes deletion if cleanup fails', async () => {
         const accountId = 'account-delete-review-space';
         const serverId = await home.addHome({ name: 'Review spaces', serverUrl: 'https://delete-review-space.example', accountId });
         const { invokeCollectionSpaceSetting } = await import('@/components/settings/session/collectionSpaceSettings');
-        const { createDefaultCollectionSpaceV1 } = await import('@happier-dev/protocol/collections/spaces/collectionSpacesV1');
+        const { createDefaultCollectionSpaceV1, getDefaultCollectionSpaceIdV1, resolveCollectionSpaceSelectionV1, resolveCollectionSpacesV1 } = await import('@happier-dev/protocol/collections/spaces/collectionSpacesV1');
+        const { readCollectionSpaceId, readCollectionSpaceSelection, selectCollectionSpace } = await import('@/sync/domains/session/listing/sessionListSpaces');
+        const { accountSettingsScopeKeySuffix } = await import('@/sync/domains/settings/scope/accountSettingsScope');
         const { settingsParse, applySettings } = await import('@/sync/domains/settings/settings');
         const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
         const execute = scopedHomeActionExecutor({ serverId, accountId });
         const space = { ...createDefaultCollectionSpaceV1('review'), id: 'review-release' };
         let settings = settingsParse({ collectionSpacesV1: { v: 1, spaces: [space] } });
+        const scope = { serverId, accountId };
+        const scopeKey = accountSettingsScopeKeySuffix(scope);
+        const refusal = new Error('Review space definition write refused');
+        let refuseRemoval = true;
+        selectCollectionSpace(scope, 'review', space.id);
+        const selectedSpace = () => resolveCollectionSpaceSelectionV1(readCollectionSpaceSelection(scopeKey, 'review'),
+            scopeKey, 'review', resolveCollectionSpacesV1(settings.collectionSpacesV1, 'review'), { authoritative: true });
         const context: import('@/components/settings/catalog/settingDeclarations').SettingOperationContext = {
             accountScope: { serverId, accountId }, isCurrent: () => true,
             actionContext: { serverId, surface: 'agent', authority: 'account_automation' },
             input: { kind: 'collection_space', entityKind: 'review', mutation: { op: 'delete', spaceId: space.id } },
             readSettings: async () => settings,
-            mutateSettings: async mutate => { settings = applySettings(settings, mutate(settings) ?? {}); },
+            mutateSettings: async mutate => {
+                const patch = mutate(settings);
+                if (refuseRemoval) throw refusal;
+                settings = applySettings(settings, patch ?? {});
+            },
             services: { executeSettingsOwnerAction: request => execute(request.actionId, request.input, request.context) },
         };
-        home.answer(serverId, 'POST /v2/session-organization/resource-space-memberships', { status: 403, body: { error: 'Forbidden' } });
-        expect(await invokeCollectionSpaceSetting('review', context)).toMatchObject({ status: 'unavailable' });
+        const members = new Set(['review-one']);
+        home.answer(serverId, 'POST /v2/session-organization/resource-space-memberships', { select: () => {
+            members.clear();
+            return { body: { changed: true } };
+        } });
+        await expect(invokeCollectionSpaceSetting('review', context)).rejects.toBe(refusal);
         expect(settings.collectionSpacesV1.spaces).toEqual([space]);
-        await home.requireActionApproval(serverId, 'collection.space.membership.set', 'agent');
-        const requestsBeforeApproval = home.requests.filter(request => request.path === '/v2/session-organization/resource-space-memberships').length;
-        expect(await invokeCollectionSpaceSetting('review', context)).toMatchObject({ status: 'unavailable' });
-        expect(settings.collectionSpacesV1.spaces).toEqual([space]);
-        expect(home.requests.filter(request => request.path === '/v2/session-organization/resource-space-memberships'))
-            .toHaveLength(requestsBeforeApproval);
-        await home.setActionPolicy(serverId, 'collection.space.membership.set', 'agent', 'allowed');
-        let cleanup: unknown;
+        expect(members).toEqual(new Set(['review-one']));
+        expect(selectedSpace()).toBe(space.id);
+
+        refuseRemoval = false;
+        home.answer(serverId, 'POST /v2/session-organization/resource-space-memberships', {
+            status: 403, body: { error: 'Forbidden' },
+        });
+        expect(await invokeCollectionSpaceSetting('review', context)).toMatchObject({ status: 'completed' });
+        expect(members).toEqual(new Set(['review-one']));
+        expect(settings.collectionSpacesV1.spaces).toEqual([]);
+        expect(selectedSpace()).toBe(getDefaultCollectionSpaceIdV1('review'));
+        expect(readCollectionSpaceId(scopeKey, 'review')).toBe(getDefaultCollectionSpaceIdV1('review'));
+
+        settings = settingsParse({ collectionSpacesV1: { v: 1, spaces: [space] } });
+        selectCollectionSpace(scope, 'review', space.id);
         home.answer(serverId, 'POST /v2/session-organization/resource-space-memberships', { select: input => {
-            cleanup = input;
-            expect(settings.collectionSpacesV1.spaces).toEqual([space]);
+            expect(input).toEqual({ resourceKind: 'artifact', operation: 'delete_space', spaceId: space.id });
+            expect(settings.collectionSpacesV1.spaces).toEqual([]);
+            members.clear();
             return { body: { changed: true } };
         } });
         expect(await invokeCollectionSpaceSetting('review', context)).toMatchObject({ status: 'completed' });
-        expect(cleanup).toEqual({ resourceKind: 'artifact', operation: 'delete_space', spaceId: space.id });
-        expect(settings.collectionSpacesV1.spaces).toEqual([]);
+        expect(members.size).toBe(0);
     });
 
     it('does not infer an empty section list or prior assignment from missing-route compatibility data', async () => {

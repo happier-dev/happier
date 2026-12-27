@@ -481,7 +481,7 @@ describe('Review metadata demand', () => {
         }
         const history = await inTx(tx => readReviewHistoryInTx(tx, { actorAccountId: owner.id, workflowId, reviewId: current }));
         expect(history).toMatchObject({ previousReviewId: previous, items: [{ findingIdentity: 'same-identity', priorReviewCount: 2,
-            firstObservedAt: 1000, inCurrentReview: true, inPreviousReview: true, newSincePrevious: false, openReviewCount: 1 }] });
+            firstObservedAt: 1000, inCurrentReview: true, inPreviousReview: true, newSincePrevious: false, openReviewCount: 0 }] });
         expect(history.items[0]).toHaveProperty('priorRunCount', 3);
         expect(history.items[0]).toHaveProperty('currentAppearances', [{ roundOrdinal: 1, runId: 'current-run', reviewerId: 'engine-a', machineId: 'machine-one', sessionId: 'session-one' }]);
         expect(history.items[0]).toHaveProperty('previousAppearances', expect.arrayContaining([
@@ -536,6 +536,12 @@ describe('Review metadata demand', () => {
         });
         expect(await inTx(tx => resolveReviewAccessInTx(tx, { actorAccountId: owner.id,
             reviewId: 'absent-admitted-review', includeDetail: true }))).toBeNull();
+        const countOpenElsewhere = async () => (await inTx(tx => readReviewHistoryInTx(tx,
+            { actorAccountId: owner.id, workflowId, reviewId: current }))).items[0]?.openReviewCount;
+        await db.reviewComment.update({ where: { id: priorRoot }, data: { reviewTriageStatus: null } });
+        expect(await countOpenElsewhere()).toBe(1);
+        await db.reviewComment.update({ where: { id: currentRoot }, data: { reviewTriageStatus: 'accept' } });
+        expect(await countOpenElsewhere()).toBe(1);
     });
 
     it('selects received Account, Team and Group Review candidates before paging', async () => {

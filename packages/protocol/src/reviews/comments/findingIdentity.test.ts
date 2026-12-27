@@ -61,6 +61,8 @@ describe('semantic finding identity', () => {
       updatedAt: 1, serverRevision: 2, appearances: [{ roundOrdinal: 2, runId: 'run-2', reviewerId: 'claude', machineId: 'machine-2', sessionId: 'session-2' }] };
     const filters = { runId: 'run-2', sessionId: 'session-2', engineId: 'claude', states: [], includeHistory: true, limit: 50 };
     expect(matchesReviewCommentListFilters(root, filters)).toBe(true);
+    expect(matchesReviewCommentListFilters(root, { ...filters, engineId: 'codex' })).toBe(true);
+    expect(matchesReviewCommentListFilters(root, { ...filters, engineId: 'unseen' })).toBe(false);
     expect(matchesReviewCommentListFilters(root, { ...filters, sessionId: 'another-session' })).toBe(false);
     expect(matchesReviewCommentListFilters(root, { ...filters, roundOrdinal: 1 })).toBe(false);
     expect(matchesReviewCommentListFilters({ ...root, reviewId: undefined }, filters)).toBe(false);

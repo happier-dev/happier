@@ -123,7 +123,7 @@ export function createReviewCommentListPredicate(
             if (!directlyAttached && !comment.appearances?.some(appearance => (!normalized.runId || appearance.runId === normalized.runId)
                 && (!normalized.roundOrdinal || appearance.roundOrdinal === normalized.roundOrdinal)
                 && (!normalized.sessionId || appearance.sessionId === normalized.sessionId)
-                && (!normalized.engineId || appearance.reviewerId === normalized.engineId)
+                && (!normalized.engineId || comment.engineId === normalized.engineId || appearance.reviewerId === normalized.engineId)
                 && (!normalized.workspace || appearance.machineId === normalized.workspace.machineId))) return false;
         } else {
             if (normalized.sessionId && comment.sessionId !== normalized.sessionId) return false;

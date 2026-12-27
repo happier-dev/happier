@@ -1106,9 +1106,11 @@ transport envelopes keep their existing formats.
 `reviews.comments.list` adds optional `findingSeverity`, using the existing finding
 classification. The existing `severity` metadata filter retains its meaning. The
 closed Action input and generated SDK DTO load together under the unpublished
-0.3 direct cut; older development readers reject the added field. The shared
-transport filters opened comments and omits the field from Home requests, so the
-HTTP reader and stored format are unchanged. The scoped-clean `../0.2` frontier
+0.3 direct cut. Older development Action readers reject the added field. The
+shared transport sends `findingSeverity` to the Home's existing filter, which
+applies it before pagination. It applies metadata `severity` after opening
+comments and binds the continuation to both filters. The stored format is
+unchanged. The scoped-clean `../0.2` frontier
 `59a9f5cd7533194df3fdd4838f0e0789f5a6743b` has no Review Comment transport.
 
 

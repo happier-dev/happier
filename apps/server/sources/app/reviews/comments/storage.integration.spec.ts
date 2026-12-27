@@ -1967,6 +1967,75 @@ describe("review comment durable storage", () => {
             .toEqual([]);
     });
 
+    it("returns a matching finding on page one behind newer findings of another severity", async () => {
+        const account = await db.account.create({ data: e2eeAccountFields(77) });
+        await initEncrypt();
+        const actor = { kind: "user", userId: account.id } as const;
+        const context = { accountId: account.id, mode: "e2ee", writePolicy: predecessorReviewWritePolicy,
+            material: { type: "dataKey", machineKey: new Uint8Array(32).fill(78) } } as const;
+        const projectId = "severity-paging";
+        await withAuthenticatedTestApp(registerReviewCommentRoutes, async app => {
+            const run = (actionId: "reviews.comments.create" | "reviews.comments.list", input: Record<string, unknown>) =>
+                executeReviewCommentTransportV1({ actionId, input, context, actor, randomBytes, request: async request => {
+                    const response = await app.inject({ method: request.method === "get" ? "GET" : "POST", url: request.path,
+                        headers: { "x-test-user-id": account.id }, payload: request.body, query: request.query });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                } });
+            const ids: string[] = [];
+            for (const [index, findingSeverity] of (["high", "high", "low", "low"] as const).entries()) {
+                const { comment } = ReviewCommentCreateResponseV1Schema.parse(await run("reviews.comments.create", {
+                    projectId, findingSeverity, metadata: { severity: "error" },
+                    anchor: { kind: "file", filePath: "a.ts" }, snapshot: { kind: "none", capturedAt: 1 },
+                    body: "Finding", authorIntent: "open", clientMutationId: `severity-${index}`,
+                }));
+                await db.reviewComment.update({ where: { id: comment.id }, data: { updatedAt: BigInt(index + 1) } });
+                ids.push(comment.id);
+            }
+            const list = async (filters: Record<string, unknown> = {}) => ReviewCommentListResponseV1Schema.parse(
+                await run("reviews.comments.list", { projectId, limit: 1, ...filters }));
+            expect((await list()).items.map(item => item.id)).toEqual([ids[3]]);
+            const filters = { findingSeverity: "high", severity: "error" };
+            const page = await list(filters);
+            expect(page.items.map(item => item.id)).toEqual([ids[1]]);
+            expect(page.cursor).toEqual(expect.any(String));
+            const cursor = page.cursor;
+            expect(await list({ ...filters, cursor })).toMatchObject({ items: [{ id: ids[0] }], cursor: null });
+            await expect(list({ ...filters, findingSeverity: "low", cursor })).rejects.toMatchObject({ code: "review_comment_invalid_filter" });
+            await expect(list({ ...filters, severity: "warning", cursor })).rejects.toMatchObject({ code: "review_comment_invalid_filter" });
+        });
+    });
+
+    it("matches the root engine when selecting a later finding appearance in SQL", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const review = await db.artifact.create({ data: { id: "appearance-engine-review", accountId: account.id,
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+            reviewMetadata: { create: { subjectKind: "repository", sourceKind: "direct", state: "completed",
+                currentRoundOrdinal: 2, startedAt: new Date(1), finishedAt: new Date(2) } } } });
+        await withAuthenticatedTestApp(registerReviewCommentRoutes, async app => {
+            const headers = { "x-test-user-id": account.id };
+            const created = await app.inject({ method: "POST", url: "/v1/reviews/comments", headers, payload: {
+                reviewId: review.id, roundOrdinal: 1, engineId: "codex",
+                anchor: { kind: "file", filePath: "a.ts" }, snapshot: { kind: "none", capturedAt: 1 },
+                body: "Finding", authorIntent: "open", clientMutationId: "engine-paging",
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const { comment } = ReviewCommentCreateResponseV1Schema.parse(created.json());
+            await db.reviewCommentAppearance.create({ data: { reviewId: review.id, commentId: comment.id,
+                roundOrdinal: 2, runId: "later-run", reviewerId: "second-slot", sourceKey: "later-run-second-slot" } });
+            const ids = async (engineId?: string) => {
+                const response = await app.inject({ method: "GET", url: "/v1/reviews/comments", headers,
+                    query: { reviewId: review.id, roundOrdinal: "2", ...(engineId ? { engineId } : {}) } });
+                expect(response.statusCode, response.body).toBe(200);
+                return ReviewCommentListResponseV1Schema.parse(response.json()).items.map(item => item.id);
+            };
+            expect(await ids()).toEqual([comment.id]);
+            expect(await ids("second-slot")).toEqual([comment.id]);
+            expect(await ids("never-seen")).toEqual([]);
+            expect(await ids("codex")).toEqual([comment.id]);
+        });
+    });
+
     it("lists file-anchored comments under folderPath filters from SQL storage", async () => {
         const account = await db.account.create({
             data: {
