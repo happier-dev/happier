@@ -42,7 +42,7 @@ type SessionAttachmentUploadArgs = Readonly<{
     sessionTarget?: ExactSessionMachineTargetIdentity;
     transferContext?: SessionAttachmentTransferContext;
     file: AttachmentUploadSource;
-    /** Tray identity is retained in the issued descriptor and scopes a folder's root. */
+    /** Tray identity is retained in the issued descriptor. */
     attachmentId?: string;
     relativePath?: string;
     directoryEntries?: readonly string[];
@@ -62,7 +62,8 @@ export async function sessionAttachmentsUploadFile(args: SessionAttachmentUpload
         assertCurrent();
         if (args.file.kind === 'folder') {
             const folder = args.file;
-            const root = resolveUploadRelativePath(args.attachmentId ?? randomUUID(), folder.name);
+            // A new attempt can follow a partial commit. Finalize recovery keeps this root through uploadNext.
+            const root = resolveUploadRelativePath(randomUUID(), folder.name);
             if (!root) return { success: false, error: 'Invalid attachment relativePath', errorCode: 'attachment_source_unavailable' };
             const entries = folder.entries.map(entry => ({ ...entry, path: resolveUploadRelativePath(root, entry.relativePath) }));
             if (entries.some(entry => !entry.path)) return { success: false, error: 'Invalid attachment relativePath', errorCode: 'attachment_source_unavailable' };

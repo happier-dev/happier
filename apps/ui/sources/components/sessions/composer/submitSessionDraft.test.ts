@@ -1,5 +1,6 @@
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
+import { createPartialFolderAttachmentUpload } from '@/dev/testkit/harness/partialFolderAttachmentUpload';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -11,7 +12,7 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientC
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { SessionAttachmentUploadInitRequestV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentUploadInitRequestV1';
 import { StructuredImageInputV1Schema } from '@happier-dev/protocol/runtime/input/imageInputV1';
@@ -685,6 +686,47 @@ describe('submitSessionDraft', () => {
             expect(resolveActionExecutionFailureMessage(result, ''), JSON.stringify(result)).toBe(t('managedWake.startBeforeSend'));
         }
         expect(order).toEqual(outcome === 'refuses to start' ? ['start'] : []);
+    });
+
+    it('retries a partially uploaded folder in an existing Session and admits one message', async () => {
+        const scope = target();
+        const ref = { kind: 'session', sessionId } as const;
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
+        const text = 'Inspect the project';
+        owner.replaceDocument({ text, composerAttachments: [], structuredInputMentions: [] });
+        const draftScope = resolveSessionAttachmentDraftScope(scope);
+        const folder = createPartialFolderAttachmentUpload(sessionId);
+        writeSessionAttachmentDrafts(draftScope, [{ id: 'project-draft', source: folder.source, status: 'pending' }]);
+        const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope, sessionId,
+            currentness: captureSessionDraftCurrentness({ scope, address: ref }), intent: { kind: 'send', target: sessionId } });
+        const sent: Array<ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['envelope']> = [];
+        daemonAnswer = request => folder.answer(request.method.slice(sessionId.length + 1), request.params);
+        homes.answer(serverId, '/v1/actions/session.message.send', { select: body => {
+            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            sent.push(request.envelope);
+            return { body: { v: 1, actionId: 'session.message.send', requestId: request.envelope.requestId,
+                execution: { ok: true, result: SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: attempt!.localId }) } } };
+        } });
+
+        expect(await submitSessionDraft({ sessionTarget: scope })).toMatchObject({ ok: false });
+        const originalPath = folder.completionAttempts[0]!.path;
+        expect([...folder.committed]).toEqual([[originalPath, [11]]]);
+        expect(folder.completionAttempts[1]?.errorCode).toBe(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+        expect(sent).toEqual([]);
+        expect(owner.read().document.text).toBe(text);
+
+        const retried = await submitSessionDraft({ sessionTarget: scope });
+        expect(retried, JSON.stringify(folder.completionAttempts)).toMatchObject({ ok: true, result: { status: 'accepted', localId: attempt!.localId } });
+        const root = folder.folder!.path;
+        expect(root).toMatch(/\/project$/);
+        expect(`${root}/a.txt`).not.toBe(originalPath);
+        expect([...folder.committed]).toEqual([[originalPath, [11]], [`${root}/a.txt`, [11]], [`${root}/b.txt`, [22]], [root, []]]);
+        expect([...folder.uploads.values()].map(({ request }) => request.messageLocalId)).toEqual(Array(5).fill(attempt!.localId));
+        expect(folder.folder?.id).toBe('project-draft');
+        expect(sent).toMatchObject([{ input: { message: text, localId: attempt!.localId,
+            structuredInput: { sessionAttachments: [folder.folder!.attachmentHandle] } } }]);
+        expect(owner.read().document.text).toBe('');
+        expect(readSessionAttachmentDrafts(draftScope)).toEqual([]);
     });
 
     it('sends the whole unmounted draft once, retains issued uploads on failure, and clears only after accepted retry', async () => {

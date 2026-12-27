@@ -13,6 +13,7 @@ import { type AccountEncryptionCurrentnessResponse} from '@happier-dev/protocol/
 import { projectSessionSpawnNewActionResultV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createPartialFolderAttachmentUpload } from '@/dev/testkit/harness/partialFolderAttachmentUpload';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -550,7 +551,7 @@ function readStartFailure(launch: Readonly<{ startFailureLine: StartFailureLine 
   return { text: line.text, openDetails: () => press('approvals.technicalDetails'), retry: () => press('common.retry') };
 }
 
-async function setupApprovalAttachmentLaunch(askOnUi = true) {
+async function setupApprovalAttachmentLaunch(askOnUi = true, folder?: ReturnType<typeof createPartialFolderAttachmentUpload>) {
   let phase = 'restore Account';
   const observedHttpPaths: string[] = [];
   const observedRpcMethods: string[] = [];
@@ -591,7 +592,7 @@ async function setupApprovalAttachmentLaunch(askOnUi = true) {
   const selectedPath = `/tmp/${draftId}`;
   const promptStore = createNewSessionPromptStore('Inspect the attached note');
   writeNewSessionDraft({ scope: context.scope, draftId, patch: { text: promptStore.getPrompt() }, materializationIntent: 'userEdit' });
-  writeNewSessionAttachmentDrafts(flowId, [{ id: 'note-file', source: { kind: 'memory', name: 'note.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('hello') }, status: 'pending' }], context.scope);
+  writeNewSessionAttachmentDrafts(flowId, [{ id: 'note-file', source: folder?.source ?? { kind: 'memory', name: 'note.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('hello') }, status: 'pending' }], context.scope);
   const features = createRootLayoutFeaturesResponse({ homeConnectionDescriptor: context.homeConnectionDescriptor,
     capabilities: { serverIdentity: { serverIdentityId: context.homeConnectionDescriptor!.homeServerIdentityId },
       session: { ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V4 } },
@@ -645,11 +646,13 @@ async function setupApprovalAttachmentLaunch(askOnUi = true) {
   storage.getState().applyMachines([machine], true, { sourceServerId: context.scope.serverId });
   context.additionalBoundary.rpc = async (method, input) => {
     observedRpcMethods.push(method);
+    const uploadResponse = folder?.answer(method, input);
+    if (uploadResponse !== undefined) return uploadResponse;
     if (method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1) {
       const request = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(input);
       return SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse({ ok: true, text: request.text,
         structuredInput: { v: 1 }, stagedMediaHandles: [], sessionAttachmentMetadata: { key: 'happier',
-          envelope: { kind: 'attachments.v1', payload: { attachments: [{ id: 'note-file', name: 'note.txt',
+          envelope: { kind: 'attachments.v1', payload: { attachments: [folder?.folder ?? { id: 'note-file', name: 'note.txt',
             path: '.happier/uploads/note.txt', sizeBytes: 5, sha256: 'a'.repeat(64),
             attachmentHandle: { v: 1, sessionId: 'approved-note-session', id: 'note-attachment' } }] } },
         } });
@@ -1638,6 +1641,44 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(launch.fileDrafts()).toEqual([]);
     expect(launch.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledOnce();
     await launch.hook.unmount();
+  });
+
+  it('retries a partially uploaded folder and admits its first prompt once', async () => {
+    const folder = createPartialFolderAttachmentUpload('approved-note-session');
+    const launch = await setupApprovalAttachmentLaunch(false, folder);
+    try {
+      await vi.waitFor(() => expect(launch.modalAlertSpy.mock.lastCall?.[2]).toEqual(expect.arrayContaining([
+        expect.objectContaining({ text: 'common.retry' }),
+      ])));
+      const originalPath = folder.completionAttempts[0]!.path;
+      expect([...folder.committed]).toEqual([[originalPath, [11]]]);
+      expect(folder.completionAttempts[1]).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+      expect(launch.submittedMessages).toEqual([]);
+
+      await act(async () => { alertRetry(launch.modalAlertSpy)(); });
+      await launch.waitForCreation();
+      expect(launch.settlement, JSON.stringify(folder.completionAttempts)).toHaveBeenLastCalledWith({
+        status: 'accepted', sessionId: 'approved-note-session',
+      });
+      const root = folder.folder!.path;
+      expect(root).toMatch(/\/project$/);
+      expect(`${root}/a.txt`).not.toBe(originalPath);
+      expect([...folder.committed]).toEqual([[originalPath, [11]], [`${root}/a.txt`, [11]], [`${root}/b.txt`, [22]], [root, []]]);
+      const messageLocalId = folder.uploads.values().next().value?.request.messageLocalId;
+      expect(messageLocalId).toBeTypeOf('string');
+      expect([...folder.uploads.values()].map(({ request }) => request.messageLocalId)).toEqual(Array(5).fill(messageLocalId));
+      expect(launch.submittedMessages).toEqual([expect.objectContaining({ localId: messageLocalId,
+        content: { t: 'plain', v: expect.objectContaining({
+          content: { type: 'text', text: 'Inspect the attached note' },
+          meta: expect.objectContaining({ happier: { kind: 'attachments.v1', payload: {
+            attachments: [expect.objectContaining({ id: 'note-file', path: root, sizeBytes: 2 })],
+          } } }),
+        }) },
+      })]);
+      expect(launch.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledOnce();
+    } finally {
+      await launch.hook.unmount();
+    }
   });
 
   it('keeps the submitted attachment draft editable after native launch consent is declined', async () => {
