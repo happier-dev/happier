@@ -13,9 +13,9 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
-const probe = vi.hoisted(() => ({ rpc: vi.fn() }));
+const probe = vi.hoisted(() => ({ rpc: vi.fn(), serverId: 'srv_machine_navigation' }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    params: { id: 'navigation-machine', serverId: 'srv_machine_navigation', tab: 'overview', page: 'computer' },
+    params: () => ({ id: 'navigation-machine', serverId: probe.serverId, tab: 'overview', page: 'computer' }),
 }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
@@ -43,7 +43,51 @@ const { Modal } = await import('@/modal');
 const { router } = await import('expo-router');
 
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
-afterEach(() => { standardCleanup(); vi.restoreAllMocks(); probe.rpc.mockReset(); });
+afterEach(() => {
+    standardCleanup();
+    vi.restoreAllMocks();
+    probe.rpc.mockReset();
+    probe.serverId = 'srv_machine_navigation';
+});
+
+it.each([
+    { name: 'overview', Screen: MachinePageScreen },
+    { name: 'sub-page', Screen: MachineSubPageScreen },
+])('settles a Machine $name link addressed to a forgotten Home', async ({ Screen }) => {
+    await prepareSessionDraftPersistenceStorage();
+    const machine = createMachineFixture({
+        id: 'navigation-machine', active: false, storageMode: 'plain', isShared: false,
+    });
+    const row = createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine });
+    const reads: string[] = [];
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'https://machine-navigation.example.test', serverIdentityId: 'srv_machine_navigation',
+        request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/profile') return Response.json({ id: 'account-a' });
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/machines') return Response.json([row]);
+            if (path === '/v1/machines/read-batch') {
+                reads.push(path);
+                return createMachineReadBatchResponseFixture(JSON.parse(String(init?.body)), id => id === machine.id ? row : null);
+            }
+            return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({}, { status: 404 });
+        },
+    });
+    onTestFinished(() => connection.dispose());
+    await publishMachineInventoryForTest({ serverId: connection.serverId, accountId: 'account-a' }, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    probe.serverId = 'srv_forgotten_machine_home';
+    reads.length = 0;
+    const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
+        <PresentedDetailNavigationProvider><Screen /></PresentedDetailNavigationProvider>
+    </AuthProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('machine-detail-not-found')).not.toBeNull());
+        expect(reads).toEqual([]);
+    } finally { await screen.unmount(); }
+});
 
 it('refreshes the open Machine from the overview and sub-page without fetching the rest of the fleet', async () => {
     await prepareSessionDraftPersistenceStorage();
