@@ -151,6 +151,28 @@ describe('conversation search fan-out', () => {
         expect(pages.at(-1)?.hits).toEqual(result.hits);
         expect(homes.requests.filter(request => /\/v2\/sessions\/(?:read-batch|native-session)(?:\?|$)/.test(request.path))).toEqual([]);
     });
+    it.each([['loaded', undefined], ['loaded', ['one', 'shared']], ['still unread', undefined]] as const)('leaves out somebody else\'s shared Machine, whose Memory is its owner\'s (Machines %s, chosen %s)', async (inventory, machineIds) => {
+        const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createMachineFixture, createPlainSharedMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        if (inventory === 'loaded') storage.getState().applyMachines([createMachineFixture({ id: 'one' }), createMachineFixture({ id: 'shared', isShared: true })], true);
+        else {
+            storage.getState().applyMachines([], true);
+            homes.answer(input.serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: 'one', accountId: 'account' }),
+                createPlainSharedMachineRowFixture({ id: 'shared', custodianAccountId: 'other' })] });
+        }
+        rpc.mockImplementation(async call => {
+            if (call.machineId === 'shared') throw new Error('forbidden');
+            return call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET ? { ...DEFAULT_MEMORY_SETTINGS, enabled: true }
+                : call.method === RPC_METHODS.DAEMON_MEMORY_STATUS ? status : { v: 1, ok: true, hits: [] };
+        });
+        const result = await searchConversationsForAccount({ query: input.query, machineIds, mode: 'indexed',
+            providers: { homeSessions: false, daemonEnabled: true }, accountLifetime: captureActiveServerAccountScopeLifetime()!,
+            retryUnreachableMachines: true, source: { agentId: 'acme.archive', sourceKey: 'archive', source: { kind: 'archive' }, contentSearch: true } });
+        expect(result.machines.map(machine => machine.machineId)).toEqual(['one']);
+        expect(rpc.mock.calls.filter(([call]) => call.machineId === 'shared')).toEqual([]);
+    });
     it.each(['cancel', 'retire'] as const)('fences a pending Session admission when the captured operation is %s', async reason => {
         const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');

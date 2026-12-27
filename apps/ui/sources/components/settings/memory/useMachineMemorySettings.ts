@@ -67,19 +67,23 @@ export function useMachineMemorySettings(
   const administrationTargetSelection = useMachineAdministrationTargetSelection(
     MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory,
   );
-  const executionTarget =
-    administrationTargetSelection.resolveExecutionTarget();
+  const resolveSelectedTarget = administrationTargetSelection.resolveExecutionTarget;
+  // Memory on a shared Machine is its owner's, so somebody else's Machine is no Machine to manage here.
+  const resolveExecutionTarget = React.useCallback(() => {
+    const target = resolveSelectedTarget();
+    return target?.machine.isShared === true ? null : target;
+  }, [resolveSelectedTarget]);
+  const executionTarget = resolveExecutionTarget();
   const executionTargetKey = resolveExecutionTargetKey(executionTarget);
   const hasExecutionTarget = executionTarget !== null;
   const isExecutionTargetCurrent = React.useCallback(
     (target: FreshMachineAdministrationExecutionTargetV1) => {
       return isMachineAdministrationExecutionTargetCurrent({
         expectedTarget: target,
-        resolveCurrentTarget:
-          administrationTargetSelection.resolveExecutionTarget,
+        resolveCurrentTarget: resolveExecutionTarget,
       });
     },
-    [administrationTargetSelection.resolveExecutionTarget],
+    [resolveExecutionTarget],
   );
 
   const [settings, setSettings] = React.useState<MemorySettingsV1>(
@@ -136,7 +140,7 @@ export function useMachineMemorySettings(
   const fetchSettings = React.useCallback(async () => {
     if (!enabled) return;
     if (!scopeController.current || scopeController.current.signal.aborted) return;
-    const target = administrationTargetSelection.resolveExecutionTarget();
+    const target = resolveExecutionTarget();
     if (!target) return;
     readController.current?.abort();
     const controller = new AbortController();
@@ -185,7 +189,7 @@ export function useMachineMemorySettings(
       }
     }
   }, [
-    administrationTargetSelection.resolveExecutionTarget,
+    resolveExecutionTarget,
     enabled,
     isExecutionTargetCurrent,
     settleRead,
@@ -214,14 +218,14 @@ export function useMachineMemorySettings(
   const resolveWritableTarget =
     React.useCallback((): FreshMachineAdministrationExecutionTargetV1 | null => {
       if (!enabled) return null;
-      const target = administrationTargetSelection.resolveExecutionTarget();
+      const target = resolveExecutionTarget();
       if (!target) return null;
       const read = settledReadRef.current;
       return read?.targetKey === resolveExecutionTargetKey(target) &&
         read.access === 'ready'
         ? target
         : null;
-    }, [administrationTargetSelection.resolveExecutionTarget, enabled]);
+    }, [resolveExecutionTarget, enabled]);
 
   const writeSettings = React.useCallback(
     async (next: MemorySettingsV1) => {

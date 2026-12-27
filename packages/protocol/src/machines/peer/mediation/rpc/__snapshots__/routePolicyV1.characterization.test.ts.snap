@@ -1284,7 +1284,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "agentMachineReach": "drive",

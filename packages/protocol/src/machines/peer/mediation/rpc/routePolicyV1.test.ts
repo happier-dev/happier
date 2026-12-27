@@ -725,6 +725,10 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(resolveMachineRpcGovernance(method)).toEqual({ rpcClassification: 'action_spec_bound', actionSpecId });
       expect(resolveMachineRpcExternalActionEffectV1(method)).toBe(actionSpecId);
     }
+    // Both show the owner's own index: Sessions, folders and documents.
+    for (const method of [RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET, RPC_METHODS.DAEMON_MEMORY_STATUS]) {
+      expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
+    }
     expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX)).toMatchObject({
       routeClass: 'server_required', sharedMachineAccess: 'manage', serverRequiredReason: 'destructive_or_recovery_mutation',
     });

@@ -83,7 +83,7 @@
   ["machines.security.inspect","use"],
   ["daemon.executionRuns.list","use"],
   ["daemon.executionRuns.brokerAuthority.resolve.v1","use"],
-  ["daemon.memory.status","use"],
+  ["daemon.memory.status","custodian_only"],
   ["daemon.approval.request.secretContinue.v1","use"],
   ["daemon.secrets.source.invoke.v1","manage"],
   ["daemon.memory.settings.get","custodian_only"],

@@ -331,7 +331,7 @@ const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
     'Use reads closed Machine security evidence. Repair retains the effect owner’s admission.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, 'Daemon-local execution run registry read; no server persistence, transcript write, or cross-device fanout.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE, 'Nonce- and Home-bound exact-Machine Run currentness read for broker admission; no credential or durable proof.', 'use'),
-  directEphemeral(RPC_METHODS.DAEMON_MEMORY_STATUS, 'Daemon-local memory worker status read with no mutation or server persistence.', 'use'),
+  directEphemeral(RPC_METHODS.DAEMON_MEMORY_STATUS, 'Daemon-local memory worker status read with no mutation or server persistence.', 'custodian_only'),
   directEphemeral(RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE, 'Private human continuation consumes exact approval custody; ephemeral input is never receipted or replayed. Normal authenticated relay remains available.', 'use'),
   directEphemeral(MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.method, MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.rationale, MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.sharedMachineAccess),
   directEphemeral(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET, 'Daemon-local memory settings read with no account mutation.', 'custodian_only'),

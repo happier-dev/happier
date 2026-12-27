@@ -5,7 +5,7 @@ import { resolveExternalSessionsSourceKeyForDeclaration } from '@happier-dev/pro
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
-import { fetchMachineRows } from '@/sync/engine/machines/syncMachines';
+import { fetchMachineRows, isMachineRowOwnedBy } from '@/sync/engine/machines/syncMachines';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { ensureSessionMetadataInventoryForServerAccountScope } from '@/sync/domains/session/fetchSessionMetadataInventoryForServerAccountScope';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -88,7 +88,7 @@ export async function searchConversationsForAccount(input: Readonly<{
     let authority: Awaited<ReturnType<typeof captureMemorySearchSessionReadAuthority>> | null = null;
     try {
         controller.signal.throwIfAborted();
-        let inventory: readonly Readonly<{ id: string; active: boolean; activeAt?: number }>[] =
+        let inventory: readonly Readonly<{ id: string; active: boolean; activeAt?: number; isShared?: boolean }>[] =
             resolveVisibleMachinesForActiveServerFromState(storage.getState(), { serverId });
         if (inventory.length === 0 && input.machineIds?.length !== 0 && input.query.query.trim()
             && (input.providers.daemonEnabled || input.mode === 'standard' || input.mode === 'auto')) {
@@ -99,11 +99,13 @@ export async function searchConversationsForAccount(input: Readonly<{
             inventory = (await fetchMachineRows({ credentials, daemonStateScope: 'active',
                 readTransport: authority.readTransport, signal: controller.signal,
                 request: (path, init) => authority!.request(path, { ...init, signal: controller.signal }),
-            })).filter(isMachineVisibleForSelection);
+            })).filter(row => isMachineVisibleForSelection(row) && isMachineRowOwnedBy(row, accountId));
             controller.signal.throwIfAborted();
         }
-        const machines = input.machineIds === undefined ? inventory : [...new Set(input.machineIds)]
-            .map(id => inventory.find(machine => machine.id === id) ?? { id, active: false });
+        // Memory and other conversations of a shared Machine are its owner's: there is nothing to ask there.
+        const machines = (input.machineIds === undefined ? inventory : [...new Set(input.machineIds)]
+            .map(id => inventory.find(machine => machine.id === id) ?? { id, active: false, isShared: undefined }))
+            .filter(machine => machine.isShared !== true);
         let query = input.query;
         const homeSessions = input.providers.homeSessions && input.machineIds?.length !== 0;
         if (homeSessions && input.machineIds && query.query.trim() && (!query.corpora || query.corpora.includes('sessions'))) {

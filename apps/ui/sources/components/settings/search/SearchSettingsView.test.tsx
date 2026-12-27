@@ -666,6 +666,16 @@ describe('SearchSettingsView', () => {
         expect(screen.findHostByTestId('search-settings-index-external')).toBeNull();
     });
 
+    it('asks for another machine instead of an error when the only one is somebody else\'s', async () => {
+        const shared = createMachineFixture({ id: 'm1', activeAt: Date.now(), isShared: true });
+        storage.getState().applyMachines([shared], true);
+        installDaemons({ enabled: true }, { unreachable: true });
+        const screen = await renderSearchSettings();
+        await flushHookEffects({ runOnlyPendingTimers: true });
+        expect(screen.getTextContent()).toContain('conversationSearch.chooseMachine');
+        expect(screen.getTextContent()).not.toContain('conversationSearch.unreachable');
+        expect(machineRpcSpy.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_MEMORY_STATUS)).toEqual([]);
+    });
     it('keeps the first row describing itself, with its switch in place but disabled, while the machine is still answering', async () => {
         const pending = createDeferred<void>();
         installDaemons({ enabled: true }, { readFirstAfter: pending.promise });
