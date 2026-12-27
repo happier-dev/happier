@@ -337,7 +337,8 @@ that capture capability explain why the controls are unavailable.
 In 0.3 development, leave the microphone unmuted through the silence timeout to
 finish a hands-free turn. For an explicit turn, open the live Voice controls and
 choose **Send** after speaking. **Mute** pauses microphone input without sending;
-you can still send the buffered turn explicitly. **End** discards input you have
+you can still send the buffered turn explicitly. In a hands-free conversation,
+Unmute starts empty: words Mute cut off are not sent. **End** discards input you have
 not submitted and ends the conversation. Previously submitted messages remain.
 
 ### Device TTS (experimental)

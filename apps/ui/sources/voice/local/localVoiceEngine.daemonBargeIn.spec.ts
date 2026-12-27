@@ -113,6 +113,7 @@ describe('browser playback interrupted by daemon recognition', () => {
         } });
 
         let stream = 0;
+        let heard = '';
         let recognition: ((seq: number) => DaemonVoiceInferenceSttStreamEvent) | undefined;
         const finishedAt: number[] = [];
         const receivedChunks = vi.fn();
@@ -124,6 +125,7 @@ describe('browser playback interrupted by daemon recognition', () => {
                     return { ok: true, models: [] };
                 case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START: {
                     const { requestId } = DaemonVoiceInferenceSttStreamStartRequestSchema.parse(payload);
+                    heard = '';
                     return { ok: true, requestId, streamId: `test-stt-${++stream}`, generation: 1,
                         ackSeq: -1, format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT };
                 }
@@ -131,13 +133,14 @@ describe('browser playback interrupted by daemon recognition', () => {
                     const { streamId, generation, seq } = DaemonVoiceInferenceSttStreamChunkRequestSchema.parse(payload);
                     const event = recognition?.(seq);
                     recognition = undefined;
+                    if (event) heard = event.type === 'endpoint' ? event.transcript : event.text;
                     receivedChunks(seq);
                     return { ok: true, streamId, generation, ackSeq: seq, events: event ? [event] : [] };
                 }
                 case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_FINISH: {
                     const { streamId, generation, finalSeq: ackSeq } = DaemonVoiceInferenceSttStreamFinishRequestSchema.parse(payload);
                     finishedAt.push(Date.now());
-                    return { ok: true, streamId, generation, ackSeq, finalText: FINAL,
+                    return { ok: true, streamId, generation, ackSeq, finalText: heard,
                         language: 'en', modelPackId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', events: [] };
                 }
                 case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CANCEL:
@@ -250,6 +253,43 @@ describe('browser playback interrupted by daemon recognition', () => {
         expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
         afterMute.onended?.();
         await reply.turn;
+    }, 60_000);
+
+    it('starts empty at Unmute after Mute broke off the beginning of a sentence', async () => {
+        const reply = await startReply();
+        await reply.setTime(1200);
+        vad.options?.onSpeechStart?.();
+        await reply.frame(seq => ({ type: 'partial', seq, text: 'Please', isEndpoint: false, confidence: null }));
+        await reply.engine.setLocalVoiceMuted('s1', true);
+        reply.context.sources.at(-1)!.onended?.();
+        await reply.turn;
+        await vi.waitFor(() => expect(reply.engine.getLocalVoiceState().status).toBe('recording'), { interval: 1 });
+
+        await reply.engine.setLocalVoiceMuted('s1', false);
+        // The computer reports the end of silence too, without any words.
+        await reply.frame(seq => ({ type: 'endpoint', seq, transcript: '', reason: 'vad' }));
+        await reply.frame(seq => ({ type: 'endpoint', seq, transcript: FINAL, reason: 'vad' }));
+        await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2), { interval: 1 });
+        expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                role: 'user', content: { type: 'text', text: FINAL },
+            }) } }),
+        }));
+    }, 60_000);
+
+    it('still sends a sentence that was complete before Mute', async () => {
+        const reply = await startReply();
+        await reply.setTime(1200);
+        vad.options?.onSpeechStart?.();
+        await reply.frame(seq => ({ type: 'endpoint', seq, transcript: FINAL, reason: 'vad' }));
+        await reply.engine.setLocalVoiceMuted('s1', true);
+        await reply.turn;
+        await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2), { interval: 1 });
+        expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                role: 'user', content: { type: 'text', text: FINAL },
+            }) } }),
+        }));
     }, 60_000);
 
     it.each(['End', 'microphone loss'] as const)('does not restart paused audio after %s', async (exit) => {

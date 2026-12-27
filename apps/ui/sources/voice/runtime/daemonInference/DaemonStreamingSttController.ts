@@ -21,7 +21,8 @@ import type { DaemonVoiceInferenceClient } from './DaemonVoiceInferenceClient';
 import { daemonSpeechStreamDiagnostics, type DaemonSpeechStreamStartStep } from './daemonSpeechStreamDiagnostics';
 
 export type DaemonStreamingSttController = SttController & Readonly<{
-    setMuted: (muted: boolean) => Promise<void>;
+    /** `startEmpty` drops words heard before Mute when input resumes. */
+    setMuted: (muted: boolean, startEmpty?: boolean) => Promise<void>;
 }>;
 
 type DaemonStreamingSttSender = Pick<DaemonSpeechStreamSender, 'start' | 'pushChunk' | 'finish' | 'cancel'>;
@@ -607,7 +608,7 @@ export function createDaemonStreamingSttController(
             paused = null;
             return held ? await held.result : await finalize();
         },
-        setMuted: async (muted) => {
+        setMuted: async (muted, startEmpty = false) => {
             if (muted) {
                 const handle = active ?? recovery?.handle;
                 if (paused || !handle) return;
@@ -636,7 +637,7 @@ export function createDaemonStreamingSttController(
             if (paused !== held || held.params.signal?.aborted) return;
             paused = null;
             if ('error' in final) return;
-            await start(held.params, final.finalText);
+            await start(held.params, startEmpty ? '' : final.finalText);
         },
     };
 }

@@ -2,7 +2,7 @@ import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineErr
 
 import type { SttController, SttStartParams } from './sttController';
 
-export type SherpaStreamingSttController = SttController;
+export type SherpaStreamingSttController = SttController & Readonly<{ discardUtterance: () => Promise<void> }>;
 
 export type CreateSherpaStreamingSttControllerDeps = {
   getSettings: () => any;
@@ -18,6 +18,7 @@ export function createSherpaStreamingSttController(
     },
     stop: async () => ({ finalText: '' }),
     discardInput: async () => {},
+    discardUtterance: async () => {},
     hasUnretiredInput: () => false,
   };
 }

@@ -755,6 +755,15 @@ export function createLocalVoiceCaptureOwner(
         });
     };
 
+    const startNativeVad = (sessionId: string): Promise<boolean> => {
+        const endpointPolicy = resolveHandsFreeTurnEndpointPolicy();
+        return getNativeVadController().startSession({
+            minSpeechMs: endpointPolicy.minSpeechMs,
+            redemptionMs: endpointPolicy.silenceMs,
+            sessionId,
+        });
+    };
+
     const syncMutedStateForSession = async (sessionId: string, requestedMuted?: boolean): Promise<void> => {
         const normalizedSessionId = normalizeSessionId(sessionId);
         const nextMuted = isPrivateEntryOpen() || (requestedMuted ?? (normalizedSessionId !== null && mutedSessionId === normalizedSessionId && muted));
@@ -934,13 +943,8 @@ export function createLocalVoiceCaptureOwner(
                         await releaseLiveMicAfterFailedStartup(normalizedSessionId, provider, micSession);
                         return;
                     }
-                    if (activeLocalNeuralExecution === 'device' && handsFree) {
-                        const endpointPolicy = resolveHandsFreeTurnEndpointPolicy();
-                        const nativeVadStart = getNativeVadController().startSession({
-                            minSpeechMs: endpointPolicy.minSpeechMs,
-                            redemptionMs: endpointPolicy.silenceMs,
-                            sessionId: normalizedSessionId,
-                        });
+                    if (activeLocalNeuralExecution === 'device' && handsFree && !micSession.isMuted()) {
+                        const nativeVadStart = startNativeVad(normalizedSessionId);
                         const nativeVadSettledBeforeAbort = await new Promise<boolean>((resolve) => {
                             let settled = false;
                             const finish = (value: boolean): void => {
@@ -1128,14 +1132,28 @@ export function createLocalVoiceCaptureOwner(
                     && (provider !== 'device' || deviceSttController === controller)
                 );
                 try {
+                    const micWasMuted = liveMicSession?.isMuted() === true;
                     await syncMutedStateForSession(normalizedSessionId, nextMuted);
                     if (!isCurrent()) return false;
                     const effectiveMuted = isPrivateEntryOpen() || nextMuted;
                     if (effectiveMuted) clearPartialTranscript();
+                    // Hands-free, only silence finishes a sentence: what Mute broke
+                    // off is dropped. Manual input stays buffered until Send.
+                    const handsFree = provider !== null && provider !== 'recorded_audio'
+                        && runtimeTurnPolicyController.isHandsFreeCaptureSession({ provider, sessionId: normalizedSessionId });
                     if (provider === 'device' && controller) {
-                        await controller.setMuted(effectiveMuted);
+                        await controller.setMuted(effectiveMuted, handsFree);
                     } else if (provider === 'local_neural' && activeLocalNeuralExecution === 'daemon') {
-                        await daemonStreamingSttController?.setMuted(effectiveMuted);
+                        await daemonStreamingSttController?.setMuted(effectiveMuted, handsFree);
+                    } else if (provider === 'local_neural' && handsFree && micWasMuted !== effectiveMuted) {
+                        // This detector taps the microphone itself and would
+                        // otherwise end and send the broken-off sentence.
+                        if (effectiveMuted) {
+                            await nativeVadController?.stopSession(normalizedSessionId);
+                        } else {
+                            await sherpaSttController?.discardUtterance();
+                            if (isCurrent()) await startNativeVad(normalizedSessionId);
+                        }
                     }
                     if (!isCurrent()) return false;
                 } catch (error) {

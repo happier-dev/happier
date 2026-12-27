@@ -67,7 +67,8 @@ type DeviceSttStartReservation = {
 };
 
 export type DeviceSttController = SttController & Readonly<{
-  setMuted(muted: boolean): Promise<void>;
+  /** `startEmpty` drops words heard before Mute when input resumes. */
+  setMuted(muted: boolean, startEmpty?: boolean): Promise<void>;
 }>;
 
 export type CreateDeviceSttControllerDeps = {
@@ -891,7 +892,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
     start,
     discardInput,
     hasUnretiredInput: () => unretiredCaptures.size > 0,
-    setMuted: async (nextMuted) => {
+    setMuted: async (nextMuted, startEmpty = false) => {
       const current = handle;
       if (!current) return;
       if (current.desiredMuted === nextMuted) {
@@ -900,6 +901,8 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
       }
       current.desiredMuted = nextMuted;
       if (nextMuted) {
+        // A sentence broken off by Mute must not end by silence while muted.
+        endpointController.clearSession(current.sessionId);
         if (current.recognizerState !== 'running') return;
         current.recognizerState = 'stopping_for_mute';
         let resolveTransition!: () => void;
@@ -942,6 +945,18 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         return;
       }
       await current.muteTransition?.promise;
+      if (startEmpty) {
+        current.finalSegments = [];
+        current.latestInterimText = '';
+        if (current.speechCandidateActive) {
+          current.speechCandidateActive = false;
+          safelyNotifyObserver(() => deps.onSpeechCandidateFalseAlarm?.({
+            sessionId: current.sessionId,
+            source: 'device_recognizer',
+          }));
+        }
+      }
+      endpointController.startSession(current.sessionId);
       if (current.recognizerState === 'muted') current.startRecognizer();
     },
     stop,

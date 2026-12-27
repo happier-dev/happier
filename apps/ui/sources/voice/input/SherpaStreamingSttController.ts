@@ -31,6 +31,7 @@ type SherpaStreamingNativeModule = Pick<
 >;
 
 type SherpaSttHandle = {
+  params: SttStartParams;
   sessionId: string;
   jobId: string;
   capture: VoicePcmCapture;
@@ -42,7 +43,10 @@ type SherpaSttHandle = {
   nativeCancellation: Promise<void> | null;
 };
 
-export type SherpaStreamingSttController = SttController;
+export type SherpaStreamingSttController = SttController & Readonly<{
+  /** Replace the recognizer, dropping words it heard but did not finish. */
+  discardUtterance: () => Promise<void>;
+}>;
 
 export type CreateSherpaStreamingSttControllerDeps = {
   getSettings: () => any;
@@ -129,7 +133,8 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
     }
   };
 
-  const start = async ({ capturePurpose = 'dictation', micSession, sink, signal }: SttStartParams): Promise<void> => {
+  const start = async (params: SttStartParams): Promise<void> => {
+    const { capturePurpose = 'dictation', micSession, sink, signal } = params;
     if (signal?.aborted) return;
     if (!micSession) throw new Error('mic_session_required');
     const normalizedSessionId = `local-neural-${Date.now()}-${Math.random()}`;
@@ -240,6 +245,7 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
       }
 
       const current: SherpaSttHandle = {
+        params,
         sessionId: normalizedSessionId,
         jobId,
         capture,
@@ -375,5 +381,10 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
     }
   };
 
-  return { start, stop, discardInput, hasUnretiredInput: () => unretiredCaptures.size > 0 };
+  const discardUtterance = async (): Promise<void> => {
+    // A stopping recognizer holds a finished sentence that is being sent.
+    if (handle && !stopping) await start(handle.params);
+  };
+
+  return { start, stop, discardInput, discardUtterance, hasUnretiredInput: () => unretiredCaptures.size > 0 };
 }

@@ -938,6 +938,70 @@ describe('createLocalVoiceCaptureOwner', () => {
         await owner.stopSession();
     });
 
+    it('starts the on-device recognizer empty at a hands-free Unmute', async () => {
+        const jobs = new Map<string, string>();
+        sdk.sherpaCreate.mockImplementation(async ({ jobId }) => { jobs.set(jobId, ''); });
+        sdk.sherpaPush.mockImplementation(async ({ jobId }) => {
+            jobs.set(jobId, `${jobs.get(jobId)} please`.trim());
+            return { text: jobs.get(jobId)!, isEndpoint: false };
+        });
+        sdk.sherpaFinish.mockImplementation(async ({ jobId }) => ({ status: 'finalized', text: jobs.get(jobId)! }));
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => neuralSettings, onCaptureStarted() {}, onCaptureError() {} });
+        await owner.startCapture({ handsFree: true, provider: 'local_neural', sessionId: 'session-1' });
+        nativeAudio.emit();
+        await nativeAudio.capture.waitForDrain();
+        await owner.setMuted({ muted: true, sessionId: 'session-1' });
+        await owner.setMuted({ muted: false, sessionId: 'session-1' });
+        nativeAudio.emit();
+        await nativeAudio.capture.waitForDrain();
+        await expect(owner.stopCapture({ provider: 'local_neural', sessionId: 'session-1' })).resolves.toMatchObject({ text: 'please' });
+        await owner.stopSession();
+    });
+
+    it('does not let the native speech detector end a sentence while muted', async () => {
+        const pushVadAudioFrame = vi.fn()
+            .mockResolvedValueOnce({ speechStarted: true, speechEnded: false })
+            .mockResolvedValue({ speechStarted: false, speechEnded: true });
+        const bridge = await resolveNativeSileroVadBridge({ createVadDetector: vi.fn(async () => {}),
+            pushVadAudioFrame, cancelVadDetector: vi.fn(async () => {}) }, { frameSource: nativeAudio.capture });
+        const onEndpointSignal = vi.fn();
+        let clock = 0;
+        const nativeVadController = createNativeVadController({ bridge, onEndpointSignal, now: () => clock });
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => neuralSettings, onCaptureStarted() {}, onCaptureError() {} },
+            { nativeVadController });
+        await owner.startCapture({ handsFree: true, provider: 'local_neural', sessionId: 'session-1' });
+        nativeAudio.emit();
+        await nativeAudio.capture.waitForDrain();
+        await owner.setMuted({ muted: true, sessionId: 'session-1' });
+        clock = 5_000;
+        nativeAudio.emit();
+        await nativeAudio.capture.waitForDrain();
+        expect(onEndpointSignal).not.toHaveBeenCalled();
+        await owner.setMuted({ muted: false, sessionId: 'session-1' });
+        expect(nativeVadController.isActiveSession('session-1')).toBe(true);
+        await owner.stopSession();
+    });
+
+    it('drops a device sentence Mute broke off, while muted and after Unmute', async () => {
+        installBrowserCaptureBoundary();
+        vi.useFakeTimers();
+        const onEndpointSignal = vi.fn();
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {}, onEndpointSignal });
+        await owner.startCapture({ handsFree: true, provider: 'device', sessionId: 'session-1' });
+        emitRecognition('result', { isFinal: true, results: [{ transcript: 'please' }] });
+        emitRecognition('result', { isFinal: false, results: [{ transcript: 'add' }] });
+        emitRecognition('result', { isFinal: true, results: [{ transcript: 'add' }] });
+        await owner.setMuted({ muted: true, sessionId: 'session-1' });
+        await vi.advanceTimersByTimeAsync(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs * 2);
+        expect(onEndpointSignal).not.toHaveBeenCalled();
+        await owner.setMuted({ muted: false, sessionId: 'session-1' });
+        emitRecognition('result', { isFinal: true, results: [{ transcript: 'open the notes' }] });
+        await vi.advanceTimersByTimeAsync(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs * 2);
+        expect(onEndpointSignal).toHaveBeenCalledWith(expect.objectContaining({ transcript: 'open the notes' }));
+        await expect(owner.stopCapture({ provider: 'device', sessionId: 'session-1' })).resolves.toMatchObject({ text: 'open the notes' });
+        await owner.stopSession();
+    });
+
     it('keeps endpoint signal gating and stopped-capture decisions in the runtime capture owner', async () => {
         sdk.sherpaFinish.mockResolvedValue({ status: 'finalized', text: 'open the latest notes' });
         const owner = createLocalVoiceCaptureOwner({ getSettings: () => neuralSettings, onCaptureStarted() {}, onCaptureError() {} });
