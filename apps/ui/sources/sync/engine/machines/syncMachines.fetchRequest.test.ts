@@ -194,13 +194,14 @@ describe('fetchAndApplyMachines request override', () => {
         const selections: string[][] = [];
         let available = fleet;
         let sparse = false;
+        let lastNamedRow: typeof fleet[number] | undefined;
         const request = async (path: string, init?: RequestInit) => {
             requests.push(new URL(path, 'https://home.test').pathname);
             if (path === '/v1/machines/read-batch') {
                 const { machineIds } = JSON.parse(String(init?.body)) as { machineIds: string[] };
                 selections.push(machineIds);
                 return createMachineReadBatchResponseFixture({ machineIds }, id => {
-                    const row = available.find(row => row.id === id) ?? null;
+                    const row = lastNamedRow?.id === id ? lastNamedRow : available.find(row => row.id === id) ?? null;
                     return sparse && row ? { ...row, seq: undefined } : row;
                 });
             }
@@ -272,10 +273,13 @@ describe('fetchAndApplyMachines request override', () => {
         expect(requests).toEqual(['/v1/machines']);
         expect(Object.keys(store.getState().machines)).toHaveLength(137);
         requests.length = 0;
-        available = available.filter(row => row.id !== 'machine-0');
-        await refresh(['machine-0']);
+        // Access to machine-0 was still present in the named read, then withdrawn before the census.
+        lastNamedRow = available.find(row => row.id === 'machine-0');
+        available = available.filter(row => row.id !== 'machine-0' && row.id !== 'machine-1');
+        await refresh(['machine-0', 'machine-1']);
         expect(requests).toEqual(['/v1/machines/read-batch', '/v1/machines']);
         expect(store.getState().machines['machine-0']).toBeUndefined();
+        expect(store.getState().machines['machine-1']).toBeUndefined();
         expect(store.getState().machines['machine-136']).toBe(untouched);
     });
     it('retains a named temporary computer when a missing peer requires persistent discovery', async () => {

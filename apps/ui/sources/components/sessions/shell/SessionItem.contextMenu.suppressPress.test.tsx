@@ -11,6 +11,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { SESSION_ACTION_RENAME_ID, SESSION_ACTION_STOP_ID } from '@/components/sessions/actions/sessionActionIds';
+import { SESSION_BULK_ACTION_IDS } from '@/components/sessions/actions/sessionBulkActionTypes';
 import { SESSION_ROW_ACTION_SELECT_ID } from './row/actionMenu/sessionRowActionMenuTypes';
 
 
@@ -91,7 +92,7 @@ vi.doUnmock('@/hooks/session/useDraft');
 vi.doUnmock('@/agents/registry/registryUiBehavior');
 // Install platform/router options before any renderer or selection consumer can
 // cache the common helper's default web boundary.
-const { createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderScreen: renderCanonicalScreen, standardCleanup } = await import('@/dev/testkit');
+const { createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderHook, renderScreen: renderCanonicalScreen, standardCleanup } = await import('@/dev/testkit');
 const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
@@ -126,6 +127,8 @@ let wireSession: ReturnType<typeof SessionCurrentProjectionRecordV1Schema.parse>
 let restorePopoverWebGlobals: (() => void) | undefined;
 const metadataRequests: Array<{ url: string; patch: ReturnType<typeof SessionMetadataTuplePatchV1Schema.parse> }> = [];
 let piMachineRow: ReturnType<typeof createPlainMachineRowFixture> | undefined;
+let machineCensusRow: ReturnType<typeof createPlainMachineRowFixture> | undefined;
+const namedMachineReads: string[][] = [];
 
 async function renderScreen(element: Parameters<typeof renderCanonicalScreen>[0]) {
     // Test Renderer paints popovers inline. Supply the web frame and window ports without a DOM portal target.
@@ -144,6 +147,9 @@ async function renderScreen(element: Parameters<typeof renderCanonicalScreen>[0]
 // Collect the real owner before test execution. A cold graph transform inside
 // a timed test can finish after cleanup and contaminate the next renderer.
 const { SessionItem } = await import('./SessionItem');
+const { readSessionStopComputer, useSessionStopComputers } = await import('../actions/useSessionStopComputer');
+const { createSessionActionTarget } = await import('../actions/sessionActionContext');
+const { listSessionBulkActionDescriptors } = await import('../actions/sessionBulkActionPresentation');
 const ModelBackedSessionItem = createModelBackedSessionItemTestComponent(SessionItem);
 async function importSessionItem() {
     return function AuthenticatedSessionItem(props: React.ComponentProps<typeof ModelBackedSessionItem>) {
@@ -185,6 +191,8 @@ describe('SessionItem context menu press suppression', () => {
         metadataRequests.length = 0;
         wireSession = undefined;
         piMachineRow = undefined;
+        machineCensusRow = undefined;
+        namedMachineReads.length = 0;
         account = await restoreServerAccountForTest({ serverUrl: 'https://server_a', accountId: 'row-account', request: createSessionReadBatchFetchBoundary(async (input, init) => {
             const url = new URL(String(input));
 
@@ -196,8 +204,15 @@ describe('SessionItem context menu press suppression', () => {
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (piMachineRow && url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
                 const machine = piMachineRow;
-                return createMachineReadBatchResponseFixture(init.body, id => id === machine.id ? machine : null);
+                const ids: string[] = [];
+                const response = createMachineReadBatchResponseFixture(init.body, id => {
+                    ids.push(id);
+                    return id === machine.id ? machine : null;
+                });
+                namedMachineReads.push(ids);
+                return response;
             }
+            if (machineCensusRow && url.pathname === '/v1/machines') return Response.json([machineCensusRow]);
             if (piMachineRow && url.pathname === `/v1/machines/${piMachineRow.id}`) {
                 return Response.json({ machine: piMachineRow });
             }
@@ -315,6 +330,50 @@ describe('SessionItem context menu press suppression', () => {
         else await openTouchMenu(screen, session.id);
 
         await vi.waitFor(() => expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_STOP_ID))).toBeTruthy());
+    });
+
+    it('offers bulk Stop for a cold temporary computer alongside a missing computer', async () => {
+        const runnerId = 'running-temporary-computer';
+        const goneId = 'gone-temporary-computer';
+        piMachineRow = {
+            ...createPlainMachineRowFixture({ id: runnerId, accountId: 'row-account' }),
+            kind: 'ephemeral_session_runner',
+            active: true,
+            activeAt: Date.now(),
+        };
+        machineCensusRow = createPlainMachineRowFixture({ id: 'persistent-computer', accountId: 'row-account' });
+        const { serverId } = account;
+        const sessions = [runnerId, goneId].map(machineId => createSessionFixture({
+            id: `session-${machineId}`,
+            serverId,
+            active: false,
+            metadata: { machineId, path: '/workspace', host: 'runner' },
+        }));
+        const selection = await renderHook(selected => {
+            const computers = React.useMemo(() => selected.map(session => readSessionStopComputer(session, serverId)), [selected]);
+            const access = useSessionStopComputers(computers);
+            const targets = selected.map((session, index) => {
+                const target = createSessionActionTarget({ session, serverId, hasTemporaryComputerAccess: access[index] === true });
+                return {
+                    key: session.id,
+                    sessionId: session.id,
+                    active: target.isActive,
+                    canStop: target.canStop,
+                    canStopAfterPresenceExpiry: target.canStopAfterPresenceExpiry,
+                };
+            });
+            return {
+                stoppableIds: targets.filter(target => target.canStopAfterPresenceExpiry).map(target => target.sessionId),
+                actions: listSessionBulkActionDescriptors({ targets, tagsEnabled: false, moveEnabled: false }),
+            };
+        }, { initialProps: sessions });
+
+        await vi.waitFor(() => expect(storage.getState().machines['persistent-computer']).toBeDefined());
+        expect.soft(selection.getCurrent().stoppableIds).toEqual([sessions[0].id]);
+        expect.soft(selection.getCurrent().actions).toContainEqual(expect.objectContaining({ id: SESSION_BULK_ACTION_IDS.stop }));
+        expect(storage.getState().machines[goneId]).toBeUndefined();
+        await selection.rerender([...sessions, createSessionFixture({ id: 'unrelated-archived-session', serverId, archivedAt: 1 })]);
+        expect(namedMachineReads).toEqual([[runnerId, goneId]]);
     });
 
     it.each(['ios', 'android', 'web'] as const)('shows copy information with developer mode disabled on %s', async (platform) => {
