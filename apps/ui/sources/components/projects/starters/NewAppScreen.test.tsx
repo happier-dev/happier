@@ -270,6 +270,23 @@ it('offers only app starters when the search names them: a starter that declares
   }
 });
 
+it('shows a linked workspace starter even though it is excluded from app starter search', async () => {
+  const fixture = await starterHome('https://new-app-workspace-starter-link.test');
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} starter={{ itemId: 'coder-docker' }} />);
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
+      expect(screen.getTextContent()).toContain('Coder Docker workspaces');
+    });
+    await screen.pressByTestIdAsync('newApp.continue');
+    expect(screen.findByTestId('newApp.description')).toBeTruthy();
+    expect(screen.findByTestId('newApp.details')).toBeTruthy();
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
 it('keeps the catalog entry selected when two starter sources publish the same item ID', async () => {
   const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
   const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');

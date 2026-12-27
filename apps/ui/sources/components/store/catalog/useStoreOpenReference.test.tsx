@@ -39,8 +39,10 @@ it('keeps the Store\'s Machine and Home when a starter opens from its row or its
     const { StoreMachineScopeContext } = await import('@/components/settings/plugins/model/useStoreMachineScope');
     const { StoreStarterListing } = await import('../StoreStarterListing');
     const machine = { serverId: 'home-two', machineId: 'machine-two' };
-    const reference = { type: 'registryItem', kind: 'starter', sourceId: 'source:one', itemId: 'starter' } as const;
-    const item = { summary: { kind: 'starter', sourceId: reference.sourceId, itemId: reference.itemId, title: 'Starter' } } as never;
+    const reference = { type: 'registryItem', kind: 'starter', sourceId: 'source:one', itemId: 'coder-docker' } as const;
+    const summary = { kind: 'starter', sourceId: reference.sourceId, itemId: reference.itemId,
+        title: 'Coder Docker workspaces', description: 'Docker workspace template', version: '2.39.0' } as const;
+    const item = { summary } as never;
     const wrapper = ({ children }: React.PropsWithChildren) =>
         <StoreMachineScopeContext.Provider value={machine}>{children}</StoreMachineScopeContext.Provider>;
     const row = await renderHook(useStoreOpenReference, { wrapper });
@@ -52,8 +54,8 @@ it('keeps the Store\'s Machine and Home when a starter opens from its row or its
         const detailFooter = footer.getCurrent() as unknown as (item: never) => { primary: { onPress: () => Promise<unknown> } };
         await act(async () => { await detailFooter(item).primary.onPress(); });
         expect(vi.mocked(Modal.show).mock.calls.map(([modal]) => modal.props)).toEqual([
-            expect.objectContaining({ machine, starter: { sourceId: 'source:one', itemId: 'starter' } }),
-            expect.objectContaining({ machine, starter: { sourceId: 'source:one', itemId: 'starter' } }),
+            expect.objectContaining({ machine, starter: { sourceId: reference.sourceId, itemId: reference.itemId } }),
+            expect.objectContaining({ machine, starter: summary }),
         ]);
     } finally { await row.unmount(); await footer.unmount(); standardCleanup(); }
 });

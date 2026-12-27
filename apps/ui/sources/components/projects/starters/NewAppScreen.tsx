@@ -128,7 +128,7 @@ const catalogDoor = (item: RegistryCatalogItemSummary): Door => `catalog:${JSON.
 const catalogDeploySource = ({ sourceId, itemId, version }: RegistryCatalogItemSummary): NewAppDeploySource =>
   ({ kind: 'catalogApp', app: { sourceId, itemId, ...(version ? { version } : {}) } });
 /** A starter's tile among Something new or already built, whose other tiles are doors. */
-export type StarterReference = Readonly<{ itemId: string; sourceId?: string; version?: string }>;
+export type StarterReference = RegistryCatalogItemSummary | Readonly<{ itemId: string; sourceId?: string; version?: string }>;
 const starterOption = (item: RegistryCatalogItemSummary) => `starter:${JSON.stringify([item.sourceId, item.itemId])}`;
 
 /** The Action each control uses (lab s1 NOTES "actions"). */
@@ -290,7 +290,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     : incomingSuggestionRoute?.kind === 'needsCreateInput' ? 'describe'
     : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
   // Keep the selected starter available when its gallery stops reading or a search hides its tile.
-  const [pickedStarter, setPickedStarter] = React.useState<StarterReference | RegistryCatalogItemSummary | null>(
+  const [pickedStarter, setPickedStarter] = React.useState<StarterReference | null>(
     props.starter ?? (props.suggestion ? suggestedStarterReference(props.suggestion) : null),
   );
   const [appliedSuggestion, setAppliedSuggestion] = React.useState<NewAppAutoChosen | null>(props.suggestion ?? null);
@@ -487,7 +487,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const [intentKeyFor] = React.useState(() => createStarterIntentKeys(randomUUID));
   const submittedInput = React.useRef<StarterCreateInput | null>(null);
 
-  const starter = pickedStarter && ('title' in pickedStarter ? pickedStarter : starters.find((candidate) =>
+  const starter = pickedStarter && ('title' in pickedStarter ? pickedStarter : starterCatalog.items.find((candidate) =>
     candidate.itemId === pickedStarter.itemId && (pickedStarter.sourceId === undefined || candidate.sourceId === pickedStarter.sourceId)));
   const hasStarterSelection = Boolean(starter || (pickedStarter?.sourceId && pickedStarter.version));
   React.useEffect(() => {
