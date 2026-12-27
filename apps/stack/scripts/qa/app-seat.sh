@@ -253,8 +253,21 @@ fi
 
 placement_mode=$mode
 if [[ $home_ui == true ]]; then placement_mode=both; fi
-selection=$(node "$placement" select "$target_override" "$placement_mode")
-IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
+# One seat starts on a computer at a time and keeps that turn until it answers, so the memory check
+# of the next one sees what this one really uses. Once it has the turn, it reads that computer's memory again.
+turns=${HAPPIER_STACK_STORAGE_DIR:-$HOME/.happier/stacks}/app-seat-starts
+mkdir -p "$turns"
+while :; do
+  selection=$(node "$placement" select "$target_override" "$placement_mode")
+  IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
+  exec {turn}>"$turns/$target.lock"
+  flock -n "$turn" || { printf 'Waiting until the seat starting on %s answers\n' "$target" >&2; flock "$turn"; }
+  if selection=$(node "$placement" select "$target" "$placement_mode"); then
+    IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
+    break
+  fi
+  exec {turn}>&-
+done
 printf 'Seat %s owned by %s on %s\n' "$label" "$owner" "$target" >&2
 base=$revision bundle=
 if [[ $current_source == false ]]; then

@@ -1066,3 +1066,66 @@ test('one command starts a paired bed at the revision acquired by the worker and
   assert.equal(stop.status, 0, stop.stderr);
   assert.match(stop.stdout, /nl1\s+Stopped demo/);
 });
+
+test('a seat starts on a computer only after the seat starting there before answers, and checks memory again then', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-turn-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const realGit = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+  realGit('init', '--quiet');
+  realGit('config', 'user.name', 'Seat test');
+  realGit('config', 'user.email', 'seat@example.invalid');
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: []\n');
+  realGit('add', 'pnpm-workspace.yaml');
+  realGit('commit', '--quiet', '-m', 'Generated cut');
+  realGit('update-ref', 'refs/p03/generated-current', 'HEAD');
+  realGit('update-ref', 'refs/remotes/origin/v0.3', 'HEAD');
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const events = join(root, 'events');
+  const commands = {
+    ssh: [
+      'for arg; do last=$arg; done',
+      'case "$last" in',
+      '  *"/proc/meminfo"*) echo probe >> "$TEST_EVENTS"; printf "linux\\n130000000\\nnl1.test\\nnl1-worker.test\\n.2\\n";;',
+      '  *"node --input-type=module -e "*"\'current\' "*)',
+      '    case "$last" in *"\'one\' \'current\'"*) port=9480;; *) port=9482;; esac',
+      '    echo "begin $port" >> "$TEST_EVENTS"',
+      '    printf "HSTACK_SEAT_GENERATED_CUT\\n"; read -r picked',
+      '    sleep 2',
+      '    printf "%s\\n" "https://nl1.test:$port" 19480 none "SOURCE 1234567890123456789012345678901234567890";;',
+      '  *) exit 84;;',
+      'esac',
+    ],
+    curl: [
+      'case "$2" in',
+      '  https://nl1.test:*/health) echo "answers ${2%/health}" >> "$TEST_EVENTS"; exit 0;;',
+      '  *) exit 85;;',
+      'esac',
+    ],
+  };
+  for (const [command, lines] of Object.entries(commands)) {
+    writeFileSync(join(bin, command), '#!/bin/sh\n' + lines.join('\n') + '\n', { mode: 0o755 });
+  }
+  const config = join(root, 'dev-targets.json');
+  writeFileSync(config, JSON.stringify({ version: 3, targets: [{
+    name: 'nl1', platform: 'posix', ssh: 'nl1', repoDir: '/mirror', cliHomeDir: '/worker/nl1',
+  }] }));
+  const env = {
+    ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
+    HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'), TEST_EVENTS: events,
+  };
+  const start = label => {
+    const child = spawn('bash', [launcher, 'start', '--only=home', '--owner=lane-a', label], { cwd: root, env });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    return once(child, 'close').then(([status]) => ({ status, stderr }));
+  };
+  const results = await Promise.all([start('one'), start('two')]);
+  for (const result of results) assert.equal(result.status, 0, result.stderr);
+  const log = readFileSync(events, 'utf8').trim().split('\n');
+  const begins = log.flatMap((line, index) => line.startsWith('begin ') ? [index] : []);
+  assert.equal(begins.length, 2, log.join('\n'));
+  const firstAnswer = log.findIndex(line => line.startsWith('answers '));
+  assert.ok(firstAnswer > begins[0] && firstAnswer < begins[1], `the second seat began before the first answered:\n${log.join('\n')}`);
+  assert.ok(log.slice(firstAnswer, begins[1]).includes('probe'), `the second seat did not check memory after the first answered:\n${log.join('\n')}`);
+});

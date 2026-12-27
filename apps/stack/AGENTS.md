@@ -97,7 +97,9 @@ standalone seat. The default checks a pair. Placement requires live host
 `MemAvailable` to cover the seat peak plus 10 GB of emergency headroom.
 Before selection, the worker disk budget checks the seat's
 measured installed footprint against the target's disk floor. If every worker refuses, the launcher exits
-with the reasons. Seat placement is immediate. `start --queue-first` is accepted and has no effect.
+with the reasons. One seat starts on a worker at a time: a start holds that worker's turn until its Home or App
+answers, and the next start there reads the worker's memory again after the wait, so it sees what the seat before
+really uses. `start --queue-first` is accepted and has no effect.
 Placement tries eligible dedicated workers before the controller host. Among dedicated workers it
 prefers load below one per CPU, then ranks by room. Use
 `--target=<target>` to pin a seat to an eligible worker or restrict listing and
