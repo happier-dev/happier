@@ -1896,7 +1896,8 @@ describe('signed Account Action transport purpose', () => {
       const source = klipyManifest.contributes.mediaSource![0]!;
       const action = { pluginId: klipyManifest.id, localId: source.search };
       const requester = await createRequesterMachine({ actionsOnly: true, foreignCustodian: true,
-        extraActionIds: [formatQualifiedPluginActionId(action)] });
+        extraActionIds: [formatQualifiedPluginActionId(action),
+          formatQualifiedPluginActionId({ pluginId: klipyManifest.id, localId: source.acquire })] });
       const stranger = await createRequesterMachine({ fullGrant: true });
       const body = { kind: 'gif', query: 'hello' };
       const root = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: body });
@@ -2023,6 +2024,39 @@ describe('signed Account Action transport purpose', () => {
         expect(childResponse.json()).toEqual({ kind: 'results', items: [] });
         expect(vendor).toHaveBeenCalledTimes(1);
         vendor.mockClear();
+        const patParent = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, parentInput);
+        const gifUrl = 'https://cdn.klipy.com/hello.gif';
+        for (const media of [
+          { localId: source.search, path, body, operation: 'search',
+            result: { kind: 'results', items: [{ itemRef: 'hello', label: 'Hello', previewUrl: gifUrl }] } },
+          { localId: source.acquire, path: KLIPY_MEDIA_SOURCE_PATHS_V1.acquire, body: { itemRef: 'hello' },
+            operation: 'items', result: { kind: 'link', url: gifUrl } },
+        ]) {
+          const mediaAction = { pluginId: klipyManifest.id, localId: media.localId };
+          vendor.mockImplementation(async () => Response.json({ result: true,
+            data: { data: [{ slug: 'hello', title: 'Hello', type: 'gif',
+              file: { sm: { gif: { url: gifUrl } } } }], current_page: 1, has_next: false } }));
+          const result = await invokeHostReviewedChildV1({
+            parent: { actionId: ACTION_INVOKE_ACTION_ID_V1, input: parentInput },
+            child: { action: mediaAction, role: 'actions.execute', input: media.body },
+            context: { surface: 'agent', runtimeAccountId: requester.account.id, externalActionTarget: patParent.binding.target,
+              externalActionExecutionAuthorization: patParent }, reviewAdmitted: true,
+            async execute(_input, context) {
+              const proof = readHostAdmittedReviewedChildHttpProofV1(context);
+              if (!proof) throw new Error('Expected the credential-backed child proof');
+              const response = await app.inject({ method: 'POST', url: media.path, payload: JSON.stringify(media.body),
+                headers: { 'content-type': 'application/json', ...requester.signedHeaders(patParent, 'POST', media.path,
+                  media.body, formatQualifiedPluginActionId(mediaAction), proof) } });
+              expect.soft(response.statusCode, response.body).toBe(200);
+              expect.soft(response.json()).toMatchObject(media.result);
+              return { ok: true, result: null };
+            },
+          });
+          expect(result).toEqual({ ok: true, result: null });
+          expect.soft(vendor.mock.calls.map(([url]) => new URL(String(url)).pathname))
+            .toEqual([`/api/v1/klipy-signed-purpose-fixture/gifs/${media.operation}`]);
+          vendor.mockClear();
+        }
         vi.stubEnv('HAPPIER_KLIPY_APP_KEY', undefined);
         const unconfigured = await app.inject({ method: 'POST', url: path, payload: body,
           headers: requester.signedHeaders(root, 'POST', path, body) });
