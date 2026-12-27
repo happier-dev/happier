@@ -5104,7 +5104,8 @@ describe('Deployment receipt header actions', () => {
         () => screen.findByTestId('project-deployments.receipt.outcome.failed.action'), node => node !== null); });
       await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.action');
       expect(sha).not.toBeNull();
-      expect(deploy).toHaveBeenCalledWith({ environmentId: detail.environment.id, targetLinkId: 'target-link', sha });
+      expect(deploy).toHaveBeenCalledWith({ environmentId: detail.environment.id, targetLinkId: 'target-link', sha,
+        onFailure: 'rollbackAll', retryDeploymentId: 'failed-release' });
     } finally { controller.retire(); }
   });
 });
