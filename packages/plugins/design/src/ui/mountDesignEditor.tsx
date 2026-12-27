@@ -45,7 +45,7 @@ import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import {
-  decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
+  decodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignPackageMedia, type DesignPackageAssetV1,
 } from '../artifacts/designPackageV1.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from '../artifacts/designUnsplashPhoto.js';
 import {
@@ -386,6 +386,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return asset ? [{ ...face, bytes: asset.bytes }] : [];
   });
   let fonts = readFonts();
+  function installMedia(next: typeof media) {
+    media = next;
+    resolveAsset.clear();
+    fonts = readFonts();
+  }
   let root: Root | null = createRoot(input.element);
   type SaveWrite = ((snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) => Promise<void>) & {
     restoreHeader?: () => void;
@@ -411,7 +416,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   type TemplateStep = Readonly<{ restore: { bodyVersion: number; work: DesignWorkV1 } }>;
   type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh | TemplateStep;
   const historyLost = (entry: EditorHistoryEntry, previous: DesignWorkV1 | undefined, opened: DesignWorkV1, acceptedFrameId?: string) =>
-    'checkoutRefresh' in entry || !('restore' in entry) && designHistoryOverlaps(entry, previous, opened, acceptedFrameId);
+    'frameId' in entry && designHistoryOverlaps(entry, previous, opened, acceptedFrameId);
   const layerHistory = createDesignLayerHistory<EditorHistoryEntry>();
   /** The agent's last mounted edit as the history entry that reverses it, offered as Undo in its Side Chat. */
   let agentEdit: Readonly<{ entry: DesignLayerHistoryEntry; mutationId: string;
@@ -428,11 +433,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const restoredCheckoutDraft = () => {
     const next = layerHistory.peek('redo');
     return repo && next && 'checkoutRefresh' in next ? next : undefined;
-  };
-  /** The draft a refresh set aside, while Undo still offers it. */
-  const undoableCheckoutDraft = () => {
-    const last = layerHistory.peek('undo');
-    return last && 'checkoutRefresh' in last ? last.checkoutRefresh : undefined;
   };
   const canWrite = () => !repo || !repo.failure && !repo.refreshing;
   const editable = () => canEdit && !input.readOnly && !input.frozenPreview && !repo?.refreshing;
@@ -2740,14 +2740,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       accept(opened.work, opened.revision);
       active.revision = opened.revision;
       active.storageMode = opened.storageMode;
-      media = opened.media;
+      installMedia(opened.media);
       breakpointProjection = opened.breakpointProjection;
       title = opened.title;
       projectKey = opened.projectKey;
       displayBasis = undefined;
       canEdit = opened.canEdit ?? canEdit;
-      resolveAsset.clear();
-      fonts = readFonts();
       return;
     }
     const result = await input.executeAction(
@@ -2766,6 +2764,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
+  // A scene read omits unbound media. Keep the known hashes for an Undo that binds them again.
+  function matchesRepoSceneBasis(basis: DesignRepoSaveBasis, scene: DesignRepoSaveBasis) {
+    return scene.manifestHash === basis.manifestHash
+      && pluginJsonValuesEqual(scene.systemFiles ?? null, basis.systemFiles ?? null)
+      && Object.entries(scene.files).every(([file, hash]) => basis.files[file] === hash);
+  }
+
   async function refreshRepo() {
     if (!repo || repo.refreshing) return;
     const recovering = Boolean(repo.failure);
@@ -2780,12 +2785,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const previous = restoredDraft?.checkoutRefresh.previous ?? committed;
       const draft = previous && (recovering || restoredDraft) && work !== committed
         ? { work, media, previous }
-        : undoableCheckoutDraft();
-      installRepoWork(current);
+        : undefined;
+      installRepoWork(current, undefined, matchesRepoSceneBasis(repo.basis, current.repoSaveBasis) ? repo.basis : current.repoSaveBasis);
       work = current.work;
       if (draft) layerHistory.record({ checkoutRefresh: draft });
       observeLibraries();
-      input.onStatus(draft ? say('plugins.design.ui.loadedTheLatestFromThe', 'Loaded the latest from the checkout. Undo can restore your draft.') : '');
+      const undo = layerHistory.peek('undo');
+      input.onStatus(undo && 'checkoutRefresh' in undo
+        ? say('plugins.design.ui.loadedTheLatestFromThe', 'Loaded the latest from the checkout. Undo can restore your draft.') : '');
     } catch (error) {
       await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
     } finally {
@@ -2802,11 +2809,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const { ref, basis } = repo;
     try {
       const current = await readRepoDesignEditor(input.executeAction, ref, input.signal);
-      if (!settled() || repo.basis !== basis || pluginJsonValuesEqual(basis, current.repoSaveBasis)) return;
-      const draft = undoableCheckoutDraft();
+      if (!settled() || repo.basis !== basis || matchesRepoSceneBasis(basis, current.repoSaveBasis)) return;
       installRepoWork(current);
       work = current.work;
-      if (draft) layerHistory.record({ checkoutRefresh: draft });
       observeLibraries();
       render();
     } catch (cause) {
@@ -2818,23 +2823,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string) {
+  function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string, basis = current.repoSaveBasis) {
     if (!repo) return;
-    layerHistory.invalidate(entry => Boolean(repo.failure) || historyLost(entry, committed, current.work, acceptedFrameId));
+    const discardingDraft = Boolean(repo.failure) && work !== committed;
+    // A draft on Undo is local content. On Redo the step holds the superseded checkout instead.
+    layerHistory.invalidate((entry, direction) => 'checkoutRefresh' in entry
+      ? direction === 'redo'
+      : discardingDraft || historyLost(entry, committed, current.work, acceptedFrameId));
     committed = current.work;
-    repo.basis = current.repoSaveBasis;
+    repo.basis = basis;
     repo.revision = undefined;
     repo.diagnostics = current.diagnostics;
     repo.confirmedFiles.clear();
     repo.failure = undefined;
     canEdit = current.canEdit;
     title = current.title;
-    media = current.media;
+    installMedia(current.media);
     repoTokenModes = current.repoTokenModes;
     breakpointProjection = current.breakpointProjection;
     displayBasis = undefined;
-    resolveAsset.clear();
-    fonts = readFonts();
   }
 
   /** Duplicate Work: one `work/duplicate` after this Work's pending writes, then the copy opens. */
@@ -3106,16 +3113,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const applied = edit && editLinkedDesignLayers(recovered, repoTokenModes, edit.frameId, edit.operations, edit.revision);
     const merged = applied?.work ?? recovered;
     const existing = new Set(committed.assets);
-    const needed = new Set(merged.assets.filter(assetId => !existing.has(assetId)));
-    const newMedia = needed.size && media ? encodeDesignRepoActionMedia({
-      assets: [...media.assets.values()].filter(asset => needed.has(asset.assetId)),
-      fontFaces: media.fontFaces.filter(face => needed.has(face.assetId)),
+    const used = new Set(merged.assets);
+    const draftAssets = media && [...media.assets.values()].filter(asset => used.has(asset.assetId));
+    const draftFaces = media?.fontFaces.filter(face => used.has(face.assetId));
+    const newAssets = draftAssets?.filter(asset => !existing.has(asset.assetId));
+    const newMedia = newAssets?.length ? encodeDesignRepoActionMedia({
+      assets: newAssets,
+      fontFaces: draftFaces?.filter(face => !existing.has(face.assetId)) ?? [],
     }) : undefined;
+    const checkoutMedia = pendingDraft.checkoutRefresh.media;
     const result = await input.executeAction(DESIGN_ACTION_IDS.restore, {
       ...mutationBasis(), draft: merged as unknown as JsonValue, ...(newMedia ? { media: newMedia } : {}),
     }, options);
     if (!root || input.signal.aborted || awaitingApproval(result, 'draft', refuse)) return false;
     await adoptMutation(result);
+    installMedia(draftAssets?.length || draftFaces?.length ? mergeDesignPackageMedia(checkoutMedia, {
+      assets: draftAssets ?? [],
+      faces: draftFaces ?? [],
+    }) : checkoutMedia);
     layerHistory.invalidate(entry => entry === pendingDraft);
     if (edit && applied) layerHistory.record({ frameId: edit.frameId, inverse: applied.inverse });
     input.onStatus('');
@@ -3285,13 +3300,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (!draft && pluginJsonValuesEqual(repo.basis, nextBasis)) return false;
         const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
         if (!root || input.signal.aborted) return false;
-        const sceneBasis = current.repoSaveBasis;
-        // The scene read omits unbound media. Keep the receipt's hashes so Undo can guard the previous binding.
         const matches = current.work.frames[frameId]?.frameRevision === frameRevision
-          && sceneBasis.manifestHash === nextBasis.manifestHash
-          && pluginJsonValuesEqual(sceneBasis.systemFiles ?? null, nextBasis.systemFiles ?? null)
-          && Object.entries(sceneBasis.files).every(([file, hash]) => nextBasis.files[file] === hash);
-        installRepoWork(matches ? { ...current, repoSaveBasis: nextBasis } : current, matches ? frameId : undefined);
+          && matchesRepoSceneBasis(nextBasis, current.repoSaveBasis);
+        installRepoWork(current, matches ? frameId : undefined, matches ? nextBasis : current.repoSaveBasis);
         if (!matches) return false;
         acceptRepoSave(nextBasis, result.workspaceFileWrite);
       }
@@ -3412,10 +3423,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if ('checkoutRefresh' in entry) {
       if (writes > 0) return;
       layerHistory.record({ checkoutRefresh: { work, media, previous: entry.checkoutRefresh.previous } }, { direction, entry });
-      ({ work, media } = entry.checkoutRefresh);
+      work = entry.checkoutRefresh.work;
+      installMedia(entry.checkoutRefresh.media);
       displayBasis = undefined;
-      resolveAsset.clear();
-      fonts = readFonts();
       observeLibraries();
       if (restoredCheckoutDraft()) offerSaveRestoredDraft();
       else input.onStatus('');

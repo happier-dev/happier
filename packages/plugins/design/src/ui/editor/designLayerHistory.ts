@@ -26,9 +26,9 @@ export function createDesignLayerHistory<Entry = DesignLayerHistoryEntry>() {
         stacks.redo = [];
       }
     },
-    invalidate(predicate: (entry: Entry) => boolean) {
-      stacks.undo = stacks.undo.filter(entry => !predicate(entry));
-      stacks.redo = stacks.redo.filter(entry => !predicate(entry));
+    invalidate(predicate: (entry: Entry, direction: DesignHistoryDirection) => boolean) {
+      stacks.undo = stacks.undo.filter(entry => !predicate(entry, 'undo'));
+      stacks.redo = stacks.redo.filter(entry => !predicate(entry, 'redo'));
     },
   };
 }

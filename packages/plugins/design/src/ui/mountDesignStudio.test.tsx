@@ -59,6 +59,7 @@ type StudioScenario = Readonly<{
   storeCopy?: boolean;
   projects?: ProjectsListOutputV1['items'];
   replaceTo?: (subPath: string, signal?: AbortSignal) => string | Promise<string>;
+  watchCurrentUiAction?: PluginUiHostApi['watchCurrentUiAction'];
   workAction?: (id: string, input: unknown, options?: { file?: Blob }) => Promise<unknown>;
   actionFileUploads?: true;
   presentActionFailure?: NonNullable<PluginUiHostApi['presentActionFailure']>;
@@ -300,6 +301,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
         openSurface,
         openResource,
         publishCurrentUiContext,
+        ...(scenario.watchCurrentUiAction ? { watchCurrentUiAction: scenario.watchCurrentUiAction } : {}),
         ...(scenario.actionControl ? { actionControl: scenario.actionControl } : {}),
         ...(scenario.selectActionInput ? { selectActionInput: scenario.selectActionInput } : {}),
         ...(scenario.presentActionFailure ? {
@@ -923,8 +925,11 @@ function repoHeadline(root: HTMLElement) {
   return layer!;
 }
 
-async function setRepoHeadline(root: HTMLElement, text: string) {
-  const layer = repoHeadline(root);
+function setRepoHeadline(root: HTMLElement, text: string) {
+  return setRepoLayerText(repoHeadline(root), text);
+}
+
+async function setRepoLayerText(layer: HTMLElement, text: string) {
   await act(async () => {
     layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
     expect(layer.getAttribute('contenteditable')).toBe('plaintext-only');
@@ -1117,7 +1122,9 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(repoHeadline(studio.root).textContent).toBe('Edit five');
 });
 
-it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'a paragraph put in front of a hand-written one', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+it.each(['save the draft', 'delete after Undo',
+  'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
+  'save text over a replaced photo', 'edit text over a replaced photo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-checkout-'));
@@ -1140,8 +1147,22 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'a pa
   } };
   const conflictingOrder = recovery === 'conflicting layer order';
   const extraLayer = conflictingOrder ? '<span data-node-id="extra" data-name="Extra">Extra</span>' : '';
-  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work',
-    work: repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>' + extraLayer) });
+  const photoRecovery = recovery === 'save text over a replaced photo' || recovery === 'edit text over a replaced photo';
+  const originalPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+  const replacementPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
+  const originalAsset = createDesignPackageAssetV1('image/png', decodeBase64(originalPhoto));
+  const initialWork = repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>' + extraLayer);
+  if (photoRecovery) {
+    initialWork.assets.push(originalAsset.assetId);
+    const tree = initialWork.frames[FRAME]!.layerTree;
+    tree.roots.push('picture');
+    tree.nodes.picture = {
+      kind: 'element', namespace: 'html', tag: 'img', children: [],
+      attributes: {}, styles: {}, assetId: originalAsset.assetId,
+    };
+  }
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work', work: initialWork,
+    ...(photoRecovery ? { media: { assets: [originalAsset] } } : {}) });
   const manifestPath = join(directory, REPO.path);
   const manifestBytes = await readFile(manifestPath);
   const manifest = decodeDesignRepoManifest(manifestBytes).value;
@@ -1192,7 +1213,15 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'a pa
     lateNotice.resolve(presentation);
     firstSaveReceipt.resolve();
   });
-  const openStudio = () => mountStudio({ width: 1440, ...(checkChrome ? {
+  const mountedEdit = recovery === 'a mounted agent edit after Refresh';
+  type MountedAction = Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+  let receiveMountedAction: MountedAction | undefined;
+  const openStudio = () => mountStudio({ width: 1440, ...(mountedEdit ? {
+    watchCurrentUiAction: async listener => {
+      receiveMountedAction = listener;
+      return { dispose() { receiveMountedAction = undefined; } };
+    },
+  } : {}), ...(checkChrome ? {
     subPath: REPO_PATH,
     launchInput: { project: {
       projectKey: 'checkout-design', name: 'Checkout Design',
@@ -1229,11 +1258,97 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'a pa
     }
     return pending;
   } });
+  const photoReversal = recovery === 'refresh after replacing a photo' || recovery === 'return after replacing a photo';
+  const originalPhotoBytes = decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC');
+  const originalPhotoId = createDesignPackageAssetV1('image/png', originalPhotoBytes).assetId;
+  const readCheckout = async () => DesignRepoWorkReadResultSchema.parse(await account.invokeAction(
+    DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, { surface: 'agent', accountScope },
+  ));
+  if (photoReversal) {
+    holdReceipt = false;
+    const opened = await readCheckout();
+    await account.invokeAction(DESIGN_ACTION_IDS.edit, {
+      ref: REPO, frameId: FRAME, expectedFrameRevision: opened.work.frames[FRAME]!.frameRevision,
+      repoSaveBasis: opened.repoSaveBasis, mutationId: 'place-original-photo',
+      image: { mime: 'image/png', data: encodeBase64(originalPhotoBytes) },
+      operations: [{ op: 'insert_layers', parentId: null, layerTree: { roots: ['picture'], nodes: { picture: {
+        kind: 'element', namespace: 'html', tag: 'img', children: [],
+        attributes: { 'data-name': 'Cover photo' }, styles: {}, assetId: originalPhotoId,
+      } } } }],
+    }, { surface: 'agent', accountScope });
+  }
   let studio = await openStudio();
 
   expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, expect.anything());
   await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
   expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
+  if (photoRecovery) {
+    holdReceipt = false;
+    const opened = DesignRepoWorkReadResultSchema.parse(await pending);
+    const replacement = createDesignPackageAssetV1('image/png', decodeBase64(replacementPhoto));
+    const canvasPhoto = () => studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
+      ?.querySelector('[data-sc-layer="picture"]')?.getAttribute('src');
+    expect(canvasPhoto()).toBe(`data:image/png;base64,${originalPhoto}`);
+    await account.invokeAction(DESIGN_ACTION_IDS.edit, {
+      ref: REPO, frameId: FRAME, expectedFrameRevision: opened.work.frames[FRAME]!.frameRevision,
+      repoSaveBasis: opened.repoSaveBasis, mutationId: 'replace-checkout-photo',
+      operations: [{ op: 'set_asset', nodeId: 'picture', assetId: replacement.assetId }],
+      image: { mime: 'image/png', data: replacementPhoto },
+    }, { surface: 'agent', accountScope });
+    await setRepoHeadline(studio.root, 'Unsaved draft');
+    await act(async () => { await expect(written).rejects.toMatchObject({ code: 'version_mismatch' }); });
+    await act(async () => hostNotice.resolve(presentation));
+    const refreshed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = refreshed.resolve;
+    await act(async () => {
+      button(studio.root, 'Refresh').click();
+      await (await refreshed.promise).result;
+    });
+    expect(canvasPhoto()).toBe(`data:image/png;base64,${replacementPhoto}`);
+    await act(async () => button(studio.root, 'Undo').click());
+    expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+    expect(canvasPhoto()).toBe(`data:image/png;base64,${originalPhoto}`);
+    if (recovery === 'save text over a replaced photo') {
+      await act(async () => button(studio.root, 'Save draft').click());
+    } else {
+      await setRepoHeadline(studio.root, 'Draft with another edit');
+    }
+    await act(async () => { await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
+    const diskRead = DesignRepoWorkReadResultSchema.parse(await account.invokeAction(DESIGN_ACTION_IDS.read,
+      { ref: REPO, includeAssets: 'scene' }, { surface: 'agent', accountScope }));
+    expect(diskRead.work.frames[FRAME]!.layerTree.nodes.picture).toMatchObject({ assetId: replacement.assetId });
+    const diskMedia = decodeDesignRepoActionMedia(DesignRepoActionMediaSchema.parse(diskRead.media));
+    expect(diskMedia.assets.get(replacement.assetId)?.bytes).toEqual(replacement.bytes);
+    expect(repoHeadline(studio.root).textContent)
+      .toBe(recovery === 'save text over a replaced photo' ? 'Unsaved draft' : 'Draft with another edit');
+    expect(canvasPhoto(), 'The saved draft renders the checked-out photo without another Refresh')
+      .toBe(`data:image/png;base64,${replacementPhoto}`);
+
+    // jsdom cannot rasterize this SVG. Capture the real export scene at the browser decoder boundary.
+    const decoded = Promise.withResolvers<string>();
+    const decode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: function (this: HTMLImageElement) {
+      decoded.resolve(decodeURIComponent(this.src));
+      return Promise.reject(new Error('The test browser cannot rasterize'));
+    } });
+    onTestFinished(() => {
+      if (decode) Object.defineProperty(HTMLImageElement.prototype, 'decode', decode);
+      else Reflect.deleteProperty(HTMLImageElement.prototype, 'decode');
+    });
+    await act(async () => button(studio.root, 'Export / Code').click());
+    await act(async () => button(studio.root, 'Image').click());
+    const exportScene = await decoded.promise;
+    expect(exportScene).toContain(`data:image/png;base64,${replacementPhoto}`);
+    expect(exportScene).not.toContain(originalPhoto);
+
+    observeRead = undefined;
+    await studio.unmount();
+    studio = await openStudio();
+    expect(repoHeadline(studio.root).textContent)
+      .toBe(recovery === 'save text over a replaced photo' ? 'Unsaved draft' : 'Draft with another edit');
+    expect(canvasPhoto()).toBe(`data:image/png;base64,${replacementPhoto}`);
+    return;
+  }
   if (handWritten) {
     holdReceipt = false;
     const external = '<p>XXX</p><p>AAA</p><p>BBB</p>';
@@ -1256,6 +1371,54 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'a pa
     return;
   }
   expect(repoHeadline(studio.root).textContent).toBe('From Git');
+  if (photoReversal) {
+    const blue = decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC');
+    const blueId = createDesignPackageAssetV1('image/png', blue).assetId;
+    const picture = () => studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
+      ?.querySelector('[data-sc-layer="picture"]')?.getAttribute('src');
+    const photoRow = [...studio.root.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+      .find(row => row.textContent?.includes('Cover photo'))!;
+    await act(async () => photoRow.click());
+    await act(async () => button(studio.root, 'Replace image').click());
+    const uploads = await openInsertPanel(studio.root, 'uploads');
+    const picker = uploads.querySelector<HTMLInputElement>('input[aria-label="Replace image file"]')!;
+    const file = new File([Uint8Array.from(blue)], 'replacement.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => Uint8Array.from(blue).buffer });
+    Object.defineProperty(picker, 'files', { value: [file] });
+    const replaced = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeLayerWrite = replaced.resolve;
+    await act(async () => {
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+      await (await replaced.promise).result;
+    });
+    expect(picture()).toBe(`data:image/png;base64,${encodeBase64(blue)}`);
+    const current = await readCheckout();
+    expect(current.work.frames[FRAME]!.layerTree.nodes.picture).toMatchObject({ assetId: blueId });
+    const sceneMedia = decodeDesignRepoActionMedia(DesignRepoActionMediaSchema.parse(current.media));
+    expect(sceneMedia.assets.has(originalPhotoId)).toBe(false);
+
+    const refreshed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = refreshed.resolve;
+    if (recovery === 'return after replacing a photo') await studio.comeBack();
+    await act(async () => {
+      if (recovery === 'refresh after replacing a photo') button(studio.root, 'Refresh checkout').click();
+      await (await refreshed.promise).result;
+    });
+    for (const [label, assetId, bytes] of [['Undo', originalPhotoId, originalPhotoBytes], ['Redo', blueId, blue]] as const) {
+      const replayed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+      observeLayerWrite = replayed.resolve;
+      await act(async () => {
+        button(studio.root, label).click();
+        await expect((await replayed.promise).result, `${label} saves on unchanged checkout files`)
+          .resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+      });
+      const saved = await readCheckout();
+      expect(saved.work.frames[FRAME]!.layerTree.nodes.picture).toMatchObject({ assetId });
+      await act(async () => { await pending; });
+      expect(picture()).toBe(`data:image/png;base64,${encodeBase64(bytes)}`);
+    }
+    return;
+  }
   const checkoutStatus = () => studio.root.querySelector('.dce-checkout-group [role="status"]');
   const openedHash = computeSha256HexDigest(Uint8Array.from(manifestBytes)).slice(0, 7);
   if (checkChrome) {
@@ -1287,6 +1450,45 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'a pa
     const savedHash = computeSha256HexDigest(Uint8Array.from(await readFile(framePath))).slice(0, 7);
     expect(savedHash).not.toBe(openedHash);
     expect.soft(checkoutStatus()?.textContent ?? '', 'ACKNOWLEDGED_FILE_REVISION_SHOWN').toContain(savedHash);
+    return;
+  }
+  if (recovery === 'reconnect to a confirmed edit' || recovery === 'reconnect to an externally changed frame') {
+    expect(button(studio.root, 'Undo').disabled).toBe(false);
+    const confirmed = await readFile(framePath, 'utf8');
+    const changed = recovery === 'reconnect to an externally changed frame';
+    if (changed) await writeFile(framePath, confirmed.replace('Second edit', 'External edit'));
+    checkoutOffline = true;
+    const failedRead = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = failedRead.resolve;
+    await studio.comeBack();
+    await act(async () => {
+      await expect((await failedRead.promise).result).rejects.toMatchObject({ code: 'source_unavailable' });
+    });
+    expect(presentations).toContainEqual(expect.objectContaining({ ok: false, errorCode: 'source_unavailable' }));
+    expect(repoHeadline(studio.root).textContent).toBe('Second edit');
+
+    checkoutOffline = false;
+    const refreshed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = refreshed.resolve;
+    await act(async () => {
+      button(studio.root, 'Refresh').click();
+      await (await refreshed.promise).result;
+    });
+    if (changed) {
+      expect(repoHeadline(studio.root).textContent).toBe('External edit');
+      expect(button(studio.root, 'Undo').disabled).toBe(true);
+      await expect(readFile(framePath, 'utf8')).resolves.toBe(confirmed.replace('Second edit', 'External edit'));
+      return;
+    }
+    expect(button(studio.root, 'Undo').disabled, 'The acknowledged edit survives an unavailable return read').toBe(false);
+    const undone = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeLayerWrite = undone.resolve;
+    await act(async () => {
+      button(studio.root, 'Undo').click();
+      await expect((await undone.promise).result).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    });
+    expect(repoHeadline(studio.root).textContent).toBe('First edit');
+    await expect(readFile(framePath, 'utf8')).resolves.toBe(confirmed.replace('Second edit', 'First edit'));
     return;
   }
   let external = (await readFile(framePath, 'utf8'))
@@ -1358,6 +1560,57 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'a pa
     return;
   }
   expect(repoHeadline(studio.root).textContent).toBe('External edit');
+  if (mountedEdit || recovery === 'an ordinary save and Refresh') {
+    const subtitle = () => studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)!.shadowRoot!
+      .querySelector<HTMLElement>('[data-sc-layer="subtitle"]')!;
+    const installation = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = installation.resolve;
+    if (mountedEdit) {
+      const opened = DesignRepoWorkReadResultSchema.parse(await pending);
+      const frame = opened.work.frames[FRAME]!;
+      const layer = frame.layerTree.nodes.subtitle;
+      if (layer?.kind !== 'element' || !receiveMountedAction) throw new Error('Expected the mounted checkout editor.');
+      const input = {
+        ref: REPO, frameId: FRAME, expectedFrameRevision: frame.frameRevision, repoSaveBasis: opened.repoSaveBasis,
+        mutationId: 'side-chat-subtitle', operations: [{ op: 'set_text', nodeId: layer.children[0]!, text: 'Intervening edit' }],
+      };
+      const result = await account.invokeAction(DESIGN_ACTION_IDS.edit, input, { surface: 'agent', accountScope });
+      expect(result).toMatchObject({ frameRevision: expect.any(Number) });
+      await act(async () => {
+        receiveMountedAction!({ action: DESIGN_ACTION_IDS.edit, input, result });
+        await (await installation.promise).result;
+      });
+    } else {
+      await setRepoLayerText(subtitle(), 'Intervening edit');
+      await act(async () => { await expect(written).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+      await act(async () => {
+        button(studio.root, 'Refresh checkout').click();
+        await (await installation.promise).result;
+      });
+    }
+    observeRead = undefined;
+    expect(subtitle().textContent).toBe('Intervening edit');
+    expect(await readFile(framePath, 'utf8')).toContain('Intervening edit');
+    const reversal = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeLayerWrite = reversal.resolve;
+    await act(async () => {
+      button(studio.root, 'Undo').click();
+      await (await reversal.promise).result;
+    });
+    expect(subtitle().textContent).toBe('Kept from the checkout');
+    expect(await readFile(framePath, 'utf8')).toBe(external);
+    expect(button(studio.root, 'Undo').disabled, 'Undo still offers the draft after reversing the intervening edit').toBe(false);
+    const beforeUndo = written;
+    await act(async () => button(studio.root, 'Undo').click());
+    expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+    expect(written).toBe(beforeUndo);
+    expect(await readFile(framePath, 'utf8')).toBe(external);
+    await act(async () => button(studio.root, 'Save draft').click());
+    await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    expect(await readFile(framePath, 'utf8')).toBe(external.replace('External edit', 'Unsaved draft'));
+    expect(button(studio.root, 'Undo').disabled).toBe(true);
+    return;
+  }
   if (recovery === 'save the draft') {
     expect(button(studio.root, 'Undo').disabled).toBe(false);
     const secondRefresh = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
