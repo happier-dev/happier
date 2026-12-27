@@ -2,9 +2,65 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectExternalActionHttpError, projectExternalActionMachineReachDeniedV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import axios from '@/api/client/credentialAxios';
+import nacl from 'tweetnacl';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createDaemonManagedMachineActionAdapter } from '@/daemon/startup/managedMachineActionAdapter';
+import { createCliSessionActionTransport } from '@/session/transport/cliActionTransport';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { mintExternalActionExecutionAuthorization } from './externalActionAuthorizationHttp';
 import { projectSessionActionIssuerRefusal } from './externalActionIssuerRefusal';
+
+describe('installed Workflow Action admission', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(['managed Machine', 'Session RPC'] as const)('preserves a Home refusal before %s dispatch', async surface => {
+    const requestId = 'installed-step';
+    const home = 'https://workflow-home.invalid';
+    const currentness = createAccountEncryptionCurrentnessFixture();
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'workflow-owner' })).toString('base64url')}.fixture`;
+    const credentials = { token, encryption: null };
+    const privateKey = nacl.sign.keyPair().secretKey;
+    const context: ActionExecutorContext = {
+      surface: 'agent', authority: 'account_automation', actionRequestId: requestId, executionRunWorkflowRunId: 'workflow-run',
+      operationAcceptance: { operationId: 'installed-step-operation', actionId: 'machines.managed.retention.update', accept() {} },
+      actionCaller: { kind: 'workflowRun', runId: 'workflow-run', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+      } },
+      agentStartContext: { caller: { kind: 'originless', runId: 'workflow-run', runDepth: 0 },
+        baseline: { machineId: 'machine', directory: '/repo' }, ledSubtreeSessionIds: [], workDepthLimit: 4,
+        roles: {}, callerPermissionCeiling: 'default' },
+    };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: currentness });
+    const mint = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403,
+      data: projectExternalActionMachineReachDeniedV1({ rule: { kind: 'own_machine' } }, requestId) });
+    const effect = vi.fn(async () => { throw new Error('Unexpected effect'); });
+    const managed = createDaemonManagedMachineActionAdapter({ credentials, machineId: 'machine', serverId: 'home', serverBaseUrl: home,
+      installationIdentity: { installationId: 'installation', privateKey }, acquireRuntimeRegistryLease: effect,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'srv_workflow_home' }),
+    });
+    const transport = createCliSessionActionTransport({ token, credentials, sessionId: 'origin', mode: 'plain', ctx: null,
+      serverId: 'home', serverIdentityId: 'srv_workflow_home', serverHttpBaseUrl: home,
+      externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: privateKey,
+      sessionActionRpcTransport: effect,
+    }, { callMachineAction: effect, normalizeStringValue: () => null, readCurrentSessionMetadata: effect,
+      readServerFeaturesSnapshot: effect, resolveCurrentSessionValue: effect, resolveServerRequestHeaders: () => null,
+      withProjectHome: effect });
+    const run = surface === 'managed Machine'
+      ? managed({ actionId: 'machines.managed.retention.update', input: { homeId: 'srv_workflow_home', managedId: 'managed',
+        expectedIntentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true }, context })
+      : transport.callSessionActionRpc({ ok: true, mode: 'plain', ctx: null, sessionId: 'worker',
+        rawSession: createSessionRecordFixture({ id: 'worker' }), accountEncryptionCurrentness: currentness,
+      }, 'session.message.send', { sessionId: 'worker', text: 'Pending input' }, context);
+    const result = await run.catch(error => parseActionExecuteFailure(error) ?? error);
+
+    expect(mint).toHaveBeenCalledOnce();
+    expect(effect).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: { rule: { kind: 'own_machine' } },
+      requestId });
+  });
+});
 
 describe('Session Action mint HTTP refusal', () => {
   afterEach(() => { vi.restoreAllMocks(); });

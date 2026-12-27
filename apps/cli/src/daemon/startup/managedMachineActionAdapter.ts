@@ -36,7 +36,8 @@ import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObs
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ManagedMachineOperationSettlementContext } from '@/machines/managed/managedIntentReconciler';
 
-import { prepareInstalledWorkflowActionAuthorizationWithEnvelope } from '@/api/installedWorkflowActionAuthorization';
+import { projectExternalActionIssuerFailure } from '@/api/externalActionIssuerRefusal';
+import { prepareInstalledWorkflowActionAuthorizationResult } from '@/api/installedWorkflowActionAuthorization';
 import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { isMachineCliSignIn, type StoredCredentials } from '@/persistence';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -270,11 +271,12 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
             }
             const target = { kind: 'machine' as const, machineId: params.machineId };
-            const issued = await prepareInstalledWorkflowActionAuthorizationWithEnvelope({ actionId, input, context: { ...context, ...(signal ? { signal } : {}) }, target,
+            const issued = await prepareInstalledWorkflowActionAuthorizationResult({ actionId, input, context: { ...context, ...(signal ? { signal } : {}) }, target,
                 machineId: params.machineId, credentials: params.credentials, serverId: params.serverId, serverIdentityId: origin.serverIdentityId,
                 serverHttpBaseUrl: params.serverBaseUrl, installationId: installation.installationId, privateKey: installation.privateKey,
             });
             if (!issued) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+            if ('ok' in issued) return projectExternalActionIssuerFailure(issued, 'admission_unavailable');
             context = { ...context, externalActionExecutionAuthorization: issued.authorization,
                 originalActionEnvelope: issued.envelope, externalActionTarget: target };
         }

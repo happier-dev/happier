@@ -3,8 +3,8 @@ import { isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/cr
 import { randomBytes } from 'node:crypto';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
-import type { ActionExecutorContext, ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelope,
-  ExternalActionTargetV1 } from '@happier-dev/protocol';
+import { projectExternalActionIssuerFailure } from './externalActionIssuerRefusal';
+import type { ActionExecutorContext, ExternalActionTargetV1 } from '@happier-dev/protocol';
 import { ExternalActionWorkflowSessionLeafV1Schema, type InstalledWorkflowSessionLeafAdmission } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -75,17 +75,6 @@ export async function prepareInstalledWorkflowActionAuthorizationResult(input: I
     ...(actionCrypto ? { actionCrypto } : {}), signal: input.context.signal });
 }
 
-export async function prepareInstalledWorkflowActionAuthorizationWithEnvelope(input: InstalledWorkflowActionInput):
-  Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelope: ExternalActionRequestEnvelope }> | null> {
-  const result = await prepareInstalledWorkflowActionAuthorizationResult(input);
-  return result && 'authorization' in result ? result : null;
-}
-
-/** Existing authorization-only callers keep the same issuer and contract. */
-export async function prepareInstalledWorkflowActionAuthorization(input: InstalledWorkflowActionInput): Promise<ExternalActionExecutionAuthorizationV1 | null> {
-  return (await prepareInstalledWorkflowActionAuthorizationWithEnvelope(input))?.authorization ?? null;
-}
-
 /** The existing confirmed Run spends its captured parent; only invocation codec leaves this host. */
 export async function dispatchInstalledWorkflowNativeSetupAction(input: Parameters<typeof dispatchOriginalAccountAction>[0]): Promise<ActionExecuteResult> {
   const refused = { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
@@ -128,12 +117,7 @@ export async function dispatchInstalledWorkflowNativeSetupAction(input: Paramete
     serverIdentityId: input.serverIdentityId!, serverHttpBaseUrl: input.serverHttpBaseUrl,
     installationId: installed.installationId, privateKey: installed.privateKey, isCurrent,
     ...(input.signal ? { signal: input.signal } : {}) });
-  if ('ok' in prepared) {
-    const errorCode = prepared.code ?? refused.errorCode;
-    return { ...refused, errorCode, error: errorCode,
-      ...(prepared.details ? { details: prepared.details } : {}),
-      ...(prepared.failureCause ? { failureCause: prepared.failureCause } : {}) };
-  }
+  if ('ok' in prepared) return projectExternalActionIssuerFailure(prepared, refused.errorCode);
   return await deliverExternalActionRequest({ actionId: input.actionId, serverHttpBaseUrl: input.serverHttpBaseUrl,
     envelope: prepared.envelope, body: { v: 1, machineId: input.target.machineId,
       envelope: prepared.envelope, executionAuthorization: prepared.authorization },

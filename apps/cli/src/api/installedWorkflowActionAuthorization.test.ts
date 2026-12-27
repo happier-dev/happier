@@ -45,14 +45,15 @@ it('continues the admitted Session leaf with its exact child, requester and inst
   const input = { credentials: { token, encryption: null }, context, sessionLeaf, actionId,
     input: { definition: 'child-input' }, target, machineId: 'publisher', serverId: 'home', serverIdentityId: 'srv_home',
     serverHttpBaseUrl: 'https://home.test', installationId: 'installed', privateKey: keys.secretKey };
-  const prepared = await owner.prepareInstalledWorkflowActionAuthorizationWithEnvelope(input);
-  expect(prepared?.envelope).toMatchObject({ requestId: 'fresh-child', target, input: input.input });
-  const result = prepared?.authorization;
+  const prepared = await owner.prepareInstalledWorkflowActionAuthorizationResult(input);
+  if (!prepared || 'ok' in prepared) throw new Error('Expected the installed Workflow authorization');
+  expect(prepared.envelope).toMatchObject({ requestId: 'fresh-child', target, input: input.input });
+  const result = prepared.authorization;
   expect(result).toMatchObject({ binding: { workflowActionOrigin: { sessionLeaf: { caller, actionRequestAttributionV1: attribution } } } });
   expect(get).toHaveBeenCalledTimes(1);
   for (const sessionLeaf of [{ ...input.sessionLeaf, sessionId: 'wrong-session' },
     { ...input.sessionLeaf, runId: 'unadmitted-run' }, { ...input.sessionLeaf, accountId: 'foreign-account' }]) {
-    expect(await owner.prepareInstalledWorkflowActionAuthorization({ ...input, sessionLeaf })).toBeNull();
+    expect(await owner.prepareInstalledWorkflowActionAuthorizationResult({ ...input, sessionLeaf })).toBeNull();
   }
   expect(get).toHaveBeenCalledTimes(1);
   // Refusals settle before the existing Home boundary, without a second Run admission.

@@ -19,6 +19,15 @@ export type ExternalActionIssuerRefusal = Readonly<{
   failureCause?: ActionExecuteFailure['failureCause'];
 }>;
 
+/** Preserve the issuer's public result when no caller-specific remedy applies. */
+export function projectExternalActionIssuerFailure(refusal: ExternalActionIssuerRefusal, fallbackCode: string): ActionExecuteFailure {
+  const errorCode = refusal.code ?? fallbackCode;
+  return { ok: false, errorCode, error: errorCode,
+    ...(refusal.requestId === undefined ? {} : { requestId: refusal.requestId }),
+    ...(refusal.details === undefined ? {} : { details: refusal.details }),
+    ...(refusal.failureCause === undefined ? {} : { failureCause: refusal.failureCause }) };
+}
+
 export const REVIEW_NEW_ROUND_IN_APP_MESSAGE = 'Open this Review in the app and press New round.';
 
 /** Existing Action failure vocabulary carries the issuer's decision to the agent. */
@@ -45,12 +54,7 @@ export function projectSessionActionIssuerRefusal(refusal: ExternalActionIssuerR
   // Home's Agent-start admission (target availability, Machine reach, ...)
   // refused before minting; retain that owner's typed result and details
   // instead of inventing a missing Account authorization.
-  if (isAgentStartRefusalCode(refusal.code)) return {
-    ok: false, errorCode: refusal.code, error: refusal.code,
-    ...(refusal.requestId === undefined ? {} : { requestId: refusal.requestId }),
-    ...(refusal.details === undefined ? {} : { details: refusal.details }),
-    failureCause,
-  };
+  if (isAgentStartRefusalCode(refusal.code)) return projectExternalActionIssuerFailure({ ...refusal, failureCause }, errorCode);
   if (failureCause.phase === 'session.authorization.mint' && failureCause.errorCode === 'access_removed') {
     return { ok: false, errorCode, error: errorCode,
       ...(refusal.requestId === undefined ? {} : { requestId: refusal.requestId }),

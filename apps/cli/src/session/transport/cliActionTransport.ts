@@ -7,6 +7,8 @@ import { SESSION_ROLLBACK_ACTION_ID_V1, type ActionId } from '@happier-dev/proto
 import { type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { resolveSessionRoleRpcOrigin } from '../actions/sessionRoleRpcOrigin';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorContext } from '@happier-dev/protocol';
+import { projectExternalActionIssuerFailure } from '@/api/externalActionIssuerRefusal';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -411,8 +413,8 @@ export function createCliSessionActionTransport(
         || !params.externalActionMachineRequestPrivateKey || !caller || caller.caller.kind !== 'originless') {
         throw Object.assign(new Error('role_rpc_origin_unavailable'), { code: 'role_rpc_origin_unavailable' });
       }
-      const { prepareInstalledWorkflowActionAuthorization } = await import('@/api/installedWorkflowActionAuthorization');
-      const authorization = await prepareInstalledWorkflowActionAuthorization({
+      const { prepareInstalledWorkflowActionAuthorizationResult } = await import('@/api/installedWorkflowActionAuthorization');
+      const issued = await prepareInstalledWorkflowActionAuthorizationResult({
         credentials: params.credentials, context, input,
         actionId: method,
         target: { kind: 'session', sessionId: transport.sessionId }, machineId: caller.baseline.machineId,
@@ -420,10 +422,11 @@ export function createCliSessionActionTransport(
         serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
         installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey,
       });
-      if (!authorization) throw new RoleActionRefusalV1('run_access_denied');
+      if (!issued) throw new RoleActionRefusalV1('run_access_denied');
+      if ('ok' in issued) throw createActionExecuteFailureError(projectExternalActionIssuerFailure(issued, 'admission_unavailable'));
       const { resolveSessionRpcContent } = await import("@/session/transport/rpc/sessionRpc");
       return await params.sessionActionRpcTransport({ sessionId: transport.sessionId, method, input,
-        content: resolveSessionRpcContent(transport), executionAuthorization: authorization,
+        content: resolveSessionRpcContent(transport), executionAuthorization: issued.authorization,
         ...(context.signal ? { signal: context.signal } : {}) });
     }
     const origin = readSessionActionRpcOrigin(method, context);

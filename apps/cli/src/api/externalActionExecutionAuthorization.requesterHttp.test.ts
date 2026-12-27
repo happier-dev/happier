@@ -26,7 +26,7 @@ import { readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-de
 import { computeExternalActionRequestEnvelopeDigestV1, HandoffFiniteCarrierClaimV1Schema,
   verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import * as executionAuthorizationOwner from './externalActionExecutionAuthorization';
-import { prepareInstalledWorkflowActionAuthorization } from './installedWorkflowActionAuthorization';
+import { prepareInstalledWorkflowActionAuthorizationResult } from './installedWorkflowActionAuthorization';
 import { createSessionListActionDeps } from '@/session/actions/sessionListActionDependency';
 import { openExternalActionRequestV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectDeploymentReadAdmissionV1, projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -972,14 +972,14 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       input: { sessionId: sessionTarget.sessionId, notes: 'Admitted notes' }, target: sessionTarget,
       machineId: 'publisher', serverId: 'bob-profile', serverIdentityId: 'srv_bob_home',
       serverHttpBaseUrl: 'https://home.test', installationId: 'publisher-installation', privateKey: keys.secretKey };
-    expect(await prepareInstalledWorkflowActionAuthorization(request))
-      .toMatchObject({ binding: { target: sessionTarget, workflowActionOrigin: { runId: 'run', requestId } } });
+    expect(await prepareInstalledWorkflowActionAuthorizationResult(request))
+      .toMatchObject({ authorization: { binding: { target: sessionTarget, workflowActionOrigin: { runId: 'run', requestId } } } });
     expect(get).toHaveBeenCalledTimes(1);
     expect(mints).toBe(1);
-    expect(await prepareInstalledWorkflowActionAuthorization({ ...request,
+    expect(await prepareInstalledWorkflowActionAuthorizationResult({ ...request,
       context: { ...context, agentStartContext: { ...start, baseline: { ...start.baseline, machineId: 'another-publisher' } } },
     })).toBeNull();
-    expect(await prepareInstalledWorkflowActionAuthorization({ ...request,
+    expect(await prepareInstalledWorkflowActionAuthorizationResult({ ...request,
       context: { ...context, executionRunWorkflowRunId: 'another-run' },
     })).toBeNull();
     expect(get).toHaveBeenCalledTimes(1);
