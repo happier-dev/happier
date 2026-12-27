@@ -1709,7 +1709,9 @@ export function createDiscussionRepository(options: Readonly<{
         const work: Promise<unknown>[] = [];
         const mounted = [...mountedAnchors.values()].map(entry => entry.anchor);
         const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...mounted.filter(anchor => !isMyWorkListScope(anchor))];
-        if (!refresh?.myWorkAlreadyRefreshed && discussionIds.length > 0) work.push(refreshMyWork());
+        if (!refresh?.myWorkAlreadyRefreshed && discussionIds.some(id => !messageChanges?.get(id)?.exactOnly)) {
+            work.push(refreshMyWork());
+        }
         // Doc discovery is qualified by its source; attention membership still
         // belongs to its own query when an Artifact changes.
         if (docArtifactIds?.size) {

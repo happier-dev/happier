@@ -180,13 +180,17 @@ it('carries a mode refusal and retires the stale Discussion key while preserving
     expect(thread.messages).toBe(before);
 });
 
-it('reads retained targets in one exact request when multiple reactions change', async () => {
+it.each(['shown', 'covered'] as const)('reads only exact reaction targets in My work when %s, and refreshes the list on a mixed append', async visibility => {
     const id = 'discussion-a';
     const requests: string[] = [];
     const rows = [1, 2].map(seq => storedMessage(id, seq));
+    const myWork = { scope: 'myWork' } as const;
+    const listReads = () => requests.filter(path => path.includes('scope=myWork'));
+    const readSummary = () => ({ ...storedSummary(id), messageSeq: rows.length, unreadCount: rows.length });
     const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = storedSummary(id);
     const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
         requests.push(path);
+        if (path.includes('scope=myWork')) return response({ discussions: [readSummary()], nextCursor: null });
         if (path === '/v1/discussions/messages/read') {
             expect(new Headers(init?.headers).get('accept')).toBe(DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1);
             expect(JSON.parse(String(init?.body))).toEqual({ messages: rows.map(row => ({ discussionId: id, messageId: row.id })) });
@@ -194,11 +198,15 @@ it('reads retained targets in one exact request when multiple reactions change',
                 keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
                 messages: rows.map(row => ({ ...row, reactions: [] })) }] });
         }
-        if (path === `/v1/discussions/${id}`) return response({ discussion: { ...storedSummary(id), messageSeq: 2 } });
-        return response({ messages: rows, hasMoreOlder: false, messageSeq: 2 });
+        if (path === `/v1/discussions/${id}`) return response({ discussion: readSummary() });
+        return response({ messages: rows, hasMoreOlder: false, messageSeq: rows.length });
     }) });
     const unmount = repository.mount({ discussionId: id });
+    let leaveMyWork = repository.mount(myWork);
     try {
+        await repository.refreshList('active', undefined, myWork);
+        expect(listReads()).toHaveLength(1);
+        if (visibility === 'covered') leaveMyWork();
         await repository.refreshDiscussion(id);
         expect(repository.getSnapshot().threads[id]?.messages).toHaveLength(2);
         requests.length = 0;
@@ -208,8 +216,20 @@ it('reads retained targets in one exact request when multiple reactions change',
                 messageChanges: { latestSeq: 2, previous: [{ cursor: 2, seq: 1 }], previousResourceCursor: 1 } },
         }] });
         await vi.waitFor(() => expect(repository.getSnapshot().threads[id]?.messages.map(row => row.reactions)).toEqual([[], []]));
+        if (visibility === 'covered') leaveMyWork = repository.mount(myWork);
+        await flushHookEffects();
         expect(requests).toEqual(['/v1/discussions/messages/read']);
+
+        rows.push(storedMessage(id, 3));
+        publishMountedDiscussionChanges({ ...scope, afterCursor: 3, changes: [{
+            cursor: 5, kind: 'discussion', entityId: id, changedAt: 5,
+            hint: { v: 1, discussions: true, changes: { resource: true },
+                messageChanges: { latestSeq: 3, append: true, previous: [{ cursor: 4, seq: 1 }], previousResourceCursor: 3 } },
+        }] });
+        await vi.waitFor(() => expect(repository.getListSnapshot(myWork).lists.active.items[0]?.unreadCount).toBe(3));
+        expect(listReads()).toHaveLength(1);
     } finally {
+        leaveMyWork();
         unmount();
         repository.clear();
     }
