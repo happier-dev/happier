@@ -171,7 +171,13 @@ export function getAgentCliBinaryNames(
   processEnv: Readonly<Record<string, string | undefined>> = process.env,
 ): ReadonlyArray<string> {
   const runtimeSpec = getAgentCliRuntimeSpec(id);
-  if (runtimeSpec == null) return [];
+  return runtimeSpec === null ? [] : getAgentCliBinaryNamesForRuntime(runtimeSpec, processEnv);
+}
+
+export function getAgentCliBinaryNamesForRuntime(
+  runtimeSpec: Pick<AgentCliRuntimeSpec, 'binaryName' | 'alternativeBinaryNames' | 'alternativeBinaryFallbackEnabledEnvVar'>,
+  processEnv: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> {
   const fallbackEnabled = runtimeSpec.alternativeBinaryFallbackEnabledEnvVar
     ? readBooleanEnvWithDefault(processEnv[runtimeSpec.alternativeBinaryFallbackEnabledEnvVar], true)
     : true;

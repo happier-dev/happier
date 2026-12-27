@@ -5,11 +5,12 @@ import {
   BUNDLED_AGENT_CONTRIBUTION_IDENTITIES,
   isBundledAgentId,
 } from '@happier-dev/agents/agent-ids';
-import type {
-  AgentCliRuntimeSpec,
-  AgentCliInstallPlatform,
-  AgentCliManagedInstallSpec,
-  AgentCliSourcePreference,
+import {
+  getAgentCliBinaryNamesForRuntime,
+  type AgentCliRuntimeSpec,
+  type AgentCliInstallPlatform,
+  type AgentCliManagedInstallSpec,
+  type AgentCliSourcePreference,
 } from '@happier-dev/agents/cli/runtime';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 
@@ -427,7 +428,7 @@ export function collectAgentCliSystemCandidatesForRuntime(
   processEnv: NodeJS.ProcessEnv,
   runtimeOptions: RuntimeResolutionOptions,
 ): readonly string[] {
-  const binaryNames = [runtimeSpec.binaryName, ...(runtimeSpec.alternativeBinaryNames ?? [])];
+  const binaryNames = getAgentCliBinaryNamesForRuntime(runtimeSpec, processEnv);
   const candidates = binaryNames.map((binaryName) => ({
     knownUserCommand: resolveCommandInKnownUserDirs(runtimeSpec, binaryName, processEnv),
     pathCommand: resolveExecutableCommand(binaryName, { env: processEnv, cwd: runtimeOptions.cwd }),

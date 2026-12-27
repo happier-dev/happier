@@ -8,6 +8,7 @@ import { managedJavaScriptRuntimeInstallDir } from './managedJavaScriptRuntime';
 import { buildManagedPnpmEnvironment, managedPnpmInstallDir } from './managedPnpm';
 import { managedUvInstallDir } from './managedUv';
 import { resolveManagedToolsRoot } from './managedToolsRoot';
+import { resolveAgentCliCommandForRuntimeAsync } from './runtimeResolution';
 
 import {
   isAgentCliPathRunnable,
@@ -18,6 +19,7 @@ import {
   resolveAgentCliCommandForRuntime,
   resolveAgentCliManagedCommandPath,
   resolveAgentCliManagedCommandPathForRuntime,
+  resolveAgentCliOverrideEnvKey,
 } from './resolution';
 
 describe('Agent CLI alternative executable identity', () => {
@@ -44,28 +46,38 @@ describe('Agent CLI alternative executable identity', () => {
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
-  it.skipIf(process.platform === 'win32')('rejects an unrelated agent and accepts the vendor alias to cursor-agent', () => {
+  it.skipIf(process.platform === 'win32').each([
+    { mode: 'synchronous', resolve: resolveAgentCliCommandForRuntime },
+    { mode: 'asynchronous', resolve: resolveAgentCliCommandForRuntimeAsync },
+  ])('honors executable alias policy in $mode resolution', async ({ resolve }) => {
     const root = mkdtempSync(join(tmpdir(), 'cursor-executable-identity-'));
     const bin = join(root, 'bin');
     const vendor = join(root, 'vendor', 'cursor-agent');
     const alias = join(bin, 'agent');
-    const runtime = { id: 'cursor', title: 'Cursor', binaryName: 'cursor-agent',
-      alternativeBinaryNames: ['agent'], sourcePreferenceDefault: 'system-first',
+    const runtime = { id: 'fixture-agent', title: 'Fixture Agent', binaryName: 'cursor-agent',
+      alternativeBinaryNames: ['agent'], alternativeBinaryFallbackEnabledEnvVar: 'FIXTURE_ALIAS_ENABLED',
+      sourcePreferenceDefault: 'system-first',
       managedInstall: null, manualInstallKind: 'none', manualInstallRecipes: null,
       acceptsJavaScriptFileOverride: false } satisfies AgentCliRuntimeDescriptor;
-    const resolve = () => resolveAgentCliCommandForRuntime(runtime, { processEnv: { HOME: root, PATH: bin } });
+    const env = { HOME: root, PATH: bin, FIXTURE_ALIAS_ENABLED: 'true' };
+    const disabled = { ...env, FIXTURE_ALIAS_ENABLED: 'false' };
+    const primary = join(bin, 'cursor-agent');
     try {
       mkdirSync(bin, { recursive: true });
       // A real executable boundary: this must never be invoked to identify it.
       writeFileSync(alias, '#!/bin/sh\nexit 99\n', { mode: 0o755 });
-      expect(resolve()).toBeNull();
+      expect(await resolve(runtime, { processEnv: env })).toBeNull();
       rmSync(alias);
       mkdirSync(dirname(vendor), { recursive: true });
       writeFileSync(vendor, '#!/bin/sh\nexit 99\n', { mode: 0o755 });
       symlinkSync(vendor, alias);
-      expect(resolve()).toEqual({ source: 'system', command: alias });
-      writeFileSync(join(bin, 'cursor-agent'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
-      expect(resolve()).toEqual({ source: 'system', command: join(bin, 'cursor-agent') });
+      expect(await resolve(runtime, { processEnv: env })).toEqual({ source: 'system', command: alias });
+      expect(await resolve(runtime, { processEnv: disabled })).toBeNull();
+      expect(await resolve(runtime, {
+        processEnv: { ...disabled, [resolveAgentCliOverrideEnvKey(runtime.id)]: alias },
+      })).toEqual({ source: 'override', command: alias });
+      writeFileSync(primary, '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+      expect(await resolve(runtime, { processEnv: disabled })).toEqual({ source: 'system', command: primary });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
