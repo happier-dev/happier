@@ -15786,7 +15786,11 @@ intent to the selected engine. Read Actions open their connection for the
 requested operation. Dynamic Resources receive the same captured service.
 The workbench selects contributed schemes through its shared connection owner
 and invokes them behind the semantic `database.*` Actions, preserving the admitted
-access class, cancellation signal, and existing connection lifetime. Missing or
+access class, cancellation signal, and existing connection lifetime. Engines that
+open a file on the Machine declare `opensComputerFile: true`. The Workbench uses
+the existing requester file access decision before activating or opening that
+engine. The field is optional in the closed declaration. Manifests declaring it
+require matching 0.3 host source under the SDK direct cut. Missing or
 ambiguous engines settle as `plugin_service_unavailable`; built-in connections
 retain their existing adapters. The daemon engine service also opens the built-in
 PostgreSQL adapter when no contribution claims that engine, so portable managed

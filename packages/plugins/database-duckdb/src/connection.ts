@@ -111,7 +111,7 @@ async function executeRead(connection: Connection, input: DatabaseReadStatementI
 }
 
 export const duckDbEngine = {
-    declaration: { engineId: 'duckdb', scheme: 'duckdb', capabilities: [{ operation: 'statement.run', available: true }] },
+    declaration: { engineId: 'duckdb', scheme: 'duckdb', opensComputerFile: true, capabilities: [{ operation: 'statement.run', available: true }] },
     runtime: {
         async open({ connectionString, access, signal }): Promise<Connection> {
             if (access === 'write') throw new PluginError({ code: 'database_operation_unavailable', message: 'This DuckDB connection is read-only.' });

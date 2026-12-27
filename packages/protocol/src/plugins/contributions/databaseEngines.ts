@@ -16,6 +16,8 @@ export const PluginDatabaseEngineContributionV1Schema = lazyZodSchema(() => z.st
     id: asProtocolZod(PluginContributionLocalIdSchema),
     engineId: z.string().check(z.minLength(1)),
     scheme: z.string().check(z.regex(/^[a-z][a-z0-9+.-]*$/u)),
+    // The engine opens a file on the Machine running it.
+    opensComputerFile: z.optional(z.literal(true)),
     capabilities: z.array(createDatabaseEngineCapabilityV1Schema(z.string().check(z.minLength(1)))),
 }));
 export type PluginDatabaseEngineContributionV1 = z.infer<typeof PluginDatabaseEngineContributionV1Schema>;

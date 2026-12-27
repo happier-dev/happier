@@ -541,6 +541,10 @@ updates the GitHub status and preserves the existing deployment.
 Contribute a database driver through `definePlugin`. The Workbench uses the
 declared URL scheme to select it when a person connects a database using a
 Saved Secret. The manifest lists capabilities before the host loads the driver.
+Set `opensComputerFile: true` in the declaration when the engine opens a
+database file on the Machine running it. The Workbench then refuses the
+connection if the requester lacks access to that Machine’s files. Network
+engines omit the field.
 
 ```ts
 import { definePlugin, type PluginDatabaseEngineRuntimeV1 } from '@happier-dev/plugin-sdk';

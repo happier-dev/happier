@@ -22,7 +22,7 @@ describe('contributed database engine through the semantic workbench connection'
         const handles = new Set<DatabaseEngineConnectionV1>();
         const controller = new AbortController();
         const plugin = definePlugin({ id: 'acme.database', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
-            databaseEngines: { analytical: { declaration: { engineId: 'acme-analytical', scheme: 'analytical',
+            databaseEngines: { analytical: { declaration: { engineId: 'acme-analytical', scheme: 'analytical', opensComputerFile: true,
                 capabilities: [{ operation: 'statement.run', available: true }] }, runtime: {
                 async open(input) {
                     expect(input.signal).toBe(controller.signal);
@@ -51,8 +51,13 @@ describe('contributed database engine through the semantic workbench connection'
             expect(engines.list()).toMatchObject([{ engineId: 'acme-analytical', scheme: 'analytical' }]);
             expect({ loads, opens }).toEqual({ loads: 0, opens: 0 });
             const target = { kind: 'connection' as const, ownerAccountId: 'account', connectionId: 'connected-fixture' };
-            const connection = await openDatabaseConnection({ connectionString: 'analytical://fixture/selected', access: 'read',
-                signal: controller.signal, databaseEngines: engines });
+            const request = { connectionString: 'analytical://fixture/selected', access: 'read' as const, signal: controller.signal };
+            await expect(openDatabaseConnection({ ...request, databaseEngines: { ...engines, mayUseComputerFiles: async () => false } }))
+                .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
+            expect({ loads, opens }).toEqual({ loads: 0, opens: 0 });
+            const connection = await openDatabaseConnection({
+                ...request, databaseEngines: { ...engines, mayUseComputerFiles: async () => true },
+            });
             expect(connection.engine).toBe('acme-analytical');
             expect(await connection.execute({ operation: 'statement.run', target, mode: 'read',
                 statement: { sql: 'SELECT label FROM selected', parameters: [] } }, controller.signal))

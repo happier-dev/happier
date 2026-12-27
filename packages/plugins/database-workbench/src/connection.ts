@@ -47,7 +47,7 @@ function selectDatabaseConnection(address: string | URL, databaseEngines?: Datab
     if (candidates.length > 1) throw new PluginError({ code: 'plugin_service_unavailable' });
     const contributed = candidates[0];
     if (contributed && databaseEngines) return { engine: contributed.engineId, capabilities: contributed.capabilities,
-        contributed: true, service: databaseEngines } as const;
+        contributed: true, opensComputerFile: contributed.opensComputerFile, service: databaseEngines } as const;
     if (!builtinDatabaseConnectionEngine(url)) return undefined;
     const connection = parseDatabaseConnectionUrl(url);
     return { engine: connection.engine, capabilities: builtinDatabaseCapabilities(connection.engine), contributed: false, connection } as const;
@@ -83,7 +83,7 @@ export function describeDatabaseConnection(connectionString: string, databaseEng
 }
 
 /** The host says whether this requester may use the computer's own files. */
-export async function admitDatabaseFile(name: 'SQLite' | 'DuckDB', databaseEngines: DatabaseEnginesServiceV1 | undefined) {
+export async function admitDatabaseFile(name: 'SQLite' | 'Database', databaseEngines: DatabaseEnginesServiceV1 | undefined) {
     if (await databaseEngines?.mayUseComputerFiles?.()) return;
     throw new PluginError({ code: 'database_shared_computer_refused',
         message: `${name} files can’t be opened on a shared computer with separate users. Ask the computer’s owner, or open the file on your own computer.` });
@@ -92,10 +92,13 @@ export async function admitDatabaseFile(name: 'SQLite' | 'DuckDB', databaseEngin
 /** Every open passes here once. */
 async function admitComputerUse(selected: NonNullable<ReturnType<typeof selectDatabaseConnection>>, connectionString: string,
     databaseEngines: DatabaseEnginesServiceV1 | undefined) {
-    // DuckDB is the contributed engine whose address names a file; the others carry their own network login.
-    const use = selected.contributed ? selected.engine === 'duckdb' ? 'file' : undefined : databaseConnectionComputerUse(connectionString);
+    if (selected.contributed) {
+        if (selected.opensComputerFile) await admitDatabaseFile('Database', databaseEngines);
+        return;
+    }
+    const use = databaseConnectionComputerUse(connectionString);
     if (!use) return;
-    if (use === 'file') return admitDatabaseFile(selected.engine === 'duckdb' ? 'DuckDB' : 'SQLite', databaseEngines);
+    if (use === 'file') return admitDatabaseFile('SQLite', databaseEngines);
     if (await databaseEngines?.mayUseComputerFiles?.()) return;
     throw new PluginError({ code: 'database_shared_computer_refused',
         message: 'This address uses the shared computer’s own database socket, certificate files or saved password. Use a network address with its own user name and password.' });

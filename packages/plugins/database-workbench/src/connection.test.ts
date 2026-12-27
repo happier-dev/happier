@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { DatabaseOperationResultV1Schema, type DatabaseConnectionTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
@@ -76,10 +75,6 @@ it('parses the selected builtin connection once to describe its engine and publi
 });
 
 describe('what an address takes from a shared computer', () => {
-    const contributed = (scheme: string, engineId: string) => ({ ...computerOwnerEngines, mayUseComputerFiles: undefined,
-        list: () => [{ id: engineId, engineId, scheme, capabilities: [] }],
-        async open() { throw new Error('contributed engine opened'); } }) as unknown as DatabaseEnginesServiceV1;
-
     it.each([
         'file:///srv/app.sqlite', 'sqlite:///srv/app.sqlite',
         'postgresql://app:secret@db.test/shop?host=/var/run/postgresql', 'postgresql://app:secret@%2Fvar%2Frun%2Fpostgresql/shop',
@@ -93,11 +88,21 @@ describe('what an address takes from a shared computer', () => {
         }
     });
 
-    it('refuses a DuckDB file and leaves a contributed network engine to its own login', async () => {
-        await expect(openDatabaseConnection({ connectionString: 'duckdb:///srv/app.duckdb', access: 'read', databaseEngines: contributed('duckdb', 'duckdb') }))
-            .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
-        await expect(openDatabaseConnection({ connectionString: 'clickhouse://app:secret@db.test/shop', access: 'read', databaseEngines: contributed('clickhouse', 'clickhouse') }))
-            .rejects.toThrow('contributed engine opened');
+    it('opens a contributed network engine for both the owner and the guest', async () => {
+        for (const mayUseComputerFiles of [true, false]) {
+            const connection = await openDatabaseConnection({
+                connectionString: 'network-db://app:secret@db.test/shop', access: 'read',
+                databaseEngines: {
+                    mayUseComputerFiles: async () => mayUseComputerFiles,
+                    list: () => [{ id: 'network-engine', engineId: 'network-engine', scheme: 'network-db', capabilities: [] }],
+                    async open(engine) {
+                        return { engine, async execute() { throw new Error('Unexpected query'); }, async close() {} };
+                    },
+                },
+            });
+            connections.push(connection);
+            expect(connection.engine).toBe('network-engine');
+        }
     });
 
     it.each(['postgresql://app:secret@127.0.0.1:1/shop', 'postgresql://app:secret@127.0.0.1:1/shop?host=', 'mysql://app:secret@127.0.0.1:1/shop'])(
