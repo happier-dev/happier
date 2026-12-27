@@ -74,6 +74,8 @@ export type EffectiveAuthMethodInputs = Readonly<{
      * would reject.
      */
     emailDeliveryReady?: boolean;
+    /** Mailbox proof already validated for this native email provisioning request. */
+    nativeEmailProvisionProof?: "verified";
     /** A server-validated bounded Team source may admit provisioning under a closed Home. */
     admission?: Readonly<{
         kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity";
@@ -82,20 +84,6 @@ export type EffectiveAuthMethodInputs = Readonly<{
 
 function normalizeId(value: unknown): string {
     return String(value ?? "").trim().toLowerCase();
-}
-
-function narrowForMailReadiness(
-    actions: readonly EffectiveAuthMethodAction[],
-    mailDependentActions: readonly AuthMethodActionId[] | undefined,
-    emailDeliveryReady: boolean | undefined,
-): readonly EffectiveAuthMethodAction[] {
-    if (!mailDependentActions || mailDependentActions.length === 0) return actions;
-    if (emailDeliveryReady === true) return actions;
-    return actions.map((action) =>
-        action.enabled && mailDependentActions.includes(action.id)
-            ? { ...action, enabled: false, reason: "email_delivery_unavailable" as const }
-            : action,
-    );
 }
 
 export type ProviderAuthMethodActionInput = Readonly<{
@@ -262,7 +250,6 @@ export function applyHomePolicyToAuthMethodDecision(
 export function resolveEffectiveAuthMethodDecisions(
     inputs: EffectiveAuthMethodInputs,
 ): readonly EffectiveAuthMethodDecision[] {
-    const { emailDeliveryReady } = inputs;
     // Both directions: the document's values for keys the deployment left unset, then the narrowing.
     const env = inputs.homeAuthenticationPolicy
         ? applyHomeAuthenticationPolicyToEnv(inputs.env, inputs.homeAuthenticationPolicy)
@@ -275,15 +262,13 @@ export function resolveEffectiveAuthMethodDecisions(
         const resolved = module.resolveAuthMethod({
             env,
             policy,
+            ...(inputs.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: inputs.emailDeliveryReady }),
+            ...(inputs.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: inputs.nativeEmailProvisionProof }),
             ...(inputs.admission ? { admission: inputs.admission } : {}),
         });
         return applyHomePolicyToAuthMethodDecision({
             id: normalizeId(resolved.id),
-            actions: narrowForMailReadiness(
-                resolved.actions as readonly EffectiveAuthMethodAction[],
-                module.mailDependentActions,
-                emailDeliveryReady,
-            ),
+            actions: resolved.actions as readonly EffectiveAuthMethodAction[],
             allowedProvisionModes,
             recommendedProvisionMode,
             ...(resolved.ui ? { ui: resolved.ui } : {}),

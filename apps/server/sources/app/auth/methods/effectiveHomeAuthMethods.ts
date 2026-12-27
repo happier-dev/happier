@@ -70,6 +70,7 @@ function buildEffectiveHomeAuthMethodsFromDescriptors(input: Readonly<{
     homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1;
     providerDescriptors: readonly ProviderDescriptorResolution[];
     emailDeliveryReady?: boolean;
+    nativeEmailProvisionProof?: "verified";
     admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
 }>): HomeAuthenticationAvailabilityCapture {
     const { env, providerDescriptors } = input;
@@ -77,6 +78,7 @@ function buildEffectiveHomeAuthMethodsFromDescriptors(input: Readonly<{
     const baseDecisions = resolveEffectiveAuthMethodDecisions({
         env,
         homeAuthenticationPolicy: input.homeAuthenticationPolicy,
+        ...(input.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: input.nativeEmailProvisionProof }),
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
     });
@@ -143,6 +145,7 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
         homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1;
         homeGovernancePolicy?: HomeGovernancePolicyRecord;
         emailDeliveryReady?: boolean;
+        nativeEmailProvisionProof?: "verified";
         admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
     }>,
     readCapture: TeamAuthenticationReadCapture | undefined,
@@ -159,6 +162,7 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
         env,
         homeAuthenticationPolicy: input.homeAuthenticationPolicy,
         providerDescriptors,
+        ...(input.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: input.nativeEmailProvisionProof }),
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
     });
@@ -248,6 +252,7 @@ async function captureHomeAuthenticationStateInTx(
     const authentication = input.homeAuthenticationPolicyOverride ?? home!.authentication;
     return await resolveEffectiveHomeAuthMethodsForPolicyInTx(tx, {
         env: await readHomeEffectiveEnv({ env: input.env, tx }),
+        ...(input.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: input.nativeEmailProvisionProof }),
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
         homeAuthenticationPolicy: authentication,
@@ -262,6 +267,7 @@ export async function resolveEffectiveHomeAuthMethodsInTx(
         env: NodeJS.ProcessEnv;
         emailDeliveryReady?: boolean;
         admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
+        nativeEmailProvisionProof?: "verified";
         /** Server-owned prospective override used by Home policy validation/projection. */
         homeAuthenticationPolicyOverride?: HomeAuthenticationPolicyReadV1;
         /** Already read by the enclosing transaction, never a cross-request snapshot. */

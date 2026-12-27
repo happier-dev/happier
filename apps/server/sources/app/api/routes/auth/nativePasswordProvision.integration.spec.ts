@@ -31,6 +31,8 @@ import {
 
 describe("native fresh Account admission through the registered method", () => {
     let harness: LightSqliteHarness;
+    let mailReady = true;
+    let resetDeliveries = 0;
     const password = "correct password with spaces";
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -50,6 +52,8 @@ describe("native fresh Account admission through the registered method", () => {
     }, 120_000);
     afterEach(async () => {
         harness.resetEnv();
+        mailReady = true;
+        resetDeliveries = 0;
         await db.homeGovernancePolicy.deleteMany();
         await db.homeSettings.deleteMany();
         await db.team.deleteMany();
@@ -75,8 +79,9 @@ describe("native fresh Account admission through the registered method", () => {
         server.setSerializerCompiler(serializerCompiler);
         enableAuthentication(server);
         const delivery: AuthEmailDelivery = {
-            isReady: async () => true,
+            isReady: async () => mailReady,
             deliver: async (message) => {
+                if (message.kind === "plain_password_reset") resetDeliveries += 1;
                 if (message.kind === "native_email_verification") {
                     deliveredVerificationUrls.push(message.verifyUrl);
                 }
@@ -85,7 +90,7 @@ describe("native fresh Account admission through the registered method", () => {
         };
         authRoutes(server, {
             authEmailDelivery: delivery,
-            isEmailDeliveryReady: () => true,
+            isEmailDeliveryReady: () => mailReady,
             resolveApplicationLinkTarget: async () => ({
                 applicationOrigin: "https://app.example.test",
                 homeTarget: "opaque-home-target",
@@ -227,7 +232,7 @@ describe("native fresh Account admission through the registered method", () => {
         } finally { await server.close(); }
     });
 
-    it("creates an Account for Account Service sign-in: the mail link names the purpose and creation mints a Directory credential", async () => {
+    it("finishes Account Service signup from a delivered mailbox proof during a mail outage", async () => {
         const deliveredVerificationUrls: string[] = [];
         const server = app(deliveredVerificationUrls);
         try {
@@ -239,6 +244,20 @@ describe("native fresh Account admission through the registered method", () => {
             expect(link.searchParams.get("purpose")).toBe("account_service");
             expect(link.searchParams.get("target")).toBe("opaque-home-target");
             const token = link.pathname.split("/").at(-1)!;
+            mailReady = false;
+
+            const entry = await server.inject({ method: "POST", url: "/v1/auth/entry", payload: {
+                v: 1, scope: { kind: "native_email_verification", token },
+            } });
+            expect(entry.statusCode, entry.body).toBe(200);
+            expect(entry.json().actions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ methodId: "email_password", action: "provision" }),
+            ]));
+            const undeliverable = await server.inject({ method: "POST", url: NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1,
+                payload: { v: 1, email: "fresh-signup@example.test" } });
+            expect(undeliverable.json()).toEqual({ accepted: true });
+            expect(deliveredVerificationUrls).toHaveLength(1);
+
             const created = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: "directory-signup@example.test",
                 admission: { kind: "native_email_verification", token },
@@ -250,6 +269,15 @@ describe("native fresh Account admission through the registered method", () => {
             expect(await auth.verifyToken(created.json().token)).toMatchObject({
                 userId: created.json().accountId, authTokenKind: "account_directory", authority: "present_user",
             });
+            const requestReset = () => server.inject({ method: "POST", url: "/v1/auth/password/reset/request",
+                payload: { v: 1, email: "directory-signup@example.test" } });
+            const reset = await requestReset();
+            expect(reset.json()).toEqual({ accepted: true });
+            expect(resetDeliveries).toBe(0);
+
+            mailReady = true;
+            expect((await requestReset()).json()).toEqual({ accepted: true });
+            expect(resetDeliveries).toBe(1);
             // An ordinary Home request keeps its ordinary link.
             await server.inject({ method: "POST", url: "/v1/auth/email/verify/request",
                 payload: { v: 1, email: "home-signup@example.test" } });
@@ -461,6 +489,7 @@ describe("native fresh Account admission through the registered method", () => {
             accepted: [{ kind: "home_method", methodId: "email_password" }],
         } } });
         await db.homeGovernancePolicy.create({ data: { id: "home", authenticationPolicy: { v: 1, admission: "invitation_only" } } });
+        mailReady = false;
         const server = app();
         try {
             const entry = await server.inject({ method: "POST", url: "/v1/auth/entry", payload: {
@@ -675,6 +704,14 @@ describe("native fresh Account admission through the registered method", () => {
             expect(requested.json()).toEqual({ accepted: true });
             expect(deliveredVerificationUrls).toHaveLength(1);
             const verificationToken = new URL(deliveredVerificationUrls[0]!).pathname.split("/").at(-1)!;
+            mailReady = false;
+            const entry = await server.inject({ method: "POST", url: "/v1/auth/entry", payload: {
+                v: 1, scope: { kind: "native_email_verification", token: verificationToken },
+            } });
+            expect(entry.statusCode).toBe(200);
+            expect(entry.json().actions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ methodId: "email_password", action: "provision" }),
+            ]));
             const operationBeforeProvision = await inTx((tx) => readNativeAuthOneTimeOperation(tx, {
                 purpose: "verify_native_email",
                 token: verificationToken,

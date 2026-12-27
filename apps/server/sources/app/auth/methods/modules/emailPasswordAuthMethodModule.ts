@@ -19,7 +19,7 @@ export const EMAIL_PASSWORD_AUTH_METHOD_ID = "email_password";
 export const emailPasswordAuthMethodModule: AuthMethodModule = Object.freeze({
     id: EMAIL_PASSWORD_AUTH_METHOD_ID,
     accountIdentityProviderId: "email",
-    resolveAuthMethod: ({ env }) => {
+    resolveAuthMethod: ({ env, emailDeliveryReady, nativeEmailProvisionProof }) => {
         const featureEnv = readAuthEmailPasswordFeatureEnv(env);
         const allowedModes = resolveAllowedAccountProvisionModes(env);
         // Account-mode policy decides which Accounts may be *constructed*. An
@@ -33,6 +33,12 @@ export const emailPasswordAuthMethodModule: AuthMethodModule = Object.freeze({
             allowedModes.length === 2 ? "either" : allowedModes[0] === "plain" ? "keyless" : "keyed";
         const existingAccountMode: AuthMethodActionMode = "either";
         const enabled = featureEnv.enabled;
+        const mailboxProofAvailable = nativeEmailProvisionProof === "verified" || emailDeliveryReady === true;
+        const provisionUnavailableReason = !enabled
+            ? "method_not_enabled"
+            : !featureEnv.provisionEnabled
+                ? "provisioning_not_enabled"
+                : !mailboxProofAvailable ? "email_delivery_unavailable" : undefined;
         return {
             id: EMAIL_PASSWORD_AUTH_METHOD_ID,
             actions: [
@@ -44,13 +50,9 @@ export const emailPasswordAuthMethodModule: AuthMethodModule = Object.freeze({
                 },
                 {
                     id: "provision",
-                    enabled: enabled && featureEnv.provisionEnabled,
+                    enabled: provisionUnavailableReason === undefined,
                     mode: provisionMode,
-                    ...(enabled
-                        ? featureEnv.provisionEnabled
-                            ? {}
-                            : { reason: "provisioning_not_enabled" as const }
-                        : { reason: "method_not_enabled" as const }),
+                    ...(provisionUnavailableReason ? { reason: provisionUnavailableReason } : {}),
                 },
                 {
                     id: "connect",
@@ -62,8 +64,6 @@ export const emailPasswordAuthMethodModule: AuthMethodModule = Object.freeze({
             ui: { displayName: "Email and password", iconHint: null },
         };
     },
-    // Self-service admission proves the mailbox before the Account exists.
-    mailDependentActions: ["provision"] as const,
     registerRoutes: (app, context) => registerNativeEmailPasswordRoutes(app, {
         ...(context ? {
             isEmailDeliveryReady: context.isEmailDeliveryReady,

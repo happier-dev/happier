@@ -171,8 +171,6 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
             }
             throw error;
         }
-        // Read once, outside the transaction: the link-target read is I/O.
-        const emailDeliveryReady = await isEmailDeliveryReady();
         const result = await inTx(async (tx) => {
             let teamId: string | null = null;
             let nativeProofToken: string | null = null;
@@ -206,7 +204,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
                 }
                 const methods = await resolveEffectiveHomeAuthMethodsInTx(tx, {
                     env: requestHomeEnv,
-                    emailDeliveryReady,
+                    nativeEmailProvisionProof: "verified",
                     admission: { kind: "team_invitation" },
                 });
                 if (methods.status !== "ready") return null;
@@ -227,7 +225,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
                     : undefined;
                 const methods = await resolveEffectiveHomeAuthMethodsInTx(tx, {
                     env: requestHomeEnv,
-                    emailDeliveryReady,
+                    nativeEmailProvisionProof: "verified",
                     ...(contextualAdmission ? { admission: contextualAdmission } : {}),
                 });
                 if (!admitsRequestedProvisionMode(methods, body.account.mode)) {

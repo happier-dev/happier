@@ -677,10 +677,15 @@ async function resolveInvitationAuthEntryInTx(
     principal: AuthEntryPrincipal | null,
     home: JoinScreenHomeIdentity,
     preview?: TeamInvitationPreviewV1,
+    mailboxProof?: "verified",
 ): Promise<AuthEntryProjectionV1> {
     const admission = { kind: 'team_invitation' as const };
     const homeGovernancePolicy = await readHomeGovernancePolicyInTx(tx);
-    const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { env, emailDeliveryReady, admission, homeGovernancePolicy });
+    const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, {
+        env, emailDeliveryReady, admission, homeGovernancePolicy,
+        ...(invitation.recipientEmailNormalized !== null || mailboxProof === "verified"
+            ? { nativeEmailProvisionProof: "verified" } : {}),
+    });
     const homeMethods = homeAvailability.effectiveHome;
     const policy = await resolveTeamAuthenticationPolicyInTx(tx, {
         env, teamId: invitation.team.teamId, policy: invitation.authenticationPolicy,
@@ -857,13 +862,15 @@ export async function resolveAuthEntry(
                         emailDeliveryReady,
                         context.principal ?? null,
                         home,
+                        undefined,
+                        'verified',
                     )
                     : unavailableInvitationProjection('invitation_unavailable');
             }
             if (operation.consumer.kind !== 'fresh_account') return unavailableInvitationProjection('entry_not_available');
             const homeMethods = await resolveEffectiveHomeAuthMethodsInTx(tx, {
                 env: context.env,
-                emailDeliveryReady,
+                nativeEmailProvisionProof: 'verified',
             });
             if (homeMethods.status !== 'ready') return projectUnavailableHomeAuthEntry('authentication_policy_unavailable');
             return projectHomeAuthEntryProjection(homeMethods, {
