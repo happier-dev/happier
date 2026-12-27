@@ -88,7 +88,6 @@ export async function prepareTargetComposerAttachments(input: Readonly<{
                         const maxBytes = Math.min(length - read, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1);
                         const inspected = await inspectComposerContent(source, { offset: offset + read, maxBytes }, {
                             signal: input.signal,
-                            ...('sessionId' in input.sourceComposerRef ? { sessionId: input.sourceComposerRef.sessionId } : {}),
                         });
                         if (!inspected.success || !isCurrent()) throw new Error('Composer media source unavailable');
                         const chunk = decodeBase64(inspected.result.bytesBase64, 'base64');

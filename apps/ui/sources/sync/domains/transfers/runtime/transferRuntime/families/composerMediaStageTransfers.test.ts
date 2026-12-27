@@ -149,7 +149,7 @@ describe('uploadComposerMediaStageFromReader', () => {
         });
 
         const { inspectComposerContent, releaseComposerContent } = composerMediaStageTransfers;
-        const inspection = await inspectComposerContent(handle, { offset: 2, maxBytes: 2 }, { sessionId: 'session-a' });
+        const inspection = await inspectComposerContent(handle, { offset: 2, maxBytes: 2 });
         expect(inspection).toEqual({
             success: true,
             result: {
@@ -168,7 +168,6 @@ describe('uploadComposerMediaStageFromReader', () => {
             serverId: 'server-current',
             request: {
                 t: 'composer_media_stage_inspect_v1',
-                sessionId: 'session-a',
                 handle,
                 offset: 2,
                 maxBytes: 2,
