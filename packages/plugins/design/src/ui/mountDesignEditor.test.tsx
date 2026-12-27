@@ -279,7 +279,7 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => (review() as HTMLButtonElement).click());
         expect(element.querySelector('[aria-label="Proposal"]')).not.toBeNull();
 
-        listed = [{ ...receipt.discussion, firstMessage: decided }];
+        listed = [{ ...receipt.discussion, firstMessage: decided, newestOpenCanvasProposal: null }];
         await act(async () => changed());
         expect(element.querySelector('[aria-label="Proposal"]')).toBeNull();
         expect(review()).toBeNull();
@@ -291,14 +291,12 @@ describe('hosted Design editor mounted observation', () => {
             watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
             async executeAction(id) {
                 if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed };
-                if (id === 'discussion.read') return { v: 1, serverId: ref.serverId, discussionId: firstMessage.discussionId,
-                    messages: [next], hasMoreOlder: false, messageSeq: 2, incomplete: false };
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 throw new Error(id);
             },
         }); });
         expect(review()).toBeNull();
-        listed = [{ ...receipt.discussion, messageSeq: 2, firstMessage: decided }];
+        listed = [{ ...receipt.discussion, messageSeq: 2, firstMessage: decided, newestOpenCanvasProposal: next }];
         await act(async () => changed());
         await vi.waitFor(() => expect(review()?.textContent).toContain('Review'));
     });
@@ -2286,7 +2284,7 @@ describe('hosted Design editor mounted observation', () => {
         let listChanged: (() => void) | undefined;
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
         const refused = new PluginError({ code: 'plugin_operation_aborted', message: 'Not posted.' });
-        let replyOutcome: 'refused' | 'approval' | 'lost' | 'posted' = 'refused';
+        let replyOutcome: 'refused' | 'approval' | 'lost' | 'posted' | 'directed' = 'refused';
         let acknowledgeReply: (() => void) | undefined;
         const presentFailure = vi.fn(async () => 'Please try posting again.');
         const openSideChat = vi.fn(async () => { throw refused; });
@@ -2317,6 +2315,7 @@ describe('hosted Design editor mounted observation', () => {
                         content: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } }];
                     throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
                 }
+                if (replyOutcome === 'directed') return { comment: { id: 'r2' } };
                 await new Promise<void>(resolve => { acknowledgeReply = resolve; });
                 comments = [guest, { id: 'r1', replyTo: 'c1', createdAt: 2, hidden: false, author: 'owner',
                     content: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } }];
@@ -2538,6 +2537,32 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => listChanged?.());
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Another guest');
         expect(pushReviewChange).not.toBe(previousWatch);
+
+        comments = [guest, { ...otherGuest, replyTo: guest.id }];
+        await act(async () => pushReviewChange?.());
+        const sharedPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
+            .find(button => button.getAttribute('aria-label')?.includes('Jules Roche'))!;
+        await act(async () => sharedPin.click());
+        await chooseAudience(host, 'comment');
+        const recipient = host.querySelector<HTMLButtonElement>('.dce-thread button[aria-haspopup="menu"]');
+        expect(recipient?.textContent ?? '').toContain('Jules Roche');
+        await act(async () => recipient!.click());
+        const secondGuest = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+            .find(option => option.textContent?.includes('Another guest'));
+        expect(secondGuest).toBeDefined();
+        await act(async () => secondGuest!.click());
+        expect(recipient?.textContent).toContain('Another guest');
+        const directedComposer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(directedComposer, 'For the second reviewer.');
+            directedComposer.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        replyOutcome = 'directed';
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply',
+            { artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: otherGuest.id,
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'For the second reviewer.' }], publicReview: { name: 'Mika Tanaka' } } } } },
+            expect.anything());
     });
 
     it('shows Home and Cloud guest reviews and addresses replies and moderation to the same Cloud publication', async () => {

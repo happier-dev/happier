@@ -19,8 +19,14 @@ describe('Draw → Send', () => {
     const host = document.createElement('div');
     document.body.append(host);
     let lifetime = new AbortController();
+    const work = createPricingWork();
+    work.themeModes = work.themeModes.map(mode => ({ ...mode,
+      tokens: { ...mode.tokens, '--sc-ink': mode.id === 'light' ? '#123456' : '#fedcba' },
+    }));
+    work.frames['pricing-page'] = { ...work.frames['pricing-page']!, modeId: 'light' };
+    work.frames.checkout = { ...work.frames.checkout!, modeId: 'dark' };
     const opened: DesignArtifactEditorOpened = { artifactId: 'work-markup', revision: { headerVersion: 1, bodyVersion: 7 },
-      title: 'Pricing review', work: createPricingWork(), canEdit: true };
+      title: 'Pricing review', work, canEdit: true };
     const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
     const previousDecode = image.decode;
     image.decode = async () => undefined;
@@ -153,6 +159,20 @@ describe('Draw → Send', () => {
         expect(crop[0]).toBeLessThan(first.x + 10);
         expect(crop[0]! + crop[2]!).toBeGreaterThan(second.x + 80);
         expect(crop[2]).toBeLessThan(second.x + second.viewport.width);
+        const frameInk = (frame: typeof first) => host.querySelector(`[data-dce-placement="${frame.key}"]`)?.shadowRoot
+          ?.querySelector<HTMLElement>('[data-sc-frame]')?.style.getPropertyValue('--sc-ink');
+        const captureInk = (image: HTMLImageElement) => {
+          const svg = new DOMParser().parseFromString(decodeURIComponent(image.src.slice(image.src.indexOf(',') + 1)), 'image/svg+xml');
+          return [first, second].map(frame => svg.querySelector(`svg[x="${frame.x}"][y="${frame.y}"] [data-sc-frame]`)
+            ?.getAttribute('style')?.match(/--sc-ink:\s*(#[0-9a-f]{6})/u)?.[1]);
+        };
+        expect([frameInk(first), frameInk(second)]).toEqual(['#123456', '#fedcba']);
+        expect(captureInk(drawn[0]!)).toEqual(['#123456', '#fedcba']);
+
+        await act(async () => button('Light')!.click());
+        expect([frameInk(first), frameInk(second)]).toEqual(['#123456', '#123456']);
+        await act(async () => button('Retry')!.click());
+        expect(captureInk(drawn.at(-1)!)).toEqual(['#123456', '#123456']);
 
         for (const refused of [
           { kind: 'unavailable', reason: 'configuredDestinationUnavailable' },

@@ -290,6 +290,7 @@ const createDiscussionOpenedSummaryV1Schema = () => z.strictObject({
   ...z.omit(DiscussionSummaryV1Schema, { titleContent: true, taskKey: true, artifactKey: true }).shape,
   title: z.nullable(z.string()),
   firstMessage: z.optional(z.nullable(DiscussionOpenedMessageV1Schema)),
+  newestOpenCanvasProposal: z.optional(z.nullable(DiscussionOpenedMessageV1Schema)),
   latestMessage: z.strictObject({
     ...DiscussionLatestMessageV1Schema.shape,
     /** Null when the original content cannot be opened; absent on older summary responses. */

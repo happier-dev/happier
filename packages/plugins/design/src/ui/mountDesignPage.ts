@@ -762,7 +762,8 @@ export async function mountDesignPage(context: RenderContext) {
                     projectKey: studioProject.projectKey, ...projectSource,
                     onImported: async (id, issues) => { await open(id, { followLocation: true, diagnostics: issues }); },
                 } } : {}),
-                ...(input.refinement ? { refinement: true, startRefinement: input.refinementNote ?? true, refinementRound: input.round } : {}),
+                ...(input.refinement ? { refinement: true, startRefinement: input.refinementNote ?? true } : {}),
+                ...(input.round ? { refinementRound: input.round } : {}),
                 ...(input.proposal ? { initialProposalRef: input.proposal } : {}),
                 ...(frozen ? { readOnly: true, frozenPreview: true } : (revision && !input.refinement) || signedInLink ? { readOnly: true } : {
                     reopen,
@@ -1217,7 +1218,8 @@ export async function mountDesignPage(context: RenderContext) {
     } else if (widget && sessionId && (launch?.panelRunId !== undefined || !artifactId)) {
         await openPanel(sessionId);
     } else if (route?.kind === 'work') {
-        await open(route.artifactId, { proposal: readDesignStudioProposal(launchInput) });
+        const round = DesignImprovementRoundIdentitySchema.safeParse(launch?.round).data;
+        await open(route.artifactId, { proposal: readDesignStudioProposal(launchInput), round });
     } else if (route?.kind === 'repo-work') {
         await openRepo(route.ref);
     } else if (artifactId) {

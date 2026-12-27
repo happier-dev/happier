@@ -15,6 +15,7 @@ import { mountDesignEditor } from './mountDesignEditor.js';
 
 type Fixture = Awaited<ReturnType<typeof createDesignMixFixture>>;
 type Invocation = Parameters<Fixture['invoke']>[1];
+type ProposalRef = Parameters<Fixture['decideProposal']>[0]['proposalRef'];
 type MountedAction = Parameters<Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0]>[0];
 const { ref, revision, frameRevision } = pinned('destination');
 
@@ -44,8 +45,8 @@ function surface() {
         set detach(dispose: () => void) { detach = dispose; },
         chip: () => element.querySelector<HTMLButtonElement>('.dce-propchip'),
         review: () => element.querySelector('[aria-label="Proposal"]')?.textContent,
-        async askAgain(text: string) {
-            await press('Ask for another change');
+        async askAgain(text: string, open = 'Ask for another change') {
+            await press(open);
             const field = element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]')!;
             await act(async () => {
                 Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text);
@@ -88,17 +89,21 @@ it('accepts the second proposal that came while the design was closed, and hands
     const kept = new Map<string, JsonValue>();
     const request = async (operation: { operation: string; arguments: readonly unknown[] }) => ({ kind: 'data', value: operation.operation === 'artifact.blob.read'
         ? Buffer.from(home.storedBodyAt(ref.artifactId, (operation.arguments[0] as { revision: typeof revision }).revision).bytes!).toString('base64') : null });
-    async function openDetails(shown = revision, round?: { runId: string; round: number }) {
+    async function openDetails(shown = revision, round?: { runId: string; round: number }, proposal?: ProposalRef) {
         const view = surface();
         await act(async () => mountDesignPageFixture({
             [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: { kind: 'available', acquireTransport: async () => ({ request }) },
-            surface: { mount: { kind: 'embedded', role: 'detailsTab' }, target: { kind: 'session', sessionId: session.sessionId },
+            surface: { ...(proposal ? { mount: { kind: 'page' }, target: { kind: 'app' } }
+                : { mount: { kind: 'embedded', role: 'detailsTab' }, target: { kind: 'session', sessionId: session.sessionId } }),
                 accountScope: { serverId: ref.serverId, accountId: 'requester' } },
-            launchInput: { artifactId: ref.artifactId, revision: shown, originalRevision: shown, frameId, ...(round ? { round } : {}) }, signal: view.signal,
+            ...(proposal ? { subPath: `work/${ref.artifactId}`, launchInput: { proposal, round } }
+                : { launchInput: { artifactId: ref.artifactId, revision: shown, originalRevision: shown, frameId, ...(round ? { round } : {}) } }),
+            signal: view.signal,
             hostApi: { executeAction, openSideChat, publishCurrentUiContext: publish,
                 watchCurrentUiAction: async (listener: typeof notify) => { notify = listener; return { dispose() {} }; },
                 async deviceState(state: PluginUiDeviceStateRequestV1) {
                     if (state.operation === 'write') kept.set(state.key, state.value);
+                    if (state.operation === 'update') kept.set(state.key, { ...(kept.get(state.key) as Record<string, JsonValue> ?? state.initial), ...state.set });
                     return { status: 'ready' as const, value: kept.get(state.key) ?? null };
                 } },
         }));
@@ -153,6 +158,7 @@ it('accepts the second proposal that came while the design was closed, and hands
     // Two rounds of Keep improving start from the accepted version, through the Actions its Workflow runs.
     const source = { ref, revision: accepted, frameId, rounds: 2 };
     let best: JsonValue | undefined;
+    const roundRevisions: Array<typeof revision> = [];
     for (const text of ['Round one', 'Round two']) {
         const chosen = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, { source, seed: home.rows.get(ref.artifactId)!, ...(best ? { best } : {}) } as unknown as Invocation) as {
             best: { ref: typeof ref; revision: typeof revision; scene: JsonValue }; saveRevision: typeof revision };
@@ -162,6 +168,7 @@ it('accepts the second proposal that came while the design was closed, and hands
             saveRevision: chosen.saveRevision, draft: draft.draft, title: text,
             decision: { consumedImageCount: 0, value: { decision: 'continue', better: true, reason: 'Clearer.', notes: [] } } } as Invocation) as { best: JsonValue };
         best = saved.best;
+        roundRevisions.push(home.revisions.get(ref.artifactId)!);
     }
     const improved = home.revisions.get(ref.artifactId)!;
     expect(improved.bodyVersion).toBe(accepted.bodyVersion + 2);
@@ -169,29 +176,70 @@ it('accepts the second proposal that came while the design was closed, and hands
     await second.press('Implement');
     expect(await received()).toEqual({ revision: accepted, text: ['Second idea'] });
     await second.close();
-    const third = await openDetails(improved, { runId: 'improve-run', round: 2 });
+    const round = { runId: 'improve-run', round: 2 };
+    const third = await openDetails(improved, round);
     await third.press('Implement');
     expect(await received()).toEqual({ revision: improved, text: ['Round two'] });
+    await third.press('Refine');
+    const roundCommand = publish.mock.lastCall?.[0]?.commands?.find(entry =>
+        entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate)?.command;
+    if (roundCommand?.kind !== 'executeAction') throw new Error('Refine did not offer Propose a change');
+    const copy = Object.entries(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes).find(([, node]) => node.kind === 'text')?.[0];
+    if (!copy) throw new Error('The saved round has no text layer');
+    const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+        ...(roundCommand.input as Record<string, JsonValue>), ...change('Refined round'),
+        operations: [{ op: 'set_text', nodeId: copy, text: 'Refined round' }],
+    } as Invocation) as {
+        firstMessage: { messageRef: ProposalRef }; round?: typeof round;
+    };
+    await third.close();
+    const fromChat = await openDetails(improved, result.round, result.firstMessage.messageRef);
+    await fromChat.press('Accept');
+    const refined = home.revisions.get(ref.artifactId)!;
+    await fromChat.close();
+    const sameRound = await openDetails(improved, round);
+    await sameRound.press('Implement');
+    expect(await received()).toEqual({ revision: refined, text: ['Refined round'] });
+    await sameRound.close();
+    const sibling = await openDetails(roundRevisions[0], { ...round, round: 1 });
+    await sibling.press('Implement');
+    expect(await received()).toEqual({ revision: roundRevisions[0], text: ['Round one'] });
+    expect(result.round).toEqual(round);
 });
 
-it('offers the newest proposal an agent added below a comment while the design was closed', async () => {
+it.each(['proposal', 'comment'] as const)('offers the newest proposal under a comment when the last reply is a %s', async last => {
     const home = await createDesignMixFixture({ proposalSessionId: 'side-chat' });
     onTestFinished(home.dispose);
     const comment = prepareCanvasDiscussionMutationV1({ target: target(), localId: 'note', content: { v: 1, parts: [{ t: 'text', text: 'Too long' }] } }, ref.serverId);
     const { firstMessage: { messageRef: parentMessageRef } } = await home.executeNative(comment.actionId, comment.input) as { firstMessage: { messageRef: JsonValue } };
-    for (const text of ['First idea', 'Second idea']) {
-        await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change(text), target: target(), parentMessageRef } as Invocation);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('First idea'), target: target(), parentMessageRef } as Invocation) as { message: { messageRef: ProposalRef } };
+    const second = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Second idea'), target: target(), parentMessageRef } as Invocation) as { message: { messageRef: ProposalRef } };
+    if (last === 'comment') {
+        const reply = prepareCanvasDiscussionMutationV1({ target: target(), parentMessageRef: first.message.messageRef,
+            localId: 'follow-up', content: { v: 1, parts: [{ t: 'text', text: 'I agree.' }] } }, ref.serverId);
+        await home.executeNative(reply.actionId, reply.input);
     }
+    let listed!: () => void;
     const executeAction = homeActions(home);
     const view = surface();
     await act(async () => { view.detach = mountDesignEditor({
         element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit: true, onStatus: vi.fn(), executeAction,
         opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        watchDiscussions: async (_id, listener) => { listed = listener; return { dispose() {} }; },
     }); });
+    expect(view.chip()).not.toBeNull();
     await act(async () => view.chip()!.click());
     expect(view.review()).toContain('Why Second idea');
-    // One read for the thread, however many replies it has.
-    expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read')).toHaveLength(1);
+    expect(view.button('Accept')).toBeDefined();
+    const readCount = executeAction.mock.calls.filter(([id]) => id === 'discussion.read').length;
+    await home.decideProposal({ proposalRef: second.message.messageRef, decision: 'decline' });
+    await act(async () => listed());
+    expect(view.button('Accept')).toBeUndefined();
+    expect(view.chip()).not.toBeNull();
+    await act(async () => view.chip()!.click());
+    expect(view.review()).toContain('Why First idea');
+    expect(readCount).toBe(0);
+    expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read')).toHaveLength(0);
 });
 
 it('reads no replies for a comment thread people wrote', async () => {
@@ -213,23 +261,28 @@ it('reads no replies for a comment thread people wrote', async () => {
 });
 
 it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after the design was %s against the version at the Home', async state => {
-    const home = await createDesignMixFixture();
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);
     const drawing = home.rows.get(ref.artifactId)!;
     const view = surface();
     let changed!: (now: typeof revision) => void;
     let listed!: () => void;
     const onStatus = vi.fn();
+    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
+    let notify!: (event: MountedAction) => void;
     await act(async () => { view.detach = mountDesignEditor({
         element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus, executeAction: homeActions(home),
         opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: drawing }, retainSavedRevision: true, refinement: true,
         reopen: async now => ({ artifactId: ref.artifactId, revision: now ?? home.revisions.get(ref.artifactId)!, title: 'Plans', work: home.rows.get(ref.artifactId)! }),
         watchRevision: async (_id, listener) => { changed = listener; return { dispose() {} }; },
         watchDiscussions: async (_id, listener) => { listed = listener; return { dispose() {} }; },
+        hostApi: { openSideChat: vi.fn(async () => {}), publishCurrentUiContext: publish,
+            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
     }); });
     // Made for the drawing on screen, before the design changed, but it reaches this editor after it.
     await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Shorter'), target: target() } as Invocation);
-    if (state === 'redrawn') home.advance(ref.artifactId, work('Peer copy', pinned('destination')));
+    const latestFrame = frameRevision + 1;
+    if (state === 'redrawn') home.advance(ref.artifactId, work('Peer copy', { ...pinned('destination'), frameRevision: latestFrame }));
     else home.revisions.set(ref.artifactId, { ...revision, headerVersion: revision.headerVersion + 1 });
     const now = home.revisions.get(ref.artifactId)!;
     await act(async () => changed(now));
@@ -238,6 +291,20 @@ it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after 
     if (state === 'redrawn') {
         expect(view.review()).toContain('the design is now at');
         expect(view.button('Accept')).toBeUndefined();
+        await view.askAgain('Make it shorter on this version.', 'Refine latest');
+        expect(home.sends.at(-1)?.session).toEqual(session);
+        const offered = publish.mock.lastCall?.[0]?.commands?.find(entry =>
+            entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate)?.command;
+        if (offered?.kind !== 'executeAction') throw new Error('Refine did not offer Propose a change');
+        expect(offered.input).toMatchObject({ target: target(now, latestFrame) });
+        const followUp = { ...(offered.input as Record<string, JsonValue>), ...change('Shorter peer copy') } as Invocation;
+        await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: followUp as JsonValue,
+            result: await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, followUp) as JsonValue }));
+        const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')].find(item => item.textContent?.includes('proposed a change'));
+        expect(next).toBeDefined();
+        await act(async () => next!.click());
+        await view.press('Accept');
+        expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter peer copy' });
         return;
     }
     await view.press('Accept');
@@ -245,10 +312,18 @@ it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after 
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter' });
 });
 
-it('offers proposing after Ask for another change on a proposal opened from the chat, and editing again once one is accepted', async () => {
+it('asks for a second proposal on the reviewed frame and layer, independent of the selected frame', async () => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);
-    const opening = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('First idea'), target: target() } as Invocation) as { firstMessage: { messageRef: { messageId: string } } };
+    const drawing = work('First frame', pinned('destination'));
+    const otherFrame = 'reviewed-frame';
+    const other = work('Second frame', { ...pinned('destination'), frameId: otherFrame });
+    drawing.roots.push(otherFrame);
+    drawing.nodes[otherFrame] = other.nodes[otherFrame]!;
+    drawing.frames[otherFrame] = other.frames[otherFrame]!;
+    home.rows.set(ref.artifactId, drawing);
+    const reviewed = { ...target(), frameId: otherFrame };
+    const opening = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('First idea'), target: reviewed } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
     const executeAction = homeActions(home);
     const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
     let notify!: (event: MountedAction) => void;
@@ -257,7 +332,8 @@ it('offers proposing after Ask for another change on a proposal opened from the 
         element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit: true, onStatus: vi.fn(), executeAction,
         opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
         reopen: async () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!, title: 'Plans', work: home.rows.get(ref.artifactId)! }),
-        initialProposalRef: opening.firstMessage.messageRef as never,
+        initialProposalRef: opening.firstMessage.messageRef,
+        editorOptions: { initialSelection: { frameId, layerId: 'card' } },
         hostApi: { openSideChat: vi.fn(async () => {}), publishCurrentUiContext: publish,
             watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
     }); });
@@ -267,6 +343,7 @@ it('offers proposing after Ask for another change on a proposal opened from the 
     expect(home.sends).toHaveLength(1);
     expect(offered()?.map(command => command?.action)).toEqual([DESIGN_ACTION_IDS.proposalsCreate]);
 
+    expect(offered()?.[0]?.input).toMatchObject({ target: reviewed, parentMessageRef: opening.firstMessage.messageRef });
     const reads = () => executeAction.mock.calls.filter(([id]) => id === 'discussion.read' || id === 'discussion.list').length;
     const before = reads();
     const proposed = { ...(offered()![0]!.input as Record<string, JsonValue>), ...change('Second idea') } as Invocation;
@@ -279,6 +356,54 @@ it('offers proposing after Ask for another change on a proposal opened from the 
     await act(async () => next!.click());
     expect(view.review()).toContain('Why Second idea');
     await view.press('Accept');
-    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Second idea' });
+    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'First frame' });
+    expect(home.rows.get(ref.artifactId)!.frames[otherFrame]!.layerTree.nodes.copy).toMatchObject({ text: 'Second idea' });
     expect(offered()?.map(command => command?.action)).toEqual([DESIGN_ACTION_IDS.edit]);
+});
+
+it.each(['refused Ask', 'declined adjustment'] as const)('restores ordinary Studio editing after a %s', async state => {
+    const refusal = { ok: false as const, errorCode: 'session_access_denied', error: 'session_access_denied', requestId: 'refused-ask' };
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId, ...(state === 'refused Ask' ? { sessionSendRefusal: () => refusal } : {}) });
+    onTestFinished(home.dispose);
+    const proposal = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('First idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
+    const openSideChat = vi.fn(async () => {});
+    let notify!: (event: MountedAction) => void;
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit: true, onStatus: vi.fn(),
+        executeAction: homeActions(home),
+        opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        initialProposalRef: proposal.firstMessage.messageRef,
+        hostApi: { openSideChat, publishCurrentUiContext: publish,
+            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+    }); });
+    const commands = () => publish.mock.lastCall?.[0]?.commands?.flatMap(({ command }) =>
+        command.kind === 'executeAction' ? [command] : []);
+    const actions = () => commands()?.map(command => command.action);
+    expect(actions()).toEqual([DESIGN_ACTION_IDS.edit]);
+    await view.askAgain('Make it shorter.');
+    if (state === 'refused Ask') {
+        expect(home.sends).toHaveLength(0);
+        expect(openSideChat).not.toHaveBeenCalled();
+        expect(actions()).toEqual([DESIGN_ACTION_IDS.edit]);
+        await view.press('Cancel');
+    } else {
+        expect(home.sends).toHaveLength(1);
+        expect(actions()).toEqual([DESIGN_ACTION_IDS.proposalsCreate]);
+        const proposed = { ...(commands()![0]!.input as Record<string, JsonValue>), ...change('Second idea') } as Invocation;
+        await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: proposed as JsonValue,
+            result: await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, proposed) as JsonValue }));
+        const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')].find(item => item.textContent?.includes('proposed a change'));
+        expect(next).toBeDefined();
+        await act(async () => next!.click());
+        expect(view.review()).toContain('Why Second idea');
+    }
+    await view.press('Decline');
+    expect(actions()).toEqual([DESIGN_ACTION_IDS.edit]);
+    const openedChats = openSideChat.mock.calls.length;
+    await view.press('Edit with an agent');
+    expect(openSideChat).toHaveBeenCalledTimes(openedChats + 1);
+    expect(actions()).toEqual([DESIGN_ACTION_IDS.edit]);
+    expect(home.revisions.get(ref.artifactId)).toEqual(revision);
 });

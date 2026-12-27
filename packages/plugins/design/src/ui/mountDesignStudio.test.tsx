@@ -2395,15 +2395,25 @@ it.each(['project', 'session'] as const)('reopens an alternate checkout from the
   expect(repoHeadline(studio.root).textContent).toBe('Alternate checkout Work');
 });
 
-it.each(['its Project', 'Design Home'] as const)('saves an Account Work copy to Git when the Work was opened from %s', async from => {
+it.each(['its Project', 'Design Home', 'its Project after a failed save'] as const)(
+  'saves an Account Work copy to Git when the Work was opened from %s', async from => {
   const checkout = { serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/private/worktree' };
   const selectActionInput = vi.fn(async () => ({ kind: 'projectCheckout' as const, checkout }));
+  let offline = from === 'its Project after a failed save';
+  let savedHeadline: string | undefined;
   const studio = await mountStudio({
     subPath: 'work/scratch', selectActionInput,
-    ...(from === 'its Project' ? { launchInput: { project: { projectKey: 'pricing', name: 'Pricing', checkout } } } : {}),
+    ...(from !== 'Design Home' ? { launchInput: { project: { projectKey: 'pricing', name: 'Pricing', checkout } } } : {}),
     async workAction(id, value) {
+      if (id === DESIGN_ACTION_IDS.edit) {
+        if (offline) throw new PluginError({ code: 'network_error', message: 'Save unavailable.' });
+        const edit = value as { operations: Array<{ op: string; text?: string }> };
+        savedHeadline = edit.operations.find(operation => operation.op === 'set_text')?.text;
+        return { frameRevision: 2, rebased: false, revision: { headerVersion: 1, bodyVersion: 2 } };
+      }
       if (id === DESIGN_ACTION_IDS.copyToRepo) {
         expect(value).toEqual({ ref: { serverId: 'home', artifactId: 'scratch' }, target: REPO });
+        if (from === 'its Project after a failed save') expect(savedHeadline).toBe('Unsaved headline');
         return { ref: REPO };
       }
       if (id === DESIGN_ACTION_IDS.read) return repoOpen(repoWork('Repository copy', 91), '9');
@@ -2414,9 +2424,22 @@ it.each(['its Project', 'Design Home'] as const)('saves an Account Work copy to 
   await act(async () => studio.root.querySelector<HTMLButtonElement>('[aria-label*="rename or link to a Project"]')!.click());
   await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
     .find(candidate => candidate.textContent?.includes('Save a copy to a repository'))!.click());
-  expect(selectActionInput).toHaveBeenCalledTimes(from === 'its Project' ? 0 : 1);
+  expect(selectActionInput).toHaveBeenCalledTimes(from === 'Design Home' ? 1 : 0);
+  const accountHeadline = () => studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)!.shadowRoot!
+    .querySelector<HTMLElement>('h1[data-sc-layer]')!;
+  if (offline) {
+    await setRepoLayerText(accountHeadline(), 'Unsaved headline');
+    expect(accountHeadline().textContent).toBe('Unsaved headline');
+    expect(button(studio.root, 'Retry').disabled).toBe(false);
+  }
   const folder = studio.root.querySelector<HTMLInputElement>('input[name="folder"]')!;
   folder.value = 'pricing';
+  if (offline) {
+    await act(async () => button(studio.root, 'Save copy').click());
+    expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.copyToRepo)).toHaveLength(0);
+    expect(accountHeadline().textContent).toBe('Unsaved headline');
+    offline = false;
+  }
   await act(async () => button(studio.root, 'Save copy').click());
   expect(studio.replacePageLocation).toHaveBeenCalledWith(REPO_PATH, { backLocation: 'work/scratch', signal: expect.any(AbortSignal) });
   expect(repoHeadline(studio.root).textContent).toBe('Repository copy');
@@ -2927,6 +2950,7 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
       expect(value).toEqual({ artifactId: publicationId, shareId });
       return { discussionId: 'guest-review', nextBeforeSeq: null, comments: rows.map(({ content, mine, ...row }) => ({
         ...row, hidden: false, author: mine ? 'guest' : 'owner', content: content.t === 'plain' ? content.v : null,
+        ...(mine ? { email: 'reviewer@example.test' } : {}),
         ...(row.id === 'guest-pin' ? {
           reactions: [guestReaction, ...(ownerReacted ? [{ ...ownerReaction, mine: true }] : [])],
         } : {}),
@@ -3011,6 +3035,7 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
     await act(async () => tab!.click());
   }
   const reopened = await open();
+  const saved = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref: REPO }));
   expect(repoHeadline(reopened.root).textContent).toBe('Pricing');
   await openComments(reopened);
   expect(reopened.root.querySelector('.dce-pin')).toBeNull();
@@ -3033,6 +3058,26 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
   await act(async () => button(thread, 'Add reaction 👍, 1').click());
   expect(button(thread, 'Remove reaction 👍, 2').getAttribute('aria-pressed')).toBe('true');
 
+  await act(async () => button(thread, 'Tell the agent').click());
+  await act(async () => button(thread, 'Send').click());
+  expect(reopened.openSideChat.mock.calls.map(([request]) => request)).toMatchObject([{
+    kind: 'seed',
+    record: { kind: 'happier.design/design-work', id: JSON.stringify([REPO.machineId, REPO.workspaceId, REPO.path]) },
+    seed: {
+      currentUiContext: { entity: { reference: REPO }, detail: {
+        ref: REPO, repoSaveBasis: saved.repoSaveBasis,
+        untrustedLinkReview: { artifactId, shareId, commentId: 'guest-pin', comments: [
+          { id: 'guest-pin', author: 'Guest Reviewer', text: 'Could we show the yearly price?' },
+        ] },
+      } },
+      attachments: [{ value: { value: { ref: REPO, frameId: FRAME, nodeIds: ['headline'],
+        expectedFrameRevision: saved.work.frames[FRAME]!.frameRevision } } }],
+    },
+  }]);
+  expect(thread.textContent).toContain('reviewer@example.test');
+  expect(JSON.stringify(reopened.openSideChat.mock.calls)).not.toContain('reviewer@example.test');
+  expect(rows.map(row => row.id)).toEqual(['guest-pin']);
+  await act(async () => button(thread, 'Comment on design').click());
   const composer = thread.querySelector('textarea')!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Yes, I will add it.');
@@ -3057,6 +3102,14 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
   await vi.waitFor(() => expect(repoHeadline(reopenedAgain.root).getAttribute('data-sc-layer')).toBe('new-headline'));
   expect.soft(reopenedAgain.root.textContent).toContain('On an earlier version');
   expect(reopenedAgain.root.querySelector('.dce-pin')).toBeNull();
+  await act(async () => reopenedAgain.root.querySelector<HTMLButtonElement>('.dce-cms button.dce-cm')!.click());
+  const earlierThread = reopenedAgain.root.querySelector<HTMLElement>('.dce-thread')!;
+  await act(async () => button(earlierThread, 'Tell the agent').click());
+  await act(async () => button(earlierThread, 'Send').click());
+  const earlierDraft = reopenedAgain.openSideChat.mock.calls[0]?.[0];
+  expect(earlierDraft).toMatchObject({ kind: 'seed', seed: { currentUiContext: { entity: { reference: REPO },
+    detail: { untrustedLinkReview: { commentId: 'guest-pin' } } } } });
+  expect(earlierDraft?.kind === 'seed' && earlierDraft.seed.attachments).toBeUndefined();
 
   await writeFile(framePath, markup);
   await act(async () => button(reopenedAgain.root, 'Refresh checkout').click());

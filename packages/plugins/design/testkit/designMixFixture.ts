@@ -237,7 +237,8 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                 }
                 case 'discussion.create': {
                     const input = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(value);
-                    const producerV1 = proposalSessionId ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
+                    const producerV1 = proposalSessionId && 'docEditProposalDispositionV1' in disposition(input.firstMessage.content)
+                        ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
                     proposals.push(input);
                     const suffix = threads.size ? `-${threads.size + 1}` : '';
                     const discussionId = `new-design-discussion${suffix}`;
@@ -269,7 +270,8 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     const thread = threads.get(reply.discussionId);
                     const seq = (thread?.messages.length ?? 1) + 1;
                     const messageId = seq === 2 ? 'proposal-message' : `proposal-message-${seq}`;
-                    const producerV1 = proposalSessionId ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
+                    const producerV1 = proposalSessionId && 'docEditProposalDispositionV1' in disposition(reply.content)
+                        ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
                     const posted = DiscussionPostResultV1Schema.parse({
                         v: 1, serverId, messageSeq: seq,
                         message: { id: messageId, seq, discussionId: reply.discussionId, createdAt: thread ? nextAt() : 2,
@@ -287,6 +289,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                         discussions: state === 'archived' ? [] : [...threads.values()].map(({ discussion, messages }) => {
                             const { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } = messages.at(-1)!;
                             return { ...discussion, messageSeq: seq, firstMessage: messages[0],
+                                newestOpenCanvasProposal: messages.findLast(message => message.docEditProposalDispositionV1?.state === 'open') ?? null,
                                 latestMessage: { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } };
                         }) });
                 }

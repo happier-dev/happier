@@ -293,7 +293,7 @@ it.each(['agent', 'Mix'] as const)('opens a proposal review from the %s on a Wor
         const snapshot = f.rows.get(ref.artifactId)!;
         const head = { ...revision, headerVersion: revision.headerVersion + 1 };
         const offered = projectDesignDiscussionRead(firstMessage, [projectDesignDiscussionMessage(firstMessage)], ref, snapshot, head);
-        expect(offered.proposals).toEqual([expect.objectContaining({ ref: firstMessage.messageRef, baseRevision: revision, currentRevision: head })]);
+        expect(offered.proposals).toEqual([expect.objectContaining({ ref: firstMessage.messageRef, target: expect.objectContaining({ baseRevision: revision }), currentRevision: head })]);
         expect(offered.thread).toBeUndefined();
         expect(f.rows.get('destination')).toEqual(work('Existing design'));
         expect(f.revisions.get('destination')).toEqual(revision);

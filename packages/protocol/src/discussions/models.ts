@@ -121,8 +121,10 @@ export const DiscussionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   creationLocalId: z.nullable(DiscussionLocalIdSchema),
   titleContent: createStoredReadSchema(StrictSessionStoredMessageContentEnvelopeSchema),
   latestMessage: DiscussionLatestMessageV1Schema,
-  /** Present only for Doc-scoped preparation; null is a known admission/key refusal. */
+  /** Present on artifact-scoped lists; null is a known admission/key refusal. */
   firstMessage: z.optional(z.nullable(DiscussionMessageV1Schema)),
+  /** Present on active Canvas lists; null means there is no readable open proposal. */
+  newestOpenCanvasProposal: z.optional(z.nullable(DiscussionMessageV1Schema)),
   messageSeq: SequenceSchema,
   /** null means no active tracked cursor. It never means implicit zero. */
   lastReadSeq: z.nullable(SequenceSchema),

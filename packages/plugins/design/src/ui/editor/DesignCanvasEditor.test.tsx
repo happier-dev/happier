@@ -1633,10 +1633,16 @@ describe('Studio canvas tools', () => {
     await editor.unmount();
   });
 
-  it('reopens a reply drafted immediately after starting a comment under its saved thread', async () => {
+  it.each(['text', 'sticker'] as const)('reopens the companion reply under the thread started by %s', async (firstPost) => {
     const work = createPricingWork();
     const discussion = { id: 'new-thread', where: 'Pricing', resolved: false, parent: null,
       messages: [{ id: 'first', author: { name: 'Pat', initials: 'PA', color: '#446688' }, at: 'now', text: 'More space around the heading?' }] };
+    const staged = { kind: 'pack_asset', packId: 'waves', assetId: 'hello', version: '2', label: 'Hello' } as const;
+    const sticker = { ...staged, assetId: 'wave', label: 'Wave' } as const;
+    const pick = vi.fn<NonNullable<NonNullable<DesignCanvasEditorProps['expressionHost']>['openExpressionPicker']>>()
+        .mockResolvedValueOnce({ kind: 'compose', delivery: 'draft', choice: staged })
+        .mockResolvedValueOnce({ kind: 'compose', delivery: 'send', choice: sticker });
+    const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>();
     type Thread = NonNullable<DesignCanvasEditorProps['comments']>[number];
     type Device = NonNullable<DesignCanvasEditorProps['commentDraftDevice']>;
     const stored = new Map<string, Record<string, JsonValue>>();
@@ -1646,13 +1652,15 @@ describe('Studio canvas tools', () => {
     };
     function Editor() {
       const [comments, setComments] = useState<readonly Thread[]>([]);
+      onComment.mockImplementation(async (target) => {
+        if (comments.length) return { accepted: true };
+        setComments([{ ...discussion, ...target }]);
+        return { accepted: true, threadId: discussion.id };
+      });
       return <DesignCanvasEditor title="Pricing hero" work={work} chrome="studio" initialSelection={null}
         onEdit={() => {}} readCode={async () => ''} comments={comments} onAskAgent={async () => undefined}
-        commentDraftDevice={{ request, key: 'pricing' }}
-        onComment={async (target) => {
-          setComments([{ ...discussion, ...target }]);
-          return { accepted: true, threadId: discussion.id };
-        }} />;
+        commentDraftDevice={{ request, key: 'pricing' }} expressionHost={{ openExpressionPicker: pick }}
+        onComment={onComment} />;
     }
 
     const editor = await mount({ work, chrome: 'studio' });
@@ -1671,18 +1679,41 @@ describe('Studio canvas tools', () => {
       const close = () => act(async () => thread().querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
       await openFresh();
       await act(async () => editor.button('Comment on design')!.click());
-      await type('More space around the heading?');
-      await act(async () => thread().querySelector<HTMLButtonElement>('.send')!.click());
-      expect(field().value).toBe('');
-      await type('Keep the smaller subtitle.');
+      const post = () => act(async () => thread().querySelector<HTMLButtonElement>('.send')!.click());
+      const companion = 'Keep the smaller subtitle.';
+      if (firstPost === 'text') {
+        await type('More space around the heading?');
+        await post();
+        expect(field().value).toBe('');
+        await type(companion);
+      } else {
+        await type(companion);
+        await act(async () => editor.button('Add expression')!.click());
+        await act(async () => editor.button('Add expression')!.click());
+        expect(onComment.mock.calls[0]?.[1]).toEqual({ text: '', expressions: [{ ...sticker, expressionItemType: 'sticker' }] });
+        expect(field().value).toBe(companion);
+      }
       await close();
       await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
         .find(tab => tab.textContent?.startsWith('Comments'))!.click());
-      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-cm')!.click());
-      expect(field().value).toBe('Keep the smaller subtitle.');
+      const reopenThread = () => act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-cm')!.click());
+      await reopenThread();
+      expect(field().value).toBe(companion);
+      await act(async () => editor.button('Comment on design')!.click());
+      if (firstPost === 'sticker') {
+        expect(thread().querySelector('.dce-expr-tray')?.textContent).toContain(staged.label);
+      }
+      await post();
+      expect(onComment.mock.lastCall?.[1]).toEqual(firstPost === 'text' ? companion
+        : { text: companion, expressions: [{ ...staged, expressionItemType: 'emoji' }] });
+      await close();
+      await reopenThread();
+      expect(field().value).toBe('');
       await close();
       await openFresh();
       expect(field().value).toBe('');
+      await act(async () => editor.button('Comment on design')!.click());
+      expect(thread().querySelector('.dce-expr-tray')).toBeNull();
     } finally { await editor.unmount(); }
   });
 

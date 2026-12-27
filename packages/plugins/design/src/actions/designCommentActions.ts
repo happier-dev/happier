@@ -141,7 +141,7 @@ function designCanvasDiscussionQuery(artifactId: string, page: DesignCanvasDiscu
 
 /**
  * One page of the Discussions on a Design Work's canvas (`discussion.list`), as Details and the panel card read them:
- * each thread with its canvas anchor and first message. A page from another Home reads as nothing.
+ * each thread with its canvas anchor, first message and newest open proposal. A page from another Home reads as nothing.
  */
 export async function readDesignCanvasDiscussions(
     executeAction: (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>,
@@ -160,7 +160,7 @@ export async function readDesignCanvasDiscussions(
             const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
             return canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage
                 ? [{ canvas, first: thread.firstMessage, archived: thread.archivedAt !== null, capabilities: thread.capabilities,
-                    messageSeq: thread.messageSeq, latestByAgent: thread.latestMessage.producerV1?.kind === 'agent',
+                    messageSeq: thread.messageSeq, newestOpenProposal: thread.newestOpenCanvasProposal,
                     encryptionMode: thread.encryptionMode }] : [];
         }),
     };
@@ -196,10 +196,10 @@ export function projectDesignDiscussionRead(
             const targetFrame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
             if (message.docEditProposalDispositionV1?.state !== 'open' || !isThisWork(target.ref) || !targetFrame || !operations) continue;
             proposals.push({
-                id: `${message.discussionId}:${message.id}`, ref: message.messageRef, proposer: name, createdAt: message.createdAt,
+                id: `${message.discussionId}:${message.id}`, ref: message.messageRef, target, proposer: name, createdAt: message.createdAt,
                 ...(message.producerV1?.kind === 'agent' ? { producerSessionId: message.producerV1.sessionId } : {}),
-                frameId: target.frameId, frameTitle: work.nodes[target.frameId]?.title ?? target.frameId, source: rootContent.kind === 'canvas_node_comment' ? 'From a Design comment' : 'Refinement',
-                baseRevision: target.baseRevision, currentRevision: revision, operations,
+                frameTitle: work.nodes[target.frameId]?.title ?? target.frameId, source: rootContent.kind === 'canvas_node_comment' ? 'From a Design comment' : 'Refinement',
+                currentRevision: revision, operations,
                 changes: designProposalChanges(operations, targetFrame, target.nodeId),
                 ...(rationale ? { why: rationale } : {}),
             });
@@ -283,6 +283,16 @@ export function projectDesignLinkReview(
         const frame = pin && Object.hasOwn(work.frames, pin.frameId) ? work.frames[pin.frameId] : undefined;
         const pinned = Boolean(pin && frame && Object.hasOwn(frame.layerTree.nodes, pin.nodeId));
         const frameTitle = pin ? work.nodes[pin.frameId]?.title ?? 'Frame' : '';
+        const root = byId.get(rootId)!;
+        const rootName = root.author === 'guest' ? root.content?.publicReview?.name : undefined;
+        const linkReplyRecipients = [{ messageId: rootId, name: rootName ?? 'Guest' }];
+        const seenGuests = new Set([root.guestActorId ?? root.id]);
+        for (const message of messages) {
+            const guest = message.guestActorId ?? message.id;
+            if (message.author !== 'guest' || seenGuests.has(guest)) continue;
+            seenGuests.add(guest);
+            linkReplyRecipients.push({ messageId: message.id, name: message.content?.publicReview?.name ?? 'Guest' });
+        }
         return {
             id: `link:${link.shareId}:${rootId}`,
             frameId: pin?.frameId ?? '',
@@ -295,6 +305,7 @@ export function projectDesignLinkReview(
             ...(reactionDiscussionId ? { reactionDiscussionId } : {}),
             ...(pinned ? {} : { unpinned: true, ...(pin ? { earlier: true } : {}) }),
             parent: { kind: 'link-review', ...link, commentId: rootId } satisfies DesignLinkReviewParent,
+            linkReplyRecipients,
             messages: messages.map(message => {
                 const owner = message.author === 'owner';
                 const name = message.content?.publicReview?.name ?? (owner ? 'You' : 'Guest');

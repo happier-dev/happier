@@ -65,11 +65,13 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     readDeliveryMutes?: () => ReturnType<typeof readDeliveryMuteScopesInTx>;
 }>): Promise<DiscussionResult<DiscussionSummaryV1[]>> {
     const firstMessages = new Map<string, DiscussionMessageV1 | null>();
+    const newestOpenCanvasProposals = new Map<string, DiscussionMessageV1 | null>();
+    const includeCanvasProposal = input.artifactAnchor?.kind === 'canvas';
     const unavailableLatestContent = new Set<string>();
     const docSourceAdmissions: DiscussionDocSourceAdmissions = input.docSourceAdmissions ?? new Map();
     const latestSources = new Map<string, DiscussionQuoteSource | null>();
     const latestGroups: Array<{ discussionId: string; rows: AdmittedDiscussionMessageRow[]; discussion: DiscussionRow }> = [];
-    const roots: ReadableDiscussionMessageGroup[] = [];
+    const scopedMessages: ReadableDiscussionMessageGroup[] = [];
     const messageAdmissions = input.messageAdmissions ?? new Map<string, AdmittedDiscussionMessageRow>();
     const knownMessages = new Map<string, AdmittedDiscussionMessageRow[]>();
     // Attention already holds these rows. Admit the complete supplied set before
@@ -84,7 +86,8 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
         knownMessages.set(row.discussionId, known);
     }
     const facts = await loadDiscussionViewerFactsInTx(tx, { viewerAccountId: input.viewerAccountId, discussions: input.discussions, tracked: true,
-        includeFirstMessage: input.artifactAnchor !== undefined, messages: input.messages, messageAdmissions, readCursors: input.readCursors,
+        includeFirstMessage: input.artifactAnchor !== undefined, includeNewestOpenCanvasProposal: includeCanvasProposal,
+        messages: input.messages, messageAdmissions, readCursors: input.readCursors,
         contexts: input.contexts, filterLatestByDeliveryMute: input.filterLatestByDeliveryMute,
         readDeliveryMutes: input.readDeliveryMutes });
     // A public link's Discussion whose guests took back every comment has nothing to show until the next one.
@@ -108,8 +111,12 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
                 return discussionFailure('discussion_invalid_content');
             }
             if (!context.keyReadiness) firstMessages.set(discussion.id, null);
-            else roots.push({ discussionId: discussion.id, context, rows: [root], discussion });
-            // Scoped summaries disclose only the exact admitted root, never latest content.
+            else {
+                const proposal = current.newestOpenCanvasProposal;
+                const rows = proposal && proposal.id !== root.id ? [root, proposal] : [root];
+                scopedMessages.push({ discussionId: discussion.id, context, rows, discussion });
+            }
+            // Scoped summaries disclose the admitted root and, for Canvas, its open proposal.
             continue;
         }
         if (current.latestMessageMuted) continue;
@@ -124,12 +131,16 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     for (const [discussionId, source] of latestSources) {
         if (source && !docSourceAdmissions.get(discussionQuoteSourceKey(source))!.ok) unavailableLatestContent.add(discussionId);
     }
-    if (roots.length) {
+    if (scopedMessages.length) {
         const readable = await projectReadableMessageGroupsInTx(tx, { actorAccountId: input.viewerAccountId,
-            authentication: input.authentication, groups: roots, unavailableDocSources: 'omit', docSourceAdmissions, messageAdmissions });
+            authentication: input.authentication, groups: scopedMessages, unavailableDocSources: 'omit', docSourceAdmissions, messageAdmissions });
         if (!readable.ok && readable.error !== 'discussion_content_unavailable' && readable.error !== 'discussion_access_forbidden') return readable;
-        for (const root of roots) firstMessages.set(root.discussionId,
-            readable.ok ? readable.value.get(root.discussionId)!.messages[0] ?? null : null);
+        for (const { discussionId, rows } of scopedMessages) {
+            const messages = readable.ok ? readable.value.get(discussionId)!.messages : [];
+            firstMessages.set(discussionId, messages.find(message => message.id === rows[0]!.id) ?? null);
+            const proposalId = facts.get(discussionId)?.newestOpenCanvasProposal?.id;
+            if (proposalId) newestOpenCanvasProposals.set(discussionId, messages.find(message => message.id === proposalId) ?? null);
+        }
     }
     const actorAudiences = new Map([...input.contexts].flatMap(([discussionId, context]) => context.audienceAccountIds
         ? [[discussionId, context.audienceAccountIds] as const] : []));
@@ -169,7 +180,10 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
             capabilities: projectDiscussionCapabilitiesV1({ access: context.access, keyReadiness: context.keyReadiness,
                 discussionArchived: discussion.archivedAt !== null, inheritedAudience: isManagedTaskDiscussionId(discussion.id),
                 throughItem: context.throughItem }) });
-        return input.artifactAnchor === undefined ? summary : { ...summary, firstMessage: firstMessages.get(discussion.id)! };
+        if (input.artifactAnchor === undefined) return summary;
+        return { ...summary, firstMessage: firstMessages.get(discussion.id)!,
+            ...(includeCanvasProposal && discussion.archivedAt === null
+                ? { newestOpenCanvasProposal: newestOpenCanvasProposals.get(discussion.id) ?? null } : {}) };
     }));
 }
 

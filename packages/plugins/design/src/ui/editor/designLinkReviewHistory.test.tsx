@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { buildDesignCommentParts } from './designCollaboration.js';
+import { buildDesignCommentParts, DesignCommentsList, DesignDiscussionDemand, type DesignCommentExpressionHost } from './designCollaboration.js';
 import {
     DesignPreviousLinkReviews,
     loadPreviousLinkReviewHistory,
@@ -82,6 +82,61 @@ describe('designLinkReviewHistory', () => {
             content: { parts: [text!, sticker!], publicReview: { name: 'Jules Roche' } },
         }]);
         expect(thread!.messages[0]!.text).toBe('Look :Party cat:');
+    });
+
+    it('opens historical GIF replies with the posted consent, attribution and unavailable states', async () => {
+        const gif = { kind: 'linked_gif', providerId: 'klipy', vendorId: 'cheers', label: 'Cheers', attribution: 'via KLIPY' } as const;
+        const unavailable = { ...gif, vendorId: 'withdrawn', label: 'Withdrawn' };
+        const sticker = { kind: 'pack_asset', packId: 'party', version: '1', assetId: 'cat', label: 'Party cat' } as const;
+        const url = 'https://media.example.test/cheers.gif';
+        const stickerUrl = 'data:image/png;base64,AA==';
+        const openPack = vi.fn();
+        const resolveLinkedGif = vi.fn<NonNullable<DesignCommentExpressionHost['resolveLinkedGif']>>()
+            .mockImplementation(async (ref, { consent }) => {
+                if (ref.vendorId === unavailable.vendorId) return { kind: 'unavailable', label: ref.label };
+                if (!consent) return { kind: 'consent_required', label: ref.label };
+                return { kind: 'linked', url, label: ref.label, attribution: ref.attribution };
+            });
+        const page = await loadPreviousLinkReviewHistory({
+            artifactId: 'preview-1',
+            fetchHistory: async () => ({ discussions: [{ id: 'old-review' }], next: null }),
+            readDiscussion: async () => ({ messages: [
+                { id: 'guest', createdAt: 1, producer: { v: 1, kind: 'public_share_guest', shareId: 'old-share' },
+                    content: { parts: [{ t: 'text', text: 'Can you share an example?' }], publicReview: { name: 'Samira' } } },
+                { id: 'owner-withdrawn', createdAt: 2, replyTo: 'guest',
+                    content: { parts: buildDesignCommentParts({ text: '', expressions: [unavailable] }), publicReview: { name: 'Owner' } } },
+                { id: 'owner-mixed', createdAt: 3, replyTo: 'guest',
+                    content: { parts: buildDesignCommentParts({ text: 'Here it is.', expressions: [sticker, gif] }), publicReview: { name: 'Owner' } } },
+            ] }),
+        });
+        const mounted = await mountComponent(
+            <DesignDiscussionDemand.Provider value={{ openThread: () => undefined, previousLinkReviews: {
+                entries: page.entries, hasMore: false, loading: false,
+                expressionHost: { resolveLinkedGif, resolvePackAsset: async () => ({ dataUrl: stickerUrl, openPack }) },
+            } }}>
+                <DesignCommentsList threads={[]} onOpen={() => undefined} />
+            </DesignDiscussionDemand.Provider>,
+        );
+        try {
+            expect(resolveLinkedGif).not.toHaveBeenCalled();
+            await act(async () => mounted.container.querySelector<HTMLButtonElement>('[data-previous-link-thread]')!.click());
+            const stickerButton = mounted.container.querySelector<HTMLButtonElement>('button[aria-label=":Party cat:"]');
+            expect(stickerButton?.querySelector('img')?.getAttribute('src')).toBe(stickerUrl);
+            await act(async () => stickerButton!.click());
+            expect(openPack).toHaveBeenCalledWith(stickerButton);
+            expect(mounted.container.textContent).toContain('GIF unavailable');
+            expect(mounted.container.querySelector('img.dce-expr-gif')).toBeNull();
+            const load = mounted.container.querySelector<HTMLButtonElement>('button[data-action="load-gif"]');
+            expect(load).not.toBeNull();
+            expect(resolveLinkedGif).toHaveBeenCalledWith(gif, { consent: false, signal: expect.any(AbortSignal) });
+            expect(resolveLinkedGif.mock.calls.some(([, options]) => options.consent)).toBe(false);
+            await act(async () => load!.click());
+            expect(resolveLinkedGif).toHaveBeenCalledWith(gif, { consent: true, signal: expect.any(AbortSignal) });
+            expect(mounted.container.querySelector('img[alt="Cheers"]')?.getAttribute('src')).toBe(url);
+            expect(mounted.container.textContent).toContain('via KLIPY');
+        } finally {
+            await mounted.unmount();
+        }
     });
 
     it('loads previous link reviews via public-review-discussions while skipping active discussion IDs', async () => {

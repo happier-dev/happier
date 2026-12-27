@@ -11,17 +11,18 @@ import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designAct
 import { groupDesignProposalOperations } from './designCommentActions.js';
 import { DesignProposalCreateInputSchema, DesignProposalCreateResultSchema } from './designProposalContracts.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
+import type { DesignImprovementRoundIdentity } from '../ui/designDisplayedRevision.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 
 export async function proposeCanvasEdit(input: z.infer<typeof CanvasEditProposeInputV1Schema>,
-    context: PluginAccountActionContext, summary?: { designName?: string }) {
+    context: PluginAccountActionContext, summary?: { designName?: string; round?: DesignImprovementRoundIdentity }) {
     const mutation = prepareCanvasDiscussionMutationV1(input, context.accountScope?.serverId ?? '');
     const child = parsePluginHostActionInvocation(mutation.actionId, mutation.input);
     const result = await context.services.actions.execute(child.actionId, child.input, { signal: context.signal });
     if (!summary || isPluginActionApprovalRequestCreated(result) || !isRecord(result)) return projectNativeJsonValueForTransport(result);
     const designName = summary.designName?.trim() || 'Design';
     const changeCount = groupDesignProposalOperations(input.operations, input.target.nodeId).size;
-    return projectNativeJsonValueForTransport({ ...result, designName, changeCount });
+    return projectNativeJsonValueForTransport({ ...result, designName, changeCount, ...(summary.round ? { round: summary.round } : {}) });
 }
 
 type CanvasEditCandidateArgs = Parameters<PrepareCanvasEditCandidateV1>;
@@ -70,13 +71,13 @@ export const designProposalActions = {
     },
     [ids.proposalsCreate]: {
         ...defineDesignAccountAction(ids.proposalsCreate, { key: 'plugins.design.actions.proposals.create', fallback: 'Propose a Design edit' }, DesignProposalCreateInputSchema, true,
-            async ({ designName, ...input }, context) => {
+            async ({ designName, round, ...input }, context) => {
                 // An edit that doesn't fit goes back to its author, not to the reviewer.
                 const { artifact, bytes } = await openDesignArtifactRef(context, input.target.ref, input.target.baseRevision);
                 applyCanvasEdit(input, artifact, bytes, { includeAssets: false });
                 // Record the current Artifact revision because the proposal author only knows the design's body version.
                 const target = { ...input.target, baseRevision: artifact.revision };
-                return proposeCanvasEdit({ ...input, target }, context, { designName });
+                return proposeCanvasEdit({ ...input, target }, context, { designName, round });
             }, { invokingUi: true,
                 description: 'Propose a change to a Design for a person to accept or decline. Read the Design work first for its revision, frame and layer ids. '
                     + 'The words of a heading or button are their own text layer inside it: set_text needs that layer’s id, set_styles the id of the box around it and CSS names like font-size.' }),

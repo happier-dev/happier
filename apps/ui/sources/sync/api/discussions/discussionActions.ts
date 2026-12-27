@@ -350,19 +350,22 @@ async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, se
     workClass: CryptoWorkerWorkClass = 'interactive', openedKey?: ResourceDataKey | null) {
     const key = openedKey === undefined ? await resourceKey(options, row, workClass) : openedKey;
     const storedContext = resourceStoredContentContext(key);
-    const { titleContent: _titleContent, firstMessage, taskKey: _taskKey, artifactKey: _artifactKey, ...projection } = row;
-    const [title, latestOpened, openedFirstMessage] = await Promise.all([
+    const { titleContent: _titleContent, firstMessage, newestOpenCanvasProposal, taskKey: _taskKey, artifactKey: _artifactKey, ...projection } = row;
+    const openScopedMessage = (message?: DiscussionMessageV1 | null) => message && row.keyReadiness
+        ? openMessage(serverId, key, message) : Promise.resolve(null);
+    const openedFirst = openScopedMessage(firstMessage);
+    const [title, latestOpened, openedFirstMessage, openedCanvasProposal] = await Promise.all([
         openTitle(key, row.id, row.titleContent),
         row.latestMessage.content === undefined || hasProtectedDiscussionActionContextV1(context)
             ? Promise.resolve(null)
             : openSessionStoredContent(storedContext, row.latestMessage.content),
-        firstMessage === undefined || firstMessage === null || !row.keyReadiness
-            ? Promise.resolve(null)
-            : openMessage(serverId, key, firstMessage),
+        openedFirst,
+        newestOpenCanvasProposal?.id === firstMessage?.id ? openedFirst : openScopedMessage(newestOpenCanvasProposal),
     ]);
     const latestContent = latestOpened?.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(latestOpened.value) : null;
     return DiscussionOpenedSummaryV1Schema.parse({ ...projection, title: title?.title ?? null,
         ...(firstMessage === undefined ? {} : { firstMessage: openedFirstMessage }),
+        ...(newestOpenCanvasProposal === undefined ? {} : { newestOpenCanvasProposal: openedCanvasProposal }),
         latestMessage: { ...row.latestMessage, ...(row.latestMessage.content === undefined ? {}
             : { content: latestContent?.success ? latestContent.data : null }) } });
 }

@@ -25,6 +25,14 @@ afterEach(() => {
 
 const account = (accountId: string, name: string) => ({ accountId, name, firstName: null, lastName: null, username: null, avatarUrl: null });
 const proposalRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'p1' } as const;
+const proposalTarget = (work: ReturnType<typeof createPricingWork>, baseRevision = { headerVersion: 1, bodyVersion: 14 }) => ({
+    v: 1 as const,
+    ref: { serverId: 'home', artifactId: 'pricing' },
+    frameId: 'pricing-page',
+    frameRevision: work.frames['pricing-page']!.frameRevision,
+    nodeId: work.frames['pricing-page']!.layerTree.roots[0]!,
+    baseRevision,
+});
 
 async function mount(props: Partial<DesignCanvasEditorProps>, discussionDemand?: ContextType<typeof DesignDiscussionDemand>) {
     const container = document.createElement('div');
@@ -270,6 +278,58 @@ describe('Design collaboration', () => {
         await editor.unmount();
     });
 
+    it('shows failed note saves and clears, and retries them for the next surface', async () => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = work.frames[frameId]!.layerTree.roots[0]!;
+        let stored = { text: '' };
+        let failure: 'unavailable' | 'rejected' | undefined;
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') {
+                if (failure === 'unavailable') return { status: 'unavailable', reason: 'scope_unavailable' };
+                if (failure === 'rejected') throw new Error('device storage failed');
+                stored = { ...stored, ...mutation.set };
+            }
+            return { status: 'ready', value: stored };
+        };
+        const open = async (chrome: 'studio' | 'touch') => {
+            const editor = await mount({ work, chrome, initialFeedback: { frameId, layerId, audience: 'agent' },
+                onAskAgent: async () => undefined, commentDraftDevice: { request, key: 'pricing-draft' } });
+            const thread = editor.container.querySelector('.dce-thread')!;
+            return { ...editor, thread, note: thread.querySelector('textarea')!, alert: () => thread.querySelector('[role=alert]') };
+        };
+        const studio = await open('studio');
+        try {
+            await writeNote(studio.thread, 'First draft.');
+            expect(studio.alert()).toBeNull();
+            failure = 'unavailable';
+            await writeNote(studio.thread, 'Revised draft.');
+            expect(studio.note.value).toBe('Revised draft.');
+            expect(stored.text).toBe('First draft.');
+            expect(studio.alert()).not.toBeNull();
+            failure = undefined;
+            await act(async () => studio.button('Retry')!.click());
+            expect(studio.alert()).toBeNull();
+        } finally { await studio.unmount(); }
+
+        const phone = await open('touch');
+        try {
+            expect(phone.note.value).toBe('Revised draft.');
+            failure = 'rejected';
+            await act(async () => phone.button('Clear')!.click());
+            expect(phone.note.value).toBe('');
+            expect(stored.text).toBe('Revised draft.');
+            expect(phone.alert()).not.toBeNull();
+            failure = undefined;
+            await act(async () => phone.button('Retry')!.click());
+            expect(phone.alert()).toBeNull();
+        } finally { await phone.unmount(); }
+
+        const reopened = await open('studio');
+        onTestFinished(reopened.unmount);
+        expect(reopened.note.value).toBe('');
+    });
+
     const refusedMedia = [
         { kind: 'pack_asset', packId: 'waves', assetId: 'wave', version: '2', label: 'Wave' },
         { kind: 'linked_gif', providerId: 'klipy', vendorId: 'wave-gif', label: 'Waving', attribution: 'via KLIPY' },
@@ -486,8 +546,8 @@ describe('Design collaboration', () => {
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const baseRevision = { headerVersion: 1, bodyVersion: 14 };
         const first: DesignProposalReviewItem = {
-            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
-            baseRevision, currentRevision: baseRevision,
+            id: 'p1', ref: proposalRef, target: proposalTarget(work), proposer: "Ari's agent", frameTitle: 'Pricing', source: 'From a comment',
+            currentRevision: baseRevision,
             operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#FFFFFF' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Start a trial' }],
         };
@@ -520,8 +580,8 @@ describe('Design collaboration', () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: "From Jules's comment",
-            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 }, operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#FFFFFF' } }],
+            id: 'p1', ref: proposalRef, target: proposalTarget(work), proposer: "Ari's agent", frameTitle: 'Pricing', source: "From Jules's comment",
+            currentRevision: { headerVersion: 1, bodyVersion: 14 }, operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#FFFFFF' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast 2.1 → 4.8 : 1' }],
         };
         expect(designProposedFrame(work, proposal)?.frames['pricing-page']?.layerTree.nodes[cta]).toMatchObject({ styles: { background: '#FFFFFF' } });
@@ -568,8 +628,8 @@ describe('Design collaboration', () => {
         frame.layerTree.nodes['review-logo'] = { kind: 'element', namespace: 'html', tag: 'img', children: [],
             attributes: { alt: 'Review brand' }, styles: { 'font-family': 'Opened Brand' }, assetId: 'review-brand' };
         const proposal: DesignProposalReviewItem = {
-            id: 'media', ref: proposalRef, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'Refinement',
-            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 },
+            id: 'media', ref: proposalRef, target: proposalTarget(work), proposer: 'Agent', frameTitle: 'Pricing', source: 'Refinement',
+            currentRevision: { headerVersion: 1, bodyVersion: 14 },
             operations: [{ op: 'set_styles', nodeId: cta, styles: { 'font-family': 'Opened Brand' } }], changes: [],
         };
         const image = 'data:image/png;base64,AQ==';
@@ -615,8 +675,8 @@ describe('Design collaboration', () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: proposalRef, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
-            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 },
+            id: 'p1', ref: proposalRef, target: proposalTarget(work), proposer: 'Agent', frameTitle: 'Pricing', source: 'From a comment',
+            currentRevision: { headerVersion: 1, bodyVersion: 14 },
             operations: [{ op: 'duplicate', nodeId: cta, parentId: null }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Duplicate the button' }],
         };
@@ -666,8 +726,8 @@ describe('Design collaboration', () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: proposalRef, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'Refinement',
-            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 },
+            id: 'p1', ref: proposalRef, target: proposalTarget(work), proposer: 'Agent', frameTitle: 'Pricing', source: 'Refinement',
+            currentRevision: { headerVersion: 1, bodyVersion: 14 },
             operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }],
         };
@@ -701,8 +761,8 @@ describe('Design collaboration', () => {
         const work = editDesignWorkLayers(base, 'pricing-page', [{ op: 'set_attributes', nodeId: holder, attributes: { 'data-design-lock': 'full' } }], frame.frameRevision + 1).work;
         const onEdit = vi.fn();
         const editor = await mount({ work, onEdit, canEdit: true, onDecideProposal: vi.fn(), initialSelection: null, proposals: [{
-            id: 'p1', ref: proposalRef, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'Refinement',
-            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 },
+            id: 'p1', ref: proposalRef, target: proposalTarget(work), proposer: 'Agent', frameTitle: 'Pricing', source: 'Refinement',
+            currentRevision: { headerVersion: 1, bodyVersion: 14 },
             operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }],
         }] });
@@ -718,8 +778,8 @@ describe('Design collaboration', () => {
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const revision = { headerVersion: 1, bodyVersion: 4 };
         const proposal: DesignProposalReviewItem = {
-            id: 'ask', ref: proposalRef, proposer: 'Claude', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'Refinement',
-            baseRevision: revision, currentRevision: revision, operations: [{ op: 'set_styles', nodeId: cta, styles: { padding: '24px' } }],
+            id: 'ask', ref: proposalRef, target: proposalTarget(work, revision), proposer: 'Claude', frameTitle: 'Pricing', source: 'Refinement',
+            currentRevision: revision, operations: [{ op: 'set_styles', nodeId: cta, styles: { padding: '24px' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'New padding' }],
         };
         let deliver: (result: { accepted: boolean }) => void = () => {};
@@ -767,8 +827,8 @@ describe('Design collaboration', () => {
     it('releases the proposal comparison drag when switching away from the slider', async () => {
         const work = createPricingWork();
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: proposalRef, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
-            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 }, operations: [], changes: [],
+            id: 'p1', ref: proposalRef, target: proposalTarget(work), proposer: 'Agent', frameTitle: 'Pricing', source: 'From a comment',
+            currentRevision: { headerVersion: 1, bodyVersion: 14 }, operations: [], changes: [],
         };
         const editor = await mount({ work, proposals: [proposal] });
         const add = vi.spyOn(window, 'addEventListener');
@@ -843,8 +903,8 @@ describe('Design collaboration', () => {
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const headline = layerIdByName(work, 'pricing-page', 'Headline');
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
-            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 },
+            id: 'p1', ref: proposalRef, target: proposalTarget(work), proposer: "Ari's agent", frameTitle: 'Pricing', source: 'From a comment',
+            currentRevision: { headerVersion: 1, bodyVersion: 14 },
             operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }, { op: 'set_styles', nodeId: headline, styles: { 'font-size': '64px' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }, { nodeId: headline, label: 'Headline', detail: 'One line' }],
         };
@@ -869,8 +929,8 @@ describe('Design collaboration', () => {
         const label = work.frames['pricing-page']!.layerTree.nodes[cta]!;
         const text = label.kind === 'element' ? label.children[0]! : '';
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
-            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 },
+            id: 'p1', ref: proposalRef, target: proposalTarget(work), proposer: "Ari's agent", frameTitle: 'Pricing', source: 'From a comment',
+            currentRevision: { headerVersion: 1, bodyVersion: 14 },
             operations: [{ op: 'set_text', nodeId: text, text: 'Try it free' }, { op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }],
             changes: [{ nodeId: text, label: 'Start a Team', detail: 'Now reads “Try it free”' }, { nodeId: cta, label: 'Start a Team', detail: 'New background' }],
         };
@@ -887,8 +947,8 @@ describe('Design collaboration', () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
-            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 },
+            id: 'p1', ref: proposalRef, target: proposalTarget(work), proposer: "Ari's agent", frameTitle: 'Pricing', source: 'From a comment',
+            currentRevision: { headerVersion: 1, bodyVersion: 14 },
             operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }],
         };

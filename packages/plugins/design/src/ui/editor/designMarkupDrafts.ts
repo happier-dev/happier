@@ -19,12 +19,17 @@ export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref']): string {
   return `designFeedback:${JSON.stringify([ref.serverId, ref.artifactId])}`;
 }
 
+export type DesignFeedbackDraftDevice = DesignDraftDevice & Readonly<{
+  keyForThread(threadId: string): string;
+}>;
+
 export function designFeedbackDraftTarget(
   device: DesignDraftDevice,
   target: Readonly<{ frameId: string; nodeId: string }>,
   openingThreadId: string | null,
-): DesignDraftDevice {
-  return { request: device.request, key: `${device.key}:${JSON.stringify([target.frameId, target.nodeId, openingThreadId])}` };
+): DesignFeedbackDraftDevice {
+  const keyForThread = (threadId: string | null) => `${device.key}:${JSON.stringify([target.frameId, target.nodeId, threadId])}`;
+  return { request: device.request, key: keyForThread(openingThreadId), keyForThread };
 }
 
 const MarkupDraftSchema = z.object({

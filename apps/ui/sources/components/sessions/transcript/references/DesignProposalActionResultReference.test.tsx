@@ -81,7 +81,7 @@ async function connectActiveHome() {
 }
 
 /** What the real proposal Action returns for this design: a thread of its own, or a reply in the thread it answers. */
-async function propose(options: Readonly<{ reply?: true }> = {}) {
+async function propose(options: Readonly<{ reply?: true; round?: { runId: string; round: number } }> = {}) {
     const { ref, frameId, frameRevision } = selection.destination;
     const receipt = DesignProposalCreateResultSchema.parse(await design.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
         designName: 'Plan picker',
@@ -91,6 +91,7 @@ async function propose(options: Readonly<{ reply?: true }> = {}) {
             { op: 'insert_layers', parentId: 'card', layerTree: { roots: ['badge'], nodes: { badge: { kind: 'text', text: 'New' } } } },
         ],
         localId: options.reply ? 'reply' : 'root', ...(options.reply ? { parentMessageRef } : {}),
+        ...(options.round ? { round: options.round } : {}),
     }));
     const message = 'firstMessage' in receipt ? receipt.firstMessage : receipt.message;
     return { receipt, message };
@@ -202,7 +203,7 @@ describe('a Design proposal in the chat that made it', () => {
     it.each([
         ['its own thread', {}, (receipt: unknown) => directCall(receipt)],
         ['a reply', { reply: true as const }, (receipt: unknown) => directCall(receipt)],
-        ['the open design’s command', {}, (receipt: unknown) => makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
+        ['the open design’s command', { round: { runId: 'improvement-run', round: 2 } }, (receipt: unknown) => makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
             input: { actionId: INVOKE_COMMAND, input: { commandId: 'propose' } },
             result: JSON.stringify({ ok: true, result: { commandTitle: 'Propose a change', value: receipt } }) })],
     ] as const)('offers Review on the proposal saved as %s', async (_place, options, call) => {
@@ -216,7 +217,7 @@ describe('a Design proposal in the chat that made it', () => {
         // The owner's open settles within a few turns; a short bound makes a missing open fail on its assertion.
         await vi.waitFor(() => expect(routes.pushes).toEqual([STUDIO_ROUTE]), { timeout: 5_000 });
         // Studio receives exactly the proposal the Action saved.
-        expect(delivered).toEqual({ proposal: message.messageRef });
+        expect(delivered).toEqual({ proposal: message.messageRef, ...('round' in options ? { round: options.round } : {}) });
         expect(screen.getTextContent()).not.toContain('pluginSurfaces.openRefusal');
     });
 

@@ -318,6 +318,7 @@ export type DiscussionViewerFacts = Readonly<{
     participantSessionIds: readonly string[];
     latestMessage: DiscussionMessageRow;
     firstMessage?: DiscussionMessageRow;
+    newestOpenCanvasProposal?: DiscussionMessageRow;
     latestMessageMuted: boolean;
 }>;
 
@@ -334,6 +335,7 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
     discussions: readonly DiscussionRow[];
     tracked: boolean;
     includeFirstMessage?: boolean;
+    includeNewestOpenCanvasProposal?: boolean;
     filterLatestByDeliveryMute?: boolean;
     readDeliveryMutes?: () => Promise<readonly FollowDeliveryMuteScopeV1[] | null>;
     messages?: readonly DiscussionMessageRow[];
@@ -346,10 +348,26 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
     if (params.discussions.length === 0) return facts;
     const discussionIds = params.discussions.map((discussion) => discussion.id);
 
+    const newestOpenSeqByDiscussion = new Map<string, number>();
+    if (params.includeNewestOpenCanvasProposal) {
+        const activeIds = params.discussions.filter(row => row.archivedAt === null).map(row => row.id);
+        if (activeIds.length) {
+            const newest = await tx.discussionMessage.groupBy({ by: ['discussionId'],
+                where: { discussionId: { in: activeIds }, docEditProposalDispositionV1: { equals: { state: 'open' } } },
+                _max: { seq: true } });
+            for (const row of newest) if (row._max.seq !== null) newestOpenSeqByDiscussion.set(row.discussionId, row._max.seq);
+        }
+    }
+
     // Attention already holds some exact rows in this snapshot. Reuse them;
-    // fetch only missing latest/root tuples, never the same message twice.
-    const required = params.discussions.flatMap(discussion => [{ discussionId: discussion.id, seq: discussion.messageSeq },
-        ...(params.includeFirstMessage && discussion.messageSeq !== 1 ? [{ discussionId: discussion.id, seq: 1 }] : [])]);
+    // fetch only missing tuples, never the same message twice.
+    const required = params.discussions.flatMap(discussion => {
+        const sequences = new Set([discussion.messageSeq]);
+        if (params.includeFirstMessage) sequences.add(1);
+        const newestOpen = newestOpenSeqByDiscussion.get(discussion.id);
+        if (newestOpen !== undefined) sequences.add(newestOpen);
+        return [...sequences].map(seq => ({ discussionId: discussion.id, seq }));
+    });
     const supplied = new Map((params.messages ?? []).map(row => [JSON.stringify([row.discussionId, row.seq]), row]));
     const summaryMessages: DiscussionMessageRow[] = [];
     const missing = required.filter(tuple => {
@@ -417,6 +435,8 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
     }
     const firstByDiscussion = new Map(summaryMessages.filter(row => row.seq === 1).map(row => [row.discussionId, row as DiscussionMessageRow]));
 
+    const newestOpenByDiscussion = new Map(summaryMessages.filter(row => newestOpenSeqByDiscussion.get(row.discussionId) === row.seq)
+        .map(row => [row.discussionId, row]));
     const cursorByDiscussion = new Map(cursors.map((row) => [row.discussionId, row.lastReadSeq]));
 
     const behind = cursors.filter(cursor => isDiscussionCursorBehind(cursor, latestSeqByDiscussion));
@@ -448,6 +468,7 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
             latestMessage,
             latestMessageMuted: mutedLatestIds.has(discussion.id),
             ...(params.includeFirstMessage ? { firstMessage: firstByDiscussion.get(discussion.id) } : {}),
+            ...(params.includeNewestOpenCanvasProposal ? { newestOpenCanvasProposal: newestOpenByDiscussion.get(discussion.id) } : {}),
         });
     }
     return facts;

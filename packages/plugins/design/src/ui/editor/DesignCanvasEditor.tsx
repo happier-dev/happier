@@ -223,6 +223,7 @@ export type DesignCanvasEditorProps = Readonly<{
     /** The agent's last edit here, for the Undo its Side Chat offers. */
     agentEdit?: PluginUiContextEnrichmentV1['agentEdit'];
     proposalBasis?: Pick<CanvasNodeRefV1, 'ref' | 'baseRevision'>;
+    proposalTarget?: CanvasNodeRefV1;
     proposalParent?: DesignProposalReviewItem['ref'];
     proposalGuidance?: string;
   }>;
@@ -292,7 +293,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Shared expression/pack/GIF resolution and picker host for rich comments. */
   expressionHost?: DesignCommentExpressionHost;
   /** Post a comment on a layer (a new thread, or a reply when `parent` is set). */
-  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee') => Promise<DesignCommentSubmissionResult | undefined>;
+  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee', linkReplyTo?: string) => Promise<DesignCommentSubmissionResult | undefined>;
   commentDraftDevice?: DesignDraftDevice;
   commentItemEncryptionMode?: 'plain' | 'e2ee';
   commentAccountEncryptionMode?: 'plain' | 'e2ee';
@@ -300,6 +301,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Tell the agent: the note, or the open thread, goes to a Session and never to the Discussion. */
   onRefineNote?: (thread: DesignCommentThread) => void;
   onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => Promise<DesignCommentSubmissionResult | undefined>;
+  onAskLinkReviewAgent?: DesignCanvasEditorProps['onAskAgent'];
   /** Telling the agent reaches the Session this design is open in, rather than a draft in a new one. */
   tellsThisSession?: boolean;
   /** Agent edit proposals waiting for a person. */
@@ -307,6 +309,7 @@ export type DesignCanvasEditorProps = Readonly<{
   initialProposalId?: string;
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
   onAskForAnotherChange?: (proposal: DesignProposalReviewItem, text: string) => Promise<DesignCommentSubmissionResult | undefined>;
+  onRefineLatest?: (proposal: DesignProposalReviewItem) => Promise<boolean>;
   /** The viewer can edit this work (accepts proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   readOnlyFrameIds?: ReadonlySet<string>;
@@ -805,6 +808,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const editBasis = currentUiContext?.editBasis;
   const agentEdit = currentUiContext?.agentEdit;
   const proposalBasis = currentUiContext?.proposalBasis;
+  const proposalTarget = currentUiContext?.proposalTarget;
   const proposalParent = currentUiContext?.proposalParent;
   const proposalGuidance = currentUiContext?.proposalGuidance;
   const contextFrame = navFrameId ? work.frames[navFrameId] : undefined;
@@ -828,16 +832,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     });
     const nodeId = contextFrame && [...selection].find(id => Object.hasOwn(contextFrame.layerTree.nodes, id))
       || contextFrame?.layerTree.roots[0];
-    if (proposalBasis && contextFrame && navFrameId && nodeId) commands.push({
+    const target = proposalTarget ?? (proposalBasis && contextFrame && navFrameId && nodeId ? {
+      ...proposalBasis, v: 1, frameId: navFrameId, nodeId, frameRevision: contextFrame.frameRevision,
+      ...(contextFrame.viewportId ? { viewportId: contextFrame.viewportId } : {}),
+      ...(contextFrame.modeId ? { modeId: contextFrame.modeId } : {}),
+    } : undefined);
+    if (target) commands.push({
       title: 'Propose a change',
       description: 'Propose edits for a person to review. Provide operations, a short rationale and a localId.',
       actionInputKeys: ['operations', 'rationale', 'localId'],
-      command: { kind: 'executeAction' as const, action: DESIGN_ACTION_IDS.proposalsCreate, input: { designName: props.title,
-        ...(proposalParent ? { parentMessageRef: proposalParent } : {}), target: {
-        ...proposalBasis, v: 1, frameId: navFrameId, nodeId, frameRevision: contextFrame.frameRevision,
-        ...(contextFrame.viewportId ? { viewportId: contextFrame.viewportId } : {}),
-        ...(contextFrame.modeId ? { modeId: contextFrame.modeId } : {}),
-      } } },
+      command: { kind: 'executeAction' as const, action: DESIGN_ACTION_IDS.proposalsCreate, input: { designName: props.title, target,
+        ...(contextRound ? { round: contextRound } : {}),
+        ...(proposalParent ? { parentMessageRef: proposalParent } : {}) } },
     });
     return {
       recordRef: { kind: DESIGN_WORK_CONTEXT_KIND, id: contextRecordId },
@@ -846,7 +852,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       ...(commands.length ? { commands } : {}),
       ...(agentEdit ? { agentEdit } : {}),
     };
-  }, [agentEdit, contextRecordId, contextWorkRef, contextDetail, contextFrame, editBasis, proposalBasis, proposalParent, proposalGuidance, frameRevision,
+  }, [agentEdit, contextRecordId, contextWorkRef, contextDetail, contextFrame, contextRound, editBasis, proposalBasis, proposalTarget, proposalParent, proposalGuidance, frameRevision,
     navFrameId, props.title, selection]);
   usePublishCurrentUiContext(currentUiContext?.hostApi, enrichment);
   const editWithAgent = props.onEditWithAgent ? () => props.onEditWithAgent?.(contextDetail) : undefined;
@@ -1648,6 +1654,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   );
 
   const openedThread = thread?.threadId ? comments.find((candidate) => candidate.id === thread.threadId) ?? null : null;
+  const askThreadAgent = openedThread?.source === 'link' ? props.onAskLinkReviewAgent ?? props.onAskAgent : props.onAskAgent;
   const threadFrame = thread ? work.frames[thread.frameId] : undefined;
   const threadLayer = thread && threadFrame ? designLayerName(threadFrame, thread.nodeId) : say('plugins.design.ui.layer', 'Layer');
   const threadWhere = thread ? `${work.nodes[thread.frameId]?.title ?? say('plugins.design.ui.frame', 'Frame')} › ${threadLayer}` : '';
@@ -1668,23 +1675,22 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
       placement={chrome === 'touch' ? 'sheet' : 'anchored'}
       style={chrome === 'touch' ? {} : thread.at ? { left: `max(8px, min(${thread.at.x + 12}px, calc(100% - 348px)))`, top: `max(8px, min(${thread.at.y}px, calc(100% - 440px)))` } : { right: 16, top: 16 }}
-      {...(props.onAskAgent ? { tell: { inSession: props.tellsThisSession === true } } : {})}
+      {...(askThreadAgent ? { tell: { inSession: props.tellsThisSession === true } } : {})}
       canComment={Boolean(props.onComment)}
       expressionHost={props.expressionHost}
       itemEncryptionMode={props.commentItemEncryptionMode} accountEncryptionMode={props.commentAccountEncryptionMode}
       draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.threadId)}
       onDraftChange={props.onCommentDraftChange}
-      onReply={async (draft, itemEncryptionMode) => {
+      onReply={async (draft, itemEncryptionMode, linkReplyTo) => {
         const target = { frameId: thread.frameId, nodeId: thread.nodeId };
         const parent = openedThread?.parent ?? null;
-        const result = await (itemEncryptionMode === undefined ? props.onComment?.(target, draft, parent)
-          : props.onComment?.(target, draft, parent, itemEncryptionMode));
-        const threadId = result?.threadId;
-        if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
-        return result;
+        return linkReplyTo !== undefined ? props.onComment?.(target, draft, parent, undefined, linkReplyTo)
+          : itemEncryptionMode === undefined ? props.onComment?.(target, draft, parent)
+          : props.onComment?.(target, draft, parent, itemEncryptionMode);
       }}
+      onThreadCreated={threadId => setThread(current => current === thread ? { ...current, threadId } : current)}
       {...(openedThread?.reviewNote && props.onRefineNote ? { onRefineNote: () => props.onRefineNote?.(openedThread) } : {})}
-      onAskAgent={async (draft) => props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null)}
+      onAskAgent={async (draft) => askThreadAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null)}
       {...(props.onResolveThread && openedThread?.canResolve && !openedThread.resolved ? { onResolve: async () => {
         if (await props.onResolveThread?.(openedThread.id)) setThread(current => current === thread ? null : current);
       } } : {})}
@@ -1718,7 +1724,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           const captured = await rasterizeMountedDesignMarkup(document, placements.map(placement => {
             const frame = work.frames[placement.frameId]!;
             return { x: placement.x, y: placement.y, frameId: placement.frameId, title: placement.title, frameRevision: frame.frameRevision,
-              scene: { frame, viewport: placement.viewport, tokens, ...props.rasterMedia } };
+              scene: { frame, viewport: placement.viewport, tokens: tokensForFrame(frame.modeId), ...props.rasterMedia } };
           }), strokes.map(stroke => ({ ...stroke, color: stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color })));
           const result = await sendMarkup(strokes, markNote, { frames: captured.frames, title: props.title, revision: exportRevision,
             pngBase64: encodeBase64(new Uint8Array(await captured.blob.arrayBuffer()), 'base64') });
@@ -1870,9 +1876,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onClose={() => setReviewId(null)}
       {...(canEditWork ? { onUnlock: (nodeId: string) => {
         // The lock may be on the group around the part, so the layer that holds it is the one released.
-        const holder = designLayerLockHolder(work.frames[reviewing.frameId]!.layerTree, nodeId);
-        if (holder) onEdit(reviewing.frameId, designLockEdits([holder.layerId], null), { allowLocked: true });
+        const holder = designLayerLockHolder(work.frames[reviewing.target.frameId]!.layerTree, nodeId);
+        if (holder) onEdit(reviewing.target.frameId, designLockEdits([holder.layerId], null), { allowLocked: true });
       } } : {})}
+      {...(props.onRefineLatest ? { onRefineLatest: () => props.onRefineLatest!(reviewing) } : {})}
       {...(props.onAskForAnotherChange ? { onAskForAnotherChange: (text: string) => props.onAskForAnotherChange!(reviewing, text) } : proposalThread && props.onComment ? { onRequestTweak: () => {
         setReviewId(null);
         openCommentThread(proposalThread);
