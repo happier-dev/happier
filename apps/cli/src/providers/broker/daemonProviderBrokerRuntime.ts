@@ -621,11 +621,19 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
               },
             }
           : undefined;
+        const recordSourceFailure = async () => {
+          await terminalUsage?.record({
+            outcome: request.request.signal?.aborted ? 'cancelled' : 'failed',
+            actualModelId: null,
+            tokens: null,
+          }).catch(() => undefined);
+        };
+        const recordAndRethrow = async (error: unknown): Promise<never> => {
+          await recordSourceFailure();
+          throw error;
+        };
         const share = await admitShare({ teamId: request.binding.teamId, resourceId: admitted.resourceId }, admitted.source)
-          .catch(async (error: unknown) => {
-            await terminalUsage?.record({ outcome: 'failed', actualModelId: null, tokens: null }).catch(() => undefined);
-            throw error;
-          });
+          .catch(recordAndRethrow);
         const acquired = await input.sourceOwner.acquire({
           share,
           resourceId: admitted.resourceId,
@@ -644,14 +652,9 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           } : {}),
           application: request.application,
           signal: request.request.signal ?? new AbortController().signal,
-        });
+        }).catch(recordAndRethrow);
         if (!acquired.ok) {
-          await terminalUsage?.record({
-            outcome: request.request.signal?.aborted ? 'cancelled' : 'failed',
-            // Nothing reached the Provider, so no token fact exists.
-            actualModelId: null,
-            tokens: null,
-          }).catch(() => undefined);
+          await recordSourceFailure();
           return brokerSourceAcquisitionFailure(acquired);
         }
         let cleaned = false;

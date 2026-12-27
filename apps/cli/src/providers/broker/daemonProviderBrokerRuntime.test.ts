@@ -780,7 +780,8 @@ describe('revalidateExternalProviderBrokerAuthorization', () => {
 });
 
 describe('startDaemonProviderBrokerRuntime', () => {
-  it('records one failed terminal fact when source acquisition is lost after external admission', async () => {
+  it.each([null, 'provider_endpoint_unavailable'] as const)(
+    'records one failed terminal fact after external admission when the source reports %s', async (failureCode) => {
     const binding = {
       v: 1 as const,
       kind: 'external_api_key' as const,
@@ -798,6 +799,29 @@ describe('startDaemonProviderBrokerRuntime', () => {
       usageEventId: 'terminal-usage-1',
       created: true,
     }));
+    const unused = (): never => { throw new Error('Failed startup cannot reach the Provider'); };
+    const managedCustody = {
+      acquire: vi.fn(async () => {
+        expect(recordExternalTerminalUsage).not.toHaveBeenCalled();
+        throw createProviderErrorV1('provider_endpoint_unavailable', {
+          failureCause: { phase: 'providers.runtime_start', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null },
+        });
+      }),
+      retire: async () => true,
+      retireExternalApiKey: async () => true,
+      revalidateRetainedClaims: async () => 0,
+      retireAll: async () => 0,
+    } satisfies ManagedProviderExplicitStartCustody;
+    const bindings = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => ({ v: 1, bindings: [] }), update: unused, subscribe: () => ({ dispose() {} }) },
+      selectTarget: unused,
+      resolveTarget: async () => ({ displayName: 'Fixture Account', account: source.target.account }),
+      materializeAccount: unused,
+      projectTargetAccounts: unused,
+      assertTargetAccountMaterializable: unused,
+    });
+    const connectedSource = { withRegistry: async <T>(read: (registry: ReturnType<typeof createBrokerProviderRegistry>) => Promise<T>) =>
+      await read(createBrokerProviderRegistry()), resolveBindingIntentSelection: bindings.resolveBindingIntentSelection };
     const runtime = await startDaemonProviderBrokerRuntime({
       shareAdmission: plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => [],
@@ -836,9 +860,11 @@ describe('startDaemonProviderBrokerRuntime', () => {
       sourceOwner: createTeamCredentialBrokerSourceOwner({
         machineId: 'broker-machine',
         custody: { retire: async () => true },
-        selectConnectedServicesSourceMember: async () => null,
-        openConnectedServicesSource: async () => null,
-        openProviderConnectionSource: async () => null,
+        selectConnectedServicesSourceMember: createConnectedServicesBrokerSourceMemberSelect(connectedSource),
+        openConnectedServicesSource: failureCode
+          ? createConnectedServicesBrokerSourceOpen({ ...connectedSource, custody: managedCustody })
+          : async () => null,
+        openProviderConnectionSource: unused,
       }),
       createRequestId: () => 'unused',
     });
@@ -868,6 +894,11 @@ describe('startDaemonProviderBrokerRuntime', () => {
     });
 
     expect(response).toContain('HTTP/1.1 403 Forbidden');
+    if (failureCode) {
+      expect(response).toContain(`"code":"${failureCode}"`);
+      expect(response).toContain('providers.runtime_start');
+      expect(managedCustody.acquire).toHaveBeenCalledOnce();
+    }
     expect(recordExternalTerminalUsage).toHaveBeenCalledOnce();
     expect(recordExternalTerminalUsage).toHaveBeenCalledWith({
       v: 1,
