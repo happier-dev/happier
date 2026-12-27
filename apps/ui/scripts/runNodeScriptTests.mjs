@@ -10,9 +10,8 @@ const exclude = [
   'apps/ui/modules/happier-activity-notifications/tests/nativeAlertTurnIdentityJvm.test.mjs',
   'apps/ui/modules/happier-crypto-worker/tests/contentCodec.swift.test.mjs',
   'apps/ui/tools/postinstall/notificationResponseCompletion.test.mjs',
-  // These startup graph suites still have failures.
+  // The sync lazy graph suite still has failures.
   'apps/ui/scripts/syncLazyMetroGraph.test.mjs',
-  'apps/ui/scripts/webCliCommonBoundary.test.mjs',
 ];
 
 const files = globSync(patterns, { cwd: repoRoot, exclude }).sort();
