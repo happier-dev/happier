@@ -972,6 +972,36 @@ describe('Social native surfaces', () => {
     expect(await page.getByText('Social posts could not be loaded')).toBeDefined();
   });
 
+  it.each(['posts', 'settings'] as const)('reads Social %s again by itself once its Machine is back', async view => {
+    const { default: surface } = view === 'posts' ? await import('./SocialPostsSurface.js') : await import('./SocialSettingsSurface.js');
+    const saved = { id: 'after-return', account: nativeAccount, scheduledAt: NOW + 60_000, parts: [{ text: 'Release after the Machine returned' }],
+      automation: { enabled: true }, outcome: null };
+    let machineReturned = false;
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'action.spec.get') throw new Error('unknown_action');
+        if (!machineReturned) throw new PluginError({ code: 'unavailable' });
+        if (id === SOCIAL_ACTIONS.scheduledList) {
+          return input && typeof input === 'object' && 'summary' in input ? { needYou: 2 } : { items: [saved], nextCursor: null };
+        }
+        if (id === SOCIAL_ACTIONS.draftsList) return { items: [] };
+        return null;
+      },
+    }, undefined, undefined, createSurfaceContextFixture({ locale: 'en-US', platform: 'web', machineExecutionReady: false }));
+    const failed = view === 'posts' ? 'Social posts could not be loaded' : 'Some Social details could not be loaded';
+    const restored = view === 'posts' ? 'Release after the Machine returned' : '2 need you';
+    await vi.waitFor(() => expect(document.body.textContent).toContain(failed));
+
+    machineReturned = true;
+    await act(async () => {
+      await page.updateSurface(createSurfaceContextFixture({ locale: 'en-US', platform: 'web', machineExecutionReady: true }));
+    });
+    await vi.waitFor(() => expect(document.body.textContent).toContain(restored));
+    expect(document.body.textContent).not.toContain(failed);
+  });
+
   it('opens the registered Posts page from Settings and reads the attention count', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
     const calls: Called = [];
@@ -3596,6 +3626,50 @@ describe('Social surface: drafts', () => {
     const writes = account.put.mock.calls.length;
     await second.press(await second.getByRole('button', { name: 'Back to posts' }));
     expect(account.put).toHaveBeenCalledTimes(writes);
+  });
+
+  it('reopens qualified account copy and sends each account the text in its preview', async () => {
+    const company = accountOf('company', 'x');
+    const reusedId = accountOf('alice', 'linkedin');
+    const refs = [alice, company, reusedId];
+    const expected = [
+      { account: alice, parts: [{ text: 'Personal copy' }] },
+      { account: company, parts: [{ text: 'Company copy' }] },
+      { account: reusedId, parts: [{ text: 'LinkedIn default' }] },
+    ];
+    const sent: unknown[] = [];
+    const account = await draftAccount({
+      'connectedServices.accounts.list': () => ({ accounts: refs.map((ref, index) => ({
+        account: { ref, displayName: ['Personal', 'Company', 'LinkedIn'][index], status: 'connected' },
+      })) }),
+      [SOCIAL_ACTIONS.publish]: input => {
+        sent.push(input);
+        return { targets: refs.map(ref => ({ account: ref, outcome: { status: 'published',
+          posts: [{ id: '1', url: 'https://x.com/1' }] } })) };
+      },
+    });
+    const first = await account.open();
+    await first.press(await first.findByRole('button', { name: 'New post' }));
+    await enterText('Post text', 'Shared draft');
+    await enterText('Text for X', 'X default');
+    await enterText('Text for LinkedIn', 'LinkedIn default');
+    await enterText('Text for X · Personal', 'Personal copy');
+    await enterText('Text for X · Company', 'Company copy');
+    await first.press(await first.getByRole('button', { name: 'Back to posts' }));
+    await account.leave(first);
+
+    const second = await account.open();
+    await second.press(await buttonNamed(second, 'Shared draft'));
+    expect(fieldValue('Text for X · Personal')).toBe('Personal copy');
+    expect(fieldValue('Text for X · Company')).toBe('Company copy');
+    for (const [label, target] of ['Personal', 'Company', 'LinkedIn'].map((label, index) => [label, expected[index]!] as const)) {
+      const row = (await second.getAllByRole('button')).find(({ name }) => name?.startsWith(label));
+      if (!row) throw new Error(`Missing account preview for ${label}`);
+      await second.press(row);
+      expect(byTestId('social.compose.preview')?.textContent).toContain(target.parts[0]!.text);
+    }
+    await second.press(await second.getByRole('button', { name: 'Post to 3 accounts' }));
+    expect(sent).toEqual([{ targets: expected }]);
   });
 
   it('writes once per pause in typing, and nothing for a post that was only opened', async () => {

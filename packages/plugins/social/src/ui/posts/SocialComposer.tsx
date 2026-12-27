@@ -33,13 +33,13 @@ import {
   type SocialAccountFacts,
   type SocialCampaign,
   type SocialDraftTarget,
-  type SocialNetworkOverride,
   type SocialOptionalPlugin,
 } from '../model.js';
 import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
 import { hostedSecretPurpose, nativeProvider } from '../../providerRegistry.js';
 import type { SocialComposeMedia } from '../../composeLaunch.js';
 import { exactComposeAccount, type PublishComposeInput } from '../../composePublication.js';
+import type { DraftOverrides } from '../../postDraft.js';
 import type { StoredAttachment } from '../../postRecords.js';
 import { readCampaignKeywordLists, useSocialRead, type SocialDraftEntry } from '../surfaceData.js';
 import { useDraftAutosave, type SocialDraftContent, type SocialDraftSlot, type SocialDraftStore } from './draftAutosave.js';
@@ -73,9 +73,7 @@ export type SocialComposerDraft = Readonly<{
   cloudCredentials?: Readonly<Record<string, Readonly<{ resourceId: string; revision: number }>>>;
   /** Verified attachments (`media/prepare` digests) that go out with the text; absent when none is attached. */
   media?: readonly StoredAttachment[];
-  /** Per network (service local id), the one part's own copy, as `post-publish` and `post-schedule` take it. */
-  overridesByNetwork?: Readonly<Record<string, readonly [SocialNetworkOverride]>>;
-}>;
+} & DraftOverrides>;
 
 /** The one part the publish Action receives for a Composer draft, its attached media included. */
 export function socialComposerParts(draft: SocialComposerDraft) {
@@ -219,22 +217,39 @@ function DesignPreflightSummary({ images, missingAlt }: Readonly<{
 
 type OverrideDraft = Readonly<{ text: string; title: string }>;
 
-/** The typed per-network copy: an empty field means the shared text, so it is left out. */
-function networkOverrides(drafts: Readonly<Record<string, OverrideDraft>>, networks: readonly string[]) {
-  const overrides: Record<string, SocialNetworkOverride> = {};
-  for (const network of networks) {
-    const draft = drafts[network];
+/** Empty fields inherit the network or shared copy. */
+type OverrideFields = Readonly<Record<string, OverrideDraft>>;
+type ComposeOverrideFields = Readonly<{ network: OverrideFields; account: OverrideFields }>;
+
+function overrideParts(fields: OverrideFields, keys: readonly string[]) {
+  return Object.fromEntries(keys.flatMap(key => {
+    const draft = fields[key];
     const text = draft?.text.trim();
     const title = draft?.title.trim();
-    if (text || title) overrides[network] = { ...(text ? { text } : {}), ...(title ? { article: { title } } : {}) };
-  }
-  return overrides;
+    return text || title ? [[key, [{ ...(text ? { text } : {}), ...(title ? { article: { title } } : {}) }]]] as const : [];
+  }));
 }
 
-/** The copy each network was given, back in the fields it was typed in. */
+function composeOverrides(
+  drafts: ComposeOverrideFields,
+  networks: readonly string[] = Object.keys(drafts.network),
+  accounts: readonly string[] = Object.keys(drafts.account),
+): DraftOverrides {
+  const overridesByNetwork = overrideParts(drafts.network, networks);
+  const overridesByAccount = overrideParts(drafts.account, accounts);
+  return {
+    ...(Object.keys(overridesByNetwork).length ? { overridesByNetwork } : {}),
+    ...(Object.keys(overridesByAccount).length ? { overridesByAccount } : {}),
+  };
+}
+
+/** Restore the fields for each saved network or account. */
 function overrideFields(overrides: SocialComposerDraft['overridesByNetwork']): Record<string, OverrideDraft> {
-  return Object.fromEntries(Object.entries(overrides ?? {}).map(([network, [copy]]) =>
-    [network, { text: copy?.text ?? '', title: copy?.article?.title ?? '' }]));
+  if (!overrides) return {};
+  return Object.fromEntries(Object.keys(overrides).map(key => {
+    const copy = overrides[key]?.[0];
+    return [key, { text: copy?.text ?? '', title: copy?.article?.title ?? '' }];
+  }));
 }
 
 /** The images a draft holds, then those just handed over; one that is already there is not added twice. */
@@ -342,7 +357,10 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [removed, setRemoved] = useState<Readonly<{ entry: SocialComposeMedia; index: number }> | null>(null);
   const [filePath, setFilePath] = useState('');
   const [preparing, setPreparing] = useState(false);
-  const [overrideDrafts, setOverrideDrafts] = useState<Readonly<Record<string, OverrideDraft>>>(() => overrideFields(initialDraft?.overridesByNetwork as SocialComposerDraft['overridesByNetwork']));
+  const [overrideDrafts, setOverrideDrafts] = useState<ComposeOverrideFields>(() => ({
+    network: overrideFields(initialDraft?.overridesByNetwork),
+    account: overrideFields(initialDraft?.overridesByAccount),
+  }));
   const [projectId, setProjectId] = useState<string | null>(null);
   const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
   const projects = (when === 'schedule' && sendFrom === 'cloud' ? props.cloudProjects ?? props.projects : props.projects) ?? [];
@@ -357,7 +375,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const cloudSite = props.sites?.find(site => site.id === siteId) ?? props.sites?.[0];
   const projectOptions = projects.map((entry) => ({ value: projectKey(entry), label: entry.directory }));
   const overrides = useMemo(
-    () => networkOverrides(overrideDrafts, Object.keys(overrideDrafts)),
+    () => composeOverrides(overrideDrafts),
     [overrideDrafts],
   );
   const cloudAvailable = Boolean(props.sites?.length);
@@ -365,11 +383,11 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const all = useMemo(
     () =>
       socialDraftTargets({
-        text,
+        text: text.trim(),
         accounts: props.accounts,
         selected: props.accounts.map((account) => account.id),
         media,
-        overrides,
+        ...overrides,
         homeDelivery,
       }),
     [props.accounts, text, media, overrides, homeDelivery],
@@ -386,7 +404,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   }
   const networks = [...new Set(chosen.map((target) => target.account.network))];
   const { nextSlot } = props.intents;
-  const sentOverrides = networkOverrides(overrideDrafts, networks);
+  const sentOverrides = composeOverrides(overrideDrafts, networks, chosen.map(target => targetKey(target.account)));
   const linkNeeded = chosen.some((target) => target.needsPublicMediaLink);
   const over = chosen.filter((target) => target.state === 'over');
   const missingRequirement = chosen.some((target) => target.requirement !== null);
@@ -443,9 +461,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     ...(scheduledAt !== null && sendFrom === 'cloud' && cloudSite
       ? { siteId: cloudSite.id, cloudCredentials: chosenCredentials } : {}),
     ...(media.length > 0 ? { media: media.map(sentMedia) } : {}),
-    ...(Object.keys(sentOverrides).length > 0
-      ? { overridesByNetwork: Object.fromEntries(Object.entries(sentOverrides).map(([network, override]) => [network, [override] as const])) }
-      : {}),
+    ...sentOverrides,
   };
   const accountRefs = new Map([...initialDraft?.accounts ?? [], ...props.accounts.map(targetAccount)].map(ref =>
     [accountKey(ref.accountId, ref.service.localId, ref.service.pluginId), ref] as const));
@@ -458,14 +474,13 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     ...(tag && selectedKeywordLists.length > 0 ? { keywordListIds: [...selectedKeywordLists] } : {}),
     ...(media.length > 0 ? { media: media.map(entry => ({ ...sentMedia(entry),
       ...(entry.designReport === undefined ? {} : { designReport: entry.designReport }) })) } : {}),
-    ...(Object.keys(overrides).length > 0
-      ? { overridesByNetwork: Object.fromEntries(Object.entries(overrides).map(([network, copy]) => [network, [copy]])) } : {}),
+    ...overrides,
   };
   const kept = keptFor(settled);
   const autosave = useDraftAutosave(slot, kept, initialDraft !== undefined && props.initialDraft?.work !== 'saveFailed'
     && media.length === (initialDraft.media?.length ?? 0), props.intents.draftStore);
   const trackingInput = draft.attributionSiteId && JSON.stringify([draft.attributionSiteId, draft.accounts,
-    draft.text, draft.campaign, draft.keywordListIds, draft.media, draft.overridesByNetwork]);
+    draft.text, draft.campaign, draft.keywordListIds, draft.media, draft.overridesByNetwork, draft.overridesByAccount]);
   const tracked = trackingInput && trackedPreview?.input === trackingInput ? trackedPreview.value : undefined;
   const trackedPart = preview && tracked?.targets.find(target => {
     const account = exactComposeAccount(target);
@@ -504,10 +519,13 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       setPreparing(false);
     }
   };
-  const setOverride = (network: string, field: keyof OverrideDraft, value: string) =>
+  const setOverride = (scope: keyof ComposeOverrideFields, key: string, field: keyof OverrideDraft, value: string) =>
     setOverrideDrafts((current) => ({
       ...current,
-      [network]: { text: current[network]?.text ?? '', title: current[network]?.title ?? '', [field]: value },
+      [scope]: {
+        ...current[scope],
+        [key]: { text: current[scope][key]?.text ?? '', title: current[scope][key]?.title ?? '', [field]: value },
+      },
     }));
   const ready =
     draft.text !== '' &&
@@ -951,28 +969,32 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                   'Leave a field empty to post the shared text there.',
                 )}
               />
-              {networks.map((network) => {
+              {networks.flatMap((network) => {
                 const name = networkName(network, networkLabelForAccounts(network, props.accounts));
-                return (
-                  <Stack key={network} gap="small" testID={`social.compose.override.${network}`}>
+                const peers = chosen.filter(target => target.account.network === network);
+                return [{ scope: 'network' as const, key: network, network, name }, ...peers.flatMap(({ account }) => {
+                  const key = targetKey(account);
+                  return peers.length > 1 || overrideDrafts.account[key] ? [{ scope: 'account' as const, key, network, name: `${name} · ${accountTitle(account)}` }] : [];
+                })];
+              }).map(({ scope, key, network, name }) => (
+                  <Stack key={key} gap="small" testID={`social.compose.override.${key}`}>
                     {nativeProvider(network)?.requiresArticleTitle ? (
                       <TextField
                         label={t('plugins.social.compose.override.title', 'Article title for {network}', { network: name })}
-                        value={overrideDrafts[network]?.title ?? ''}
-                        onChange={(value) => setOverride(network, 'title', value)}
-                        testID={`social.compose.override.${network}.title`}
+                        value={overrideDrafts[scope][key]?.title ?? ''}
+                        onChange={(value) => setOverride(scope, key, 'title', value)}
+                        testID={`social.compose.override.${key}.title`}
                       />
                     ) : null}
                     <TextField
                       label={t('plugins.social.compose.override.text', 'Text for {network}', { network: name })}
-                      value={overrideDrafts[network]?.text ?? ''}
-                      onChange={(value) => setOverride(network, 'text', value)}
+                      value={overrideDrafts[scope][key]?.text ?? ''}
+                      onChange={(value) => setOverride(scope, key, 'text', value)}
                       multiline
-                      testID={`social.compose.override.${network}.text`}
+                      testID={`social.compose.override.${key}.text`}
                     />
                   </Stack>
-                );
-              })}
+              ))}
             </Stack>
           ) : null}
           <Stack gap="small">
@@ -1109,7 +1131,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     </Stack>
   );
 
-  const previewText = preview ? overrides[preview.account.network]?.text ?? text : '';
+  const previewText = preview?.part.text ?? '';
   const previewColumn = (
     <Stack
       gap="small"
@@ -1164,11 +1186,10 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 }}
                 parts={trackedPart ?? [
                   {
+                    ...preview.part,
                     text: previewText === '' && !draft.media
                       ? t('plugins.social.compose.preview.empty', 'Your post appears here as it will go out.')
                       : previewText,
-                    ...(overrides[preview.account.network]?.article ? { article: overrides[preview.account.network]!.article! } : {}),
-                    ...(draft.media ? { media: draft.media } : {}),
                   },
                 ]}
                 mark={props.networkMark}

@@ -349,8 +349,8 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const updated = await tx.userKVStore.updateMany({ where: { accountId, key: encoded.key,
                 version: expectedRevision }, data: { value: encoded.value, version: { increment: 1 } } });
             if (!updated.count) return { ok: false, error: 'plugin_collection_conflict' } as const;
-            if (!authoring && (didSocialPublicationSettle(parsed.outcome, current.value.outcome)
-                || parsed.approvedDrafts?.some(draft => didSocialPublicationSettle(draft.outcome,
+            if (didSocialPublicationSettle(parsed.outcome, current.value.outcome)
+                || (!authoring && parsed.approvedDrafts?.some(draft => didSocialPublicationSettle(draft.outcome,
                     current.value.approvedDrafts?.find(prior => prior.triggerRevision === draft.triggerRevision)?.outcome)))) {
                 await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
             }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { parseQualifiedPluginActionId, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { projectPluginActionRejectionV1, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
+import { projectPluginActionRejectionV1, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -320,6 +320,8 @@ export function useSocialRead<T>(
   enabled = true,
 ) {
   const { active } = usePluginSurfaceActivity();
+  // A Machine that comes back answers what it could not while it was away.
+  const { revision: machineReadmission } = usePluginHostReadiness();
   const [revision, setRevision] = useState(0);
   const [readResult, setReadResult] = useState<{
     host: PluginUiHostApi; read: typeof read; result: PromiseSettledResult<T>; lastValue: T | undefined;
@@ -340,7 +342,7 @@ export function useSocialRead<T>(
       },
     );
     return () => controller.abort();
-  }, [active, enabled, host, read, revision]);
+  }, [active, enabled, host, machineReadmission, read, revision]);
   const current = readResult?.host === host && readResult.read === read ? readResult : undefined;
   return [current?.result, reload, current?.lastValue] as const;
 }

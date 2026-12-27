@@ -385,9 +385,9 @@ describe('a draft tailored per network', () => {
     expect(plain.map((target) => [target.account.network, target.state, target.requirement])).toEqual([
       ['x', 'over', null], ['devto', 'ok', 'article_title_required'],
     ]);
-    const tailored = socialDraftTargets({ text: 'x'.repeat(290), accounts, selected, overrides: {
-      x: { text: 'Lumen 1.43 ships today.' },
-      devto: { article: { title: 'What shipped in Lumen 1.43' } },
+    const tailored = socialDraftTargets({ text: 'x'.repeat(290), accounts, selected, overridesByNetwork: {
+      x: [{ text: 'Lumen 1.43 ships today.' }],
+      devto: [{ article: { title: 'What shipped in Lumen 1.43' } }],
     } });
     expect(tailored.map((target) => [target.account.network, target.state, target.requirement, target.count])).toEqual([
       ['x', 'ok', null, 23], ['devto', 'ok', null, 290],

@@ -3,9 +3,12 @@ import { normalizePublicMediaDeliveryUrl, type Article } from '../providers/cont
 import { nativeProvider } from '../providerRegistry.js';
 import { missingPostRequirement } from '../providers/partRequirements.js';
 import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
-import { isSocialQueuePost, type scheduledPublicationClaim, type StoredAttachment } from '../postRecords.js';
+import { isSocialQueuePost, type scheduledPublicationClaim, type StoredAttachment, type StoredPart } from '../postRecords.js';
 import { getDateTimeFormatter, socialCalendarDate, socialCalendarDayFilter, zonedDate } from '../postDates.js';
 
+import { accountKey, resolveDraft, type DraftOverrides } from '../postDraft.js';
+
+export { accountKey } from '../postDraft.js';
 export { formatSocialDateTime, socialCalendarDate } from '../postDates.js';
 
 /**
@@ -400,10 +403,6 @@ export function projectSocialPublished(input: Readonly<{
  * The Queue: every post still owed to the person or the network. Published posts leave it; a cancelled post leaves
  * it; anything that needs the person leads, oldest first, then the rest by the day it goes out.
  */
-export function accountKey(id: string, network: string, pluginId = SOCIAL_PLUGIN_ID) {
-  return JSON.stringify([pluginId, network, id]);
-}
-
 const QUEUE_GROUP_RANK: Readonly<Record<SocialQueueGroupKey, number>> = {
   needsYou: 0,
   today: 1,
@@ -869,6 +868,7 @@ export function projectSocialCampaigns(input: Readonly<{
 
 export type SocialDraftTarget = Readonly<{
   account: SocialAccountFacts;
+  part: StoredPart;
   requirement: ReturnType<typeof missingPostRequirement>;
   /** The draft's length in the network's own unit; `null` when the account's limits are not known yet. */
   count: number | null;
@@ -882,37 +882,33 @@ export type SocialDraftTarget = Readonly<{
 /** A share of the limit past which a counter turns amber; the shared thread preview uses the same share. */
 const NEAR_LIMIT = 0.9;
 
-/** A network's own copy for the draft's one part. */
-export type SocialNetworkOverride = Readonly<{ text?: string; article?: Article }>;
-
 export function socialDraftTargets(input: Readonly<{
   text: string;
   accounts: readonly SocialAccountFacts[];
   selected: readonly string[];
   media?: readonly StoredAttachment[];
-  /** Per network (service local id), the copy that replaces the shared text or adds an article. */
-  overrides?: Readonly<Record<string, SocialNetworkOverride>>;
   /**
    * Home publishes this post at its scheduled time, and Growth's scheduled media delivery gives each Artifact image the
    * public link these networks fetch. Posting now has no such link.
    */
   homeDelivery?: boolean;
-}>): readonly SocialDraftTarget[] {
+} & DraftOverrides>): readonly SocialDraftTarget[] {
   const chosen = new Set(input.selected);
   const media = input.media ?? [];
   const unlinked = media.some((attachment) => normalizePublicMediaDeliveryUrl(attachment.mediaDeliveryUrl) === null
     && !(attachment.mediaDeliveryUrl === undefined && input.homeDelivery && attachment.artifactId && attachment.artifactRevision));
   return input.accounts.filter((account) => chosen.has(account.id)).map((account) => {
-    const override = input.overrides && Object.hasOwn(input.overrides, account.network) ? input.overrides[account.network] : undefined;
-    const text = override?.text ?? input.text;
+    const [part] = resolveDraft([{ text: input.text, ...(media.length ? { media } : {}) }], input, {
+      accountId: account.id, service: account.service ?? { pluginId: SOCIAL_PLUGIN_ID, localId: account.network },
+    });
     const native = !account.service || account.service.pluginId === SOCIAL_PLUGIN_ID;
-    const requirement = native ? missingPostRequirement(account.network, { media, ...(override?.article ? { article: override.article } : {}) }) : null;
+    const requirement = native ? missingPostRequirement(account.network, part!) : null;
     const needsPublicMediaLink = native && unlinked && nativeProvider(account.network)?.requiresPublicMediaUrl === true;
     const constraints = account.constraints;
-    if (constraints === undefined) return { account, requirement, count: null, max: null, state: 'unknown' as const, needsPublicMediaLink };
-    const count = measureApprovalPostLength(text, constraints.lengthUnit);
+    if (constraints === undefined) return { account, part: part!, requirement, count: null, max: null, state: 'unknown' as const, needsPublicMediaLink };
+    const count = measureApprovalPostLength(part!.text, constraints.lengthUnit);
     const max = constraints.maxLength;
-    return { account, requirement, count, max, needsPublicMediaLink,
+    return { account, part: part!, requirement, count, max, needsPublicMediaLink,
       state: count > max ? 'over' as const : count > max * NEAR_LIMIT ? 'near' as const : 'ok' as const };
   });
 }

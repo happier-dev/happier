@@ -4,6 +4,7 @@ import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/conn
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import { SOCIAL_COLLECTION_MIGRATIONS, SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID } from './collectionMigrations.js';
 import { draftPartOverrides } from './postDraft.js';
 import { attachmentFields, closed, text } from './postRecords.js';
 
@@ -12,15 +13,17 @@ export const socialDraft = defineProtocolObject({
     id: text, text: defineProtocolString(), accounts: defineProtocolArray(QualifiedConnectedAccountRefSchema),
     campaign: text.optional(), keywordListIds: defineProtocolArray(text).optional(),
     media: defineProtocolArray(defineProtocolObject({ ...attachmentFields, designReport: DesignLintResultV1Schema.optional() }, closed)).optional(),
-    overridesByNetwork: draftPartOverrides,
+    overridesByNetwork: draftPartOverrides, overridesByAccount: draftPartOverrides,
     /** Written by the weekly proposals; the person's first edit saves the draft without it. */
     proposed: defineProtocolLiteral(true).optional(),
 }, closed);
 export type SocialDraft = ReturnType<typeof socialDraft.parse>;
 
 export const socialDrafts = defineAccountCollection({
-    id: 'drafts', schemaVersion: 1, readableSchemaVersions: [1],
+    id: 'drafts', schemaVersion: 2, readableSchemaVersions: [1, 2],
     rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
+    migrations: SOCIAL_COLLECTION_MIGRATIONS.drafts,
+    migrationArtifact: { artifactId: SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID, exportName: 'collectionMigrations' },
     schema: socialDraft,
 });
 

@@ -123,8 +123,11 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
             return { sets: [...automations.values()].filter(set => !('automationId' in input) || set.automationId === input.automationId) };
         }
         if (id === AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1) {
-            expect(raw).toEqual({ timeZone: 'America/New_York', preferredTimes: ['09:00'], occupied: [Date.parse('2026-03-07T14:00:00Z')] });
-            return { status: 'ready', nextRunAt: Date.parse('2026-03-08T13:00:00Z') };
+            const input = getActionSpec(id).inputSchema.parse(raw);
+            const fixtureTimes = input.preferredTimes.includes('09:00')
+                ? ['2026-03-07T14:00:00Z', '2026-03-08T13:00:00Z']
+                : ['2026-03-07T15:00:00Z', '2026-03-08T14:00:00Z'];
+            return { status: 'ready', nextRunAt: fixtureTimes.map(time => Date.parse(time)).find(time => !input.occupied.includes(time)) };
         }
         if (id === 'workflow.trigger.update') {
             const input = getActionSpec(id).inputSchema.parse(raw);
@@ -287,6 +290,53 @@ it.each(['current', 'legacy', 'grouped', 'retained attachment without alt text']
         expect(fixture.calls).toHaveLength(0);
     },
 );
+
+it.each([true, false])('resumes the same interrupted group edit with copy change %s while refusing a competing edit', async changesCopy => {
+    const fixture = harness();
+    const peer = { ...account, accountId: 'bob' };
+    const [selected, sibling] = (await social.actions[SOCIAL_ACTIONS.schedule].run({
+        project, scheduledAt: 2000, targets: [
+            { account, parts: [{ text: 'Original copy' }] },
+            { account: peer, parts: [{ text: 'Peer copy' }] },
+        ],
+    }, fixture.context(1000)) as { targets: { outcome: { scheduledPostId: string; automationId: string } }[] })
+        .targets.map(target => target.outcome);
+    const scheduledPostId = selected!.scheduledPostId;
+    const expectedRevision = (await fixture.store.get(scheduledPostId))!.revision;
+    const updatedText = changesCopy ? 'Revised copy' : 'Original copy';
+    const update = { scheduledPostId, account, expectedRevision, scheduledAt: 3000,
+        ...(changesCopy ? { parts: [{ text: updatedText }] } : {}) };
+    const actions = social.actions;
+    fixture.collection.put.mockImplementationOnce(fixture.store.put)
+        .mockRejectedValueOnce(new PluginError({ code: 'outcome_unknown' }));
+
+    await expect(actions[SOCIAL_ACTIONS.scheduledUpdate].run(update, fixture.context(1500)))
+        .rejects.toMatchObject({ code: 'outcome_unknown' });
+    const read = () => actions[SOCIAL_ACTIONS.scheduledList].run({}, fixture.context(1500));
+    const original = await read();
+    expect(original.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: scheduledPostId, scheduledAt: 2000, parts: [{ text: 'Original copy' }] }),
+        expect.objectContaining({ id: sibling!.scheduledPostId, scheduledAt: 2000, parts: [{ text: 'Peer copy' }] }),
+    ]));
+    expect(fixture.automations.get(selected!.automationId)?.triggers[0]?.revision).toBe(0);
+    await expect(actions[SOCIAL_ACTIONS.scheduledUpdate].run({
+        ...update, parts: [{ text: 'Competing copy' }],
+    }, fixture.context(1500))).rejects.toMatchObject({ code: 'scheduled_post_revision_conflict' });
+    fixture.getBinding.mockResolvedValueOnce({ purpose: 'social', service: peer.service, account: peer,
+        target: { kind: 'account', displayName: 'Bob' } });
+    await expect(actions[SOCIAL_ACTIONS.scheduledUpdate].run({
+        scheduledPostId: sibling!.scheduledPostId, account: peer, scheduledAt: 3000, parts: [{ text: 'Competing peer copy' }],
+    }, fixture.context(1500))).rejects.toMatchObject({ code: 'scheduled_post_revision_conflict' });
+    expect(await read()).toEqual(original);
+
+    await expect(actions[SOCIAL_ACTIONS.scheduledUpdate].run(update, fixture.context(1500)))
+        .resolves.toMatchObject({ scheduledPostId, scheduledAt: 3000 });
+    expect((await read()).items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: scheduledPostId, scheduledAt: 3000, parts: [{ text: updatedText }] }),
+        expect.objectContaining({ id: sibling!.scheduledPostId, scheduledAt: 3000, parts: [{ text: 'Peer copy' }] }),
+    ]));
+    expect(fixture.automations.get(selected!.automationId)?.triggers[0]?.revision).toBe(1);
+});
 
 it('keeps the approved publication key when somebody edits a scheduled post', async () => {
     const fixture = harness();
@@ -526,12 +576,16 @@ describe('Social scheduled publication', () => {
                 targets: [{ account }], timeZone: 'America/New_York', preferredTimes: ['09:00'],
             }, context)).resolves.toEqual({ scheduledAt: Date.parse('2026-03-08T13:00:00Z') });
             expect(fixture.trigger.mock.calls.filter(([id]) => id === 'workflow.trigger.list')).toHaveLength(1);
-            expect(fixture.trigger.mock.calls.filter(([id]) => id === AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1)).toHaveLength(1);
+            expect(fixture.trigger.mock.calls.filter(([id]) => id === AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1)).toEqual([
+                [AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, {
+                    timeZone: 'America/New_York', preferredTimes: ['09:00'], occupied: [booked],
+                }, expect.anything()],
+            ]);
             expect(fixture.calls).toHaveLength(0);
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 
-    it('excludes the edited group and skips a booking on its other account', async () => {
+    it('skips the edited group’s other account’s booking until that account is cancelled', async () => {
         const fixture = harness();
         const host = await fixture.actionHost();
         const now = Date.parse('2026-03-07T12:00:00Z');
@@ -552,6 +606,15 @@ describe('Social scheduled publication', () => {
                     targets, excludeScheduledPostId, timeZone: 'America/New_York', preferredTimes: ['09:00'],
                 }, fixture.context(now))).resolves.toEqual({ scheduledAt: Date.parse('2026-03-08T13:00:00Z') });
             }
+            await host.invokeAction(SOCIAL_ACTIONS.scheduledCancel, {
+                scheduledPostId: group.targets[1]!.outcome.scheduledPostId,
+            }, fixture.context(now));
+            await expect(host.invokeAction(SOCIAL_ACTIONS.nextSlot, {
+                targets: [{ account }], excludeScheduledPostId, timeZone: 'America/New_York', preferredTimes: ['09:00'],
+            }, fixture.context(now))).resolves.toEqual({ scheduledAt: booked });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.nextSlot, {
+                targets: [{ account: peer }], timeZone: 'America/New_York', preferredTimes: ['10:00'],
+            }, fixture.context(now))).resolves.toEqual({ scheduledAt: Date.parse('2026-03-07T15:00:00Z') });
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 

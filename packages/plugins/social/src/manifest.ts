@@ -72,7 +72,7 @@ export const actions = {
         ...safe, title: { key: 'plugins.social.text.listSocialProviders', fallback: 'List Social providers' }, inputSchema: defineProtocolObject({}, closed), run: listProviders,
     },
     [ids.nextSlot]: {
-        ...safe, title: { key: 'plugins.social.text.findTheNextAvailableSocialSlot', fallback: 'Find the next available Social slot' }, inputSchema: nextSlotInput, run: nextSlot,
+        ...safe, hostAccess: [storage], title: { key: 'plugins.social.text.findTheNextAvailableSocialSlot', fallback: 'Find the next available Social slot' }, inputSchema: nextSlotInput, run: nextSlot,
     },
     [ids.preview]: {
         ...safe, title: { key: 'plugins.social.text.previewTrackedLinksInASocialDraft', fallback: 'Preview tracked links in a social draft' },
