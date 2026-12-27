@@ -83,7 +83,7 @@ describe('cumulative overlap accounting', () => {
         it('keeps the reply estimate when it covers only part of the checkpoint', () => {
             const checkpoint = acp('larger', 1, 'one', 'checkpoint', { input: 16, output: 4, total: 20 });
             const priced = (row: ScopedUsageEventRow, amount: number) => ({
-                ...row, cost: { ...row.cost, estimatedUsd: amount, costSource: 'pricing_estimate' },
+                ...row, cost: { ...row.cost, estimatedUsd: amount, costSource: 'pricing_estimate' as const },
             });
             const { totalContributions } = resolveScopedUsageContributions([priced(checkpoint, 0.20), priced(result, 0.14)]);
             expect(totalContributions.map(({ turnId, tokens, cost }) => [turnId, tokens.total, cost.estimatedUsd]))

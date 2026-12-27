@@ -71,7 +71,7 @@ describe('public ACP prompt usage', () => {
             ...request, id: input.externalKey, sessionId: request.sessionId ?? null, observedAt, createdAt: observedAt,
             turnId: request.turnId ?? null, modelId: request.modelId ?? null, backendMode: request.backendMode ?? null,
             projectKey: request.projectKey ?? null, workspaceId: request.workspaceId ?? null,
-            contextUsedTokens: request.context?.usedTokens ?? null, contextWindowTokens: request.context?.windowTokens ?? null,
+            contextUsedTokens: request.context?.usedTokens ?? null, contextWindowTokens: request.context?.windowTokens ?? null, metadata: request.metadata,
           });
         },
       }, () => true);

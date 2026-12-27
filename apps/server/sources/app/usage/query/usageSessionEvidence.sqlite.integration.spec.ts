@@ -44,7 +44,7 @@ describe('Usage-owned Session evidence demand', () => {
         const release = Promise.withResolvers<void>();
         const closed = Promise.withResolvers<void>();
         const streamClosed = Promise.withResolvers<void>();
-        const sessionIds = new Set(sessions.map(session => session.id));
+        const sessionIds = new Set<string>(sessions.map(session => session.id));
         const batches: string[][] = [];
         const stop = observeSqliteRequests({ async before(request) {
             if (request.model !== 'Session' || request.action !== 'findMany') return;

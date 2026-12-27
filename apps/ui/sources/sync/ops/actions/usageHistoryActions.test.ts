@@ -247,8 +247,8 @@ describe('Usage history through the shared Account Action', () => {
           const saved = stored.get(sessionId);
           if (evidence.readWorkFacts && saved) {
             const { id, seq, createdAt, updatedAt, active, metadataVersion, agentStateVersion, metadataLayoutVersion } = record;
-            return { sessionId, workFacts: { session: { id, seq, createdAt, updatedAt, active, metadataVersion, agentStateVersion,
-              metadataLayoutVersion, dataEncryptionKey: null, encryptionMode: 'plain', viewerRole: 'owner',
+            return { sessionId, workFacts: { session: { id, seq, createdAt, updatedAt, active, metadataVersion, agentStateVersion: agentStateVersion ?? 0,
+              metadataLayoutVersion: metadataLayoutVersion ?? 0, dataEncryptionKey: null, encryptionMode: 'plain', viewerRole: 'owner',
               access: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities } },
               records: (evidence.workFactKinds ?? []).map(kind => ({ kind, content: saved.get(getUsageSessionFactRecordAddress(kind).localId) ?? null })) } };
           }
@@ -278,7 +278,7 @@ describe('Usage history through the shared Account Action', () => {
     const authority = accountContext.accountLifetime;
     const coach = normalizeUsageQuery({ period: { relative: '90days' }, includeTranscriptEvidence: true });
     const work = normalizeUsageQuery({ period: { relative: '90days' }, includeTranscriptEvidence: false });
-    let model: ReturnType<typeof useUsageHistory>;
+    let model!: ReturnType<typeof useUsageHistory>;
     const mounted: { reader: ReturnType<typeof useOptionalCurrentUiContextReader> } = { reader: null };
     function Page({ query }: { query: typeof coach | null }) {
       const page = useUsageWidgetPageContext({ authority });
