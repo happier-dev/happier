@@ -31,6 +31,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { forEachJsonSchemaChild, jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
 import { getResolvedLazyDefinitionValue } from '../../lazyZodSchema.js';
 import { readPaddedBase64DecodedLength } from '../../crypto/base64.js';
+import { createWeakContentMap } from './weakContentMap.js';
 
 export {
   containsEquivalentPluginJsonValue,
@@ -118,10 +119,9 @@ function isDeepFrozenDataGraph(value: unknown): boolean {
  * this process already admitted (every wire parse of an Action output or manifest carries new
  * objects) is the same document: it reuses that admission and its compiler identity instead of
  * re-validating. The text itself is not kept as the key (a daemon held 7 MiB of schema texts).
- * Ceiling: one entry per distinct schema text, i.e. the declared contribution and output schemas.
- * A producer minting a new schema text per read would grow this map without bound.
+ * An entry lasts only while its document is in use: a Task may bring its own result schema.
  */
-const admittedSchemaDocumentsByTextDigest = new Map<string, PluginJsonSchemaV2>();
+const admittedSchemaDocumentsByTextDigest = createWeakContentMap<PluginJsonSchemaV2>();
 
 // Mutable declarations still pass strict admission on every read; unchanged bytes keep
 // one immutable compiler identity, and edits replace it instead of reusing stale code.

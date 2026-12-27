@@ -7,6 +7,7 @@ import { forEachJsonSchemaChild, jsonSchemaContainsReference } from '../../actio
 import { isNormalizedPluginJsonSchema, type PluginJsonSchemaV2 } from '../contributions/jsonSchema.js';
 import type { PluginJsonSchemaValidator } from './protocolComposableSchema.js';
 import type { ProtocolJsonSchemaDialect } from './jsonSchemaKeywords.js';
+import { createWeakContentMap } from './weakContentMap.js';
 
 function separateOptionalPropertySchemas(schema: PluginJsonSchemaV2): PluginJsonSchemaV2 {
   if (schema.type !== 'object' || schema.additionalProperties !== false || !schema.properties) return schema;
@@ -58,19 +59,9 @@ const compiledSchemas = {
 // alive. Keyed by a fixed-size SHA-256 digest (never the full serialized schema
 // text) and held weakly so retired engines and their keys are collectable.
 const compiledContents = {
-  'draft-07': new Map<string, WeakRef<PluginJsonSchemaValidator>>(),
-  'draft-2020-12': new Map<string, WeakRef<PluginJsonSchemaValidator>>(),
+  'draft-07': createWeakContentMap<PluginJsonSchemaValidator>(),
+  'draft-2020-12': createWeakContentMap<PluginJsonSchemaValidator>(),
 };
-const compiledContentCleanup = typeof FinalizationRegistry === 'function'
-  ? new FinalizationRegistry<Readonly<{
-    dialect: ProtocolJsonSchemaDialect;
-    digest: string;
-    ref: WeakRef<PluginJsonSchemaValidator>;
-  }>>(({ dialect, digest, ref }) => {
-    const contents = compiledContents[dialect];
-    if (contents.get(digest) === ref) contents.delete(digest);
-  })
-  : null;
 
 export function compileProtocolJsonSchema(
   jsonSchema: object,
@@ -86,14 +77,10 @@ export function compileProtocolJsonSchema(
     : schema;
   const contentDigest = bytesToHex(sha256(utf8ToBytes(JSON.stringify(compiled) ?? '')));
   const contents = compiledContents[dialect];
-  let validate = contents.get(contentDigest)?.deref();
+  let validate = contents.get(contentDigest);
   if (!validate) {
     validate = compileJsonSchemaEngine(compiled, dialect, compiled === schema);
-    // A new compilation is the rare path: drop keys whose validators were collected.
-    for (const [key, ref] of contents) if (!ref.deref()) contents.delete(key);
-    const ref = new WeakRef(validate);
-    contents.set(contentDigest, ref);
-    compiledContentCleanup?.register(validate, { dialect, digest: contentDigest, ref });
+    contents.set(contentDigest, validate);
   }
   validators.set(jsonSchema, validate);
   return validate;
