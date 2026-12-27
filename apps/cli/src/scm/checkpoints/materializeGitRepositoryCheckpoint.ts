@@ -9,6 +9,7 @@ import { runGitCheckpointCommand } from './gitCheckpointCommands';
 import { assertWorkspaceMaterializationSymlinkTarget, resolveContainedWorkspaceMaterializationPath } from '../workspace/workspaceMaterializationSafety';
 
 const CHECKPOINT_SPELLING_CONCURRENCY = 8;
+const LOCAL_OBJECT_ENV = { GIT_NO_LAZY_FETCH: '1' } as const;
 
 type CheckpointFile = Readonly<{ path: string; mode: string; oid: string; size: number }>;
 
@@ -98,7 +99,7 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
     try {
         const listingPath = join(enumerationDirectory, 'listing');
         const listing = await runGitCheckpointCommand({ cwd: input.cwd,
-            args: ['ls-tree', '-r', '-z', '-l', '--full-tree', input.endpoint], stdoutFilePath: listingPath });
+            args: ['ls-tree', '-r', '-z', '-l', '--full-tree', input.endpoint], env: LOCAL_OBJECT_ENV, stdoutFilePath: listingPath });
         if (!listing.success) throw new Error(listing.stderr || 'The captured endpoint objects are unavailable');
         let pendingRow = Buffer.alloc(0);
         for await (const chunk of createReadStream(listingPath)) {
@@ -128,7 +129,7 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
     let writes: Promise<void> = Promise.resolve();
     const settle = (result: void | Promise<void>) => { if (result) writes = Promise.all([writes, result]).then(() => undefined); };
     try {
-        const batch = await runGitCheckpointCommand({ cwd: input.cwd, args: ['cat-file', '--batch'],
+        const batch = await runGitCheckpointCommand({ cwd: input.cwd, args: ['cat-file', '--batch'], env: LOCAL_OBJECT_ENV,
             stdin: files.map(file => file.oid).join('\n') + '\n', maxOutputBytes: batchBytes,
             stdoutConsumer: chunk => {
                 const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);

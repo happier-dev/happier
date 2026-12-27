@@ -309,6 +309,54 @@ describe('captured SCM comparison storage', () => {
     } finally { await deleteCapturedScmComparison({ cwd: checkout, comparisonId: captured.comparison.id }); }
   }));
 
+  it('opens local investigation endpoints without requesting an unchanged promisor blob', async () => runWithScmAccountScope('capture-comparison-test', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-investigation-no-fetch-' });
+    directories.push(fixture.rootPath);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+    const surrounding = 'surrounding.txt';
+    await writeFile(join(fixture.rootPath, surrounding), 'Unchanged context from the captured tree\n');
+    git('add', surrounding);
+    git('commit', '-m', 'surrounding context');
+    const before = git('rev-parse', 'HEAD');
+    const surroundingBlob = git('rev-parse', `${before}:${surrounding}`);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'Local change\n');
+    git('add', fixture.trackedPath);
+    git('commit', '-m', 'changed file');
+    const after = git('rev-parse', 'HEAD');
+    const origin = join(fixture.rootPath, 'origin.git');
+    git('clone', '--bare', '--no-local', fixture.rootPath, origin);
+    git('-C', origin, 'config', 'uploadpack.allowFilter', 'true');
+    git('config', 'remote.origin.url', pathToFileURL(origin).href);
+    git('config', 'remote.origin.promisor', 'true');
+    git('config', 'remote.origin.partialclonefilter', 'blob:none');
+    const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'revisionRange', baseOid: before, headOid: after } });
+    const tracePath = join(fixture.rootPath, 'packets.log');
+    const source = { ...localWorkspaceSource, spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) =>
+      localWorkspaceSource.spawn({ ...request, env: { ...request.env, GIT_TRACE_PACKET: tracePath } }) };
+    const prepare = async () => {
+      const directory = join(configuration.activeServerDir, 'tmp', randomUUID());
+      directories.push(directory);
+      return runWithWorkspaceSource(source, () => prepareCapturedScmComparisonInvestigation({
+        cwd: fixture.rootPath, comparisonId: captured.comparison.id, directory,
+      }));
+    };
+    try {
+      expect(captured.comparison.inventory.state).toBe('complete');
+      const pinned = await prepare();
+      expect(await readFile(join(pinned.beforeDirectory, surrounding), 'utf8')).toBe('Unchanged context from the captured tree\n');
+      expect(await readFile(join(pinned.afterDirectory, fixture.trackedPath), 'utf8')).toBe('Local change\n');
+      await rm(join(fixture.rootPath, '.git', 'objects', surroundingBlob.slice(0, 2), surroundingBlob.slice(2)));
+      const hasBlob = () => spawnSync('git', ['cat-file', '-e', surroundingBlob], { cwd: fixture.rootPath,
+        env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }, stdio: 'pipe' }).status === 0;
+      expect(hasBlob()).toBe(false);
+      await writeFile(tracePath, '');
+      const outcome = await prepare().then(() => 'opened', error => error.code);
+      const packets = await readFile(tracePath, 'utf8');
+      expect({ outcome, demandRequests: packets.split('\n').filter(line => /fetch> want /.test(line)).length,
+        blobAcquired: hasBlob() }).toEqual({ outcome: 'DIFF_UNAVAILABLE', demandRequests: 0, blobAcquired: false });
+    } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
+  }));
+
   it('returns typed unavailable for a missing Session baseline instead of capturing the current worktree', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-session-no-baseline-' });
     directories.push(fixture.rootPath);
