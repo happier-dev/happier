@@ -1,15 +1,16 @@
 import * as React from 'react';
+import { isMachineSetupRecipeItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { machineSetupSourceOriginKeyV1, type MachineSetupSourceEntryV1, type MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { createMachinePresetCollectionClient } from '@/components/settings/machines/managed/machinePresetCollectionClient';
-import { describeMachineSetup, machineSetupItemReadRow } from '@/components/settings/machines/managed/MachineSetupSection';
+import { describeMachineSetup, MACHINE_SETUP_ITEM_GROUP_TITLE, machineSetupItemReadRow } from '@/components/settings/machines/managed/MachineSetupSection';
 import { MachineSetupReviewFooter } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { machineSetupItemPresentation } from '@/components/settings/machines/managed/machineSetupItems';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
-import { useSoftwareOptions } from '@/components/store/catalog/storeSoftware';
+import { useMachineSetupAgentOptions, useMachineSetupRecipeOptions } from '@/components/store/catalog/storeSoftware';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -45,11 +46,12 @@ export function showMachineSavePreset(props: MachineSavePresetProps) {
   return Modal.show({ component: MachineSavePresetModal, props });
 }
 
-const KIND_GROUPS = [
-  { kind: 'setupRecipe', title: 'machinePresets.setup.tab.recipesSetup' },
-  { kind: 'softwareRecipe', title: 'machinePresets.setup.tab.recipesSoftware' },
-  { kind: 'app', title: 'machinePresets.setup.tab.recipesApps' },
-] as const;
+const KIND_GROUP_TITLES = {
+  ...MACHINE_SETUP_ITEM_GROUP_TITLE,
+  setupRecipe: 'machinePresets.setup.tab.recipesSetup',
+  softwareRecipe: 'machinePresets.setup.tab.recipesSoftware',
+  app: 'machinePresets.setup.tab.recipesApps',
+} as const;
 
 const NO_TICKS: ReadonlySet<string> = new Set();
 
@@ -67,10 +69,10 @@ function MachineSavePresetModal(props: MachineSavePresetProps & CustomModalInjec
     ? t('machinePresets.setup.tab.captureAddedHere')
     : presetNames.get(machineSetupSourceOriginKeyV1(source)) ?? t('machinePresets.setup.tab.attachedPreset');
   const capture = React.useMemo(() => projectMachineSetupCapture(sources, include, unticked), [include, sources, unticked]);
-  const recipes = capture.rows.some((row) => row.item.kind !== 'app');
   const target = React.useMemo(() => ({ scope, machine: null }), [scope]);
-  const software = useSoftwareOptions(target, { presented: recipes });
-  const offers = software.state.status === 'ready' ? software.state.options : null;
+  const recipes = useMachineSetupRecipeOptions(target, { presented: capture.rows.some(({ item }) => isMachineSetupRecipeItemV1(item)) });
+  const agents = useMachineSetupAgentOptions(target, { presented: capture.rows.some(({ item }) => item.kind === 'agent') });
+  const offers = recipes.state.status === 'ready' ? recipes.state.options : null;
 
   const approval = useActionApprovalContinuation({ serverId, scopeKey: JSON.stringify([serverId, scope.accountId, 'machine-save-preset']), onExecuted: () => {} });
   const client = React.useMemo(() => createMachinePresetCollectionClient(scope, homeId), [homeId, scope]);
@@ -128,7 +130,7 @@ function MachineSavePresetModal(props: MachineSavePresetProps & CustomModalInjec
   });
   const origin = (source: MachineSetupSourceEntryV1) => source.kind === 'direct' ? nameOf(source) : t('machinePresets.setup.tab.fromPreset', { preset: nameOf(source) });
   const itemRow = (row: MachineSetupCaptureRow) => {
-    const read = machineSetupItemReadRow(row.item, machineSetupItemPresentation(row.item, offers));
+    const read = machineSetupItemReadRow(row.item, machineSetupItemPresentation(row.item, offers, agents.offers));
     const on = !unticked.has(row.key);
     return <Item key={row.key} testID={`machine-save-preset.item:${row.key}`} {...read} subtitle={joinHappierFacts(origin(row.source), read.subtitle)}
       subtitleLines={0} accessibilityRole="checkbox" accessibilityChecked={on} showChevron={false}
@@ -156,7 +158,7 @@ function MachineSavePresetModal(props: MachineSavePresetProps & CustomModalInjec
           ]} /> : null}
       </ItemGroup>
       <ItemGroup title={t('machinePresets.setup.tab.captureSaved')} testID="machine-save-preset.saved">{null}</ItemGroup>
-      {KIND_GROUPS.map(({ kind, title }) => {
+      {Object.entries(KIND_GROUP_TITLES).map(([kind, title]) => {
         const ofKind = capture.rows.filter((row) => row.item.kind === kind);
         const kindFacts = kind === 'setupRecipe' ? capturedFacts : [];
         const count = ofKind.length + kindFacts.length;

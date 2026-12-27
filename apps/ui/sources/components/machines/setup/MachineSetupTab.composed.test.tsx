@@ -2110,12 +2110,29 @@ describe('Machine → Setup tab (P-M1)', () => {
     });
     const serverId = resolveServerProfileScopeIdForIdentifier(home);
     await publishManagedDevbox(serverId);
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+      await import('@/sync/domains/plugins/availability/projection');
+    const { PluginAccountAvailabilityIntentReadResponseV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+      availabilityCursor: 1, hostingCapability: { enabled: false },
+      intent: { pluginId: bundledSetupPluginId, desiredVersion: bundledSetupManifest.version, enabled: true,
+        offlineUiHosting: 'disabled', writableCollections: [], revision: 'intent-1' },
+      release: { ref: { pluginId: bundledSetupPluginId, version: bundledSetupManifest.version },
+        archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: bundledSetupManifest,
+        collectionContracts: [], uiSlots: [],
+        packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+      packageAssets: [], uiArtifacts: [],
+    });
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    replacePluginAccountAvailabilityProjection({ scope: { serverId, accountId: 'owner' },
+      snapshot: { availabilityCursor: 1, intentReads: [{ pluginId: bundledSetupPluginId, response }], materializations: [], snapshots: [] } });
     harness.answer(home, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [presetWire(preset('web', 'Web server'))] } });
     const docker = MachinePresetItemV1Schema.parse({ kind: 'softwareRecipe', selection: { ref: { pluginId: 'tools.example', recipeId: 'docker', revision: '1' }, inputs: {} } });
-    const firewall = MachinePresetItemV1Schema.parse({ kind: 'setupRecipe', selection: { ref: { pluginId: 'tools.example', recipeId: 'firewall', revision: '1' }, inputs: {} } });
+    const journal = MachinePresetItemV1Schema.parse({ kind: 'setupRecipe', selection: { ref: { pluginId: bundledSetupPluginId, recipeId: 'journal', revision: '1' }, inputs: {} } });
     const keep = MachinePresetItemV1Schema.parse({ kind: 'softwareRecipe', selection: { ref: { pluginId: 'tools.example', recipeId: 'node', revision: '1' }, inputs: {} } });
+    const agent = MachinePresetItemV1Schema.parse({ kind: 'agent', agentId: 'example.agent/coder' });
     const sources = [
-      { kind: 'accountPreset' as const, presetId: 'web', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: { items: [firewall, docker] } },
+      { kind: 'accountPreset' as const, presetId: 'web', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: { items: [journal, docker, agent] } },
       { kind: 'direct' as const, setup: { items: [keep] } },
     ];
     const storedMachine = createMachineFixture({ id: 'devbox', metadata: { ...createMachineFixture().metadata!,
@@ -2161,14 +2178,17 @@ describe('Machine → Setup tab (P-M1)', () => {
     const setChrome = vi.fn();
     const onClose = vi.fn();
     const modal = await renderScreen(<shown.component {...shown.props} setChrome={setChrome} onClose={onClose} />);
-    await waitForHomeGovernance(() => expect(modal.findByTestId('machine-save-preset.item:0.0')).not.toBeNull());
+    const agentId = 'machine-save-preset.item:0.2';
+    const agentRow = modal.findAll(node => node.props.testID === agentId && node.props.accessibilityRole === 'checkbox').at(0);
+    expect(agentRow?.props.accessibilityChecked).toBe(true);
+    await waitForHomeGovernance(() => expect(modal.getTextContent()).toContain('Journal'));
     // Unticking drops one item from the copy; the Machine's own setup is not edited.
-    await modal.pressByTestIdAsync('machine-save-preset.item:0.0');
+    await modal.pressByTestIdAsync(agentId);
     const save = () => (setChrome.mock.calls.at(-1)![0] as { footer: React.ReactElement<{ primary: { onPress(): void } }> }).footer.props.primary;
     const readsBeforeSave = harness.requestsFor('/v1/machines/read-batch').length;
     await act(async () => save().onPress());
     await waitForHomeGovernance(() => expect(created).toBeDefined());
-    expect(created!.setup.items).toEqual([docker, keep]);
+    expect(created!.setup.items).toEqual([journal, docker, keep]);
     expect(created!.name).toContain('devbox');
     expect(created).not.toHaveProperty('launch');
     expect(created).not.toHaveProperty('controller');
