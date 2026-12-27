@@ -72,7 +72,6 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
   run: (engine: SimulatedEngine & {
     vendor: {
       emitStdout(line: string): void;
-      refuseStart(message: string, code?: number, data?: object): void;
       loseConversation(): void;
     };
     writePreflightExecutable(name: string): string;
@@ -311,7 +310,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
                 const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve,
                   reject(error) {
                     // ACP acknowledges the barrier by rejecting the unknown fixture method.
-                    if ('code' in error && error.code === RequestError.methodNotFound().code) resolve();
+                    if ('code' in error && error.code === RequestError.methodNotFound().code) resolve(undefined);
                     else reject(error);
                   },
                 }));

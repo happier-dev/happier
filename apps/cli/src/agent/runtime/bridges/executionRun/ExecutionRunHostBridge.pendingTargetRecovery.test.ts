@@ -401,7 +401,7 @@ async function createNarrationHarness(detached: boolean, sendAcp?: ExecutionRunT
   const harness = createHarness(detached, !detached, sendAcp, undefined, undefined, undefined, undefined, {
     engineRegistry, profileCatalog, nativeModelRegistry, runtimeAccountId: 'account-1', parentModelId, readNativeOfferedModel,
   });
-  const listReviewEngines = () => buildReviewEngineInventoryItems({ registrySnapshot: nativeModelRegistry, cwd: directory, readNativeOfferedModel });
+  const listReviewEngines = () => buildReviewEngineInventoryItems({ registrySnapshot: nativeModelRegistry });
   return { harness, narrator, modelId, listReviewEngines };
 }
 

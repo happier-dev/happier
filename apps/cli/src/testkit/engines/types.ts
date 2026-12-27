@@ -62,7 +62,7 @@ export interface SimulatedVendor {
   /** End the running turn because the plan lacks the model; only for an engine whose vendor reports that as a sign-in error. */
   refusePlan?(message: string): Promise<void>;
   /** From now on the vendor starts nothing and says why. */
-  refuseStart(reason: string, acpCode?: number): void;
+  refuseStart(reason: string, acpCode?: number, acpData?: object): void;
   /** Take the next message, but break the connection instead of confirming it. */
   loseNextAnswer(activityBeforeRefusal?: 'before-refusal'): void;
   /** Refuses the next message before any work, where the vendor's protocol can do so after taking it. */

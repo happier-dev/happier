@@ -17,10 +17,9 @@ import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 const run = createRunDirs({ runLabel: 'core' });
 
 function readSessionHostTraffic(proxy: HttpRequestRecordingProxy) {
-  return proxy.entries().filter(request => {
-    const process = readRequestOrigin(request.headers[REQUEST_ORIGIN_HEADER])?.process;
-    return process === 'session-host' || process === 'runner';
-  }).map(request => ({ method: request.method, status: request.statusCode }));
+  return proxy.entries().filter(request =>
+    readRequestOrigin(request.headers[REQUEST_ORIGIN_HEADER])?.process === 'session-host',
+  ).map(request => ({ method: request.method, status: request.statusCode }));
 }
 
 it('starts the native runner through the same-Home route configured for the daemon', async () => {

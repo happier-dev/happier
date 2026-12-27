@@ -396,7 +396,7 @@ export async function openSession(
       ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       sendAgentMessageEphemeral: async (provider, body, opts) => {
         drafts.set(opts.localId, [provider, body, opts]);
-        return { accepted: true, epoch: 0 };
+        return { accepted: true as const, epoch: 0 };
       },
       settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
       ...(engine.sessionPlan?.externalSessionHostOperations ? {

@@ -72,7 +72,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
           unset: request.launchEnvironment?.unset?.filter(key => !Object.hasOwn(launchEnvironment.values, key)) ?? [],
         } }, { ...host, executionRun: { ...host.executionRun, services: { ...host.executionRun.services, nativeHome, auth } } });
       }
-      if ('sessionId' in request && 'session' in host) {
+      if ('sessionId' in request && host.session) {
         return codex.sessions.open(request, { ...host, session: { ...host.session, services: { ...host.session.services, nativeHome, auth } } });
       }
       throw new Error('Unexpected Codex conversation scope');
