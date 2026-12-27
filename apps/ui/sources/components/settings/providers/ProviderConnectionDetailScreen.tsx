@@ -336,10 +336,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         pickerSourceKind ? { kind: pickerSourceKind, serverId, enabled: focused } : undefined);
     // The Connection section's Models row opens the connection's Models page (lab PD1).
     const openModels = React.useCallback(() => {
-        const result = runGuardedNavigation(() => router.push(providerConnectionModelsRoute(props.connectionId, {
+        router.push(providerConnectionModelsRoute(props.connectionId, {
             machine: providerTarget.selection.selectedTarget ?? undefined,
-        }) as never));
-        if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionDetailScreen.openModels' });
+        }) as never);
     }, [props.connectionId, providerTarget.selection.selectedTarget, router]);
     // Availability, machine grants, Team sharing and endpoint addresses are rare: one Advanced
     // disclosure holds them, opened by the person, or by itself when one of them needs attention.
@@ -1109,7 +1108,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             id: 'plugin',
             testID: 'provider-connection-menu-plugin',
             title: t('settingsPlugins.managePlugin'),
-            onSelect: () => { void runGuardedNavigation(() => router.push(buildPluginDetailRoute('app', contributionIdentity.identity.pluginId) as never)); },
+            onSelect: () => router.push(buildPluginDetailRoute('app', contributionIdentity.identity.pluginId) as never),
         }] : []),
         ...(providerMenu && websiteUrl ? [{
             id: 'website',
@@ -1127,9 +1126,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             id: 'edit',
             testID: 'provider-connection-menu-edit',
             title: t('settingsProvidersCollection.editConnection'),
-            onSelect: () => { void runGuardedNavigation(() => router.push(providerConnectionEditRoute(props.connectionId, {
+            onSelect: () => router.push(providerConnectionEditRoute(props.connectionId, {
                 machine: providerTarget.selection.selectedTarget ?? undefined,
-            }) as never)); },
+            }) as never),
         }] : []),
         ...(connection.role === 'default' && connection.contributionKey !== null && connection.displayNameMode === 'custom' ? [{
             id: 'useAutomaticName',
