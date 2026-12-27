@@ -296,10 +296,17 @@ async function prepareAgentLaunchMaterials(input: AgentLaunchPayload, agentHome:
 }
 
 async function publishPreparedAgentLaunchMaterials({ entries }: Awaited<ReturnType<typeof prepareAgentLaunchMaterials>>): Promise<void> {
-  await Promise.all(entries.map(async (entry) => {
+  const publications = entries.map(async (entry) => {
     if (entry.current && (entry.current.mode & 0o777) === 0o600 && entry.bytes.equals(await readFile(entry.path))) return;
     await writeBytesAtomic(entry.path, entry.bytes);
-  }));
+  });
+  try {
+    await Promise.all(publications);
+  } catch (error) {
+    // Cleanup can unlink selected files once all their publishers have stopped.
+    await Promise.allSettled(publications);
+    throw error;
+  }
 }
 
 /** The existing materialization lease supplies this complete, selected projection. */

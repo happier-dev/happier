@@ -29,6 +29,13 @@ import { deriveAgentIsolationMemberIdentity } from './provisioning';
 const publicationFailure = vi.hoisted(() => ({
   destination: '', previouslyPublished: '', observedBytes: undefined as Uint8Array | undefined,
   firstPublished: Promise.withResolvers<void>(),
+  pendingDestination: '',
+  agentHome: '',
+  pendingRename: Promise.withResolvers<void>(),
+  releaseRename: Promise.withResolvers<void>(),
+  failedTemporaryFile: '',
+  cleanupOverlappedRename: false,
+  renameSettled: false,
   custodianTools: '',
 }));
 // Fail only the final OS publication of the second file. The first selected
@@ -40,10 +47,29 @@ vi.mock('node:fs/promises', async importOriginal => {
       throw Object.assign(new Error('fixture member cannot write custodian tools'), { code: 'EACCES' });
     }
     return actual.mkdir(...args);
+  }, realpath: async (...args: Parameters<typeof actual.realpath>) => {
+    if (args[0] === publicationFailure.agentHome && publicationFailure.failedTemporaryFile && !publicationFailure.renameSettled) {
+      publicationFailure.cleanupOverlappedRename = true;
+    }
+    return actual.realpath(...args);
+  }, unlink: async (...args: Parameters<typeof actual.unlink>) => {
+    await actual.unlink(...args);
+    if (args[0] === publicationFailure.failedTemporaryFile) {
+      // Let the rejection reach launch teardown before the held rename returns.
+      setImmediate(() => publicationFailure.releaseRename.resolve());
+    }
   }, rename: async (...args: Parameters<typeof actual.rename>) => {
+    if (args[1] === publicationFailure.pendingDestination) {
+      publicationFailure.pendingRename.resolve();
+      await publicationFailure.releaseRename.promise;
+      try { await actual.rename(...args); } finally { publicationFailure.renameSettled = true; }
+      return;
+    }
     if (String(args[1]) === publicationFailure.destination) {
       await publicationFailure.firstPublished.promise;
+      await publicationFailure.pendingRename.promise;
       publicationFailure.observedBytes = await actual.readFile(publicationFailure.previouslyPublished);
+      publicationFailure.failedTemporaryFile = String(args[0]);
       throw Object.assign(new Error('publication failed'), { code: 'EIO' });
     }
     await actual.rename(...args);
@@ -62,6 +88,13 @@ afterEach(async () => {
   publicationFailure.destination = '';
   publicationFailure.previouslyPublished = '';
   publicationFailure.observedBytes = undefined;
+  publicationFailure.pendingDestination = '';
+  publicationFailure.agentHome = '';
+  publicationFailure.pendingRename = Promise.withResolvers<void>();
+  publicationFailure.releaseRename = Promise.withResolvers<void>();
+  publicationFailure.failedTemporaryFile = '';
+  publicationFailure.cleanupOverlappedRename = false;
+  publicationFailure.renameSettled = false;
   publicationFailure.custodianTools = '';
   vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -340,7 +373,7 @@ describe('Agent launch runtime home', () => {
     expect(await readdir(join(agentHome, 'runtime'))).toEqual(['lease-owned']);
   });
 
-  it('removes already-published selected bytes when a later OS publication fails', async () => {
+  it('drains selected publications before cleaning up after an OS publication failure', async () => {
     const agentHome = await home();
     const launch = payload(agentHome);
     const retainedState = join(launch.runtimeHome, 'native-home/projects/workspace/session.jsonl');
@@ -348,10 +381,13 @@ describe('Agent launch runtime home', () => {
     await writeFile(retainedState, 'provider-created-resume-state', { mode: 0o600 });
     publicationFailure.previouslyPublished = join(launch.runtimeHome, '.provider/auth');
     publicationFailure.destination = join(launch.runtimeHome, 'files/token.bin');
+    publicationFailure.pendingDestination = join(launch.runtimeHome, '.happier/session-mcp.json');
+    publicationFailure.agentHome = agentHome;
     await expect(executeAgentLaunchPayload(launch, {
       agentHome, input: Readable.from([]), stdout: new PassThrough(), stderr: new PassThrough(),
     })).rejects.toMatchObject({ code: 'EIO' });
     expect(publicationFailure.observedBytes).toEqual(Buffer.from([0, 255, 10]));
+    expect(publicationFailure.cleanupOverlappedRename).toBe(false);
     await expect(stat(publicationFailure.previouslyPublished)).rejects.toMatchObject({ code: 'ENOENT' });
     await expectTransientMaterialRemoved(launch);
     expect(await readFile(retainedState, 'utf8')).toBe('provider-created-resume-state');
