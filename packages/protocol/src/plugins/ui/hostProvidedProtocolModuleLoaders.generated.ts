@@ -157,6 +157,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/actionPolicyActionFamily': () => require('@happier-dev/protocol/actions/actionPolicyActionFamily'),
     '@happier-dev/protocol/actions/actionPolicyActionIds': () => require('@happier-dev/protocol/actions/actionPolicyActionIds'),
     '@happier-dev/protocol/actions/actionReadOnlyProfile': () => require('@happier-dev/protocol/actions/actionReadOnlyProfile'),
+    '@happier-dev/protocol/actions/actionReadOnlyProfileIds.generated': () => require('@happier-dev/protocol/actions/actionReadOnlyProfileIds.generated'),
     '@happier-dev/protocol/actions/actionRefusalDiagnostic': () => require('@happier-dev/protocol/actions/actionRefusalDiagnostic'),
     '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1': () => require('@happier-dev/protocol/actions/actionRequestAttributionSchemaV1'),
     '@happier-dev/protocol/actions/actionRequestAttributionV1': () => require('@happier-dev/protocol/actions/actionRequestAttributionV1'),
