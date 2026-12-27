@@ -704,6 +704,47 @@ describe('Team seat review sheet', () => {
     await screen.unmount();
   });
 
+  it('keeps the seats and bill the owner agreed to once the Home counts the added seat', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    const before = seats({ nextSeatDueNowMinor: 1200 });
+    harness.answer(serverId, SEATS_PATH, { body: before });
+    harness.answer(serverId, DECIDE_PATH, { body: { requestId: 'seat-1', status: 'confirmed' } });
+    const setChrome = vi.fn();
+    const { TeamSection } = await import('../TeamSection');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+    const screen = await renderScreen(
+      <TeamSection serverId={serverId} teamId="team-1" title="Seats">
+        {(context) => (
+          <TeamSeatReviewSheet
+            context={context}
+            subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z' }}
+            seats={before}
+            onClose={vi.fn()}
+            setChrome={setChrome}
+          />
+        )}
+      </TeamSection>,
+    );
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('6 → 7'));
+    const chrome = () => setChrome.mock.calls.at(-1)?.[0] as { footer: React.ReactElement; subtitle?: string };
+    const footer = await renderScreen(chrome().footer);
+    await footer.pressByTestIdAsync('team-seat-review-confirm');
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seat-review-result'));
+    const reads = harness.requestsFor(SEATS_PATH).length;
+    harness.answer(serverId, SEATS_PATH, { body: {
+      ...before, paidSeats: before.paidSeats + 1, activeMemberCount: before.activeMemberCount + 1, pendingRequests: [],
+    } });
+    await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+    await vi.waitFor(() => expect(harness.requestsFor(SEATS_PATH).length).toBeGreaterThan(reads));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(chrome().subtitle).toContain('count=7');
+    expect(screen.getTextContent()).toContain('6 → 7');
+    expect(screen.getTextContent()).toContain('$168');
+    await footer.unmount();
+    await screen.unmount();
+  });
+
   it.each([
     { name: 'buys a seat for the rest of the month', team: { nextSeatDueNowMinor: 1200 }, shows: ['6 → 7', 'teams.billing.aboutAmount(amount=$12)', '$168'], hides: [] as string[], renews: false },
     { name: 'fills a paid seat for nothing now', team: { paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 0 }, shows: ['$0', '$72'], hides: ['→', '$96'], renews: false },

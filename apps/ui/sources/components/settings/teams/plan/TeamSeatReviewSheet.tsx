@@ -24,7 +24,7 @@ import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/uti
 import { teamRoleDescription, teamRoleLabel } from '../teamLabels';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
-import { readTeamSeatCost, TeamSeatReceipt } from './TeamSeatReceipt';
+import { readTeamSeatCost, TeamSeatReceipt, type TeamSeatCost } from './TeamSeatReceipt';
 import { useTeamPlanRead } from './useTeamPlanRead';
 
 type SeatedRole = Exclude<TeamRoleV1, 'guest'>;
@@ -115,7 +115,12 @@ export function TeamSeatReviewSheet(
   const [failure, setFailure] = React.useState<HomeDomainFailure<string> | null>(null);
   const request = subject.kind === 'request';
   const { value: currentSeats, reload: reloadSeats } = useTeamPlanRead(context, readTeamSeats);
-  const cost = readTeamSeatCost(currentSeats ?? props.seats, locale);
+  const quotedSeats = currentSeats ?? props.seats;
+  // Stable between reads: the chrome effect below depends on it.
+  const quotedCost = React.useMemo(() => readTeamSeatCost(quotedSeats, locale), [locale, quotedSeats]);
+  // The answer keeps the seats and prices the person agreed to; the live read then already counts the added seat.
+  const [agreedCost, setAgreedCost] = React.useState<TeamSeatCost | null>(null);
+  const cost = agreedCost ?? quotedCost;
   const { seats, monthlyIncrease, renewsAgain } = cost;
   const currentRequest = request
     ? currentSeats?.pendingRequests.find((item) => item.id === subject.requestId)
@@ -150,6 +155,7 @@ export function TeamSeatReviewSheet(
   // The Home's refusal stays beside the choice in the Team's own failure words; declining the approval says nothing.
   const refused = React.useCallback((failure: HomeDomainFailure<string>) => {
     setPhase({ kind: 'choose' });
+    setAgreedCost(null);
     setFailure(failure);
   }, []);
 
@@ -173,6 +179,7 @@ export function TeamSeatReviewSheet(
     if (phase.kind !== 'choose' || reviewEnded) return;
     if (!charges) return onClose();
     setFailure(null);
+    setAgreedCost(cost);
     setPhase({ kind: 'busy' });
     if (subject.kind === 'request') return decide(subject.requestId, 'approve');
     const target = {
@@ -198,6 +205,7 @@ export function TeamSeatReviewSheet(
   }, [
     charges,
     context,
+    cost,
     decide,
     finish,
     onClose,
