@@ -1,6 +1,6 @@
 import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema,
   type DiscussionCreateInputV1 } from '../../discussions/actions.js';
-import { DiscussionSecondOpinionStartInputV1Schema, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
+import { DiscussionSecondOpinionStartInputV1Schema, projectConfirmedSecondOpinionParticipantsV1, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
 import { DiscussionSecondOpinionPreviewResponseV1Schema, resolveDiscussionSecondOpinionSourceGrantsV1, type DiscussionSecondOpinionPreviewInputV1,
   type DiscussionSecondOpinionPreviewV1, type DiscussionSecondOpinionSourceV1 } from '../../discussions/secondOpinion.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
@@ -117,6 +117,7 @@ export async function readDiscussionSecondOpinionSourceV1(source: DiscussionSeco
 function matchesConfirmedPreview(current: DiscussionSecondOpinionPreviewV1, confirmed: DiscussionSecondOpinionPreviewV1): boolean {
   if (!sameStrictJsonValue(current.source, confirmed.source) || current.reviewers.length !== confirmed.reviewers.length
     || !sameStrictJsonValue(current.discussionAudienceAccountIds, confirmed.discussionAudienceAccountIds)
+    || !sameStrictJsonValue(current.additionalDiscussionAccountIds ?? [], confirmed.additionalDiscussionAccountIds ?? [])
     || !sameStrictJsonValue(current.publisher, confirmed.publisher)
     || !current.missingDiscussionSourceAccountIds.every(id => confirmed.missingDiscussionSourceAccountIds.includes(id))) return false;
   return current.reviewers.every((reviewer, index) => {
@@ -212,7 +213,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     stage = 'create';
     const created = await child('discussion.create', prepareAnchoredDiscussionCreateV1({ source: request.source,
       title: request.title, quote, creationLocalId: request.retry.creationLocalId, quoteLocalId: request.retry.quoteLocalId,
-      participants: request.participants }), context);
+      participants: projectConfirmedSecondOpinionParticipantsV1(request) }), context);
     if (!created.ok) return pending(created);
     const resource = DiscussionCreateResultV1Schema.safeParse(created.result);
     if (!resource.success || !sameHome(resource.data.serverId, context.serverId)) return pending('invalid_action_output');

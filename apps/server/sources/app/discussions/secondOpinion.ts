@@ -152,7 +152,6 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         ? preloadedActorEncryptionMode
         : (await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { encryptionMode: true } }))?.encryptionMode;
     if (actorEncryptionMode !== 'plain' && actorEncryptionMode !== 'e2ee') return discussionFailure('discussion_content_unavailable');
-    const discussionAudience = [...new Set([input.actorAccountId, ...(request.participants ?? []).map(participant => participant.accountId)])].sort();
 
     for (const sessionId of targetSessionIds) {
         if (accessBySession.get(sessionId)?.capabilities.submitAgentInput !== true) {
@@ -225,6 +224,29 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
             destinationPublic: isPublicSessionShareActive(session.publicShare),
         });
     }
+
+    // A reviewer Session's readers see the Discussion through its answers. Admit them as readers
+    // of the new Discussion, independently of whom the author addressed in the question.
+    const requiredReaderIds = [...new Set(request.reviewers.flatMap(({ selection }) => {
+        if (selection.kind !== 'session') return [];
+        const session = sessionAudiences.get(selection.session.sessionId)!;
+        return session.destinationPublic ? [] : session.audienceAccountIds;
+    }))].filter(accountId => accountId !== input.actorAccountId && !validatedExternalParticipants.has(accountId));
+    const additionalDiscussionAccountIds: string[] = [];
+    if (requiredReaderIds.length > 0) {
+        const validation = await validateResourceGrantAccountPrincipalsInTx(tx, {
+            actorAccountId: input.actorAccountId,
+            ownerAccountId: input.actorAccountId,
+            accountIds: requiredReaderIds,
+        });
+        for (const [accountId, error] of validation) {
+            if (error !== null) continue;
+            additionalDiscussionAccountIds.push(accountId);
+            validatedExternalParticipants.add(accountId);
+        }
+        additionalDiscussionAccountIds.sort();
+    }
+    const discussionAudience = [input.actorAccountId, ...validatedExternalParticipants].sort();
 
     // One structural readability resolution over the union of Discussion and target Session audiences.
     const allCheckedAccountIds = [...new Set([
@@ -341,7 +363,9 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         reviewer.canGrantSource = reviewer.canGrantSource && reviewer.missingSourceAccountIds.every(accountId => grantableAccountIds.has(accountId));
     }
     return discussionSuccess({ source: request.source, sourceAudienceAccountIds: [...sourceAudience].sort(), sourceContentReady: sourceReady,
-        discussionAudienceAccountIds: discussionAudience, missingDiscussionSourceAccountIds,
+        discussionAudienceAccountIds: discussionAudience,
+        ...(additionalDiscussionAccountIds.length > 0 ? { additionalDiscussionAccountIds } : {}),
+        missingDiscussionSourceAccountIds,
         discussionDisclosure, canGrantSource: canGrant && missingDiscussionSourceAccountIds.every(accountId => grantableAccountIds.has(accountId)),
         ...(publisher ? { publisher } : {}), reviewers });
 }

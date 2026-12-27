@@ -1763,8 +1763,11 @@ The root token alone never authorizes model birth.
 
 Preview writes no grants or messages. Explicit Ask confirms the current human
 Discussion audience, publishing Agent Session when present, reviewer runtime and
-source access before any mutation. Every reviewer reads the source; one who can't
-yet needs a confirmed grant. Confirmed read grants use the ordinary whole-Session or
+source access before any mutation. The preview names the additional readers of the
+selected reviewer Sessions. Ask adds them as Discussion participants without
+addressing them in the question. If the proposed audience changes, the person sees
+the updated preview before committing. Every reviewer reads the source, so anyone
+who needs source access gets a confirmed grant. Confirmed read grants use the ordinary whole-Session or
 Artifact view grant and remain until revoked through that resource's owner;
 they are not temporary Discussion-scoped grants.
 

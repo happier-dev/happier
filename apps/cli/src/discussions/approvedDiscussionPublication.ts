@@ -28,7 +28,7 @@ import { deriveApprovedDiscussionMutationLocalId } from './discussionPublication
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionDraftReviewV1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionSecondOpinionStartInputV1Schema, matchesDiscussionSecondOpinionReviewerLaunchV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
+import { DiscussionSecondOpinionStartInputV1Schema, matchesDiscussionSecondOpinionReviewerLaunchV1, projectConfirmedSecondOpinionParticipantsV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { prepareAnchoredDiscussionCreateV1, prepareSecondOpinionQuestionV1, readDiscussionSecondOpinionSourceV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -236,7 +236,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const quote = await readDiscussionSecondOpinionSourceV1(root.data.source, params.executeSourceAction, sourceContext);
       const expectedCreate = prepareAnchoredDiscussionCreateV1({ source: root.data.source, title: root.data.title, quote,
         creationLocalId: root.data.retry.creationLocalId, quoteLocalId: root.data.retry.quoteLocalId,
-        ...(root.data.participants ? { participants: root.data.participants } : {}) });
+        participants: projectConfirmedSecondOpinionParticipantsV1(root.data) });
       if ('operation' in params.request) {
         actionId = 'discussion.create';
         actionInput = expectedCreate;

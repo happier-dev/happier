@@ -185,6 +185,9 @@ it('posts an approved second opinion question only to the reviewer the person ap
     res.setHeader('connection', 'close');
     const reply = (value: unknown, status = 200) => { res.statusCode = status; res.end(JSON.stringify(value)); };
     if (path === '/v1/account/encryption') return reply({ mode: 'plain', updatedAt: 1 });
+    if (path === '/v1/account/encryption/currentness') return reply({
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    });
     if (path === '/v1/features') return reply({ features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
       capabilities: { serverIdentity: { serverIdentityId } } });
     if (path === `/v1/artifacts/${artifactId}` && approval) return reply({ id: artifactId, ownerAccountId: accountId, access: 'owner',
@@ -206,9 +209,9 @@ it('posts an approved second opinion question only to the reviewer the person ap
   const sessionInputSource = { sourceSessionId: sessionId, sourceTurnId: 'original-turn', sourceInputId: 'original-input', via: 'action' as const };
   const request = DiscussionAgentPostRequestV1Schema.parse({ v: 1, sessionId, discussionId: 'discussion', request: { localId: question.localId,
     content: { t: 'plain', v: question.content }, mentionedAccountIds: [], mentionedSessionIds: [reviewerSessionId], replyTarget: question.replyTarget } });
-  const verify = (launch: Record<string, unknown>) => {
+  const verify = (launch: Record<string, unknown>, publication: typeof request | ReturnType<typeof DiscussionAgentCreateRequestV1Schema.parse> = request) => {
     stored = launch;
-    return readApprovedDiscussionPublication({ artifactId, request, credentials: { token, encryption: null }, sessionId, serverId,
+    return readApprovedDiscussionPublication({ artifactId, request: publication, credentials: { token, encryption: null }, sessionId, serverId,
       serverUrl: `http://127.0.0.1:${address.port}`, callerAuthority: 'present_user', isApprovalExecutionOriginCurrent: async () => true,
       executeSourceAction: async () => ({ ok: true, result: { ok: true, sessionId, items: [{ id: 'source-answer', seq: 1, createdAt: 1, role: 'assistant',
         semanticRole: 'assistant', kind: 'text', text: 'Source answer', truncated: false }], hasMore: false, nextCursor: null,
@@ -220,14 +223,22 @@ it('posts an approved second opinion question only to the reviewer the person ap
     ['a saved choice', { kind: 'agent' as const, choice: { kind: 'preset' as const, presetId: 'reader', presetName: 'Reader' }, placement }, { ...readOnly, profileId: 'reader' }],
   ] as const) {
     const reviewer = { selection, participantSlotId };
-    const confirmedPreview = DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [accountId], sourceContentReady: true,
-      discussionAudienceAccountIds: [accountId], missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
+    const confirmedPreview = DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [accountId, 'added-reader'], sourceContentReady: true,
+      discussionAudienceAccountIds: [accountId, 'added-reader'], additionalDiscussionAccountIds: ['added-reader'],
+      missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
       reviewers: [{ ...reviewer, sourceAccess: 'read', runtimeAccountId: accountId, audienceAccountIds: [accountId], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } }] });
     approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId },
       actionId: 'discussion.second_opinion.start', summary: 'Ask for a second opinion', decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
       actionArgs: { intent: 'ask', source, title: 'Second look', question: 'Check this answer', reviewers: [reviewer], publisherSessionId: sessionId, retry, confirmedPreview },
       executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId, serverIdentityId, accountId, sessionId, machineId,
         caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, actionId: 'discussion.second_opinion.start', requestId: 'request', sessionInputSource } });
+    const publication = DiscussionAgentCreateRequestV1Schema.parse({ v: 1, operation: 'create', sessionId,
+      request: { creationLocalId: retry.creationLocalId, anchor: created.anchor, titleContent: discussion.titleContent,
+        participants: [{ kind: 'account', accountId: 'added-reader' }], firstMessage: { localId: retry.quoteLocalId,
+          content: { t: 'plain', v: created.firstMessage.content }, mentionedAccountIds: [] } } });
+    expect.soft(await verify(launch, publication), name).toMatchObject({ serverIdentityId, sourceSession: sessionInputSource });
+    expect(await verify(launch, { ...publication, request: { ...publication.request,
+      participants: [{ kind: 'account', accountId: 'other-reader' }] } })).toBeNull();
     expect(await verify(launch), name).toMatchObject({ serverIdentityId, sourceSession: sessionInputSource });
     expect(await verify({ ...launch, permissionMode: 'yolo' }), `${name}, stored with a wider permission`).toBeNull();
   }

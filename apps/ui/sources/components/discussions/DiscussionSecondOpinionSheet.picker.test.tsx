@@ -271,7 +271,7 @@ it('asks one person who cannot read the Session yet: says it is shared with them
   await screen.unmount();
 });
 
-it('says whom to choose when a reviewer Session is read by somebody who is not asked', async () => {
+it('keeps Ask disabled while a reviewer Session has a reader outside the proposed Discussion', async () => {
   const { screen, serverId, previewPath } = await mount({ pane: true });
   const viewer = boundary.accountId(serverId);
   const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
@@ -291,8 +291,8 @@ it('says whom to choose when a reviewer Session is read by somebody who is not a
   try {
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
     await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
-    const choose = (people: string) => t('session.collaboration.discussion.secondOpinion.disclosure.choosePeople', { people });
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(choose(t('accountDisplay.unnamed'))));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.secondOpinion.disclosure.notAllowed')));
+    expect(screen.findByTestId('second-opinion.add-people')).toBeNull();
     expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
     await screen.pressByTestIdAsync('second-opinion.reviewers-more');
     await act(async () => screen.changeTextByTestId('contextual-start-who:header:input', 'Ada'));
@@ -309,14 +309,15 @@ it.each(['may share', 'may not share'])('says who runs a colleague\'s Session an
   const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
   boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
     const request = input as { reviewers: Array<{ selection: unknown }>; participants?: Array<{ accountId: string }> };
-    const audience = [viewer, ...(request.participants ?? []).map(person => person.accountId)];
-    const added = audience.includes('session-owner');
+    const audience = mayShare ? [viewer, 'session-owner'] : [viewer];
     return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer],
-      sourceContentReady: true, discussionAudienceAccountIds: audience, missingDiscussionSourceAccountIds: added ? ['session-owner'] : [],
-      discussionDisclosure: added ? { ok: false, reason: 'destination_audience_broader' } : { ok: true },
+      sourceContentReady: true, discussionAudienceAccountIds: audience,
+      ...(mayShare ? { additionalDiscussionAccountIds: ['session-owner'] } : {}),
+      missingDiscussionSourceAccountIds: mayShare ? ['session-owner'] : [],
+      discussionDisclosure: mayShare ? { ok: false, reason: 'destination_audience_broader' } : { ok: true },
       canGrantSource: mayShare, reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read', runtimeAccountId: 'session-owner',
         audienceAccountIds: [viewer, 'session-owner'], missingSourceAccountIds: ['session-owner'], canGrantSource: mayShare,
-        disclosure: { ok: false, reason: added ? 'destination_audience_broader' : 'destination_runtime_not_allowed' } })) }) } };
+        disclosure: { ok: false, reason: mayShare ? 'destination_audience_broader' : 'destination_runtime_not_allowed' } })) }) } };
   } });
   boundary.http.answer(serverId, '/v2/sessions/access-grants/set', { status: 503, body: { error: 'unavailable' } });
   const text = 'session.collaboration.discussion.secondOpinion';
@@ -330,12 +331,12 @@ it.each(['may share', 'may not share'])('says who runs a colleague\'s Session an
       expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
       return;
     }
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(`${text}.disclosure.sharePeople`, { people: person })));
-    expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
-    await screen.pressByTestIdAsync('second-opinion.add-people');
+    const namedReader = `${person}, ${t('accountDisplay.shortId', { id: 'owner' })}`;
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(`${text}.disclosure.choosePeople`, { people: namedReader })));
+    expect(screen.findByTestId('second-opinion.add-people')).toBeNull();
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
     expect(screen.getTextContent()).toContain(t(`${text}.shareAndAsk`));
-    // Adding somebody to the form shares nothing; only the press that says so does.
+    // The preview shares nothing. Only the single press that says so shares source access.
     expect(boundary.http.requestsFor('/v2/sessions/access-grants/set')).toHaveLength(0);
     await screen.pressByTestIdAsync('second-opinion.ask');
     await vi.waitFor(() => expect(boundary.http.requestsFor('/v2/sessions/access-grants/set').at(-1)?.input)
@@ -350,22 +351,19 @@ it('names the person who gets to read the Session, not the reviewer who already 
   // A colleague reads the reviewer's Session too, so they join the Discussion and need the source as well.
   boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
     const request = input as { reviewers: Array<{ selection: unknown }>; participants?: Array<{ accountId: string }> };
-    const audience = [viewer, ...(request.participants ?? []).map(person => person.accountId)];
-    const added = audience.includes('session-reader');
     return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer],
-      sourceContentReady: true, discussionAudienceAccountIds: audience, missingDiscussionSourceAccountIds: added ? ['session-reader'] : [],
-      discussionDisclosure: added ? { ok: false, reason: 'destination_audience_broader' } : { ok: true },
+      sourceContentReady: true, discussionAudienceAccountIds: [viewer, 'session-reader'],
+      additionalDiscussionAccountIds: ['session-reader'], missingDiscussionSourceAccountIds: ['session-reader'],
+      discussionDisclosure: { ok: false, reason: 'destination_audience_broader' },
       canGrantSource: true, reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read', runtimeAccountId: viewer,
         audienceAccountIds: [viewer, 'session-reader'], missingSourceAccountIds: ['session-reader'], canGrantSource: true,
-        disclosure: { ok: false, reason: added ? 'destination_audience_broader' : 'destination_runtime_not_allowed' } })) }) } };
+        disclosure: { ok: false, reason: 'destination_audience_broader' } })) }) } };
   } });
   const grantTitle = (name: string) => t('session.collaboration.discussion.secondOpinion.grantTitle', { name });
   const [beforeName, afterName] = grantTitle('|').split('|') as [string, string];
   try {
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
     await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
-    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.add-people')).not.toBeNull());
-    await screen.pressByTestIdAsync('second-opinion.add-people');
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
     const text = screen.getTextContent();
     expect(text).toContain(grantTitle(t('accountDisplay.unnamed')));

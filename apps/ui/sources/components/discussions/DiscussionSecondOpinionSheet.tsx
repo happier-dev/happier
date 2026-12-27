@@ -232,15 +232,6 @@ function BoundForm(
       ? chosen.filter(person => person.accountId !== participant.accountId) : [...chosen, participant];
     if (controller.updateDraft({ ...current.draft, participants })) void controller.preview();
   }, [controller, rememberPerson, takeOverSuggestion]);
-  // Whoever else reads the chosen Session joins the Discussion with it. Sharing the source stays the Ask's own step.
-  const addPeople = React.useCallback((principals: readonly SharePrincipalPresentation[]) => {
-    const current = controller.getSnapshot();
-    if (current.working || current.submitted) return;
-    principals.forEach(rememberPerson);
-    const participants = [...(current.draft.participants ?? []),
-      ...principals.flatMap(principal => principal.ref.kind === 'account' ? [principal.ref] : [])];
-    if (controller.updateDraft({ ...current.draft, participants })) void controller.preview();
-  }, [controller, rememberPerson]);
   const people = React.useMemo(() => ({ includeModels: true, fixed: snapshot.discussion !== null,
     title: t('session.collaboration.discussion.participants.peopleGroup'), onChoose: togglePerson,
     chosen: (snapshot.draft.participants ?? []).map(ref => chosenPeople[sharePrincipalKey(ref)]
@@ -418,8 +409,7 @@ function BoundForm(
           serverId={binding.scope.serverId}
           viewerAccountId={binding.scope.accountId}
           sourceTitle={sourceTitle}
-          onAddPeople={people.fixed ? null : addPeople}
-          busy={snapshot.working}
+          canAsk={sourceGrants?.ok === true}
         />
       ) : null}
     </SheetFrame>
@@ -516,7 +506,7 @@ function LockedChoiceRow(props: Readonly<{ title: string }>) {
 }
 
 type ReviewerPreview = DiscussionSecondOpinionPreviewV1['reviewers'][number];
-type ReadRowModel = Readonly<{ icon: IconName; title: string; body: string; warning?: boolean; action?: React.ReactNode }>;
+type ReadRowModel = Readonly<{ icon: IconName; title: string; body: string; warning?: boolean }>;
 
 /** "What they can read": one line per party, saying what each will be able to open. */
 function ReadsSheet(
@@ -527,11 +517,17 @@ function ReadsSheet(
     serverId: string;
     viewerAccountId: string;
     sourceTitle: string | null;
-    onAddPeople: ((people: readonly SharePrincipalPresentation[]) => void) | null;
-    busy: boolean;
+    canAsk: boolean;
   }>,
 ) {
-  const { missingDiscussionSourceAccountIds: missing, canGrantSource } = props.preview;
+  const { missingDiscussionSourceAccountIds: missing, canGrantSource, reviewers, additionalDiscussionAccountIds } = props.preview;
+  const readers = React.useMemo(() => [...new Set(reviewers.flatMap(reviewer => reviewer.audienceAccountIds))]
+    .filter(accountId => accountId !== props.viewerAccountId), [reviewers, props.viewerAccountId]);
+  const { accounts } = useDiscussionParticipantProfiles({ scope: props.accountLifetime.scope, accountLifetime: props.accountLifetime,
+    roster: null, accountIds: readers, enabled: readers.length > 0 });
+  const person = (accountId: string) => props.people.find(principal => principal.ref.kind === 'account' && principal.ref.accountId === accountId)
+    ?? presentSharePrincipal({ ref: { kind: 'account', accountId },
+      profile: accounts.get(accountId)?.profile, viewerAccountId: props.viewerAccountId });
   const others = props.preview.discussionAudienceAccountIds.filter(
     (id) => id !== props.viewerAccountId,
   ).length;
@@ -545,22 +541,14 @@ function ReadsSheet(
             : t('session.collaboration.discussion.secondOpinion.discussionPeople', { count: others }),
       }
     : canGrantSource && missing.length > 0
-      ? sourceGrantRow(joinList(props.people.flatMap(person => person.ref.kind === 'account' && missing.includes(person.ref.accountId) ? [person.displayName] : [])),
-          props.sourceTitle)
+      ? sourceGrantRow(joinList(missing.map(accountId => person(accountId).displayName)), props.sourceTitle)
     : {
         icon: 'warning',
         warning: true,
         title: t('session.collaboration.discussion.secondOpinion.discussionTitleRow'),
         body: disclosureReason(props.preview.discussionDisclosure.reason),
       };
-  const { reviewers, discussionAudienceAccountIds } = props.preview;
-  const readers = React.useMemo(() => [...new Set(reviewers.flatMap(reviewer => reviewer.audienceAccountIds))]
-    .filter(accountId => accountId !== props.viewerAccountId), [reviewers, props.viewerAccountId]);
-  const { accounts } = useDiscussionParticipantProfiles({ scope: props.accountLifetime.scope, accountLifetime: props.accountLifetime,
-    roster: null, accountIds: readers, enabled: readers.length > 0 });
-  const person = (accountId: string) => presentSharePrincipal({ ref: { kind: 'account', accountId },
-    profile: accounts.get(accountId)?.profile, viewerAccountId: props.viewerAccountId });
-  const { onAddPeople } = props;
+  const addedPeople = props.canAsk ? (additionalDiscussionAccountIds ?? []).map(accountId => person(accountId).accessibilityLabel) : [];
   return (
     <View>
       <View style={styles.hang}>
@@ -570,23 +558,21 @@ function ReadsSheet(
         />
       </View>
       <View style={styles.reads}>
-        {reviewers.map((reviewer, index) => {
-          // Its Session shows the Discussion to everybody who reads it, so they are in it before it is asked.
-          const absent = reviewer.audienceAccountIds.filter(accountId => !discussionAudienceAccountIds.includes(accountId)).map(person);
-          return <ReviewerReadRow
+        {reviewers.map((reviewer, index) => <ReviewerReadRow
             key={executableParticipantOptionId(reviewer.selection) + (reviewer.participantSlotId ?? '')}
             reviewer={reviewer}
             runner={reviewer.runtimeAccountId === null || reviewer.runtimeAccountId === props.viewerAccountId ? null : person(reviewer.runtimeAccountId).displayName}
-            absentPeople={absent.map(principal => principal.displayName)}
             unreadablePeople={reviewer.missingSourceAccountIds.map(accountId => person(accountId).displayName)}
-            onAddPeople={onAddPeople ? () => onAddPeople(absent) : null}
-            busy={props.busy}
             divider={index > 0}
             serverId={props.serverId}
             viewerAccountId={props.viewerAccountId}
-          />;
-        })}
+          />)}
         <ReadRow row={discussionRow} divider={reviewers.length > 0} />
+        {addedPeople.length > 0 ? <ReadRow divider row={{
+          icon: 'users',
+          title: t('session.collaboration.discussion.secondOpinion.addPeople'),
+          body: t('session.collaboration.discussion.secondOpinion.disclosure.choosePeople', { people: joinList(addedPeople) }),
+        }} /> : null}
       </View>
     </View>
   );
@@ -608,10 +594,7 @@ function ReviewerReadRow(
     reviewer: ReviewerPreview;
     /** The other person whose computer runs it. */
     runner: string | null;
-    absentPeople: readonly string[];
     unreadablePeople: readonly string[];
-    onAddPeople: (() => void) | null;
-    busy: boolean;
     divider: boolean;
     serverId: string;
     viewerAccountId: string;
@@ -621,28 +604,24 @@ function ReviewerReadRow(
   const name =
     useExecutableParticipantLabel(reviewer.selection, props.serverId) ??
     t('session.collaboration.discussion.heldParticipant');
-  const needsPeople = !reviewer.disclosure.ok && reviewer.disclosure.reason === 'destination_runtime_not_allowed' && props.absentPeople.length > 0;
-  const needsSource = props.unreadablePeople.length > 0;
+  const ungrantable = !reviewer.disclosure.ok && reviewer.disclosure.reason === 'destination_runtime_not_allowed'
+    && props.unreadablePeople.length > 0 && !reviewer.canGrantSource;
   const runnerReads = reviewer.runtimeAccountId === null || !reviewer.missingSourceAccountIds.includes(reviewer.runtimeAccountId);
   const row: ReadRowModel =
-    needsPeople && needsSource && !reviewer.canGrantSource
+    ungrantable
       ? {
           icon: 'warning',
           warning: true,
           title: t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name }),
           body: t('session.collaboration.discussion.secondOpinion.grantUnavailable', { name: joinList(props.unreadablePeople) }),
         }
-      : needsPeople || (!runnerReads && isRepairableSourceGap(reviewer))
+      : !runnerReads && isRepairableSourceGap(reviewer)
       ? {
           icon: 'users',
           title: props.runner === null
             ? t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name })
             : t('session.collaboration.discussion.secondOpinion.runsTitle', { person: props.runner, name }),
-          body: needsSource
-            ? t('session.collaboration.discussion.secondOpinion.disclosure.sharePeople', { people: joinList(needsPeople ? props.absentPeople : props.unreadablePeople) })
-            : t('session.collaboration.discussion.secondOpinion.disclosure.choosePeople', { people: joinList(props.absentPeople) }),
-          action: needsPeople && props.onAddPeople ? <RoundButton testID="second-opinion.add-people" size="small" display="inverted"
-            title={t('session.collaboration.discussion.secondOpinion.addPeople')} disabled={props.busy} onPress={props.onAddPeople} /> : undefined,
+          body: t('session.collaboration.discussion.secondOpinion.disclosure.sharePeople', { people: joinList(props.unreadablePeople) }),
         }
       : !reviewer.disclosure.ok && !isRepairableSourceGap(reviewer)
       ? {
@@ -679,7 +658,6 @@ function ReadRow(props: Readonly<{ row: ReadRowModel; divider: boolean }>) {
       <View style={styles.readText}>
         <Text style={styles.readTitle}>{props.row.title}</Text>
         <Text style={styles.meta}>{props.row.body}</Text>
-        {props.row.action ? <View style={styles.readAction}>{props.row.action}</View> : null}
       </View>
     </View>
   );
@@ -823,7 +801,6 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.default,
   },
   readText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
-  readAction: { flexDirection: 'row', marginTop: theme.space.s8 },
   // Read like the reviewer rows above (lab T3-A): the title in the rows' weight, the consequence beneath.
   readTitle: {
     ...Typography.variant('body'),

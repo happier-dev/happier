@@ -52,6 +52,7 @@ export const DiscussionSecondOpinionPreviewV1Schema = lazyZodSchema(() => z.stri
   sourceAudienceAccountIds: z.array(DiscussionIdSchema),
   sourceContentReady: z.boolean(),
   discussionAudienceAccountIds: z.array(DiscussionIdSchema),
+  additionalDiscussionAccountIds: z.optional(z.array(DiscussionIdSchema)),
   missingDiscussionSourceAccountIds: z.array(DiscussionIdSchema),
   discussionDisclosure: DiscussionSecondOpinionDisclosureV1Schema,
   canGrantSource: z.boolean(),

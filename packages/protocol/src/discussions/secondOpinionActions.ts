@@ -48,6 +48,15 @@ export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.s
   actionInputRefinementMessage('Ask requires the returned preview as confirmedPreview', ['confirmedPreview']))));
 export type DiscussionSecondOpinionStartInputV1 = z.infer<typeof DiscussionSecondOpinionStartInputV1Schema>;
 
+/** The confirmed Discussion audience includes the people asked and the readers admitted alongside them. */
+export function projectConfirmedSecondOpinionParticipantsV1(
+  input: Pick<DiscussionSecondOpinionStartInputV1, 'participants' | 'confirmedPreview'>,
+): DiscussionSecondOpinionStartInputV1['participants'] {
+  const additional = input.confirmedPreview?.additionalDiscussionAccountIds;
+  return additional?.length ? [...(input.participants ?? []),
+    ...additional.map(accountId => ({ kind: 'account' as const, accountId }))] : input.participants;
+}
+
 /** Exact public child shape only; the receiver separately proves this Discussion's retained creation and slot. */
 export function isDiscussionSecondOpinionModelRpcMethodV1(method: string): boolean {
   return method === RPC_METHODS.SESSION_SPAWN_NEW || method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;

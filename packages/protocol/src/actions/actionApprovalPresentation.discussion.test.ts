@@ -189,9 +189,10 @@ it('says who a second opinion asks and who can read its source from then on, by 
     source, title: 'Second opinion', question: 'Is that right?', intent: 'ask', reviewers: [{ selection }],
     participants: [{ kind: 'account', accountId: 'bob' }],
     retry: { creationLocalId: 'retry-create', quoteLocalId: 'retry-quote', questionLocalId: 'retry-question' },
-    confirmedPreview: { source, sourceAudienceAccountIds: ['alice'], sourceContentReady: true,
-      discussionAudienceAccountIds: ['alice', 'bob'], missingDiscussionSourceAccountIds: ['bob'], discussionDisclosure: broader, canGrantSource: true,
-      reviewers: [{ selection, sourceAccess: 'read', runtimeAccountId: 'carol', audienceAccountIds: ['alice', 'bob', 'carol'],
+    confirmedPreview: { source, sourceAudienceAccountIds: ['alice', 'dave'], sourceContentReady: true,
+      discussionAudienceAccountIds: ['alice', 'bob', 'carol', 'dave'], additionalDiscussionAccountIds: ['carol', 'dave'],
+      missingDiscussionSourceAccountIds: ['bob', 'carol'], discussionDisclosure: broader, canGrantSource: true,
+      reviewers: [{ selection, sourceAccess: 'read', runtimeAccountId: 'carol', audienceAccountIds: ['alice', 'bob', 'carol', 'dave'],
         missingSourceAccountIds: ['bob', 'carol'], canGrantSource: true, disclosure: broader }] } } });
   expect(unrepresentable).toBeNull();
   const named = rows.flatMap(row => row.kind === 'value'
@@ -200,9 +201,11 @@ it('says who a second opinion asks and who can read its source from then on, by 
     ['sourceSession', { kind: 'session', id: 'answered' }],
     ['reviewerSessions', { kind: 'session', id: 'reviewer' }],
     ['participants', { kind: 'account', id: 'bob' }],
+    ['addedPeople', { kind: 'account', id: 'carol' }],
+    ['addedPeople', { kind: 'account', id: 'dave' }],
     ['newReaders', { kind: 'account', id: 'bob' }],
     ['newReaders', { kind: 'account', id: 'carol' }],
   ]);
   // Every id on the card names somebody; the retry identities and the check itself are not for reading.
-  expect(rows.map(row => row.path)).toEqual(['question', 'sourceSession', 'reviewerSessions', 'participants', 'newReaders', 'title']);
+  expect(rows.map(row => row.path)).toEqual(['question', 'sourceSession', 'reviewerSessions', 'participants', 'addedPeople', 'newReaders', 'title']);
 });
