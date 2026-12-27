@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionTerminalComposerClearResultV1Schema } from '@happier-dev/protocol/sessions/control/terminalComposerClearV1';
 
 import { Modal } from '@/modal';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -43,32 +44,6 @@ function getTerminalComposerClearFailureMessage(status: unknown): string {
     }
 }
 
-function getTerminalComposerClearFailureStatus(result: unknown): string | null {
-    const value = result as {
-        ok?: unknown;
-        errorCode?: unknown;
-        error?: unknown;
-        status?: unknown;
-        result?: {
-            ok?: unknown;
-            errorCode?: unknown;
-            error?: unknown;
-            status?: unknown;
-        };
-    } | null;
-    if (!value || typeof value !== 'object') {
-        return 'clear_failed';
-    }
-    if (value.ok === false) {
-        return String(value.errorCode ?? value.status ?? value.error ?? 'clear_failed');
-    }
-    const payload = value.result;
-    if (payload && typeof payload === 'object' && payload.ok === false) {
-        return String(payload.status ?? payload.errorCode ?? payload.error ?? 'clear_failed');
-    }
-    return null;
-}
-
 export function useTerminalComposerClearAction(sessionId: string, serverId?: string | null): Readonly<{
     busy: boolean;
     clearTerminalComposer: (options?: Readonly<{ expectedStateAtMs?: number | null }>) => Promise<void>;
@@ -100,11 +75,12 @@ export function useTerminalComposerClearAction(sessionId: string, serverId?: str
                 },
             );
             if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
-            const failureStatus = getTerminalComposerClearFailureStatus(result);
-            if (failureStatus) {
-                const fallback = getTerminalComposerClearFailureMessage(failureStatus);
-                Modal.alert(t('common.error'), result.ok
-                    ? fallback : resolveActionExecutionFailureMessage(result, fallback) ?? fallback);
+            const receipt = SessionTerminalComposerClearResultV1Schema.safeParse(result.ok ? result.result : result.details);
+            if (receipt.success && !receipt.data.ok) {
+                Modal.alert(t('common.error'), getTerminalComposerClearFailureMessage(receipt.data.status));
+            } else if (!result.ok) {
+                const fallback = getTerminalComposerClearFailureMessage(result.errorCode);
+                Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, fallback) ?? fallback);
             }
         } catch (e) {
             Modal.alert(t('common.error'), e instanceof Error ? e.message : t('session.pendingMessages.clearComposer.errors.failed'));

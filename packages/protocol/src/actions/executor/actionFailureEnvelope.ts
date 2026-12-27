@@ -111,7 +111,10 @@ export function readActionFailureEnvelope(
 ): ActionExecuteFailure | null {
   if (!result || typeof result !== 'object') return null;
   const record = result as Readonly<Record<string, unknown>>;
-  const declared = options.declaredFailures?.find(branch => record[branch.discriminant] === branch.value);
+  const declared = options.declaredFailures?.find(branch => {
+    const code = record[branch.codeField];
+    return record[branch.discriminant] === branch.value && typeof code === 'string' && code.trim().length > 0;
+  });
   // This mode is used only after validating an explicitly declared output contract.
   if (options.declaredFailures !== undefined && !declared) return null;
   const rawCode = declared ? record[declared.codeField] : record.errorCode;

@@ -144,7 +144,8 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
             ...(expectedStateAtMs !== undefined ? { expectedStateAtMs } : {}),
             ...(serverId ? { serverId } : {}),
           });
-          return completeActionResult(res);
+          // Native receipts settle at the declared output boundary. Bare transport refusals keep their typed code.
+          return typeof readRecord(res)?.status === 'string' ? { ok: true, result: res } : completeActionResult(res);
         }
 
         if (actionId === 'session.pendingInput.interruptAndRun') {

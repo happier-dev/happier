@@ -343,7 +343,7 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   outputSchema: z.optional(ZodSchemaLike),
   /** Explicit domain refusal branches; other negative observations remain successful data. */
   outputFailures: z.optional(z.readonly(z.array(z.discriminatedUnion('discriminant', [
-    z.strictObject({ discriminant: z.literal('ok'), value: z.literal(false), codeField: z.enum(['code', 'reason', 'errorCode']) }),
+    z.strictObject({ discriminant: z.literal('ok'), value: z.literal(false), codeField: z.enum(['code', 'reason', 'errorCode', 'status']) }),
     z.strictObject({ discriminant: z.literal('status'), value: z.literal('error'), codeField: z.literal('errorCode') }),
   ])))),
   /** The deciding person's reduced operands; never an approval policy. */

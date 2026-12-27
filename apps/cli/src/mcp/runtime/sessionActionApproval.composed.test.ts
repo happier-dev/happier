@@ -99,7 +99,7 @@ it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
   },
 );
 
-it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny'] as const)('settles MCP terminal controls through the bound Session approval and transport: %s', async decision => {
+it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny', 'dialog_open', 'unsupported', 'precise_failure'] as const)('settles MCP terminal controls through the bound Session approval and transport: %s', async decision => {
   const sessionId = 'actionwait-session';
   let state: AgentState = { requests: {}, completedRequests: {} };
   const session = { sessionId, getAgentStateSnapshot: () => state,
@@ -114,8 +114,15 @@ it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny'] as const)('sett
   let rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
   const currentRpc = createSwapAwareRpcHandlerRegistrar(() => rpc);
   let composer = 'own terminal draft';
+  const refusedClear = decision === 'dialog_open' || decision === 'unsupported'
+    ? { ok: false, status: decision, sessionId }
+    : decision === 'precise_failure'
+      ? { ok: false, status: 'unsupported', sessionId, errorCode: 'unsupported_session_runtime_method' }
+      : null;
+  const approved = decision === 'approve' || refusedClear !== null;
   // The terminal is an OS boundary; the real Action reaches its registered Session RPC.
   currentRpc.registrar.registerHandler(SESSION_RPC_METHODS.SESSION_TERMINAL_COMPOSER_CLEAR, async () => {
+    if (refusedClear) return refusedClear;
     composer = '';
     return { ok: true, status: 'cleared', sessionId };
   });
@@ -170,19 +177,21 @@ it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny'] as const)('sett
     }
     if (decision === 'cancel') lifetime.abort();
     else await store.completeRequest({ requestId: request.requestId,
-      status: decision === 'approve' ? 'approved' : 'denied',
-      decision: decision === 'approve' ? 'approved' : 'denied',
+      status: approved ? 'approved' : 'denied',
+      decision: approved ? 'approved' : 'denied',
       extraCompletedFields: { permissionDecisionActorV1: {
         kind: 'accountUser', accountId: 'actionwait-account', relationship: 'owner',
       } } });
     const result = CallToolResultSchema.parse(await execution);
-    expect(result.isError, JSON.stringify(result.content)).toBe(decision !== 'approve');
+    expect.soft(result.isError, JSON.stringify(result.content)).toBe(decision !== 'approve');
     const text = result.content.find(block => block.type === 'text');
     expect(text?.type).toBe('text');
     const payload: unknown = text?.type === 'text' ? JSON.parse(text.text) : null;
     expect(payload).toMatchObject(decision === 'approve'
       ? { ok: true, status: 'cleared', sessionId }
-      : { errorCode: decision === 'deny' || decision === 'pending-deny' ? 'approval_rejected' : 'approval_canceled' });
+      : refusedClear
+        ? { errorCode: refusedClear.errorCode ?? refusedClear.status, details: refusedClear }
+        : { errorCode: decision === 'deny' || decision === 'pending-deny' ? 'approval_rejected' : 'approval_canceled' });
     expect(composer).toBe(decision === 'approve' ? '' : 'own terminal draft');
     expect(store.listOutstandingRequests()).toHaveLength(0);
   } finally {
