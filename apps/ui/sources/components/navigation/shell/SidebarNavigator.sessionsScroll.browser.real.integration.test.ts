@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { chromium } from 'playwright';
+import { Server } from 'socket.io';
 
 import { buildWorkspaceHistoryBrowser } from '@/dev/testkit/render/buildWorkspaceHistoryBrowser.mjs';
 import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
@@ -9,15 +10,24 @@ import { workflowRouteStartupBrowserBuildTimeoutMs } from '@/dev/testkit/render/
 let script = '';
 let origin = '';
 const server = createWorkspaceBrowserServer(() => script);
+let updates: Server | undefined;
 
 beforeAll(async () => {
     script = await buildWorkspaceHistoryBrowser({
         entryFile: 'sources/dev/testkit/render/sidebarSessionsActivityBrowser.tsx',
+        lazy: false,
+        boundaryModules: {
+            'node:async_hooks': 'sources/dev/testkit/render/workflowRouteStartupNodeBoundary.ts',
+        },
         boundaryFiles: {
             'sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js':
                 'sources/dev/testkit/mocks/bundledPluginUiAssets.ts',
             'sources/text/localeAssets.generated.js': 'sources/dev/testkit/mocks/emptyLocaleAssets.ts',
         },
+    });
+    updates = new Server(server, { path: '/v1/updates' });
+    updates.on('connection', socket => {
+        socket.on('ping', acknowledge => acknowledge({ ok: true }));
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -26,13 +36,15 @@ beforeAll(async () => {
 }, workflowRouteStartupBrowserBuildTimeoutMs);
 
 afterAll(async () => {
-    if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await updates?.close();
 });
 
 it('reveals the docked Sessions list at the same offset and first visible Session', async () => {
     const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
     try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
+        const pageErrors: string[] = [];
+        page.on('pageerror', error => pageErrors.push(error.message.slice(0, 300)));
         await page.goto(origin);
         await page.addScriptTag({ url: `${origin}/bundle.js` });
         await page.evaluate(() => (globalThis as typeof globalThis & {
@@ -41,7 +53,7 @@ it('reveals the docked Sessions list at the same offset and first visible Sessio
 
         const sidebar = page.getByTestId('navigation-sidebar');
         const activity = page.locator('html');
-        const list = sidebar.locator('div:has(> .legend-list-content-container)');
+        const list = sidebar.locator('.legend-list-content-container').locator('..');
         const readViewport = () => list.evaluate(node => {
             const viewport = node.getBoundingClientRect();
             const rows = [...node.querySelectorAll<HTMLElement>('[data-testid^="session-list-item-session:"]')]
@@ -51,7 +63,25 @@ it('reveals the docked Sessions list at the same offset and first visible Sessio
                 .map(row => row.id);
             return { offset: node.scrollTop, rows };
         });
-        await expect.poll(() => list.evaluate(node => node.scrollHeight - node.clientHeight)).toBeGreaterThan(1372);
+        try {
+            await list.waitFor({ state: 'visible' });
+            await expect.poll(() => list.evaluate(node => node.scrollHeight - node.clientHeight)).toBeGreaterThan(1372);
+        } catch (error) {
+            const rendered = await page.evaluate(() => ({
+                activity: document.documentElement.dataset.sessionsActivity,
+                request: document.documentElement.dataset.sessionListRequest,
+                observation: (globalThis as typeof globalThis & {
+                    sidebarSessionsActivityBrowser: { readListObservation(): unknown };
+                }).sidebarSessionsActivityBrowser.readListObservation(),
+                text: document.getElementById('root')?.textContent?.slice(0, 400),
+                rowCount: document.querySelectorAll('[data-testid^="session-list-item-session:"]').length,
+                viewport: Array.from(document.querySelectorAll('.legend-list-content-container'), node => ({
+                    scrollHeight: node.parentElement?.scrollHeight,
+                    clientHeight: node.parentElement?.clientHeight,
+                })),
+            }));
+            throw new Error(JSON.stringify({ rendered, pageErrors, sockets: updates?.sockets.sockets.size }), { cause: error });
+        }
         const original = await list.elementHandle();
         for (const offset of [1372, 450]) {
             await list.evaluate((node, top) => node.scrollTo({ top, behavior: 'instant' }), offset);
