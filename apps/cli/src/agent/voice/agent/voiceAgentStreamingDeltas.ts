@@ -43,7 +43,7 @@ function appendSpeechText(stream: VoiceStreamingOutputState, patch: VoiceStreami
   patch({ outputSpeechBuffer: `${stream.outputSpeechBuffer}${text}` });
 }
 
-export function flushVoiceAgentStreamingSpeech(
+function flushVoiceAgentStreamingSpeech(
   stream: VoiceStreamingOutputState,
   patch: VoiceStreamingOutputPatch,
   force = false,
@@ -57,15 +57,13 @@ export function flushVoiceAgentStreamingSpeech(
   }
 }
 
-/** Admit speech from either a native snapshot or the shared direct-stream chunker. */
-export function publishVoiceAgentSpeechSegment(
+function publishVoiceAgentSpeechSegment(
   stream: VoiceStreamingOutputState,
   patch: VoiceStreamingOutputPatch,
   candidateText: string,
-  separator = '',
 ): void {
     if (stream.done || stream.outputIncomplete) return;
-    const prefix = stream.outputSpeechText ? stream.outputSpeechText + separator : '';
+    const prefix = stream.outputSpeechText;
     const candidate = {
       v: 1,
       kind: 'speech_segment',

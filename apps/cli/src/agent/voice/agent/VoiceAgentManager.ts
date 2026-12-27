@@ -20,7 +20,6 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { VoiceLocalConversationSchema } from '@happier-dev/protocol/voice/settings/localConversation';
 import { ExecutionRunTurnStreamEventErrorSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { createVoiceAgentOutputTurnV1, fitVoiceAgentOutputTextV1, ingestVoiceAgentOutputEventV1, VOICE_HISTORY_CONTEXT_FIT_STATUS_TEXT, VOICE_OUTPUT_INCOMPLETE_TEXT } from '@happier-dev/protocol/voice/outputEvents';
-import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/speechText';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { BackendTargetRefV1, ExecutionRunResumeHandle } from '@happier-dev/protocol';
@@ -32,7 +31,7 @@ import {
   buildVoiceAgentSeededUserTurnPrompt,
   buildVoiceAgentUserTurnPrompt,
 } from './voiceAgentPrompts';
-import { finalizeVoiceAgentStreamingSpeech, ingestVoiceAgentStreamingDelta, publishVoiceAgentSpeechSegment } from './voiceAgentStreamingDeltas';
+import { finalizeVoiceAgentStreamingSpeech, ingestVoiceAgentStreamingDelta } from './voiceAgentStreamingDeltas';
 import { listDisabledActionIdsForSurface } from '@/settings/actionsSettings';
 import { resolveCliMemoryRecallGuidanceEnabled } from '@/agent/prompts/library/resolveCliMemoryRecallGuidanceEnabled';
 import type {
@@ -1363,10 +1362,6 @@ export class VoiceAgentManager {
               ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
             });
             if (!authority.ok) throw Object.assign(new Error(authority.error), { code: authority.errorCode });
-            const chunker = createStreamingSpeechTextChunker({ targetChars: stream.targetChars });
-            const publishChunks = (chunks: readonly string[]) => {
-              for (const chunk of chunks) publishVoiceAgentSpeechSegment(stream, patchSpeech, chunk, ' ');
-            };
             trace?.({ phase: 'agent_dispatch' });
             direct = await directTurn({
               userText: params.userText,
@@ -1380,12 +1375,12 @@ export class VoiceAgentManager {
                 if (stream.cancelled) return;
                 stream.traceFirstText?.({ phase: 'agent_first_text', source: 'delta' });
                 delete stream.traceFirstText;
-                publishChunks(chunker.push(delta));
+                ingestVoiceAgentStreamingDelta(stream, patchSpeech, delta);
               },
             });
             if (settleCancelled()) return;
             ensureCurrent();
-            publishChunks(chunker.flush());
+            finalizeVoiceAgentStreamingSpeech(stream, patchSpeech);
             if (direct.sentPreparedPrompt) {
               if (params.durableUserTranscriptLocalId) followContext?.acknowledgeAccepted({
                 kind: 'admitted_input', localInputId: params.durableUserTranscriptLocalId, userMessageSeq: null,

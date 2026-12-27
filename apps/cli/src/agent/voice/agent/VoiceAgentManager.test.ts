@@ -110,11 +110,12 @@ async function readVoiceAgentTurnStreamUntilDone(args: Readonly<{
   };
   voiceAgentId: string;
   streamId: string;
+  cursor?: number;
   maxEvents?: number;
   maxReads?: number;
 }>): Promise<VoiceAgentTurnStreamEvent[]> {
   const events: VoiceAgentTurnStreamEvent[] = [];
-  let cursor = 0;
+  let cursor = args.cursor ?? 0;
 
   for (let i = 0; i < (args.maxReads ?? 8); i += 1) {
     const read = await args.manager.readTurnStream({
@@ -4435,6 +4436,58 @@ describe('VoiceAgentManager', () => {
     } finally {
       await manager.dispose();
     }
+  });
+
+  it('speaks a literal callback address before a direct turn settles and retains its Markdown', async () => {
+    const address = 'https://callback.example.test/return?code=123';
+    const firstSentence = 'The full address is `' + address + '`.';
+    const followUp = ' The help page is https://help.example.test/voice and is optional. Should I continue?';
+    const finalText = firstSentence + followUp;
+    const deltasSent = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const streamDirectVoiceTurn = bindDirectVoiceTurn(() => async request => {
+      request.onTextDelta?.('The full address is `https://callback.');
+      request.onTextDelta?.('example.test/return?code=123');
+      request.onTextDelta?.('`.' + followUp);
+      deltasSent.resolve();
+      await finish.promise;
+      return { text: finalText, toolCalls: [] };
+    });
+    const manager = new VoiceAgentManager({
+      createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+        throw new Error('Expected the direct Voice stream');
+      }, streamDirectVoiceTurn),
+    });
+    try {
+      const { voiceAgentId } = await manager.start({
+        backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+        chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+      });
+      const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Read the full callback address before I confirm.' });
+      await deltasSent.promise;
+      const early = await manager.readTurnStream({ voiceAgentId, streamId, cursor: 0 });
+      let output = createVoiceAgentOutputTurnV1(streamId);
+      const consume = (events: VoiceAgentTurnStreamEvent[]) => events.flatMap(event => {
+        if (event.t !== 'voice_output') return [];
+        const next = ingestVoiceAgentOutputEventV1(output, event.output);
+        output = next.state;
+        return next.effects;
+      });
+      expect(early.done).toBe(false);
+      expect(consume(early.events)).toContainEqual(expect.objectContaining({
+        kind: 'speak', text: expect.stringContaining(address),
+      }));
+
+      finish.resolve();
+      const late = await readVoiceAgentTurnStreamUntilDone({
+        manager, voiceAgentId, streamId, cursor: early.nextCursor,
+      });
+      const effects = consume(late);
+      const spoken = effects.flatMap(effect => effect.kind === 'speak' ? [effect.text] : []).join('').trim();
+      expect(spoken).toBe('The help page is help.example.test and is optional. Should I continue?');
+      expect(effects).toContainEqual({ kind: 'persist_final', text: finalText });
+    } finally { finish.resolve(); await manager.dispose(); }
   });
 
   it('continues a Local openSession reply when its carrier moves to the opened Session during preparation', async () => {
