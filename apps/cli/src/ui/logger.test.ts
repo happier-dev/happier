@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import { Console } from 'node:console';
@@ -640,6 +640,29 @@ describe('logger.debugLargeJson', () => {
                 expect(daemonLogs).toHaveLength(3);
                 expect(daemonLogs).toContain(logger.getLogPath().split('/').pop());
             });
+        } finally {
+            process.argv = previousArgv;
+        }
+    });
+
+    it('leaves the size of all daemon logs to the Storage cleanup, which knows the protected folders', async () => {
+        const previousArgv = process.argv;
+        process.argv = ['node', 'happier', 'daemon', 'start'];
+        process.env.HAPPIER_DAEMON_LOG_KEEP_COUNT = '3';
+        const logsDir = join(tempDir, 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        const names = Array.from({ length: 5 }, (_, index) => `2026-06-30-10-0${index}-00-pid-${910_000 + index}-daemon.log`);
+        for (const name of names) writeFileSync(join(logsDir, name), '');
+        const large = join(logsDir, names.at(-1)!);
+        truncateSync(large, 2 * 1024 * 1024 * 1024); // Sparse: twice the total that Storage allows.
+
+        try {
+            const { logger } = (await import('@/ui/logger')) as typeof import('@/ui/logger');
+            logger.debug('[TEST] current daemon log');
+            logger.flushSync();
+            await vi.waitFor(() => expect(existsSync(join(logsDir, names[0]!))).toBe(false));
+            await new Promise(resolve => setTimeout(resolve, 100));
+            expect(existsSync(large)).toBe(true);
         } finally {
             process.argv = previousArgv;
         }

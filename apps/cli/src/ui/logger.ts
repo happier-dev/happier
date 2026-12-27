@@ -32,7 +32,6 @@ import {
   resolveCrashedSessionLogKeepPaths,
   resolveLiveProcessLogKeepPaths,
   LOG_FILE_TAIL_WINDOW_BYTES,
-  LOG_TOTAL_BUDGET_BYTES,
   resolveDaemonLogKeepCount,
   resolveSessionLogKeepCount,
 } from '@/utils/logs/logRetention'
@@ -222,26 +221,19 @@ function getSessionLogPath(): string {
 
 async function pruneCurrentProcessLogsBestEffort(currentLogPath: string): Promise<void> {
   const logsDir = resolveLogsDir()
-  const stderrLogPath = process.env[DAEMON_STDERR_LOG_PATH_ENV]
-  const stderrLogPaths = stderrLogPath ? [stderrLogPath] : []
-  const sessionKeepPaths = [...resolveCrashedSessionLogKeepPaths(logsDir), ...resolveLiveProcessLogKeepPaths(logsDir)]
-  const daemonKeepCount = configuration.isDaemonProcess ? resolveDaemonLogKeepCount() : undefined
-  if (daemonKeepCount !== undefined) {
-    await pruneLogs({ dir: logsDir, suffix: DAEMON_LOG_SUFFIX, keepCount: daemonKeepCount, keepPath: currentLogPath, keepPaths: stderrLogPaths })
+  if (configuration.isDaemonProcess) {
+    // The total size of all logs belongs to the Storage cleanup, which knows the protected folders.
+    const keepCount = resolveDaemonLogKeepCount()
+    if (keepCount === undefined) return
+    const stderrLogPath = process.env[DAEMON_STDERR_LOG_PATH_ENV]
+    await pruneLogs({ dir: logsDir, suffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath, keepPaths: stderrLogPath ? [stderrLogPath] : [] })
+    return
   }
-  const sessionKeepCount = configuration.isDaemonProcess ? undefined : resolveSessionLogKeepCount()
-  if (sessionKeepCount !== undefined) {
-    await pruneLogs({
-      dir: logsDir, suffix: LOG_FILE_SUFFIX, excludeSuffix: DAEMON_LOG_SUFFIX,
-      keepCount: sessionKeepCount, keepPath: currentLogPath, keepPaths: sessionKeepPaths,
-    })
-  }
-  // Install-wide budget across daemon and session logs; every live, crashed or current log stays.
-  // Only the daemon knows its launch-owned stderr capture, so only the daemon spends the budget.
-  if (!configuration.isDaemonProcess) return
+  const keepCount = resolveSessionLogKeepCount()
+  if (keepCount === undefined) return
   await pruneLogs({
-    dir: logsDir, suffix: LOG_FILE_SUFFIX, maxTotalBytes: LOG_TOTAL_BUDGET_BYTES,
-    keepPath: currentLogPath, keepPaths: [...stderrLogPaths, ...sessionKeepPaths],
+    dir: logsDir, suffix: LOG_FILE_SUFFIX, excludeSuffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath,
+    keepPaths: [...resolveCrashedSessionLogKeepPaths(logsDir), ...resolveLiveProcessLogKeepPaths(logsDir)],
   })
 }
 
