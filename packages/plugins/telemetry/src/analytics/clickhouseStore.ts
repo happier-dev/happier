@@ -165,7 +165,7 @@ export function createClickHouseAnalyticsStore(options: {
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
 }): Omit<AnalyticsStore, 'ingest'> & {
-    queryLivePartitionCounts(partitions: readonly string[], until: number): Promise<
+    queryLivePartitionCounts(partitions: readonly string[], until: number, signal?: AbortSignal): Promise<
         readonly { partition: string; events: number; pageviews: number }[]>;
     existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
@@ -238,10 +238,13 @@ export function createClickHouseAnalyticsStore(options: {
         return body.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Row);
     }
     const serializeRead = readLine(String(options.url));
-    function query<Row>(sql: string, params: Bindings, signal?: AbortSignal) {
+    function query<Row>(sql: string, params: Bindings, signal?: AbortSignal, timeoutMs?: number) {
         return serializeRead(() => {
             if (signal?.aborted) throw httpError();
-            return lookup<Row>(sql, params, signal);
+            const readSignal = signal && timeoutMs !== undefined
+                ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+                : signal;
+            return lookup<Row>(sql, params, readSignal);
         });
     }
 
@@ -657,13 +660,13 @@ export function createClickHouseAnalyticsStore(options: {
                     medianSecondsFromPrevious: byStep.get(index)?.median ?? null };
             }), medianSecondsToConvert: byStep.get(input.steps.length - 1)?.conversionMedian ?? null };
         },
-        queryLivePartitionCounts(partitions, until) {
+        queryLivePartitionCounts(partitions, until, signal) {
             const { since } = liveWindow(until);
             return query<{ partition: string; events: number; pageviews: number }>(`
                 SELECT partition, count() AS events, countIf(name = '${pageview}') AS pageviews
                 FROM analytics_events FINAL WHERE partition IN {partitions:Array(String)}
                     AND at >= fromUnixTimestamp64Milli({since:Int64}) AND at < fromUnixTimestamp64Milli({until:Int64})
-                GROUP BY partition`, { partitions, since, until });
+                GROUP BY partition`, { partitions, since, until }, signal, requestTimeoutMs);
         },
         async queryLive({ partition, until, signal }) {
             const { since, end } = liveWindow(until);

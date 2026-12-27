@@ -672,11 +672,11 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         return partitions;
     }
 
-    async function readInsightsPage(partitions: ReadonlyMap<string, string>) {
+    async function readInsightsPage(partitions: ReadonlyMap<string, string>, signal: AbortSignal) {
         const product = new Map<string, Extract<DeploymentEnvironmentInsightsV1['product'], { status: 'available' }>>();
         if (!store || partitions.size === 0) return product;
         try {
-            const rows = await store.queryLivePartitionCounts([...partitions.values()], Date.now() + 1);
+            const rows = await store.queryLivePartitionCounts([...partitions.values()], Date.now() + 1, signal);
             const byPartition = new Map(rows.map(row => [row.partition, row]));
             for (const [id, partition] of partitions) {
                 const count = byPartition.get(partition);

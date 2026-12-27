@@ -1,4 +1,5 @@
 import { listDeploymentDomainPageInTx, listDeploymentDataPageInTx } from '@/app/deployments/deploymentAccountPageReadService';
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentRoute';
 import { DeploymentEnvironmentCreateAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { z } from 'zod/mini';
@@ -440,7 +441,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
                 return { page, partitions };
             });
             if (!page.ok) return reply.code(status(page)).send(page);
-            const counts = partitions ? await hostedAnalytics?.readInsightsPage(partitions) : undefined;
+            const counts = partitions ? await hostedAnalytics?.readInsightsPage(partitions, createRequestAbortSignal(reply)) : undefined;
             return reply.code(200).send({ ...page, items: page.items.map(item => ({
                 ...item,
                 insights: {

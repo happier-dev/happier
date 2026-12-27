@@ -7,6 +7,7 @@ import tweetnacl from 'tweetnacl';
 import { request as httpRequest } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DeploymentEnvironmentListHttpResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ArtifactHttpLockedListItemV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
     HOSTED_ANALYTICS_CHANGED_EVENT_V1, HOSTED_ANALYTICS_WATCH_EVENT_V1,
@@ -239,6 +240,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(sql).toContain('FINAL');
                 const partitions = parseClickHouseStringArrayParam(input.searchParams.get('param_partitions'));
                 insightsReads.push(partitions);
+                if (onAnalyticsRead && init.signal) return onAnalyticsRead(init.signal);
                 const since = Number(input.searchParams.get('param_since'));
                 const until = Number(input.searchParams.get('param_until'));
                 const pageview = /countIf\(name = '([^']+)'\) AS pageviews/u.exec(sql)?.[1];
@@ -1901,6 +1903,52 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(deniedPage.statusCode, deniedPage.body).toBe(200);
         expect(deniedPage.json()).toMatchObject({ ok: true, items: [] });
         expect(insightsReads).toHaveLength(1);
+    });
+
+
+    it('aborts the Insights store read on disconnect and serves the next reader', async () => {
+        const analytics = await start();
+        registerDeploymentRoutes(app, analytics);
+        const f = await fixture();
+        const content = await inTx(tx => createHostedDeploymentStoredContentInTx(
+            tx, f.ownerId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+            { name: 'Hosted', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [] },
+            'Hosted',
+        ));
+        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: content });
+        expect((await ingest(f, { origin }, [{ name: '$pageview', actorId }])).json()).toMatchObject({ ok: true, accepted: 1 });
+        const path = `/v1/deployments/environments?serverId=${serverId}&projection=insights&environmentIds=${f.environmentId}`;
+        const headers = { authorization: `Bearer ${f.token}` };
+        const read = () => app.inject({ method: 'GET', url: path, headers });
+        const expectInsights = (response: Awaited<ReturnType<typeof read>>) => {
+            expect(response.statusCode, response.body).toBe(200);
+            expect(DeploymentEnvironmentListHttpResultV1Schema.parse(response.json())).toMatchObject({
+                ok: true, items: [{ id: f.environmentId, insights: { product: { status: 'available', events: 1, pageviews: 1 } } }],
+            });
+        };
+        expectInsights(await read());
+
+        let storeSignal: AbortSignal | undefined;
+        const stalled = Promise.withResolvers<Response>();
+        onAnalyticsRead = async signal => {
+            onAnalyticsRead = undefined;
+            storeSignal = signal;
+            signal.addEventListener('abort', () => stalled.reject(signal.reason), { once: true });
+            return stalled.promise;
+        };
+        const address = await app.listen({ port: 0, host: '127.0.0.1' });
+        const reader = httpRequest(new URL(path, address), { headers });
+        reader.on('error', () => undefined);
+        reader.end();
+        try {
+            await vi.waitFor(() => expect(storeSignal?.aborted).toBe(false));
+            reader.destroy();
+            await vi.waitFor(() => expect(storeSignal?.aborted).toBe(true));
+            expectInsights(await read());
+        } finally {
+            reader.destroy();
+            stalled.resolve(new Response());
+        }
     });
 
     it('sets the hosted ClickHouse TTL to the advertised Cloud analytics retention', async () => {
