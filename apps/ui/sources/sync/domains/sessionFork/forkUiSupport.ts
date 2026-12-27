@@ -1,6 +1,7 @@
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { EXTERNAL_SESSION_HISTORICAL_IMPORT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
 import { isFirstPromptForkTarget, isSessionReplayEnabled, type SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
 import {
   areSameAgentRoutingIdentity,
@@ -15,7 +16,7 @@ export type SessionForkSupportSource =
   | Pick<Session, 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'serverId'>
   | (Pick<SessionListRenderableSession, 'metadata'> & Readonly<{ serverId?: string | null }>);
 
-export type SessionForkNativeUnavailableReason = Exclude<NativeForkUnavailableReason, 'workspace' | 'child_route_changed'> | 'goes_on_from_recap';
+export type SessionForkNativeUnavailableReason = Exclude<NativeForkUnavailableReason, 'workspace' | 'child_route_changed'> | 'goes_on_from_recap' | 'imported_history';
 
 /**
  * The computer runs this encrypted Session without its person's sign-in, so it can't copy the Agent's own conversation.
@@ -75,6 +76,7 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
     session: SessionForkSupportSource | null | undefined;
     forkPoint: SessionForkPoint;
     sourceMessageRole?: 'user' | 'agent';
+    sourceMessageLocalId?: string | null;
     firstUserSequence?: number;
     replayEnabled: boolean | null | undefined;
     /**
@@ -98,6 +100,9 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
   }
 
   const other = { replay: isSessionReplayEnabled(params.replayEnabled), configure: params.agentSwitchingEnabled === true };
+  if (params.forkPoint.type === 'seq' && params.sourceMessageLocalId?.startsWith(EXTERNAL_SESSION_HISTORICAL_IMPORT_LOCAL_ID_PREFIX)) {
+    return { ...other, native: false, nativeUnavailableReason: 'imported_history' };
+  }
   if (params.byRecap) return { ...other, native: false, nativeUnavailableReason: 'goes_on_from_recap' };
 
   const metadata = 'ownerMetadataView' in session
@@ -146,6 +151,7 @@ export function canForkFromMessage(params: {
   session: SessionForkSupportSource | null | undefined;
   messageSeq: number | null;
   sourceMessageRole?: 'user' | 'agent';
+  sourceMessageLocalId?: string | null;
   firstUserSequence?: number;
   replayEnabled: boolean | null | undefined;
   agentSwitchingEnabled: boolean;
@@ -157,6 +163,7 @@ export function canForkFromMessage(params: {
     session: params.session,
     forkPoint: { type: 'seq', upToSeqInclusive: messageSeq },
     sourceMessageRole: params.sourceMessageRole,
+    sourceMessageLocalId: params.sourceMessageLocalId,
     firstUserSequence: params.firstUserSequence,
     replayEnabled: params.replayEnabled,
     agentSwitchingEnabled: params.agentSwitchingEnabled,

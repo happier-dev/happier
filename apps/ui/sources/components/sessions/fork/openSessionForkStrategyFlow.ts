@@ -37,6 +37,7 @@ export type OpenSessionForkStrategyFlowParams = Readonly<{
     machineId: string | null;
     forkPoint: SessionForkPoint;
     sourceMessageRole?: 'user' | 'agent';
+    sourceMessageLocalId?: string | null;
     firstUserSequence?: number;
     settings: SessionForkReplaySettingsSource | null | undefined;
     replayEnabled: boolean | null | undefined;
@@ -80,6 +81,7 @@ export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowP
         session: params.forkSupportSource,
         forkPoint: params.forkPoint,
         sourceMessageRole: params.sourceMessageRole,
+        sourceMessageLocalId: params.sourceMessageLocalId,
         firstUserSequence: params.firstUserSequence,
         replayEnabled: params.replayEnabled,
         agentSwitchingEnabled: params.agentSwitchingEnabled,

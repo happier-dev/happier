@@ -139,6 +139,7 @@ function resolveNativeUnavailableCopy(
             return t('session.forking.strategy.unavailable.nativeProviderBound');
         case 'goes_on_from_recap':
             return t('sessionHandoff.goesOnFromRecap', { machine: machine ?? t('status.unknown') });
+        case 'imported_history':
         case null:
             return null;
     }
@@ -203,12 +204,12 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
     }, [flow]);
 
     const { firstPrompt, native: nativeAvailable, replay: replayAvailable } = props.availability;
-    const bothSameEngineRoutes = nativeAvailable && replayAvailable;
+    const showNative = props.availability.nativeUnavailableReason !== 'imported_history';
+    const recommendNative = nativeAvailable && replayAvailable;
+    const recommendReplay = !showNative && replayAvailable;
+    const recommendedLabel = t('session.forking.strategy.recommended');
 
-    // An unavailable route is shown disabled with the reason in place of its
-    // fidelity line, never omitted: a card that vanishes teaches the reader
-    // nothing, and on an Agent with no native fork and Replay off it used to
-    // take the whole fork affordance down with it.
+    // For the visible routes, explain why a disabled option cannot be used.
     const nativeSubtitle = nativeAvailable
         ? t('session.forking.strategy.native.subtitle')
         : resolveNativeUnavailableCopy(props.availability.nativeUnavailableReason, props.machineName)
@@ -288,18 +289,18 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                     />
                 </ItemGroup>
             ) : <ItemGroup accessibilityLabel={t('session.forking.strategy.title')}>
-                <Item
+                {showNative ? <Item
                     testID="session-fork-strategy-native"
                     title={t('session.forking.strategy.native.title')}
                     subtitle={nativeSubtitle}
                     subtitleLines={0}
                     icon={<Icon name="git-branch" size={20} color={theme.colors.text.secondary} />}
                     titleLines={CHOICE_TITLE_MAX_LINES}
-                    titleAccessory={bothSameEngineRoutes
-                        ? <StatusPill variant="neutral" hideDot label={t('session.forking.strategy.recommended')} />
+                    titleAccessory={recommendNative
+                        ? <StatusPill variant="neutral" hideDot label={recommendedLabel} />
                         : undefined}
-                    accessibilityLabel={bothSameEngineRoutes
-                        ? `${t('session.forking.strategy.native.title')}. ${t('session.forking.strategy.recommended')}. ${t('session.forking.strategy.native.subtitle')}`
+                    accessibilityLabel={recommendNative
+                        ? `${t('session.forking.strategy.native.title')}. ${recommendedLabel}. ${nativeSubtitle}`
                         : undefined}
                     // The chevron is the promise of forward motion, so only a
                     // route that can actually be taken keeps one.
@@ -307,13 +308,19 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                     loading={busyRoute === 'native'}
                     disabled={!nativeAvailable || (choicesDisabled && busyRoute !== 'native')}
                     onPress={() => submit('native')}
-                />
+                /> : null}
                 <Item
                     testID="session-fork-strategy-replay"
                     title={t('session.forking.strategy.replay.title')}
                     titleLines={CHOICE_TITLE_MAX_LINES}
                     subtitle={replaySubtitle}
                     subtitleLines={0}
+                    titleAccessory={recommendReplay
+                        ? <StatusPill variant="neutral" hideDot label={recommendedLabel} />
+                        : undefined}
+                    accessibilityLabel={recommendReplay
+                        ? `${t('session.forking.strategy.replay.title')}. ${recommendedLabel}. ${replaySubtitle}`
+                        : undefined}
                     icon={<Icon name="clock-counter-clockwise" size={20} color={theme.colors.text.secondary} />}
                     showChevron={replayAvailable}
                     loading={busyRoute === 'replay'}

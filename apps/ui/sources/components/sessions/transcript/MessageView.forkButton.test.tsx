@@ -3,6 +3,7 @@ import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTestSessionTranscriptSource, renderScreen as renderBaseScreen, wrapWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
+import { makeExternalSessionHistoricalImportLocalId } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
 import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
 
@@ -702,6 +703,26 @@ describe('MessageView historical fork', () => {
       forkPoint: { type: 'seq', upToSeqInclusive: 5 },
       sourceMessageId: 'm1',
     }));
+  });
+
+  it.each(['user-text', 'agent-text'] as const)('offers a native-only fork on a later %s row in an imported conversation', async (kind) => {
+    await setNativeForkSource();
+
+    const { MessageView } = await import('./MessageView');
+    const imported = {
+      kind, id: 'imported', createdAt: 1, text: 'History from the provider', seq: 5,
+      localId: makeExternalSessionHistoricalImportLocalId({
+        agentId: 'opencode', remoteSessionId: 'source', directItemId: 'historical-entry',
+      }),
+    };
+    const later = { ...imported, id: 'later', localId: 'live-message', text: 'A new turn after takeover', seq: 6 };
+
+    const screen = await renderScreen(<>
+      <MessageView message={imported} metadata={null} sessionId="s1" />
+      <MessageView message={later} metadata={null} sessionId="s1" />
+    </>);
+    await waitForHomeGovernance(() => expect(findForkMenu(screen.tree.root, 'later')).toBeDefined());
+    expect(findForkMenu(screen.tree.root, 'imported')).toBeUndefined();
   });
 
   it('selects the same historical cutoff from the Android message context menu', async () => {

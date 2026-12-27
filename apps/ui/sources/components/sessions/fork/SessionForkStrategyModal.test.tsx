@@ -3,6 +3,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
+import { makeExternalSessionHistoricalImportLocalId } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
 import { SessionForkRpcResultSchema } from '@happier-dev/protocol/sessions/fork';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -70,6 +71,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { resolveSessionForkStrategyAvailability } = await import('@/sync/domains/sessionFork/forkUiSupport');
 const { SessionForkStrategyModal } = await import('./SessionForkStrategyModal');
 // The presenter loads its review lazily on the first Ask; load it here so a press is judged on the review, not on a cold module transform.
 await import('@/components/approvals/ActionConfirmationReview');
@@ -207,6 +209,32 @@ describe('SessionForkStrategyModal', () => {
         expect(draftAtNavigation).toBe(text);
         expect(outgoing).toHaveLength(1);
         expect(forkSessionMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ strategy: 'replay' }));
+    });
+
+    it('recommends Replay for a message imported from an agent that supports native fork', async () => {
+        const input = {
+            session: { metadata: { path: '/repo', host: 'tester.local', flavor: 'opencode', opencodeBackendMode: 'server' } },
+            forkPoint: REQUEST.forkPoint,
+            sourceMessageLocalId: makeExternalSessionHistoricalImportLocalId({
+                agentId: 'opencode', remoteSessionId: 'source', directItemId: 'historical-entry',
+            }),
+            replayEnabled: true,
+            agentSwitchingEnabled: false,
+        };
+        forkSessionMock.mockResolvedValue({ ok: true, childSessionId: 'child_1' });
+        const { screen } = await renderModal({
+            availability: resolveSessionForkStrategyAvailability(input),
+            onConfigureNewSession: null,
+        });
+
+        expect(screen.findByTestId('session-fork-strategy-native')).toBeNull();
+        expect(screen.findByTestId('session-fork-strategy-replay')?.props.accessibilityLabel)
+            .toContain('session.forking.strategy.recommended');
+        await screen.pressByTestIdAsync('session-fork-strategy-replay');
+        await vi.waitFor(() => expect(forkSessionMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            forkPoint: REQUEST.forkPoint,
+            strategy: 'replay',
+        })));
     });
 
     it('offers every available route before any fork effect', async () => {

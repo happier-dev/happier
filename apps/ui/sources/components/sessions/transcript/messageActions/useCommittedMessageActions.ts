@@ -128,7 +128,7 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
     const firstUserSequence = transcriptSource?.sessionId === input.sessionId ? input.forkCommon.firstUserSequence : undefined;
     const forkSemantics = seq == null ? null : resolveForkFromMessageSemantics({ message, messageSeqInclusive: seq });
     const fork = useForkMessageAction({
-        ...input, messageId: message.id, upToSeqInclusive: forkSemantics?.upToSeqInclusive ?? seq ?? 0,
+        ...input, messageId: message.id, messageLocalId: message.localId, upToSeqInclusive: forkSemantics?.upToSeqInclusive ?? seq ?? 0,
         sourceMessageRole,
         firstUserSequence,
         restoredDraftText: forkSemantics?.restoredDraftText ?? null,
@@ -212,7 +212,7 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
             } },
         { id: 'fork', placement: 'overflow', available: settings.transcriptMessageForkActionEnabled !== false && input.canFork && canForkFromMessage({
             session: input.forkCommon.sessionForkSupportSource, messageSeq: seq, sourceMessageRole,
-            firstUserSequence,
+            firstUserSequence, sourceMessageLocalId: message.localId,
             replayEnabled: input.forkCommon.sessionReplayEnabled, agentSwitchingEnabled: input.forkCommon.agentSwitchingEnabled,
             currentAgentCapabilities: input.forkCommon.currentAgentCapabilities,
         }), icon: 'git-branch', title: t('session.forking.forkFromMessageA11y'), onPress: fork },
