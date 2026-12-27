@@ -203,7 +203,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const presentedNativeRequests = new Map<string, (reply: unknown) => void>();
   let retryTurnRequestInventory = false;
   const pendingPermissionDecisionAbortControllers = new Set<AbortController>();
-  const observedAutomaticCompactionMessageIds = new Set<string>();
+  const observedV1CompactionPhases = new Map<string, 'started' | 'terminal'>();
+  let activeV2Compaction: { compactionId: string; trigger: 'automatic' | 'manual' } | null = null;
   let activeHostCompaction: (Parameters<OpenCodeRuntimeTurnOperations['compactContext']>[0] & { terminal: boolean }) | null = null;
   let currentTurnPermissionRejected = false;
   // Lane H/S2: in-memory dedupe gate for externally-authored (e.g. OpenCode TUI) user messages
@@ -216,7 +217,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     ctx: params.ctx,
     readProviderSessionId: () => state.providerSessionId,
   });
-  let passiveTranscriptProjectionInFlight: Promise<boolean> | null = null;
+  let passiveTranscriptProjectionInFlight: Promise<readonly unknown[] | null> | null = null;
   let passiveTranscriptProjectionRerunRequested = false;
   let historicalIdentityReconciliationPending = false;
   let promptModel: OpenCodePromptModel | null = null;
@@ -1236,9 +1237,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       // The provider can accept its next input while Happier still follows the
       // previous turn. Persist the earlier answer before the newly accepted input.
       const turnId = nativeCommandTurnId;
-      await projectExternalSessionMessagesBestEffort(turnId);
+      const messages = await projectExternalSessionMessagesBestEffort(turnId);
       if (isCurrent() && state.activeTurnId === turnId && !observedExternalUserMessageIds.has(messageKey)
-        && !happierAuthoredProviderUserMessageIds.has(messageId)) nativeLiveTranscriptReady = false;
+        && !happierAuthoredProviderUserMessageIds.has(messageId)) {
+        const delivered = messages?.find(message => asRecord(asRecord(message)?.info)?.id === messageId);
+        if (classifyOpenCodeMessageForProjection(delivered).kind !== 'ignored_internal') nativeLiveTranscriptReady = false;
+      }
       return;
     }
     try {
@@ -1259,29 +1263,29 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   // Recover committed user messages and successfully settled answers in provider order.
-  const projectExternalSessionMessagesBestEffort = async (followingTurnId: string | null = null): Promise<boolean> => {
+  const projectExternalSessionMessagesBestEffort = async (followingTurnId: string | null = null): Promise<readonly unknown[] | null> => {
     const canProject = () => !state.disposed && (!state.turnInFlight
       || (followingTurnId !== null && state.activeTurnId === followingTurnId && nativeCommandTurnId === followingTurnId));
-    if (!canProject() || !state.providerSessionId) return false;
+    if (!canProject() || !state.providerSessionId) return null;
     if (passiveTranscriptProjectionInFlight) {
       passiveTranscriptProjectionRerunRequested = true;
       return passiveTranscriptProjectionInFlight;
     }
-    const projection = (async (): Promise<boolean> => {
+    const projection = (async (): Promise<readonly unknown[] | null> => {
+      let messages: readonly unknown[];
       do {
         passiveTranscriptProjectionRerunRequested = false;
-        if (!canProject() || !state.providerSessionId) return false;
+        if (!canProject() || !state.providerSessionId) return null;
         const projectionSessionId = state.providerSessionId;
         const scopeCurrent = (): boolean => canProject() && state.providerSessionId === projectionSessionId;
-        let messages: readonly unknown[];
         try {
           messages = await client.sessionMessages({ sessionId: projectionSessionId });
         } catch (error) {
           params.ctx.logger.warn('opencode_passive_transcript_projection_failed', { phase: 'history_read' });
           params.ctx.logger.debug('[OpenCodeServer] passive transcript projection: history read failed (non-fatal)', { error });
-          return false;
+          return null;
         }
-        if (!scopeCurrent()) return false;
+        if (!scopeCurrent()) return null;
         const compactions = readV1Compactions(messages);
         observeNativeModelFromHistory(messages);
         for (const message of messages) publishPaidUsage(asRecord(asRecord(message)?.info));
@@ -1303,9 +1307,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
                 localId: buildOpenCodeRuntimeTranscriptLocalId(projectionSessionId, projection.messageId),
                 ...(hostAuthored ? { hostAuthored } : {}) });
             }
-            if (!scopeCurrent()) return false;
+            if (!scopeCurrent()) return null;
             const reconciliation = await transcripts.reconcileSourceIdentities({ providerSessionId: projectionSessionId, facts });
-            if (!scopeCurrent()) return false;
+            if (!scopeCurrent()) return null;
             happierAuthoredProviderUserMessageIds.hydrateCommittedIdentities(reconciliation.hostAuthoredUserMessageIds);
             const committed = new Set(reconciliation.committedSourceMessageIds);
             for (const fact of facts) {
@@ -1318,19 +1322,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               params.ctx.logger.warn('opencode_history_reconciliation_incomplete', { phase: 'committed_identity_baseline',
                 unmappedUsers: reconciliation.coverage.unmappedUsers, unmappedAgents: reconciliation.coverage.unmappedAgents });
               await transcripts.publishSessionEvent({ type: 'message', message: 'Some earlier OpenCode messages could not be reconciled safely because their saved message identities are incomplete. New messages will continue to sync.' });
-              if (!scopeCurrent()) return false;
+              if (!scopeCurrent()) return null;
             }
             historicalIdentityReconciliationPending = false;
           } catch (error) {
-            if (!scopeCurrent()) return false;
+            if (!scopeCurrent()) return null;
             params.ctx.logger.warn('opencode_history_reconciliation_incomplete', { phase: 'baseline_read' });
             params.ctx.logger.debug('[OpenCodeServer] committed transcript identities unavailable (non-fatal)', { error });
-            return false;
+            return null;
           }
         }
         let latestUserMessageOrigin: 'external' | 'happier_authored' | null = null;
         for (const message of messages) {
-          if (!scopeCurrent()) return false;
+          if (!scopeCurrent()) return null;
           const projection = classifyOpenCodeMessageForProjection(message);
           const messageId = projection.messageId;
           if (!messageId || compactions?.continuations.has(messageId)) continue;
@@ -1338,7 +1342,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             const parts = asRecord(message)?.parts;
             if (Array.isArray(parts)) {
               for (const rawPart of parts) {
-                if (!scopeCurrent()) return false;
+                if (!scopeCurrent()) return null;
                 const part = readOpenCodeToolPart(rawPart);
                 if (!part?.nativeChildLaunch || part.sessionID !== projectionSessionId || part.messageID !== messageId
                   || !isTerminalOpenCodeToolPartStatus(part.state.status)) continue;
@@ -1356,7 +1360,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               }
             }
           }
-          if (!scopeCurrent()) return false;
+          if (!scopeCurrent()) return null;
           const text = readProjectedTranscriptText(message);
           if (!text) continue;
           if (projection.kind === 'user_transcript') {
@@ -1391,11 +1395,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           });
         }
       } while (passiveTranscriptProjectionRerunRequested);
-      return true;
+      return messages;
     })().catch((error: unknown) => {
       params.ctx.logger.warn('opencode_passive_transcript_projection_failed', { phase: 'history_commit' });
       params.ctx.logger.debug('[OpenCodeServer] passive transcript projection failed (non-fatal)', { error });
-      return false;
+      return null;
     });
     passiveTranscriptProjectionInFlight = projection;
     try {
@@ -1497,7 +1501,23 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     await completeTurnIfReady({}, historyProjection);
   };
 
+  const cancelOpenProviderCompactions = (): void => {
+    const cancel = (compactionId: string, trigger: 'automatic' | 'manual'): void => {
+      publishRuntimeEvent({ kind: 'context-compaction', ...projectOpenCodeRuntimeScope(params.scope),
+        emittedAtMs: Date.now(), compactionId, trigger, phase: 'cancelled' });
+    };
+    for (const [compactionId, phase] of observedV1CompactionPhases) {
+      if (phase !== 'started') continue;
+      observedV1CompactionPhases.set(compactionId, 'terminal');
+      cancel(compactionId, 'automatic');
+    }
+    const v2Compaction = activeV2Compaction;
+    activeV2Compaction = null;
+    if (v2Compaction) cancel(v2Compaction.compactionId, v2Compaction.trigger);
+  };
+
   const failTurnForTerminalService: OpenCodeManagedServerTurnInterruptionDeps['failTurnForTerminalService'] = async (snapshot, source) => {
+    cancelOpenProviderCompactions();
     const acceptance = pendingPromptAcceptance;
     if (acceptance?.kind === 'resolving_identity' && ownsActiveHostTurn(acceptance.turnId)
       && acceptance.acceptCompletedReply()) return;
@@ -2393,11 +2413,15 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         type === 'session.next.compaction.started'
         || type === 'session.next.compaction.ended'
       ) {
+        if (!eventSessionId || eventSessionId !== state.providerSessionId) return;
+        const started = type === 'session.next.compaction.started';
+        const error = asRecord(properties.error);
+        const diagnostic = error ? createOpenCodeRuntimeDiagnostic('opencode_compaction_failed',
+          readOpenCodeProviderErrorMessage(error) || 'OpenCode compaction failed', error) : undefined;
         if (activeHostCompaction) {
-          if (type.endsWith('.ended') && !activeHostCompaction.terminal) {
+          if (!started && !activeHostCompaction.terminal) {
             const { compactionId, trigger } = activeHostCompaction;
             activeHostCompaction.terminal = true;
-            const error = asRecord(properties.error);
             publishRuntimeEvent({
               kind: 'context-compaction',
               ...projectOpenCodeRuntimeScope(params.scope),
@@ -2405,23 +2429,26 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               compactionId,
               phase: error ? 'failed' : 'completed',
               trigger,
-              ...(error ? { diagnostic: createOpenCodeRuntimeDiagnostic('opencode_compaction_failed',
-                readOpenCodeProviderErrorMessage(error) || 'OpenCode compaction failed', error) } : {}),
+              ...(diagnostic ? { diagnostic } : {}),
             });
           }
           return;
         }
-        if (!messageId) return;
+        // OpenCode 2 reports this lifecycle at session scope, without a message ID.
+        const compactionId = messageId || (started ? randomUUID() : activeV2Compaction?.compactionId ?? randomUUID());
         const reason = normalizeString(properties.reason).toLowerCase();
+        const trigger = reason === 'auto' || reason === 'threshold' || reason === 'overflow'
+          ? 'automatic'
+          : 'manual';
+        activeV2Compaction = started ? { compactionId, trigger } : null;
         publishRuntimeEvent({
           kind: 'context-compaction',
           ...projectOpenCodeRuntimeScope(params.scope),
           emittedAtMs: Date.now(),
-          compactionId: messageId,
-          phase: type.endsWith('.started') ? 'started' : 'completed',
-          trigger: reason === 'auto' || reason === 'threshold' || reason === 'overflow'
-            ? 'automatic'
-            : 'manual',
+          compactionId,
+          phase: started ? 'started' : error ? 'failed' : 'completed',
+          trigger,
+          ...(diagnostic ? { diagnostic } : {}),
         });
       }
       return;
@@ -2613,31 +2640,39 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         liveMessageProjectionById.set(messageId, 'suppressed');
       }
       observeCurrentTurnMessageId(messageId);
-      if (
-        messageId
-        && info?.summary === true
-        && normalizeString(info.role) === 'assistant'
-        && !observedAutomaticCompactionMessageIds.has(messageId)
-      ) {
-        observedAutomaticCompactionMessageIds.add(messageId);
-        if (activeHostCompaction) return;
+      if (messageId && info?.summary === true && normalizeString(info.role) === 'assistant') {
+        if (activeHostCompaction) {
+          observedV1CompactionPhases.set(messageId, 'terminal');
+          return;
+        }
+        const phase = observedV1CompactionPhases.get(messageId);
         const emittedAtMs = Date.now();
-        publishRuntimeEvent({
-          kind: 'context-compaction',
-          ...projectOpenCodeRuntimeScope(params.scope),
-          emittedAtMs,
-          compactionId: messageId,
-          phase: 'started',
-          trigger: 'automatic',
-        });
-        publishRuntimeEvent({
-          kind: 'context-compaction',
-          ...projectOpenCodeRuntimeScope(params.scope),
-          emittedAtMs,
-          compactionId: messageId,
-          phase: 'completed',
-          trigger: 'automatic',
-        });
+        if (!phase) {
+          observedV1CompactionPhases.set(messageId, 'started');
+          publishRuntimeEvent({
+            kind: 'context-compaction',
+            ...projectOpenCodeRuntimeScope(params.scope),
+            emittedAtMs,
+            compactionId: messageId,
+            phase: 'started',
+            trigger: 'automatic',
+          });
+        }
+        const error = info.error;
+        if (phase !== 'terminal' && (error != null || asRecord(info.time)?.completed)) {
+          observedV1CompactionPhases.set(messageId, 'terminal');
+          const cancelled = asRecord(error)?.name === 'MessageAbortedError';
+          publishRuntimeEvent({
+            kind: 'context-compaction',
+            ...projectOpenCodeRuntimeScope(params.scope),
+            emittedAtMs,
+            compactionId: messageId,
+            phase: cancelled ? 'cancelled' : error != null ? 'failed' : 'completed',
+            trigger: 'automatic',
+            ...(error != null && !cancelled ? { diagnostic: createOpenCodeRuntimeDiagnostic('opencode_compaction_failed',
+              readOpenCodeProviderErrorMessage(error) || 'OpenCode compaction failed', error) } : {}),
+          });
+        }
       }
       if (state.turnInFlight) await settleObservedIdleAfterPromptAcceptance();
       return;
@@ -2951,7 +2986,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (state.disposed || state.turnInFlight || activeHostCompaction || !sessionId) return;
     // OpenCode's live stream does not replay delivery. Close a missed or unreadable
     // input from the ordered history before a native frame can publish its reply.
-    const inputProjected = deliveredNativePromptProjected || await projectExternalSessionMessagesBestEffort();
+    const inputProjected = deliveredNativePromptProjected || (await projectExternalSessionMessagesBestEffort()) !== null;
     if (state.disposed || state.turnInFlight || activeHostCompaction || state.providerSessionId !== sessionId) return;
     deliveredNativePromptProjected = false;
     state.activeTurnId = randomUUID();
@@ -3145,7 +3180,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       deliveredNativePromptProjected = false;
       pendingV1NativeUserMessageIds.clear();
       historicalIdentityReconciliationPending = request.kind === 'resume';
-      observedAutomaticCompactionMessageIds.clear();
+      cancelOpenProviderCompactions();
+      observedV1CompactionPhases.clear();
       await happierAuthoredProviderUserMessageIds.hydrate();
       handledPermissionRequestKeys.clear();
       retireNativeChildren();
@@ -3756,6 +3792,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           emittedAtMs: Date.now(), compactionId, trigger, phase: 'cancelled' });
       }
       activeHostCompaction = null;
+      cancelOpenProviderCompactions();
       paidUsageFingerprints.clear();
       state.disposed = true;
       retireProviderEventSubscription();
@@ -3790,7 +3827,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       retirePendingQuestions();
       resetCurrentTurnObservations();
       state.emittedAssistantMessageIds.clear();
-      observedAutomaticCompactionMessageIds.clear();
+      observedV1CompactionPhases.clear();
       happierAuthoredProviderUserMessageIds.clearMemory();
       foregroundToolTracker.reset();
     },

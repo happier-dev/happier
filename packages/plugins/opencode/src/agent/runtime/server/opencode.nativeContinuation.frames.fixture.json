@@ -1,0 +1,70 @@
+{
+  "v1Picture": [
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-1", "role": "user", "sessionID": "provider-session-1", "time": {"created": 1798400898864}}}},
+    {"type": "message.part.updated", "properties": {"part": {"id": "prt_2b90bf731001e0zdrFnbMhh6Qv", "messageID": "message-1", "sessionID": "provider-session-1", "type": "text", "text": "what is this?"}}},
+    {"type": "message.part.updated", "properties": {"part": {"id": "prt_2b90bf731002841n6CwON6klsu", "messageID": "message-1", "sessionID": "provider-session-1", "type": "file", "mime": "image/png", "filename": "dot.png"}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-2", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-1", "time": {"created": 1798400898914}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-1", "role": "user", "sessionID": "provider-session-1", "summary": {"diffs": []}, "time": {"created": 1798400898864}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-2", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-1", "time": {"created": 1798400898914, "completed": 1798400899030}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-3", "role": "user", "sessionID": "provider-session-1", "time": {"created": 1798400899033}}}},
+    {"type": "message.part.updated", "properties": {"part": {"id": "prt_2b90bf7dc001dpXmL2kkR4SGnO", "messageID": "message-3", "sessionID": "provider-session-1", "type": "compaction", "auto": true, "overflow": true}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-4", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-3", "summary": true, "time": {"created": 1798400899049}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-4", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-3", "summary": true, "finish": "stop", "time": {"created": 1798400899049, "completed": 1798400899096}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-4", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-3", "summary": true, "finish": "stop", "time": {"created": 1798400899049, "completed": 1798400899096}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-5", "role": "user", "sessionID": "provider-session-1", "time": {"created": 1798400899098}}}},
+    {"type": "message.part.updated", "properties": {"part": {"id": "prt_2b90bf81c001tdhJIh53Wdm3E6", "messageID": "message-5", "sessionID": "provider-session-1", "type": "text", "text": "what is this?"}}},
+    {"type": "message.part.updated", "properties": {"part": {"id": "prt_2b90bf81e001tnHxWai2EZ9LQ4", "messageID": "message-5", "sessionID": "provider-session-1", "type": "text", "text": "[Attached image/png: dot.png]"}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-6", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-5", "time": {"created": 1798400899107}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-3", "role": "user", "sessionID": "provider-session-1", "summary": {"diffs": []}, "time": {"created": 1798400899033}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-6", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-5", "finish": "stop", "time": {"created": 1798400899107, "completed": 1798400899166}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-6", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-5", "finish": "stop", "time": {"created": 1798400899107, "completed": 1798400899166}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-5", "role": "user", "sessionID": "provider-session-1", "summary": {"diffs": []}, "time": {"created": 1798400899098}}}}
+  ],
+  "v1StopThenSend": [
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-7", "role": "user", "sessionID": "provider-session-1", "time": {"created": 1798401606802}}}},
+    {"type": "message.part.updated", "properties": {"part": {"id": "prt_2b916c4920024WyHSq0plgg0Sg", "messageID": "message-7", "sessionID": "provider-session-1", "type": "text", "text": "second, which overflows"}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-8", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-7", "time": {"created": 1798401606812}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-7", "role": "user", "sessionID": "provider-session-1", "summary": {"diffs": []}, "time": {"created": 1798401606802}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-8", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-7", "time": {"created": 1798401606812, "completed": 1798401606890}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-9", "role": "user", "sessionID": "provider-session-1", "time": {"created": 1798401606892}}}},
+    {"type": "message.part.updated", "properties": {"part": {"id": "prt_2b916c4ee001tttlEwR27AN0Sq", "messageID": "message-9", "sessionID": "provider-session-1", "type": "compaction", "auto": true, "overflow": true}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-10", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-9", "summary": true, "time": {"created": 1798401606905}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-10", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-9", "summary": true, "time": {"created": 1798401606905, "completed": 1798401607452}, "error": {"name": "MessageAbortedError", "data": {"message": "Aborted"}}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-11", "role": "user", "sessionID": "provider-session-1", "time": {"created": 1798401608987}}}},
+    {"type": "message.part.updated", "properties": {"part": {"id": "prt_2b916cd1e001Dk4TtgJxUsqelZ", "messageID": "message-11", "sessionID": "provider-session-1", "type": "text", "text": "third"}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-12", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-11", "summary": true, "time": {"created": 1798401609009}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-12", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-11", "summary": true, "finish": "stop", "time": {"created": 1798401609009, "completed": 1798401609085}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-12", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-11", "summary": true, "finish": "stop", "time": {"created": 1798401609009, "completed": 1798401609085}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-13", "role": "user", "sessionID": "provider-session-1", "time": {"created": 1798401609087}}}},
+    {"type": "message.part.updated", "properties": {"part": {"id": "prt_2b916cd81001IWd02DRDjW7N3M", "messageID": "message-13", "sessionID": "provider-session-1", "type": "text", "text": "second, which overflows"}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-14", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-13", "time": {"created": 1798401609094}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-11", "role": "user", "sessionID": "provider-session-1", "summary": {"diffs": []}, "time": {"created": 1798401608987}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-14", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-13", "finish": "stop", "time": {"created": 1798401609094, "completed": 1798401609172}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-14", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-13", "finish": "stop", "time": {"created": 1798401609094, "completed": 1798401609172}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-13", "role": "user", "sessionID": "provider-session-1", "summary": {"diffs": []}, "time": {"created": 1798401609087}}}}
+  ],
+  "v1SummaryRefused": [
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-15", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-16", "summary": true, "time": {"created": 1798400321604}}}},
+    {"type": "message.updated", "properties": {"sessionID": "provider-session-1", "info": {"id": "message-15", "role": "assistant", "sessionID": "provider-session-1", "parentID": "message-16", "summary": true, "time": {"created": 1798400321604, "completed": 1798400321629}, "error": {"name": "APIError", "data": {"message": "Summary refused."}}}}}
+  ],
+  "v2Completed": [
+    {"type": "session.compaction.started", "data": {"sessionID": "provider-session-1", "reason": "auto"}},
+    {"type": "session.compaction.delta", "data": {"sessionID": "provider-session-1", "text": "## Objective\n- count\n## Important Details\n- (none)\n## Requirements\n- (none)\n## Decisions\n- (none)\n## Work State\n### Completed\n- (none)\n### Active\n- (none)\n### Blocked\n- (none)\n## Next Move\n1. (none)\n## Relevant Files\n- (none)\n## Important Context\n- THESUMMARY\n<summary>THESUMMARY</summary>"}},
+    {"type": "session.compaction.ended", "data": {"sessionID": "provider-session-1", "reason": "auto", "model": {"id": "claude-opus-5-5", "providerID": "anthropic", "variant": "default"}, "text": "## Objective\n- count\n## Important Details\n- (none)\n## Requirements\n- (none)\n## Decisions\n- (none)\n## Work State\n### Completed\n- (none)\n### Active\n- (none)\n### Blocked\n- (none)\n## Next Move\n1. (none)\n## Relevant Files\n- (none)\n## Important Context\n- THESUMMARY\n<summary>THESUMMARY</summary>", "tokens": {"input": 1000, "output": 20, "reasoning": 0, "cache": {"read": 0, "write": 0}}, "cost": 0.0044}}
+  ],
+  "v2Failed": [
+    {"type": "session.compaction.started", "data": {"sessionID": "provider-session-1", "reason": "auto"}},
+    {"type": "session.compaction.failed", "data": {"sessionID": "provider-session-1", "reason": "auto", "error": {"type": "compaction.failed", "message": "The compaction request cannot be reduced further without losing the latest exchange or checkpoint"}}}
+  ],
+  "v2Background": [
+    {"type": "session.inbox.enqueued", "data": {"inboxID": "message-17", "sessionID": "provider-session-1", "item": {"type": "synthetic", "payload": {"text": "<subagent sessionID=\"ses_f1485c529ffea4URrYruwEg0Ja\" state=\"completed\" description=\"Sleep and reply\">\nCHILD_OK\n</subagent>", "description": "Sleep and reply", "metadata": {"source": "subagent", "childID": "ses_f1485c529ffea4URrYruwEg0Ja", "agent": "General", "state": "completed"}}, "delivery": "steer"}}},
+    {"type": "session.execution.started", "data": {"sessionID": "provider-session-1"}},
+    {"type": "session.inbox.delivered", "data": {"sessionID": "provider-session-1", "inboxID": "message-17"}},
+    {"type": "session.step.started", "data": {"sessionID": "provider-session-1", "assistantMessageID": "message-18", "snapshot": "99482b54df6361365fa0ed7363ccf07edaa7fc93", "started": 1790657074896}},
+    {"type": "session.text.started", "data": {"sessionID": "provider-session-1", "assistantMessageID": "message-18", "ordinal": 0}},
+    {"type": "session.text.delta", "data": {"sessionID": "provider-session-1", "assistantMessageID": "message-18", "ordinal": 0, "delta": "The background subagent finished and returned `CHILD_OK`."}},
+    {"type": "session.text.ended", "data": {"sessionID": "provider-session-1", "assistantMessageID": "message-18", "ordinal": 0, "text": "The background subagent finished and returned `CHILD_OK`."}},
+    {"type": "session.step.ended", "data": {"sessionID": "provider-session-1", "assistantMessageID": "message-18", "finish": "stop", "rawFinish": "stop", "snapshot": "99482b54df6361365fa0ed7363ccf07edaa7fc93"}},
+    {"type": "session.execution.succeeded", "data": {"sessionID": "provider-session-1"}}
+  ]
+}
