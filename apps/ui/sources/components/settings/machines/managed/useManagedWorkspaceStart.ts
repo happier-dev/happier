@@ -13,7 +13,7 @@ import { useManagedMachineStart, useManagedStartNowMs, type ManagedMachineStart 
 /**
  * The exact managed row behind a workspace address or an enrolled Machine, and the authority to control it.
  */
-export function useManagedWorkspaceControlTarget(scope: WorkspaceScopeBase | null) {
+export function useManagedWorkspaceControlTarget(scope: WorkspaceScopeBase | null, includeArchived = false) {
     const serverId = scope?.serverId ?? '';
     const workspace = scope?.workspace;
     const enrolledRef = useServerScopedMachine(serverId, workspace ? '' : scope?.machineId ?? '', machine => machine?.managedMachineRef);
@@ -27,7 +27,7 @@ export function useManagedWorkspaceControlTarget(scope: WorkspaceScopeBase | nul
     const controller = useServerScopedMachine(serverId, workspace?.controller.machineId ?? '');
     const currentController = controller?.installationId === workspace?.controller.installationId ? controller ?? null : null;
     const row = address && machine && binding && entry?.status === 'ready' && binding.isCurrent()
-        && machine.homeId === homeId && machine.id === address.managedId && machine.archivedAt === undefined
+        && machine.homeId === homeId && machine.id === address.managedId && (includeArchived || machine.archivedAt === undefined)
         && (workspace ? machine.controller?.machineId === workspace.controller.machineId
             && machine.controller.installationId === workspace.controller.installationId
             : machine.enrolledMachineId === scope?.machineId)
