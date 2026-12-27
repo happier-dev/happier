@@ -143,6 +143,22 @@ describe('MCP import preparation', () => {
         expect(result.ok && result.entries.map(entry => entry.name)).toEqual(['relative', 'path']);
     });
 
+    it('keeps pasted relative executables in different folders and skips a repeat in the same folder', async () => {
+        const config = { command: './tool', args: ['serve'] };
+        const imported = parseMcpServerImportV1(JSON.stringify({ servers: {
+            one: { ...config, cwd: '/checkout/one' }, two: { ...config, cwd: '/checkout/two' },
+        } }));
+        let next = 0;
+        const saved = await materializeMcpServerImportV1({ ...base, parsed: imported, newId: () => `server-${++next}` });
+        if (!saved.ok) throw new Error('Expected catalog entries');
+        expect(saved.entries.map(entry => entry.stdio?.cwd)).toEqual([
+            { t: 'path', path: '/checkout/one' }, { t: 'path', path: '/checkout/two' },
+        ]);
+        const repeat = parseMcpServerImportV1(JSON.stringify({ servers: { anotherName: { ...config, cwd: '/checkout/two' } } }));
+        expect(prepareMcpServerImportV1({ ...base, parsed: repeat, catalog: { servers: saved.entries } }).duplicates)
+            .toEqual([{ name: 'anotherName', serverId: 'server-2' }]);
+    });
+
     it('rejects unsafe remote addresses and invalid env names before creating secrets', async () => {
         const invalid = parseMcpServerImportV1(JSON.stringify({ servers: { one: { url: 'https://user:password@mcp.example.test', env: { API_KEY: 'token' } } } }));
         expect(await materializeMcpServerImportV1({ ...base, parsed: invalid, values: { 'one:env:API_KEY': { t: 'saveSecret', name: 'Key' } } })).toMatchObject({ ok: false, code: 'invalid_import' });

@@ -40,10 +40,13 @@ export type McpImportPreviewV1 = z.infer<typeof McpImportPreviewV1Schema>;
 
 /** Same identity for catalog duplicate detection and Found's "In Happier" projection. */
 export function mcpServerImportIdentityV1(server: Readonly<{ transport: ImportedMcpServerDraftV1['transport'];
-    stdio?: Readonly<{ command: string; args: readonly string[] }>; remote?: Readonly<{ url: string }> }>): string {
+    stdio?: Readonly<{ command: string; args: readonly string[]; cwd?: NonNullable<ImportedMcpServerDraftV1['stdio']>['cwd'] }>;
+    remote?: Readonly<{ url: string }> }>): string {
     if (server.transport === 'stdio') {
         const command = server.stdio?.command.trim().replace(/\\/gu, '/');
-        return JSON.stringify(['stdio', command, server.stdio?.args ?? []]);
+        const cwd = server.stdio?.cwd;
+        const folder = cwd?.t === 'path' ? ['path', cwd.path] : cwd ? ['session'] : [];
+        return JSON.stringify(['stdio', command, server.stdio?.args ?? [], ...folder]);
     }
     try { return JSON.stringify(['remote', new URL(server.remote?.url ?? '').href]); }
     catch { return JSON.stringify(['remote', server.remote?.url]); }
