@@ -1189,11 +1189,16 @@ it('marks every unread update read, notices too, and keeps no room for recovery 
     expect(model.markRead).toHaveBeenCalledWith(model.sessionPresentation.markAllReadTargets);
     expect(opened).toEqual(['notice:new']);
 
+    // In-flight Sessions must leave the other Updates actionable.
+    const pending = await renderScreen(<InboxContent model={{ ...shared, markAllPending: true }} view="updates" />, { wrapper: PagePresentation });
+    await pending.pressByTestIdAsync('inbox.ready.mark_all_read');
+    expect(opened).toEqual(['notice:new', 'notice:new']);
+
     // Notices alone still offer it.
     const only = { ...shared, sessionPresentation: { ...model.sessionPresentation, readySessions: [], markAllReadTargets: [] } };
     const notices = await renderScreen(<InboxContent model={only} view="updates" />, { wrapper: PagePresentation });
     await notices.pressByTestIdAsync('inbox.ready.mark_all_read');
-    expect(opened).toEqual(['notice:new', 'notice:new']);
+    expect(opened).toEqual(['notice:new', 'notice:new', 'notice:new']);
 
     // Every finished Session is at a Home that does not answer: the notice is marked and the reason said.
     const { Modal } = await import('@/modal');
@@ -1201,7 +1206,7 @@ it('marks every unread update read, notices too, and keeps no room for recovery 
     try {
         const blocked = await renderScreen(<InboxContent model={{ ...shared, markAllReadUnavailableReason: 'Home offline' }} view="updates" />, { wrapper: PagePresentation });
         await blocked.pressByTestIdAsync('inbox.ready.mark_all_read');
-        expect(opened).toHaveLength(3);
+        expect(opened).toHaveLength(4);
         expect(alert).toHaveBeenCalledWith('inbox.markAllRead', 'Home offline');
     } finally { alert.mockRestore(); }
 });

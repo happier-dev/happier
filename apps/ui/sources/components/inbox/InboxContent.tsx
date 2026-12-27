@@ -483,7 +483,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     // A notice or another update is read by its own source; Sessions are read together.
     const otherUnread = React.useMemo(() => view === 'updates' ? viewItems.filter(item => !item.read && item.source.kind !== 'session') : [], [view, viewItems]);
     const markAllReadReason = otherUnread.length === 0 ? model.markAllReadUnavailableReason : null;
-    const markAllReadDisabled = model.markAllPending || Boolean(markAllReadReason);
+    const markAllReadDisabled = otherUnread.length === 0 && (model.markAllPending || Boolean(markAllReadReason));
     const markAllRead = React.useCallback(() => {
         if (markAllReadDisabled) return;
         if (model.sessionPresentation.markAllReadTargets.length > 0) void model.markRead(model.sessionPresentation.markAllReadTargets);
