@@ -31,7 +31,7 @@ const SessionIdSchema = asProtocolZod(CanonicalSessionIdSchema);
 export const EmbedErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'origin_not_allowed', 'credential_unavailable', 'credential_rejected',
   'session_not_found', 'session_key_unavailable', 'session_key_invalid',
-  'session_key_not_transferable', SESSION_EMBED_KEY_PENDING_ERROR, 'unsupported_bridge_version', 'create_not_granted',
+  'session_key_not_transferable', SESSION_EMBED_KEY_PENDING_ERROR, 'unsupported_bridge_version', 'create_not_granted', 'new_chat_disabled',
 ]));
 export type EmbedErrorCodeV1 = z.infer<typeof EmbedErrorCodeV1Schema>;
 

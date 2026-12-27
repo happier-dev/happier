@@ -248,6 +248,13 @@ describe('embed host', () => {
     expect(reloaded.onError).toHaveBeenCalledExactlyOnceWith('session_key_not_transferable');
     reloaded.handle.destroy();
   });
+  it('tells the host when new chats are off', async () => {
+    const m = mount();
+    m.getCredential.mockRejectedValueOnce({ code: 'new_chat_disabled' });
+    m.ready(); await flush();
+    expect(m.onError).toHaveBeenCalledExactlyOnceWith('new_chat_disabled');
+    m.handle.destroy();
+  });
   it('admits only the exact source, origin and identity; delivers init only to the exact origin', async () => {
     const m = mount('A');
     m.ready({ origin: 'https://evil.example' });

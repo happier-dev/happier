@@ -14,6 +14,7 @@ describe('embed error surfaces', () => {
             session_key_not_transferable: { kind: 'unavailable', iconName: 'lock', titleKey: 'embed.errors.encrypted', reasonKey: null },
             session_key_pending: { kind: 'unavailable', iconName: 'lock', titleKey: 'embed.errors.sessionKeyPending', reasonKey: null },
             create_not_granted: { kind: 'denied', iconName: 'chat-circle', titleKey: 'embed.errors.createNotGranted', reasonKey: null },
+            new_chat_disabled: { kind: 'denied', iconName: 'chat-circle', titleKey: 'embed.errors.createNotGranted', reasonKey: null },
             unsupported_bridge_version: { kind: 'error', iconName: 'arrows-clockwise', titleKey: 'embed.errors.unsupportedVersion', reasonKey: 'embed.errors.unsupportedVersionReason' },
         };
         for (const code of EmbedErrorCodeV1Schema.options) {

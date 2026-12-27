@@ -225,6 +225,7 @@ new-chat flow. Runtime style updates must preserve the current conversation.
 | `client_required` | On an account with end-to-end encryption, create a new embed to start chats. Keep the IDs of its Sessions instead of listing them. |
 | `session_key_not_transferable` | For a new chat, create a new embed. Otherwise choose a compatible existing Session with a standalone key. |
 | `create_not_granted` | Enable and bind creation in the parent's grant, or provide an existing Session. |
+| `new_chat_disabled` | Turn on new chats in the embed's settings, or provide an existing Session. |
 | `listing_filter_required` | Configure a folder or tags before listing through the embed helper. |
 
 Keep the current target when switching conversations. Late credential results
