@@ -13681,7 +13681,7 @@ const machineDetailPageTranslations = { it: translated({
                 browserNoLimit: "Nessun limite",
                 browserHelp: "Il limite si applica al prossimo avvio di un browser.",
                 warmSessionHostTitle: "Tieni pronto un host per le sessioni",
-                warmSessionHostHelp: ({ amount }) => `Avvia prima le sessioni e usa circa ${amount} di RAM a riposo. La modalità automatica controlla la memoria disponibile.`,
+                warmSessionHostHelp: ({ amount }) => `Avvia prima le sessioni e usa circa ${amount} di RAM a riposo. La modalità automatica controlla la memoria disponibile. Disattivato non ne avvia in anticipo; uno aperto per una sessione può restare pronto.`,
                 automatic: "Automatico",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

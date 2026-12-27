@@ -13673,7 +13673,7 @@ const machineDetailPageTranslations = { ca: translated({
                 browserNoLimit: "Sense límit",
                 browserHelp: "El límit s’aplica la propera vegada que s’inicia un navegador.",
                 warmSessionHostTitle: "Mantén preparat un amfitrió de sessions",
-                warmSessionHostHelp: ({ amount }) => `Inicia les sessions abans i fa servir uns ${amount} de RAM quan no hi ha activitat. El mode automàtic comprova la memòria disponible.`,
+                warmSessionHostHelp: ({ amount }) => `Inicia les sessions abans i fa servir uns ${amount} de RAM quan no hi ha activitat. El mode automàtic comprova la memòria disponible. Desactivat no n’inicia cap per endavant; un d’obert per a una sessió pot continuar preparat.`,
                 automatic: "Automàtic",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

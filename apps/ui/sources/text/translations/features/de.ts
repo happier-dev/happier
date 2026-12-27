@@ -13682,7 +13682,7 @@ const machineDetailPageTranslations = { de: translated({
                 browserNoLimit: "Kein Limit",
                 browserHelp: "Das Limit gilt ab dem nächsten Browserstart.",
                 warmSessionHostTitle: "Session-Host bereithalten",
-                warmSessionHostHelp: ({ amount }) => `Startet Sessions schneller und nutzt im Leerlauf etwa ${amount} RAM. Automatisch prüft den verfügbaren Arbeitsspeicher.`,
+                warmSessionHostHelp: ({ amount }) => `Startet Sessions schneller und nutzt im Leerlauf etwa ${amount} RAM. Automatisch prüft den verfügbaren Arbeitsspeicher. Aus startet keinen im Voraus; ein für eine Session geöffneter kann bereitbleiben.`,
                 automatic: "Automatisch",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

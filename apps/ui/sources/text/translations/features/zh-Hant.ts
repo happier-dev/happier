@@ -13588,7 +13588,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 browserNoLimit: "無限制",
                 browserHelp: "限制從下次啟動瀏覽器時生效。",
                 warmSessionHostTitle: "讓工作階段主機保持就緒",
-                warmSessionHostHelp: ({ amount }) => `可更快啟動工作階段，閒置時約占用 ${amount} 記憶體。自動模式會檢查可用記憶體。`,
+                warmSessionHostHelp: ({ amount }) => `可更快啟動工作階段，閒置時約占用 ${amount} 記憶體。自動模式會檢查可用記憶體。選擇「關」時不會提前啟動主機，但為工作階段開啟的主機可能會保持就緒。`,
                 automatic: "自動",
                 milliseconds: ({ milliseconds }) => `${milliseconds} 毫秒`,
                 customIdle: {

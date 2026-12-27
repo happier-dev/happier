@@ -1950,7 +1950,7 @@ export const english = {
             browserNoLimit: "No limit",
             browserHelp: "A limit applies the next time a browser starts.",
             warmSessionHostTitle: "Keep a session host ready",
-            warmSessionHostHelp: ({ amount }: { amount: string }) => `Starts sessions sooner and uses about ${amount} of RAM while idle. Automatic checks available memory.`,
+            warmSessionHostHelp: ({ amount }: { amount: string }) => `Starts sessions sooner and uses about ${amount} of RAM while idle. Automatic checks available memory. Off starts none in advance; one opened for a session can stay ready.`,
             automatic: "Automatic",
             milliseconds: ({ milliseconds }: { milliseconds: number }) => `${milliseconds} ms`,
             customIdle: {

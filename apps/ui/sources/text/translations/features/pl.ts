@@ -13708,7 +13708,7 @@ const machineDetailPageTranslations = { pl: translated({
                 browserNoLimit: "Bez limitu",
                 browserHelp: "Limit obowiązuje od następnego uruchomienia przeglądarki.",
                 warmSessionHostTitle: "Utrzymuj hosta sesji w gotowości",
-                warmSessionHostHelp: ({ amount }) => `Przyspiesza start sesji i zajmuje około ${amount} RAM w spoczynku. Tryb automatyczny sprawdza dostępną pamięć.`,
+                warmSessionHostHelp: ({ amount }) => `Przyspiesza start sesji i zajmuje około ${amount} RAM w spoczynku. Tryb automatyczny sprawdza dostępną pamięć. Wyłączone nie uruchamia hosta z wyprzedzeniem; host otwarty dla sesji może pozostać gotowy.`,
                 automatic: "Automatycznie",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

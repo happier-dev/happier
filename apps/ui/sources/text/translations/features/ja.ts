@@ -13628,7 +13628,7 @@ const machineDetailPageTranslations = { ja: translated({
                 browserNoLimit: "制限なし",
                 browserHelp: "制限は次回ブラウザーを起動するときに適用されます。",
                 warmSessionHostTitle: "セッションホストを待機させる",
-                warmSessionHostHelp: ({ amount }) => `セッションをすばやく開始できます。待機中は約 ${amount} のメモリを使用します。自動では空きメモリを確認します。`,
+                warmSessionHostHelp: ({ amount }) => `セッションをすばやく開始できます。待機中は約 ${amount} のメモリを使用します。自動では空きメモリを確認します。オフでは事前に起動しませんが、セッション用に開いたホストは待機したまま残ることがあります。`,
                 automatic: "自動",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

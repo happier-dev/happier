@@ -9610,13 +9610,16 @@ Machine Guard’s **Keep a session host ready** setting uses the existing
 choices. Automatic reserves about 224 MiB of RSS only when the Machine’s
 available RAM after that reservation stays above the existing Guard scarcity
 line. A Machine without a current memory reading defaults to Off. The daemon
-uses its normal host launch owner after readiness and requests the same
-credential-free module preload as New Session intent. It releases the hold
+uses its normal host launch owner after readiness and requests the
+credential-free runner code preload. Only New Session intent also loads the
+session runtime. The daemon releases the hold
 immediately after the host acknowledges it and the standby remains idle.
 The daemon’s usual peer-checked Add is the first point that binds a Session and
 resolves its Account credentials. While Sessions run, they share that host. When
 a used standby is empty, the daemon retires it and can warm a fresh process.
 Turning the setting off retires the idle standby and lets active Sessions finish.
+Off means that no host is started ahead. A host that New Session intent or a
+Session opened can stay after its last hold or Session ends and serve the next one.
 The policy uses the existing Machine readings and events instead of an idle
 lifetime timer.
 

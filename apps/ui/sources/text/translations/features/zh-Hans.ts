@@ -13568,7 +13568,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 browserNoLimit: "无限制",
                 browserHelp: "限制从下次启动浏览器时生效。",
                 warmSessionHostTitle: "让会话主机保持就绪",
-                warmSessionHostHelp: ({ amount }) => `可更快启动会话，空闲时约占用 ${amount} 内存。自动模式会检查可用内存。`,
+                warmSessionHostHelp: ({ amount }) => `可更快启动会话，空闲时约占用 ${amount} 内存。自动模式会检查可用内存。选择“关”时不会提前启动主机，但为会话打开的主机可能会保持就绪。`,
                 automatic: "自动",
                 milliseconds: ({ milliseconds }) => `${milliseconds} 毫秒`,
                 customIdle: {

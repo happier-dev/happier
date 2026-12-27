@@ -13717,7 +13717,7 @@ const machineDetailPageTranslations = { ru: translated({
                 browserNoLimit: "Без лимита",
                 browserHelp: "Лимит применяется при следующем запуске браузера.",
                 warmSessionHostTitle: "Держать хост сеансов наготове",
-                warmSessionHostHelp: ({ amount }) => `Ускоряет запуск сеансов и использует около ${amount} ОЗУ в режиме ожидания. Автоматический режим проверяет доступную память.`,
+                warmSessionHostHelp: ({ amount }) => `Ускоряет запуск сеансов и использует около ${amount} ОЗУ в режиме ожидания. Автоматический режим проверяет доступную память. «Выкл.» не запускает хост заранее; открытый для сеанса может остаться наготове.`,
                 automatic: "Автоматически",
                 milliseconds: ({ milliseconds }) => `${milliseconds} мс`,
                 customIdle: {
