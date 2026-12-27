@@ -45,7 +45,7 @@ export type PinnedArchiveAsset = Readonly<{
 
 export type PinnedArchiveInstallResult =
   | Readonly<{ ok: true; executablePath: string; version: string; integrityDigest: string | null; checksum: InstallChecksumStateV1 }>
-  | Readonly<{ ok: false; errorMessage: string; errorCode?: RuntimeInstallableInstallErrorCode }>;
+  | Readonly<{ ok: false; errorMessage: string; errorCode?: RuntimeInstallableInstallErrorCode; cause?: Error }>;
 
 export type { PinnedArchiveManagedVersion };
 
@@ -187,6 +187,7 @@ export async function installPinnedArchive(params: Readonly<{
     return {
       ok: false,
       errorMessage: error instanceof Error ? error.message : 'Pinned archive install failed',
+      ...(error instanceof Error ? { cause: error } : {}),
       errorCode: error instanceof ArchiveExtractionTimeoutError
         ? 'command-timed-out'
         : error instanceof AgentCliDownloadError ? error.errorCode : errorCode,

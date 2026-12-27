@@ -508,13 +508,14 @@ else process.exit(2);
     if (!installedPath) return;
     const installedBytes = await readFile(installedPath);
 
-    extractRootMock.mockRejectedValueOnce(new Error('invalid archive'));
+    const cause = new Error('invalid archive');
+    extractRootMock.mockRejectedValueOnce(cause);
     await expect(mod.installPinnedArchive({
       installId,
       version: '1.1.1',
       asset: AGY_LINUX_ASSET,
       platform: 'linux',
-    })).resolves.toEqual({ ok: false, errorMessage: 'invalid archive', errorCode: 'verification-failed' });
+    })).resolves.toEqual({ ok: false, errorMessage: 'invalid archive', errorCode: 'verification-failed', cause });
 
     await expect(readFile(installedPath)).resolves.toEqual(installedBytes);
     const installRoot = join(configurationState.happyHomeDir, 'tools', installId);

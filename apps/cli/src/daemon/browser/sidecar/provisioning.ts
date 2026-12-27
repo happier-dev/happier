@@ -80,6 +80,7 @@ export function createBrowserAutomationRuntimeProvisioner(input: Readonly<{
                             if (!result.ok) {
                                 input.onError?.(new Error(
                                     `[browser] managed Chromium provisioning failed: ${result.errorMessage}`,
+                                    { cause: result.cause },
                                 ));
                                 return 'failed';
                             }

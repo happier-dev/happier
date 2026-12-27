@@ -710,6 +710,19 @@ describe('managed Browser provisioning through the approved first open', () => {
             expect(fixture.opened).toEqual([]);
         } finally { fixture.release.resolve(); }
     });
+    it('preserves the original error in the provisioning diagnostic when archive installation fails', async () => {
+        const fixture = await setup();
+        const failure = new Error('fixture archive download failed');
+        boundary.download.mockRejectedValue(failure);
+        try {
+            expect(await fixture.execute()).toMatchObject({ status: 'in_progress' });
+            expect(await fixture.operations.runner.waitForTerminal({ accountId: 'account', machineId: 'machine' }, 'first-open-operation'))
+                .toMatchObject({ state: 'failed', error: { errorCode: 'browser_runtime_provisioning_failed' } });
+            expect(fixture.errors).toHaveLength(1);
+            expect((fixture.errors[0] as Error).cause).toBe(failure);
+            expect(fixture.opened).toEqual([]);
+        } finally { fixture.release.resolve(); }
+    });
     it('shares one install between concurrent opens and does not reacquire an installed browser', async () => {
         const fixture = await setup();
         try {

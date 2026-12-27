@@ -3,8 +3,8 @@ import { CHROMIUM_FOR_TESTING_PRODUCT_SOURCE } from '@happier-dev/protocol/brows
 import {
   installChromiumForTesting,
   resolveInstalledChromiumForTestingExecutable,
+  type InstallChromiumForTestingResult,
 } from './chromiumForTesting';
-import type { RuntimeInstallableInstallErrorCode } from '../registry';
 
 /**
  * Archive-download installable adapter for the managed Chrome-for-Testing browser source (MCH-2).
@@ -25,9 +25,7 @@ export type ArchiveDownloadInstallableSourceKind = typeof ARCHIVE_DOWNLOAD_INSTA
 export const BROWSER_CHROMIUM_INSTALLABLE_KEY = CHROMIUM_FOR_TESTING_PRODUCT_SOURCE.key;
 export type BrowserChromiumInstallableKey = typeof BROWSER_CHROMIUM_INSTALLABLE_KEY;
 
-export type ArchiveDownloadInstallResult =
-  | Readonly<{ ok: true; executablePath: string; pinnedVersion: string; integrityDigest: string }>
-  | Readonly<{ ok: false; errorMessage: string; errorCode?: RuntimeInstallableInstallErrorCode }>;
+export type ArchiveDownloadInstallResult = InstallChromiumForTestingResult;
 
 export type ArchiveDownloadInstallableAdapter = Readonly<{
   key: string;

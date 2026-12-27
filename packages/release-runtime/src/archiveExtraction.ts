@@ -952,7 +952,8 @@ async function readValidatedZipEntries(params: Readonly<{
   validateEntry: (entry: ZipArchiveEntry) => ValidatedZipArchiveEntry;
   maxEntries?: number;
 }>): Promise<readonly ValidatedZipArchiveEntry[]> {
-  const yauzlMod = await import('yauzl');
+  // Split ESM bundles expose yauzl's CommonJS exports through the default export.
+  const { default: yauzlMod } = await import('yauzl');
   const entries: ValidatedZipArchiveEntry[] = [];
   await new Promise<void>((resolvePromise, rejectPromise) => {
     let zipFile: yauzl.ZipFile | null = null;
