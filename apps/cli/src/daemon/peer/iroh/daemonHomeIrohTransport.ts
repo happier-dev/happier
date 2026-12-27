@@ -358,7 +358,7 @@ async function prepareDaemonHomeIrohTransportOnce(
       const { observeServerProfileHomeConnection } = await import('@/server/profileObservation');
       const observed = await observeServerProfileHomeConnection({
         profileId: profile.id, serverUrl, token, signal: input.signal,
-        ...(!descriptor ? { fetchImpl: fetchHomeConnectionObservation } : {}),
+        ...(!descriptor ? { fetchImpl: fetchHomeConnectionObservation, readGatewayRefusal: true } : {}),
       });
       authenticatedHomeServerIdentityId = observed.serverIdentityId ?? authenticatedHomeServerIdentityId;
       if (observed.descriptorOutcome !== 'unavailable') needsHomeBinding = false;

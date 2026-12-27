@@ -70,8 +70,10 @@ describe('createLoopbackReadinessProbe', () => {
     { status: 400, configured: true }, { status: 401, configured: true }, { status: 403, configured: true },
     { status: 400, configured: false }, { status: 401, configured: false }, { status: 403, configured: false },
     { status: 404, configured: false }, { status: 405, configured: true },
-  ])('selects the Home route after an unmarked HTTP $status with certificate configured=$configured', async ({ status, configured }) => {
-    const staysOnHttps = configured && status !== 405;
+    { status: 400, configured: true, addressOnly: true },
+    { status: 200, configured: true, addressOnly: true },
+  ])('selects the Home route after HTTP $status (certificate=$configured, address only=$addressOnly)', async ({ status, configured, addressOnly }) => {
+    const staysOnHttps = configured && status !== 200 && status !== 405;
     const alternate = createHttpServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
         features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } },
@@ -89,7 +91,11 @@ describe('createLoopbackReadinessProbe', () => {
     const gateway = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: configured }, (request, response) => {
       gatewayRequests++;
       if (request.socket instanceof TLSSocket && request.socket.authorized) verifiedRequests++;
-      response.writeHead(status).end('Gateway refused');
+      if (status === 200) {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ features: {}, capabilities: {} }));
+      } else {
+        response.writeHead(status).end('Gateway refused');
+      }
     });
     const trusted = getCACertificates('default');
     try {
@@ -102,7 +108,7 @@ describe('createLoopbackReadinessProbe', () => {
         reloadConfiguration();
         const saved = await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
           ...(configured ? { clientCertificate: { origin, certificatePath: accepted.leafCertificatePath, keyPath: accepted.privateKeyPath } } : {}) });
-        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: saved.id, observation: 'exact', descriptor: {
+        if (!addressOnly) await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: saved.id, observation: 'exact', descriptor: {
           v: 1, revision: 1, homeServerIdentityId: 'srv_expected', canonicalServerUrl: origin,
           endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: origin }],
         } });
@@ -121,11 +127,28 @@ describe('createLoopbackReadinessProbe', () => {
         try {
           const selection = prepareDaemonHomeIrohTransport({ runtime: { ensureHomeTunnel }, profile,
             applicationCarrierEligibility: 'automatic', publishRuntimeOrigin, signal: cancellation.signal,
+            ...(addressOnly ? { token: 'fixture-account-token' } : {}),
             observeUnavailable: readiness => {
               result ??= readiness;
               cancellation.abort();
             },
           });
+          if (addressOnly) {
+            const outcome = await selection.then(async transport => {
+              try {
+                return await transport.verifyAuthenticated('fixture-account-token');
+              } finally {
+                await transport.release();
+              }
+            }, () => result);
+            expect(outcome).toMatchObject(status === 200
+              ? { status: 'ready' }
+              : { status: 'server_unreachable', failure: { code: 'home_readiness_refused', status: 400, retryable: true } });
+            expect(verifiedRequests).toBeGreaterThan(0);
+            expect(verifiedRequests).toBe(gatewayRequests);
+            expect(ensureHomeTunnel).not.toHaveBeenCalled();
+            return;
+          }
           if (!staysOnHttps) {
             const transport = await selection;
             try {

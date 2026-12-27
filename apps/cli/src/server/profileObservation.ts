@@ -1,3 +1,4 @@
+import { readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { readSavedHttpHomeIdentityId, saveHttpHomeIdentityId } from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, type ServerProfile } from './serverProfiles';
 
@@ -6,6 +7,7 @@ type HomeObservationParams = Readonly<{
   token: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  readGatewayRefusal?: true;
 }>;
 
 type ObservationParams = HomeObservationParams & Readonly<{ profileId: string }>;
@@ -28,7 +30,12 @@ export async function observeAuthenticatedHomeConnection(params: HomeObservation
   const snapshot = await featuresClient.observeServerFeaturesSnapshot({
     serverUrl: params.serverUrl, token: params.token, signal: params.signal,
     ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
+    ...(params.readGatewayRefusal ? { readHomeRefusal: true } : {}),
   });
+  if (params.readGatewayRefusal && snapshot.status === 'error' && !snapshot.homeRefused && snapshot.httpStatus !== undefined) {
+    const refusal = readConfiguredHomeGatewayRefusal(params.serverUrl, snapshot.httpStatus);
+    if (refusal) throw refusal;
+  }
   const serverIdentityId = snapshot.status === 'ready' && snapshot.provenance === 'authenticated'
     ? featuresClient.readServerIdentityIdFromFeaturesSnapshot(snapshot) ?? undefined : undefined;
   if (serverIdentityId && expectedIdentityId && serverIdentityId !== expectedIdentityId) {
