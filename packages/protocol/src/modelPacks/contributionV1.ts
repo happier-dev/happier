@@ -79,14 +79,18 @@ const VoiceModelPackVoiceCatalogEntryV1Schema = lazyZodSchema(() => z.strictObje
   sid: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(0x7fff_ffff))),
 }));
 
-function rejectDuplicateVoiceIds(
-  voices: readonly Readonly<{ id: string }>[] | undefined,
+function validateDeclaredVoices(
+  voices: readonly Readonly<{ id: string; sid?: number }>[] | undefined,
+  requireSpeakerId: boolean,
   ctx: z.core.$RefinementCtx,
 ): void {
   const seen = new Set<string>();
   for (const [index, voice] of (voices ?? []).entries()) {
     if (seen.has(voice.id)) {
       ctx.addIssue({ code: 'custom', path: ['voices', index, 'id'], message: 'Voice ids must be unique.' });
+    }
+    if (requireSpeakerId && voice.sid === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['voices', index, 'sid'], message: 'A Kokoro voice must declare its speaker number.' });
     }
     seen.add(voice.id);
   }
@@ -167,7 +171,7 @@ export const VoiceModelPackManifestV1Schema = lazyZodSchema(() => z.strictObject
       message: `Runtime family '${manifest.runtime.family}' requires model-pack kind '${runtimeKind}'.`,
     });
   }
-  rejectDuplicateVoiceIds(manifest.voices, ctx);
+  validateDeclaredVoices(manifest.voices, manifest.runtime.family === 'sherpa_kokoro_offline', ctx);
   if (
     manifest.defaultVoiceId
     && !(manifest.voices ?? []).some((voice) => voice.id === manifest.defaultVoiceId)

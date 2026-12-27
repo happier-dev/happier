@@ -371,6 +371,22 @@ describe('contributes.modelPacks', () => {
     },
   );
 
+  it('requires a speaker number for each declared Kokoro voice', () => {
+    const kokoro = kokoroVoiceModelPackWithFileCount(4);
+    const zero = { id: 'zero', title: 'Zero', sid: 0 };
+    const withVoices = (voices: readonly { id: string; title: string; sid?: number }[]) => ({
+      ...kokoro, manifest: { ...kokoro.manifest, voices, defaultVoiceId: zero.id },
+    });
+    expect(manifestWithModelPacks([kokoro]).contributes.modelPacks[0]?.manifest.voices).toBeUndefined();
+    expect(manifestWithModelPacks([withVoices([zero])]).contributes.modelPacks[0]?.manifest.voices).toEqual([zero]);
+    const invalid = PluginContributesV2Schema.safeParse({
+      modelPacks: [withVoices([zero, { id: 'missing', title: 'Missing' }])],
+    });
+    expect(invalid).toMatchObject({ success: false, error: {
+      issues: expect.arrayContaining([expect.objectContaining({ path: ['modelPacks', 0, 'manifest', 'voices', 1, 'sid'] })]),
+    } });
+  });
+
   it('requires Kokoro files and its directory prefix to own every declared manifest path', () => {
     const contribution = validVoiceModelPack();
     const kokoro = {
