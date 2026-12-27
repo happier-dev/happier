@@ -15,6 +15,7 @@ const open = { policy: 'additive-open/drop' } as const;
 const sandboxSchema = defineProtocolObject({ id: text, name: text.nullable(), state: text, forEndUser: boolean,
   dataPlaneUrl: text, secret: text.nullable() }, open);
 const missingSandboxSchema = defineProtocolObject({ code: defineProtocolLiteral('sandbox_not_found') }, open);
+const planRequiredSchema = defineProtocolObject({ code: defineProtocolLiteral('plan_required') }, open);
 const commandSchema = defineProtocolObject({ state: text, exitCode: defineProtocolNumber({ integer: true }).nullable(),
   stdout: defineProtocolString(), stderr: defineProtocolString(), truncated: boolean }, open);
 type GuestFailureDetails = Parameters<Parameters<typeof assertMachineProvisionerGuestCommandSucceeded>[1]>[0];
@@ -36,6 +37,9 @@ export function createMaritimeSandboxClient(request: typeof fetch, signal: Abort
     signal.throwIfAborted();
     const response = await request('https://api.maritime.sh/v1' + path, { method, signal, redirect: 'error',
       headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    if (response.status === 402 && planRequiredSchema.safeParse(await response.json().catch(() => null)).success) {
+      throw new SandboxError('native_billing_required', response.status);
+    }
     if (!response.ok && response.status !== 404) throw new SandboxError(readMachineProvisionerCredentialRefusal(response.status) ?? 'maritime_http_' + response.status, response.status);
     return response;
   }
@@ -122,7 +126,8 @@ export function createMaritimeSandboxClient(request: typeof fetch, signal: Abort
       const operation: SandboxOperation = { kind: 'acquire', name: 'happier-' + managedId };
       try { return acquired(await create(launch, operation.name), operation); }
       catch (error) { return projectMaritimeNativeFailure(error, () => error instanceof SandboxError && isMachineProvisionerCreateRefusal(error.status)
-        ? { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' }
+        ? { kind: 'rejected', code: error.code === 'credential_unavailable' || error.code === 'native_billing_required'
+          ? error.code : 'provider_unavailable', nativeCause: { httpStatusClass: '4xx' } }
         : { kind: 'pending', nativeOperationRef: sandboxReference(operation) }); }
     },
     async inspect(resource: SandboxResource): Promise<MachineProvisionerObservationV1> {

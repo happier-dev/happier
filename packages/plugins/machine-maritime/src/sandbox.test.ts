@@ -17,7 +17,7 @@ const snapshot = { name, sourceSandboxId: 'sbx-builder', resources: { vcpu: 1, m
 const input = { operationId: 'operation-one', input: { launch: { provider: { pluginId: 'happier.machine.maritime', localId: 'maritime-sandbox' }, schemaVersion: 1, choices: launch },
   cli: { identity: 'release:0.3', versionId: '0.3', binaryPath: '/opt/happier/cli/happier', installScript: 'printf install', files: [{ path: 'payload.tar.gz', contentsBase64: 'AAEC' }] }, setupScript: 'printf setup' } };
 
-function vendor(options: { injectSecrets?: boolean; commandFails?: boolean; interruptSave?: boolean; dataPlaneUrl?: string } = {}) {
+function vendor(options: { injectSecrets?: boolean; commandFails?: boolean; interruptSave?: boolean; dataPlaneUrl?: string; acquireRefusal?: string } = {}) {
   const calls: { method: string; path: string; body?: unknown }[] = [];
   const boxes = new Map<string, ReturnType<typeof sandbox>>();
   let saved: (Omit<typeof snapshot, 'sourceSandboxId' | 'resources'> & { sourceSandboxId: string | null; resources: typeof snapshot.resources | null }) | null = null;
@@ -27,6 +27,7 @@ function vendor(options: { injectSecrets?: boolean; commandFails?: boolean; inte
     calls.push({ method: request.method, path, body });
     const answer = (status: number, value: unknown) => ({ status, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(value)) });
     if (path === '/v1/sandboxes' && request.method === 'POST') {
+      if (options.acquireRefusal) return answer(402, { code: options.acquireRefusal });
       const fields = body as { name: string; forEndUser: boolean };
       const box = sandbox(fields.name === builderName ? 'sbx-builder' : 'sbx-launch', fields.name, {
         forEndUser: !options.injectSecrets,
@@ -120,6 +121,19 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
       expect(await kit.invokeAction('prepare-destroy', { artifact: built.artifact }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(v.boxes.size).toBe(0);
       expect(JSON.stringify(built)).not.toMatch(/sandbox-only-secret|account-only-key/);
+    } finally { await kit.dispose(); v.data.mockRestore(); }
+  });
+
+  it.each([
+    ['plan_required', 'native_billing_required'],
+    ['other_payment_error', 'provider_unavailable'],
+  ])('returns the provider refusal when create answers HTTP 402 with %s', async (acquireRefusal, code) => {
+    const v = vendor({ acquireRefusal });
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: v.services });
+    try {
+      expect(await kit.invokeAction('sandbox-acquire', { launch, managedId: 'refused-launch' }, { surface: 'plugin' }))
+        .toEqual({ kind: 'rejected', code, nativeCause: { httpStatusClass: '4xx' } });
+      expect(v.boxes.size).toBe(0);
     } finally { await kit.dispose(); v.data.mockRestore(); }
   });
 
