@@ -127,14 +127,10 @@ export async function admitSessionTranscriptSurfaceItemReferenceInTx(tx: Tx, par
 
 /** Historical retry and late native settlement enrich the same row without rewriting its body or sequence. */
 export async function enrichSessionTranscriptSurfaceItemReferencesInTx(tx: Tx, params: Readonly<{
-    accountId?: string;
-    sessionId: string;
-    sessionEncryptionMode: SessionEncryptionMode;
     stored: Readonly<{ id: string; rowRevision: bigint; surfaceItemReference?: unknown }>;
-    surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
-    prefetchedSurfaceItems?: ReadonlyMap<string, SessionSystemRecordStored | null>;
+    admitted: SessionTranscriptSurfaceItemReferencesV1 | undefined;
 }>) {
-    const admitted = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, params);
+    const { admitted } = params;
     if (!admitted) return null;
     const references = new Map<string, SessionTranscriptSurfaceItemReferencesV1['references'][number]>();
     const candidates: SessionTranscriptSurfaceItemReferencesV1['references'] = [...admitted.references,
@@ -976,13 +972,13 @@ export async function writeHistoricalSessionMessageBatchInTx(
         if (stored) {
             // Only an explicit retry can enrich an exact existing native row. Omitted or
             // unavailable associations never withdraw its previously admitted members.
-            const updated = await enrichSessionTranscriptSurfaceItemReferencesInTx(tx, {
+            const admitted = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {
                 accountId: session.accountId,
                 sessionId: params.sessionId, sessionEncryptionMode,
-                stored,
                 surfaceItemReference: item.surfaceItemReference,
-                ...(prefetchedSurfaceItems ? { prefetchedSurfaceItems } : {}),
+                prefetchedSurfaceItems,
             });
+            const updated = await enrichSessionTranscriptSurfaceItemReferencesInTx(tx, { stored, admitted });
             if (!updated) {
                 messages.push(stored);
                 continue;
