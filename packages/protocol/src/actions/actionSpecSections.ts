@@ -177,6 +177,11 @@ function describeDefinition(body: unknown): string | undefined {
 
 const TERMINAL_OUTPUT_SCHEMA_PATH = '/completion/terminalOutputSchema';
 
+export function isActionOutputSchemaPath(path: string | undefined): boolean {
+  return path !== undefined && ['/outputSchema', TERMINAL_OUTPUT_SCHEMA_PATH]
+    .some(root => path === root || path.startsWith(`${root}/`));
+}
+
 function schemaSectionPathParts(path: string): string[] {
   const parts = path.split('/').slice(1).map(part => part.replace(/~1/g, '/').replace(/~0/g, '~'));
   const below = parts[0] === 'inputSchema' || parts[0] === 'outputSchema' ? parts.slice(1)

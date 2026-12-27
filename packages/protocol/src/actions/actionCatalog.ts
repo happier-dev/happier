@@ -315,7 +315,8 @@ export function actionSpecToActionDefinitionV1(
     kindVersion: 1,
     ...serializeActionSpec(spec, params),
     inputSchema: zodSchemaToJsonSchemaObject(projection.inputSchema, { target: 'draft-7', reused: 'ref' }),
-    ...(spec.completion ? { completion: freezeActionCompletionContractV1(spec.completion) } : {}),
+    ...(params?.includeOutputSchema !== false && spec.completion
+      ? { completion: freezeActionCompletionContractV1(spec.completion) } : {}),
   };
 }
 

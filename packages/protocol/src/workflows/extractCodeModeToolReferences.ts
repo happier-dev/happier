@@ -12,21 +12,33 @@ export type CodeModeToolReferences = Readonly<{
 
 /**
  * Strips single-line (`// ...`) and block (`/* ... *\/`) comments while keeping
- * string and template literals intact so commented-out tool calls are ignored.
+ * literal arguments in text and masking them in codeOnly to locate call starts.
  */
-function stripJsComments(source: string): string {
-  let out = '';
+function scanJsToolReferences(source: string): { text: string; codeOnly: string } {
+  let text = '';
+  let codeOnly = '';
   let i = 0;
   let quote: '"' | "'" | '`' | null = null;
+  const substitutionDepths: number[] = [];
 
   while (i < source.length) {
     const ch = source[i]!;
     const next = source[i + 1];
 
     if (quote !== null) {
-      out += ch;
+      text += ch;
+      codeOnly += ' ';
       if (ch === '\\' && i + 1 < source.length) {
-        out += source[i + 1]!;
+        text += source[i + 1]!;
+        codeOnly += ' ';
+        i += 2;
+        continue;
+      }
+      if (quote === '`' && ch === '$' && next === '{') {
+        substitutionDepths.push(1);
+        quote = null;
+        text += next;
+        codeOnly += ' ';
         i += 2;
         continue;
       }
@@ -39,7 +51,8 @@ function stripJsComments(source: string): string {
 
     if (ch === '"' || ch === "'" || ch === '`') {
       quote = ch;
-      out += ch;
+      text += ch;
+      codeOnly += ' ';
       i += 1;
       continue;
     }
@@ -53,19 +66,37 @@ function stripJsComments(source: string): string {
     if (ch === '/' && next === '*') {
       i += 2;
       while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
-        if (source[i] === '\n') out += '\n';
+        if (source[i] === '\n') {
+          text += '\n';
+          codeOnly += '\n';
+        }
         i += 1;
       }
       i += 2;
-      out += ' ';
+      text += ' ';
+      codeOnly += ' ';
       continue;
     }
 
-    out += ch;
+    if (substitutionDepths.length > 0) {
+      const current = substitutionDepths.length - 1;
+      if (ch === '{') substitutionDepths[current] = substitutionDepths[current]! + 1;
+      if (ch === '}') {
+        const remaining = substitutionDepths[current]! - 1;
+        if (remaining === 0) {
+          substitutionDepths.pop();
+          quote = '`';
+        } else {
+          substitutionDepths[current] = remaining;
+        }
+      }
+    }
+    text += ch;
+    codeOnly += ch;
     i += 1;
   }
 
-  return out;
+  return { text, codeOnly };
 }
 
 const SEGMENT_RE = /(?:\.([A-Za-z_$][\w$-]*)|\[\s*['"]([^'"]+)['"]\s*\])/y;
@@ -93,7 +124,7 @@ function readPropertyChain(source: string, startIndex: number): readonly string[
  * enforcement allowlist or frozen-tool gate.
  */
 export function extractCodeModeToolReferences(code: string): CodeModeToolReferences {
-  const stripped = stripJsComments(code);
+  const { text, codeOnly } = scanJsToolReferences(code);
   const happierActions: string[] = [];
   const happierSeen = new Set<string>();
   const mcpTools: CodeModeMcpToolReference[] = [];
@@ -117,24 +148,27 @@ export function extractCodeModeToolReferences(code: string): CodeModeToolReferen
   };
 
   const happierRootRe = /\bhappier(?=\s*(?:\.|\[))/g;
-  for (const match of stripped.matchAll(happierRootRe)) {
-    const chain = readPropertyChain(stripped, match.index! + match[0].length);
+  for (const match of codeOnly.matchAll(happierRootRe)) {
+    const chain = readPropertyChain(text, match.index! + match[0].length);
     if (chain.length > 0) {
       addHappier(chain.join('.'));
     }
   }
 
   const mcpRootRe = /\bmcp(?=\s*(?:\.|\[))/g;
-  for (const match of stripped.matchAll(mcpRootRe)) {
-    const chain = readPropertyChain(stripped, match.index! + match[0].length);
+  for (const match of codeOnly.matchAll(mcpRootRe)) {
+    const chain = readPropertyChain(text, match.index! + match[0].length);
     if (chain.length >= 2) {
       addMcp(chain[0]!, chain[1]!);
     }
   }
 
-  const toolsCallRe = /\btools\s*\.\s*call\s*\(\s*\{([\s\S]*?)\}\s*\)/g;
-  for (const match of stripped.matchAll(toolsCallRe)) {
-    const body = match[1] ?? '';
+  const toolsCallStart = /\btools\s*\.\s*call\s*\(\s*\{/g;
+  const toolsCallBody = /([\s\S]*?)\}\s*\)/y;
+  for (const match of codeOnly.matchAll(toolsCallStart)) {
+    toolsCallBody.lastIndex = match.index! + match[0].length;
+    const body = toolsCallBody.exec(text)?.[1];
+    if (body === undefined) continue;
     const sourceMatch = /\bsource\s*:\s*['"]([^'"]+)['"]/.exec(body);
     const toolMatch = /\btool\s*:\s*['"]([^'"]+)['"]/.exec(body);
     if (!sourceMatch || !toolMatch) continue;

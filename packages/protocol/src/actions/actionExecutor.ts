@@ -460,7 +460,7 @@ import {
   searchActionDiscoveryDefinitionsForSurface,
   serializeActionFieldOptions,
 } from './actionCatalog.js';
-import { projectActionSpecSchemaSections } from './actionSpecSections.js';
+import { isActionOutputSchemaPath, projectActionSpecSchemaSections } from './actionSpecSections.js';
 import { parseInputTypeOptionsSourceId } from '../inputs/inputTypes.js';
 import { readInputFieldOptionsSourceId } from '../inputs/inputTypeRuntime.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
@@ -8720,7 +8720,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (actionId === 'action.spec.get') {
           const requestedId = String(data.id);
           const schemaPath = typeof data.schemaPath === 'string' ? data.schemaPath : undefined;
-          const includeOutputSchema = schemaPath?.startsWith('/outputSchema') === true || (typeof data.includeOutputSchema === 'boolean'
+          const includeOutputSchema = isActionOutputSchemaPath(schemaPath) || (typeof data.includeOutputSchema === 'boolean'
             ? data.includeOutputSchema
             : true);
           const projectDiscovery = (definition: Parameters<typeof projectActionSpecSchemaSections>[0]): ActionExecuteResult => {
