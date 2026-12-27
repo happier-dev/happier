@@ -1381,35 +1381,62 @@ describe("isolated public viewer browser boundary", () => {
         expect(empty()).toBe(false);
     });
 
-    it("completes a streaming reply already shown by Show newer messages", async () => {
+    it("keeps thinking, the streaming answer and one opened visual through public Session updates", async () => {
         const { elements, document, detached } = createBrowserBoundary();
-        const page = (reply?: string) => Response.json({
-            subject: { kind: "session", id: "session" }, encryptionMode: "plain", encryptedDataKey: null,
-            keyDerivation: "fragment_v1", isConsentRequired: false, messagesAccessToken: "grant", content: {
-                kind: "session", metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0,
-                messages: [
-                    ...(reply === undefined ? [] : [{ id: "reply", seq: 2, createdAt: 2, messageRole: "agent",
-                        content: { t: "plain", v: { role: "agent", content: { type: "codex", data: { type: "message", message: reply } } } } }]),
-                    { id: "prompt", seq: 1, createdAt: 1, messageRole: "user",
-                        content: { t: "plain", v: { role: "user", content: { type: "text", text: "Prompt" } } } },
-                ],
+        const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
+        const reference = { v: 1, itemId: 'visual', itemRevision: revision, sourceAddress: { serverId: 'home', sessionId: 'session' } };
+        const item = { v: 1, destination: 'transcript', title: 'Result preview', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'hostedHtml', source: { v: 1, entrypoint: 'index.html', files: {
+                'index.html': { mime: 'text/html', contentBase64: encodeBase64(new TextEncoder().encode('<p>Result preview</p>')) },
+            } } } };
+        const row = (id: string, seq: number, content: unknown) => ({
+            id, seq, createdAt: seq, content: { t: 'plain', v: { role: 'agent', content } },
+        });
+        const call = row('call', 1, { type: 'codex', data: { type: 'tool-call', callId: 'preview', name: 'session_board_item_upsert',
+            input: { itemId: 'visual', expectedItemRevision: null, destination: 'transcript', item } } });
+        const result = { ...row('visual-result', 3, { type: 'codex', data: { type: 'tool-call-result', callId: 'preview', output: JSON.stringify({
+            v: 1, serverId: 'home', sessionId: 'session', itemDestination: 'transcript', destination: null,
+            result: { operation: 'upsert_item', itemId: 'visual', itemRevision: revision, outcome: 'created' },
+        }) } }), surfaceItemReference: reference };
+        const assistant = (id: string, seq: number, content: unknown[]) => row(id, seq, { type: 'output', data: {
+            type: 'assistant', uuid: id, message: { role: 'assistant', content },
+        } });
+        const page = (reply: string, secondMessage = false) => Response.json({
+            subject: { kind: 'session', id: 'session' }, encryptionMode: 'plain', encryptedDataKey: null,
+            keyDerivation: 'fragment_v1', isConsentRequired: false, messagesAccessToken: 'grant', content: {
+                kind: 'session', metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0,
+                messages: [call, assistant('reply', 2, [{ type: 'thinking', thinking: 'Drafting the answer' }, { type: 'text', text: reply }]), result,
+                    ...(secondMessage ? [assistant('next', 4, [{ type: 'text', text: 'Next message.' }])] : [])],
                 hasMore: false, nextBeforeSeq: null,
             },
         });
+        const visual = Response.json({ messageId: 'visual-result', encryptionMode: 'plain', networkOff: true, reference,
+            record: { id: 'record', address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'visual' }, revision,
+                content: { t: 'plain', v: item }, createdAt: '2026-10-10T00:00:00.000Z', updatedAt: '2026-10-10T00:00:00.000Z' } });
         const fetch = vi.fn<BrowserFetchBoundary>()
-            .mockResolvedValueOnce(page())
-            .mockResolvedValueOnce(page("First piece."))
-            .mockResolvedValueOnce(page("First piece. Final piece."));
-        runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array,
-            addEventListener() {} });
-        const newer = () => attachedElements(elements).find(element => element.tag === "button" && element.textContent === "Show newer messages");
-        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(["Prompt"]));
+            .mockResolvedValueOnce(page('First piece.'))
+            .mockResolvedValueOnce(visual)
+            .mockResolvedValueOnce(page('First piece. Final piece.'))
+            .mockResolvedValueOnce(page('First piece. Final piece.', true));
+        runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, AbortController,
+            crypto: globalThis.crypto, Uint8Array, addEventListener() {} });
+        const attached = () => attachedElements(elements);
+        const newer = () => attached().find(element => element.tag === 'button' && element.textContent === 'Show newer messages');
+        const frames = () => attached().filter(element => element.tag === 'iframe');
+        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(['Drafting the answer', 'First piece.']));
+        expect(openedTexts(attached().filter(element => element.tag === 'details'))).toEqual(['Drafting the answer']);
+        attached().find(element => element.tag === 'button' && element.textContent === 'Open visual')!.click?.();
+        await vi.waitFor(() => expect(frames().map(frame => frame.title)).toEqual(['Result preview']));
+        const [frame] = frames();
         newer()!.click?.();
-        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(["Prompt", "First piece."]));
+        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(['Drafting the answer', 'First piece. Final piece.']));
+        expect(openedTexts(attached().filter(element => element.tag === 'details'))).toEqual(['Drafting the answer']);
+        expect(frames()).toStrictEqual([frame]);
         newer()!.click?.();
-        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(["Prompt", "First piece. Final piece."]));
-        expect(detached).not.toContain("reply");
-        expect(attachedElements(elements).some(element => element.textContent === "No newer messages.")).toBe(false);
+        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(['Drafting the answer', 'First piece. Final piece.', 'Next message.']));
+        expect(frames()).toHaveLength(1);
+        expect(frames()[0]).toBe(frame);
+        expect(detached).not.toContain('reply');
     });
 
     it('the served browser bundle opens a binary image and releases its URL when the fragment changes', async () => {
@@ -1424,17 +1451,17 @@ describe("isolated public viewer browser boundary", () => {
         const fetch = vi.fn<BrowserFetchBoundary>().mockImplementation(async () => new Response(JSON.stringify(payload)));
         const viewerLocation = { ...location };
         let fragmentChanged: (() => void) | undefined;
-        runInNewContext(viewerBrowserScript, { document, location: viewerLocation, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, Blob, crypto: globalThis.crypto, Uint8Array,
+        runInNewContext(viewerBrowserScript, { document, location: viewerLocation, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, Blob, AbortController, crypto: globalThis.crypto, Uint8Array,
             addEventListener: (type: string, callback: () => void) => { if (type === 'hashchange') fragmentChanged = callback; } });
-        await vi.waitFor(() => expect(elements.find(element => element.tag === 'img')?.alt).toBe('Shared image.png'));
-        const url = elements.find(element => element.tag === 'a')!.href!;
+        await vi.waitFor(() => expect(attachedElements(elements).find(element => element.tag === 'img')?.alt).toBe('Shared image.png'));
+        const url = attachedElements(elements).find(element => element.tag === 'a')!.href!;
         const downloaded = await globalThis.fetch(url);
         const downloadedBytes = await downloaded.arrayBuffer();
         expect(new Uint8Array(downloadedBytes)).toEqual(bytes);
         viewerLocation.hash = '#k=wrong';
         fragmentChanged?.();
-        await vi.waitFor(() => expect(elements.some(element => element.tag === 'p' && element.textContent?.includes('incomplete'))).toBe(true));
-        expect(elements.some(element => element.tag === 'img')).toBe(false);
+        await vi.waitFor(() => expect(attachedElements(elements).some(element => element.tag === 'p' && element.textContent?.includes('incomplete'))).toBe(true));
+        expect(attachedElements(elements).some(element => element.tag === 'img')).toBe(false);
         await expect(globalThis.fetch(url)).rejects.toThrow();
         expect(fetch).toHaveBeenCalledTimes(1);
     });

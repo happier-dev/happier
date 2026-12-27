@@ -336,6 +336,10 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
     return element;
 }
 
+function sessionRowKey(messageId: string, blockIndex = 0): string {
+    return JSON.stringify([messageId, blockIndex]);
+}
+
 function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessionOpenedMessage[], head: HTMLElement, action: (() => void) | undefined,
     options: PublicShareViewerRenderOptions): void {
     const document = root.ownerDocument;
@@ -345,16 +349,17 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     const visible = readPublicSessionVisualMessages(messages);
     const rowsByElement = new Map<HTMLElement, TranscriptOrderFields>();
     for (const message of readPublishedSessionTranscript(messages).messages) {
-        const stableId = message.realID ?? message.id;
-        let row = current.rows.get(stableId);
+        const messageId = message.realID ?? message.id;
+        const key = sessionRowKey(messageId, message.transcriptBlockIndex);
+        let row = current.rows.get(key);
         if (!row) {
             const element = renderTranscriptMessage(document, message, options.renderText);
             const body = document.createElement('div');
             body.setAttribute('aria-live', 'polite');
             element.append(body);
             row = { element, body, visuals: new Map() };
-            current.rows.set(stableId, row);
-        } else if (options.updatedMessageIds?.has(stableId)) {
+            current.rows.set(key, row);
+        } else if (options.updatedMessageIds?.has(messageId)) {
             renderTranscriptMessage(document, message, options.renderText, row);
         }
         rowsByElement.set(row.element, message);
@@ -362,7 +367,9 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     for (const message of messages) {
         const visuals = visible.get(message.id);
         if (!visuals?.length) continue;
-        let row = current.rows.get(message.id);
+        // A stored message's visuals share its first block's slot, including when it renders no transcript blocks.
+        const rowKey = sessionRowKey(message.id);
+        let row = current.rows.get(rowKey);
         if (!row) {
             const element = document.createElement('section');
             element.setAttribute('data-message-id', message.id);
@@ -370,9 +377,9 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
             body.setAttribute('aria-live', 'polite');
             element.append(body);
             row = { element, body, visuals: new Map() };
-            current.rows.set(message.id, row);
+            current.rows.set(rowKey, row);
         }
-        if (!rowsByElement.has(row.element)) rowsByElement.set(row.element, message);
+        if (!rowsByElement.has(row.element)) rowsByElement.set(row.element, { ...message, transcriptBlockIndex: 0 });
         for (const visual of visuals) {
             const key = visual.status === 'available' ? `available:${visual.referenceIndex}` : `not_copied:${visual.sourceKey}`;
             let saved = row.visuals.get(key);
