@@ -124,6 +124,10 @@ const staticModelWithOpenTasksRowCommands: Model = Object.freeze({
             identity: Object.freeze({ pluginId: 'acme.dashboard', localId: 'task-details' }),
             qualifiedId: 'acme.dashboard/task-details',
             occurrenceId: '7',
+        }, {
+            identity: Object.freeze({ pluginId: 'acme.companion', localId: 'task-details' }),
+            qualifiedId: 'acme.companion/task-details',
+            occurrenceId: '7',
         }]),
         settings: Object.freeze([]),
         uiQueries: Object.freeze([openTasksQuery]),
@@ -938,8 +942,8 @@ describe('useDeclarativeDocumentSource', () => {
         expect(tree.root.findByType('output').props.query).toBe('open-tasks');
     });
 
-    it('adopts dynamic fixed row commands only when both targets are in the static inventory', async () => {
-        const readResource = vi.fn(async () => resourceRead({
+    it('adopts a qualified row destination from refreshed Resource content', async () => {
+        const document = (destination: string | Readonly<{ pluginId: string; localId: string }>) => ({
             version: 1,
             root: {
                 kind: 'collectionList',
@@ -953,9 +957,14 @@ describe('useDeclarativeDocumentSource', () => {
                     badgeField: { field: 'status', kind: 'string' },
                 },
                 primaryCommand: { kind: 'action', action: 'refresh' },
-                secondaryCommands: [{ kind: 'openSurface', destination: 'task-details' }],
+                secondaryCommands: [{ kind: 'openSurface', destination }],
             },
-        }));
+        });
+        const readResource = vi.fn()
+            .mockResolvedValueOnce(resourceRead(document('task-details')))
+            .mockResolvedValueOnce(resourceRead(document({ pluginId: 'acme.companion', localId: 'task-details' }), {
+                digest: resourceDigest(`sha256:${'2'.repeat(64)}`),
+            }));
         const hostApi = createDocumentHost({ readResource });
         let tree!: ReturnType<typeof create>;
 
@@ -966,6 +975,11 @@ describe('useDeclarativeDocumentSource', () => {
 
         expect(tree.root.findByType('output').props.primaryCommand).toBe('acme.dashboard/refresh');
         expect(tree.root.findByType('output').props.secondaryCommand).toBe('acme.dashboard/task-details');
+        await act(async () => {
+            tree.root.findByType('output').props.retry();
+            await flushMicrotasks();
+        });
+        expect(tree.root.findByType('output').props.secondaryCommand).toBe('acme.companion/task-details');
     });
 
     it('rejects a dynamic Collection query when the projected Data inventory has an odd duplicate key', async () => {

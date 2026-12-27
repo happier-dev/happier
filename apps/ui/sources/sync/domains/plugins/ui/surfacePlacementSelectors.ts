@@ -9,6 +9,7 @@ import { PluginUiDestinationReferenceV1Schema, isPluginUiInlineSurfaceBindingFor
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type {
+    PluginUiDestinationProjection,
     PluginUiProjectionModel,
     PluginUiPhysicalSurfacePlacementProjection,
     PluginUiInlineSurfacePlacementProjection,
@@ -114,6 +115,16 @@ export function selectRenderablePluginRightSidebarTabPlacements(
     }, policyContext);
 }
 
+export function matchesPluginUiDestination(
+    entry: PluginUiDestinationProjection,
+    destination: PluginUiDestinationReferenceV1,
+    targetKind?: PluginUiTargetKindV1,
+): boolean {
+    return (targetKind === undefined || entry.binding.targetKind === targetKind)
+        && entry.binding.destination.pluginId === destination.pluginId
+        && entry.binding.destination.localId === destination.localId;
+}
+
 /**
  * List every projected record for one exact qualified destination without
  * re-qualifying caller text or inferring a host slot. A consumer with a known
@@ -125,8 +136,7 @@ export function selectPluginSurfacePlacementsByDestination(
     destination: PluginUiDestinationReferenceV1,
 ): readonly PluginUiSurfacePlacementProjection[] {
     return sortedPlacements(selectPluginDestinationSurfacePlacements(model).filter((entry) => (
-        entry.binding.destination.pluginId === destination.pluginId
-        && entry.binding.destination.localId === destination.localId
+        matchesPluginUiDestination(entry, destination)
     )));
 }
 

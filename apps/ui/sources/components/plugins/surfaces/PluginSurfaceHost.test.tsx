@@ -5605,6 +5605,16 @@ describe('PluginSurfacePlacementHost', () => {
             qualifiedId: `${pluginId}/task-details`,
             occurrenceId: generation,
         };
+        const settings = {
+            identity: { pluginId: 'acme.settings-target', localId: 'defaults' },
+            qualifiedId: 'acme.settings-target/defaults',
+            occurrenceId: generation,
+        };
+        const companion = {
+            identity: { pluginId: 'acme.companion', localId: 'task-details' },
+            qualifiedId: 'acme.companion/task-details',
+            occurrenceId: generation,
+        };
         const row = {
             context: {
                 collection: { pluginId, collectionId: 'tasks' },
@@ -5632,7 +5642,40 @@ describe('PluginSurfacePlacementHost', () => {
             openCollectionQuery: vi.fn(async () => pager),
         });
         const dispatchAction = vi.fn(async () => null);
-        const openSurface = vi.fn(async () => null);
+        const accountLifetime = {
+            scope: { serverId: 'server-a', accountId: 'account-a' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose: () => {} }),
+        };
+        const settingsPage = daemonSettingsPageFixture();
+        const companionPlacement = surfacePlacementFixture({
+            binding: {
+                pluginId: companion.identity.pluginId,
+                destinationId: companion.identity.localId,
+                rendererId: 'details',
+                container: 'appPage',
+                target: { kind: 'app' },
+            },
+            renderer: { kind: 'declarative', contributionId: 'details' },
+            display: { label: 'Companion task details' },
+        });
+        const { createPluginSurfaceDestinationOpenSurfaceHandler } = await import('./pluginSurfaceDestinationNavigation');
+        const openSettingsPage = vi.fn(() => ({ ok: true as const }));
+        const openAppPage = vi.fn(() => ({ ok: true as const }));
+        const navigate = createPluginSurfaceDestinationOpenSurfaceHandler({
+            targetKind: 'app',
+            placements: [companionPlacement],
+            settingsPages: [settingsPage],
+            accountLifetime,
+            handlers: { settingsPage: openSettingsPage, appPage: openAppPage },
+        });
+        const openSurface = vi.fn(async (identity: typeof destination.identity) => {
+            if (identity.pluginId !== pluginId) {
+                const outcome = await navigate({ destination: identity });
+                expect(outcome).toEqual({ ok: true });
+            }
+            return null;
+        });
         const destinationPlacement = surfacePlacementFixture({
             binding: {
                 pluginId,
@@ -5660,7 +5703,7 @@ describe('PluginSurfacePlacementHost', () => {
                     requiredHostMethods: [],
                     declarativeInventory: {
                         actions: [{ ...action, enabled: true, title: 'Inspect task', icon: 'action' }],
-                        destinations: [destination],
+                        destinations: [destination, settings, companion],
                         settings: [],
                         uiQueries: [collectionQuery],
                     },
@@ -5676,7 +5719,7 @@ describe('PluginSurfacePlacementHost', () => {
                             badgeField: { field: 'status', kind: 'string' },
                         },
                         primaryCommand: { kind: 'action', action },
-                        secondaryCommands: [{ kind: 'openSurface', destination }],
+                        secondaryCommands: [destination, settings, companion].map(destination => ({ kind: 'openSurface', destination })),
                     },
                 })}
                     interactionEnabled={true}
@@ -5686,15 +5729,15 @@ describe('PluginSurfacePlacementHost', () => {
                     pluginUiProjection={{
                     ...EMPTY_PLUGIN_UI_PROJECTION,
                     generation: 8,
-                    surfacePlacementsById: { [destinationPlacement.id]: destinationPlacement },
+                    surfacePlacementsById: {
+                        [destinationPlacement.id]: destinationPlacement,
+                        [companionPlacement.id]: companionPlacement,
+                    },
+                    settingsPagesById: { [settingsPage.id]: settingsPage },
                 }}
                     openSurface={openSurface}
                     openSurfaceAvailable
-                    accountLifetime={{
-                    scope: { serverId: 'server-a', accountId: 'account-a' },
-                    isCurrent: () => true,
-                    onRetire: () => ({ dispose: () => {} }),
-                }}
+                    accountLifetime={accountLifetime}
                     dataClient={dataClient}
                 />
         );
@@ -5734,6 +5777,15 @@ describe('PluginSurfacePlacementHost', () => {
             await Promise.resolve();
         });
         expect(openSurface).toHaveBeenCalledWith(destination.identity);
+        for (const [title, pageOwner, placement] of [
+            ['Defaults', openSettingsPage, settingsPage],
+            ['Companion task details', openAppPage, companionPlacement],
+        ] as const) {
+            const item = menu.props.items.find((candidate: Readonly<{ title: string }>) => candidate.title === title);
+            expect(item, title).toBeDefined();
+            await act(async () => { menu.props.onSelect(item.id); });
+            expect(pageOwner).toHaveBeenCalledWith(expect.objectContaining({ placement }));
+        }
         expect(pager.loadMore).not.toHaveBeenCalled();
 
         await screen.update(renderCollectionSurface(false));

@@ -324,11 +324,29 @@ export function resolveAdmittedPluginSettingsPage(params: Readonly<{
             && candidate.pageId === params.pageId
         ));
     if (matches.length !== 1) return null;
-    const match = matches[0]!;
+    return presentPluginSettingsPageDestination(params.projection, matches[0]!, params.locale, params.localize);
+}
+
+export function resolvePluginSettingsPageDestinationPresentation(params: Readonly<{
+    projection: PluginUiProjectionModel;
+    entry: PluginUiSettingsPageProjection;
+    locale: string;
+    localize?: PluginLocalizedTextResolver;
+}>): ResolvedPluginSettingsPageDestination | null {
+    const candidate = readPluginSettingsPageCandidate(params);
+    return candidate ? presentPluginSettingsPageDestination(params.projection, candidate, params.locale, params.localize) : null;
+}
+
+function presentPluginSettingsPageDestination(
+    projection: PluginUiProjectionModel,
+    candidate: PluginSettingsPageCandidate,
+    locale: string,
+    localize?: PluginLocalizedTextResolver,
+): ResolvedPluginSettingsPageDestination {
     return Object.freeze({
-        page: match.entry,
-        title: resolveSolePluginGroupTitle(params.projection, match, params.locale, params.localize) ?? match.title,
-        placement: match.group.kind,
+        page: candidate.entry,
+        title: resolveSolePluginGroupTitle(projection, candidate, locale, localize) ?? candidate.title,
+        placement: candidate.group.kind,
     });
 }
 

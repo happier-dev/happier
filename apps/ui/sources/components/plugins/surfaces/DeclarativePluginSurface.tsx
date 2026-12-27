@@ -105,10 +105,11 @@ import {
     type PluginUiProjectedActionResolver,
     isPluginProjectedActionExecutable,
     type PluginUiProjectionModel,
-    type PluginUiSurfacePlacementProjection,
+    type PluginUiDestinationProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
-import { selectPluginSurfacePlacementsByDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
+import { matchesPluginUiDestination, selectPluginSurfacePlacementsByDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
+import { resolvePluginSettingsPageDestinationPresentation } from '@/components/settings/catalog/runtime/pluginSettingsPageCatalog';
 import type { PluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
 import {
     admitDeclarativeStaticModel,
@@ -469,7 +470,7 @@ function readNonemptyString(value: unknown): string | null {
  */
 function readDeclarativeQualifiedReference(input: Readonly<{
     value: unknown;
-    pluginId: string;
+    pluginId?: string;
     occurrenceId: string | null;
 }>): DeclarativeQualifiedReference | null {
     const value = record(input.value);
@@ -478,7 +479,7 @@ function readDeclarativeQualifiedReference(input: Readonly<{
     if (
         !input.occurrenceId
         || !identity.success
-        || identity.data.pluginId !== input.pluginId
+        || (input.pluginId !== undefined && identity.data.pluginId !== input.pluginId)
         || value?.occurrenceId !== input.occurrenceId
         || qualifiedId !== buildQualifiedPluginContributionKey(identity.data)
     ) {
@@ -504,7 +505,6 @@ function readDeclarativeCollectionRowCommand(input: Readonly<{
     if (command?.kind === 'openSurface') {
         const destination = readDeclarativeQualifiedReference({
             value: command.destination,
-            pluginId: input.pluginId,
             occurrenceId: input.occurrenceId,
         });
         return destination ? Object.freeze({ kind: 'openSurface', destination }) : null;
@@ -513,12 +513,13 @@ function readDeclarativeCollectionRowCommand(input: Readonly<{
 }
 
 function findCurrentDestinationPlacement(input: Readonly<{
-    projection: PluginUiProjectionModel | null | undefined;
+    projection: PluginUiProjectionModel;
     destination: PluginContributionIdentityV1;
-}>): PluginUiSurfacePlacementProjection | null {
-    const matches = input.projection
-        ? selectPluginSurfacePlacementsByDestination(input.projection, input.destination)
-        : [];
+}>): PluginUiDestinationProjection | null {
+    const matches = [
+        ...selectPluginSurfacePlacementsByDestination(input.projection, input.destination),
+        ...Object.values(input.projection.settingsPagesById).filter((entry) => matchesPluginUiDestination(entry, input.destination)),
+    ];
     return matches.length === 1 ? matches[0]! : null;
 }
 
@@ -1089,18 +1090,31 @@ export function DeclarativePluginSurface(props: Readonly<{
             }
 
             const destination = collectionCommandCatalog.destinations.get(command.destination.qualifiedId);
-            if (!destination) return null;
+            if (!destination || !props.pluginUiProjection) return null;
             const placement = findCurrentDestinationPlacement({
                 projection: props.pluginUiProjection,
                 destination: destination.identity,
             });
             if (!placement) return null;
+            const direction = props.environment?.localization.direction;
+            const presentation = placement.contributionKind === 'settingsPage'
+                ? resolvePluginSettingsPageDestinationPresentation({
+                    projection: props.pluginUiProjection,
+                    entry: placement,
+                    locale: pluginLocale,
+                    localize: localizePluginText,
+                })
+                : { title: resolvePluginSurfaceDestinationLabel(placement, localizePluginText) };
+            if (!presentation) return null;
+            const icon = placement.contributionKind === 'settingsPage'
+                ? resolvePluginUiIconName('settings', direction)
+                : resolvePluginSurfaceDestinationIcon(placement, direction);
             const disabled = !props.openSurfaceAvailable
                 || resolvePluginSurfaceDestinationDisabledReason(placement, props.policyContext) !== null;
             return Object.freeze({
                 id: `destination:${destination.qualifiedId}:${commandIndex}`,
-                label: resolvePluginSurfaceDestinationLabel(placement, localizePluginText),
-                icon: <Icon name={resolvePluginSurfaceDestinationIcon(placement, props.environment?.localization.direction)} size={ICON_SIZE.sm} />,
+                label: presentation.title,
+                icon: <Icon name={icon} size={ICON_SIZE.sm} />,
                 disabled,
                 onPress: () => { void props.openSurface(destination.identity); },
             });
@@ -1130,6 +1144,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         props.pluginUiProjection,
         props.policyContext,
         localizePluginText,
+        pluginLocale,
         runAction,
     ]);
     const getCollectionRowCommandState = React.useCallback((

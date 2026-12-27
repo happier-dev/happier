@@ -29,6 +29,7 @@ import {
 } from './pluginSurfaceLaunchInputStore';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import { resolvePluginSurfaceDestinationDisabledReason } from './pluginSurfaceDestinations';
+import { matchesPluginUiDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import type {
     PluginUiDestinationProjection,
     PluginUiProjectionModel,
@@ -229,16 +230,6 @@ function isDestinationOutsideTargetScope(
         && outcome.reason === 'plugin_surface_open_destination_unknown';
 }
 
-function isExactDestination(
-    placement: PluginUiDestinationProjection,
-    request: PluginSurfaceOpenRequest,
-    targetKind: PluginUiTargetKindV1,
-): boolean {
-    return placement.binding.targetKind === targetKind
-        && placement.binding.destination.pluginId === request.destination.pluginId
-        && placement.binding.destination.localId === request.destination.localId;
-}
-
 /**
  * Resolve one qualified destination exactly once for all mounted callers.
  *
@@ -259,7 +250,7 @@ export function resolvePluginSurfaceDestinationOpen(input: Omit<
         ...(input.placements ?? []),
         ...(input.settingsPages ?? []),
     ].filter((placement) => (
-        isExactDestination(placement, input.request, input.targetKind)
+        matchesPluginUiDestination(placement, input.request.destination, input.targetKind)
     ));
     if (matches.length === 0) {
         return unavailable('plugin_surface_open_destination_unknown');
@@ -466,7 +457,7 @@ function createPluginSurfaceDestinationNavigationBindingFromReader(
             return unavailable('plugin_surface_open_origin_unavailable');
         }
         const prepare = input.prepareExecutionOrigin && input.placements?.some(placement => (
-            isExactDestination(placement, request, input.targetKind)
+            matchesPluginUiDestination(placement, request.destination, input.targetKind)
             && (placement.binding.container === 'rightSidebarTab' || request.input !== undefined)
         )) ? input.prepareExecutionOrigin : null;
         const prepared = prepare ? await prepare(request.destination.pluginId) : undefined;

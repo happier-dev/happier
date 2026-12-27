@@ -425,6 +425,8 @@ describe('stable declarative plugin model', () => {
     } satisfies NormalizedPluginCollectionUiQueryDescriptorV1;
     const inspect = { pluginId: 'com.acme.forms', localId: 'inspect-task' } as const;
     const details = { pluginId: 'com.acme.forms', localId: 'task-details' } as const;
+    const settings = { pluginId: 'com.acme.forms', localId: 'settings' } as const;
+    const companion = { pluginId: 'com.acme.companion', localId: 'panel' } as const;
 
     const model = createStablePluginDeclarativeModel({
       pluginId: 'com.acme.forms',
@@ -441,13 +443,17 @@ describe('stable declarative plugin model', () => {
           },
           projection: { titleField: { field: 'title', kind: 'string' } },
           primaryCommand: { kind: 'action', action: 'inspect-task' },
-          secondaryCommands: [{ kind: 'openSurface', destination: 'task-details' }],
+          secondaryCommands: [
+            { kind: 'openSurface', destination: 'task-details' },
+            { kind: 'openSurface', destination: 'settings' },
+            { kind: 'openSurface', destination: companion },
+          ],
         },
       },
       settings: [],
       actions: [inspect],
       actionPresentations: [{ identity: inspect, title: 'Inspect task', icon: 'eye' }],
-      destinations: [details],
+      destinations: [details, settings, companion],
       uiQueries: [uiQuery],
       availability: {
         visible: true,
@@ -466,6 +472,12 @@ describe('stable declarative plugin model', () => {
         identity: details,
         qualifiedId: 'com.acme.forms/task-details',
         occurrenceId: 'occurrenceId-collection-commands',
+      }, {
+        identity: settings,
+        qualifiedId: 'com.acme.forms/settings',
+      }, {
+        identity: companion,
+        qualifiedId: 'com.acme.companion/panel',
       }],
     });
     expect(model.root).toMatchObject({
@@ -485,6 +497,12 @@ describe('stable declarative plugin model', () => {
           qualifiedId: 'com.acme.forms/task-details',
           occurrenceId: 'occurrenceId-collection-commands',
         },
+      }, {
+        kind: 'openSurface',
+        destination: { identity: settings },
+      }, {
+        kind: 'openSurface',
+        destination: { identity: companion },
       }],
     });
   });
