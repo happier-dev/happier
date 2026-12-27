@@ -13,7 +13,11 @@ import {
     type NativeAgentToolExecutionLifecycleObserver,
 } from '@happier-dev/agent-session-host/nativeSessionOperations';
 import { isProviderAttachTerminalHost } from '@happier-dev/agents';
+import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/cli-common/path';
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
+import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
+import { CODEX_NATIVE_HOME } from '@happier-dev/protocol/agents/codex/native-home-policy';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { omitAccountsReplacedByProvider, withoutAccountsReplacedByProvider } from './leftOutConnectedAccounts';
@@ -42,7 +46,7 @@ import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
 import { projectToolListForAgent } from '@/agent/permissions/toolListActions';
 import { realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { join } from 'node:path';
 
 import {
     type NativeAgentNewTurnAdmissionOptions,
@@ -2845,12 +2849,19 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const authorizeNativeMediaRoot = async (canonicalRoot: string): Promise<boolean> => {
                 const canonicalCwd = await realpath(cwd).catch(() => null);
                 if (!canonicalCwd) return false;
-                const candidateRelative = relative(canonicalCwd, canonicalRoot);
-                return candidateRelative === '' || (
-                    candidateRelative !== '..'
-                    && !candidateRelative.startsWith(`..${sep}`)
-                    && !isAbsolute(candidateRelative)
-                );
+                if (isCanonicalAbsolutePathInsideRoot(canonicalCwd, canonicalRoot)) return true;
+                if (resolveBundledAgentIdFromContributionIdentity({ pluginId: identity.pluginId, localId: contributionId }) !== 'codex') return false;
+
+                let codexHome: string;
+                try {
+                    codexHome = resolveConfiguredNativeHomePath(CODEX_NATIVE_HOME, openInputs.launchEnvironment.values);
+                } catch {
+                    return false;
+                }
+                const canonicalHome = await realpath(codexHome).catch(() => null);
+                if (!canonicalHome) return false;
+                // Codex saves its own pictures here, outside the Session's folder.
+                return isCanonicalAbsolutePathInsideRoot(join(canonicalHome, 'generated_images'), canonicalRoot);
             };
             let readActiveTurnAdmissionWitness = ():
                 NativeAgentNewTurnAdmissionWitness | null => null;

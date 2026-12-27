@@ -1,19 +1,22 @@
 import axios from 'axios';
-import { copyFile } from 'node:fs/promises';
+import { copyFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ExecutionRunCancelTurnResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
+import { resolveConnectedServiceNativeHomeTargetRoot } from '@/daemon/connectedServices/materialize/resolveConnectedServiceNativeHomeTarget';
 
 import { readTranscriptSessionMediaMeta } from '../../../../ui/sources/components/sessions/transcript/structured/happierMetaEnvelope';
 import { resolveToolStatusIndicatorKind } from '../../../../ui/sources/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
 
-import { withCodexEngine } from './codex';
+import { AGENT_STATE_SHARING_DESCRIPTOR as codexStateSharing } from '../../../../../packages/plugins/codex/src/agent/definition';
+import { withCodexEngine, withConnectedCodexEngine } from './codex';
 import childApprovalRecording from './recordings/codex-child-approval.json';
 import commandRelayRecording from './recordings/codex-command-relay.json';
 import recording from './recordings/codex.json';
@@ -590,10 +593,11 @@ const imageGeneration = {
   savedPath: null, generationId: null, transparentBackground: null, failure: null,
 };
 const imageTurn = { threadId: '$conversation', turnId: '$turn' };
+const existingPng = new URL('../../../../../packages/tests/fixtures/plugin-platform/out-of-tree-channel-socket-provider/assets/brand.png', import.meta.url);
 
 it('shows a completed Codex image in a Session with extended item fields', () => withCodexEngine(async engine => {
   const savedPath = join(engine.cwd, 'generated.png');
-  await copyFile(new URL('../../../../../packages/tests/fixtures/plugin-platform/out-of-tree-channel-socket-provider/assets/brand.png', import.meta.url), savedPath);
+  await copyFile(existingPng, savedPath);
   const conversation = await openSession(engine, 'Generate a picture');
   const readImages = () => {
     const { rows, agentState } = conversation.readAppTranscriptSources();
@@ -619,6 +623,80 @@ it('shows a completed Codex image in a Session with extended item fields', () =>
     ]));
   } finally { await conversation.dispose(); }
 }));
+
+it.each(['personal Codex home', 'Connected Account home', 'background Run'] as const)('handles a finished image at the default path in a %s', scope => {
+  const withEngine = scope === 'Connected Account home' ? withConnectedCodexEngine : withCodexEngine;
+  return withEngine(async engine => {
+    const cwd = join(engine.cwd, 'workspace');
+    const codexHome = scope === 'Connected Account home' ? resolveConnectedServiceNativeHomeTargetRoot({
+      agentId: engine.agentId, activeServerDir: join(engine.cwd, 'server'),
+      nativeHome: codexStateSharing.nativeHome,
+      target: { kind: 'account', account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'fixture-profile' } },
+    })! : engine.env!.CODEX_HOME!;
+    await mkdir(cwd);
+    await mkdir(codexHome, { recursive: true });
+    const debug = vi.fn();
+    const exec = engine.services.exec as ExecService;
+    const scopedEngine = { ...engine, cwd, env: { ...engine.env, CODEX_HOME: codexHome }, services: {
+      ...engine.services,
+      exec: { ...exec, readEnvironment: (keys: readonly string[]) => ({
+        ...exec.readEnvironment?.(keys), ...(keys.includes('CODEX_HOME') ? { CODEX_HOME: codexHome } : {}),
+      }) },
+      logger: { ...engine.services.logger, debug },
+    } };
+    const conversation = scope === 'background Run' ? await startRun(scopedEngine, 'Generate a picture')
+      : await openSession(scopedEngine, 'Generate a picture');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const generated = join(codexHome, 'generated_images');
+      const thread = join(generated, engine.vendor.prompts[0]!.conversation);
+      await mkdir(thread, { recursive: true });
+      const savedPath = join(thread, 'picture.png');
+      await copyFile(existingPng, savedPath);
+      const emitImage = async (id: string, path: string) => await engine.vendor.replay!([
+        { method: 'item/completed', params: { ...imageTurn, item: { ...imageGeneration, id, status: 'completed', savedPath: path } } },
+      ]);
+      await emitImage('default-picture', savedPath);
+      const readMessages = () => {
+        const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+        const state = createReducer();
+        const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+        return sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+      };
+      const readImages = () => readMessages().flatMap(({ meta }) => readTranscriptSessionMediaMeta(meta)?.inlineImages ?? []);
+      const readPublicationFailures = () => debug.mock.calls.filter(([, fields]) => fields?.code === 'codex_generated_media_publish_failed');
+      if (scope === 'background Run') {
+        await engine.vendor.finishTurn();
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        expect(readImages()).toEqual([]);
+        expect(readMessages().filter(message => message.kind === 'tool-call')).toEqual([]);
+        expect(readPublicationFailures()).toHaveLength(0);
+        return;
+      }
+      await vi.waitFor(() => {
+        expect(readPublicationFailures()).toHaveLength(0);
+        expect(readImages()).toMatchObject([{ category: 'generated', mimeType: 'image/png', status: 'available' }]);
+      });
+
+      const siblingRoot = join(codexHome, 'generated_images_private');
+      await mkdir(siblingRoot);
+      const outside = join(siblingRoot, 'outside.png');
+      await copyFile(existingPng, outside);
+      const linkedFile = join(thread, 'linked.png');
+      await symlink(savedPath, linkedFile, 'file');
+      const linkedFolder = join(generated, 'linked');
+      await symlink(siblingRoot, linkedFolder, 'junction');
+      await emitImage('outside-picture', outside);
+      await emitImage('linked-picture', linkedFile);
+      await emitImage('linked-folder-picture', join(linkedFolder, 'outside.png'));
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => expect(readPublicationFailures()).toHaveLength(3));
+      expect(readImages()).toHaveLength(1);
+      expect(readMessages().filter(message => message.kind === 'tool-call')).toEqual([]);
+    } finally { await conversation.dispose(); }
+  });
+});
 
 it.each(['Session', 'Run'] as const)('shows a failed Codex image tool with its reason in a %s', surface => withCodexEngine(async engine => {
   const conversation = surface === 'Session' ? await openSession(engine, 'Generate a picture')
