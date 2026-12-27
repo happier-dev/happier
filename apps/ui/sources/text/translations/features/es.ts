@@ -19225,7 +19225,7 @@ const es = {
         apiKeySelected: 'Clave guardada seleccionada', useAccountApiKey: 'Usa la clave predeterminada si no hay una clave para esta máquina', modelsTitle: 'Modelos', manageModels: 'Gestionar modelos',
         modelCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'modelo' : 'modelos'}`,
         actionsTitle: 'Acciones', duplicateTitle: 'Añadir otra conexión', duplicateDescription: 'Crea una conexión con otro nombre para el mismo proveedor',
-        deleteTitle: 'Eliminar proveedor', deleteDescription: 'Las sesiones existentes conservan su historial, pero no podrán reanudarse con este proveedor.',
+        deleteTitle: 'Eliminar proveedor', deleteDescription: 'Las sesiones existentes conservan su historial, pero no podrán reanudarse con este proveedor.', deleteKeyStays: 'Su clave sigue en tus Secretos.',
         advancedTitle: 'Avanzado', endpointDefault: 'Endpoint predeterminado', endpointMachine: 'Endpoint en esta máquina', endpointMachineDescription: 'Sustituye el valor predeterminado solo donde esta máquina ejecuta el proveedor',
         endpointPrompt: 'Introduce la URL base completa del proveedor.', resetEndpoint: 'Restablecer endpoint', resetMachineEndpoint: 'Usar el endpoint predeterminado en esta máquina', resetDefaultEndpoint: 'Usar el endpoint proporcionado por el plugin del proveedor', clearEndpoint: 'Borrar esta dirección',
     },

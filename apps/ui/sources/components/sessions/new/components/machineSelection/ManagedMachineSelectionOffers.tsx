@@ -250,7 +250,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
         if (!homeId || !source) return null;
         // The preset outlives today's list of sources, so a Team's always carries its name.
         const result = await createMachinePresetCollectionClient(binding.scope, homeId).saveDraft({ id: randomUUID(),
-            owner: { kind: 'account', accountId: binding.accountId }, draft: { name: cloudComputerName(source, false), funding } },
+            owner: { kind: 'account', accountId: binding.accountId }, draft: { name: cloudComputerName(source), funding } },
             { onApprovalPending: approval => input.requestApproval(approval, serverId) });
         invalidateMachinePresets(serverId);
         if (result.kind === 'approval_pending') return null;

@@ -452,7 +452,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             startedTooLateBody: "Sie ließ sich nicht mehr abbrechen und ist jetzt geöffnet. Du kannst sie dort stoppen. Ihr Computer bleibt.",
             unreadTitle: ({ name }: { name: string }) => `${name} lässt sich gerade nicht prüfen`,
             unreadCause: "Der Zustand ist gerade nicht lesbar. Der Computer existiert vielleicht noch und kann Kosten verursachen, solange er läuft. Wenn das so bleibt, öffne seine Seite unter Rechner, um ihn abzubrechen oder von einem anderen Computer aus zu verwalten.",
-            homeFilesMissing: "Home hat für diesen Rechner noch keine Installationsdateien. Versuch es in ein paar Minuten erneut. Hilft das nicht, wähle eine andere Größe.",
+            homeFilesMissing: "Home hat für diesen Rechner noch keine Installationsdateien. Versuch es in ein paar Minuten erneut.",
             setupChanged: "Der Rechner hat sich geändert, während Happier ihn eingerichtet hat. Deshalb wurde die Einrichtung angehalten. Versuch es erneut.",
             absentUnderCurrentKey: ({ provider, then }: { provider?: string; then?: 'delete' | 'archive' }) => `${provider ?? "Der Anbieter"} findet diesen Rechner mit der aktuellen Verbindung nicht. Wenn du den Schlüssel gewechselt hast, prüfe dort dein altes Konto.${then === 'delete' ? ' Gibt es ihn nicht mehr, lösche ihn hier.' : then === 'archive' ? ' Gibt es ihn nicht mehr, archiviere ihn hier.' : ''}`,
             notFoundShort: "Beim Anbieter nicht gefunden",

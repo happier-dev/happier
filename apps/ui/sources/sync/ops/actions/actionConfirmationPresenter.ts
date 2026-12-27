@@ -20,10 +20,12 @@ import { resolvePluginConfirmationText } from '@/components/approvals/approvalFi
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAuthenticationMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { TEAM_MEMBER_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { TeamCredentialResourceDeleteInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { getTeamMembersSnapshot, mayProviderHoldTeamCredential, readTeamCredentialResourceApprovalProjection, teamMembersQueryKey } from '@/sync/store/teams/teamsSnapshots';
+import { readProviderCatalogSourceProjectionInput } from '@/sync/store/settings/providerCatalogSnapshot';
 import { readAccountCertificateIdentityReview } from './accountCertificateIdentityPort';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
@@ -148,6 +150,10 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const heldByProvider = actionId === TEAM_CREDENTIAL_DELETE_ACTION_ID_V1
       && mayProviderHoldTeamCredential(readTeamCredentialResourceApprovalProjection(accountContext.accountLifetime.scope,
         TeamCredentialResourceDeleteInputV1Schema.safeParse(input).data?.resourceId ?? ''));
+    const removedProvider = actionId === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
+    const providerKeys = removedProvider?.success
+      ? readProviderCatalogSourceProjectionInput(accountContext.accountLifetime.scope, removedProvider.data.connectionId)?.secrets : undefined;
+    const providerKeyStays = [providerKeys?.account, ...Object.values(providerKeys?.byMachineId ?? {})].some(slots => Object.keys(slots ?? {}).length > 0);
     const removedMember = actionId === TEAM_MEMBER_REMOVE_ACTION_ID_V1 ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
     // The review's Details name a person without a name by the whole Account ID; the title does not say it again.
     const idInDetails = preview !== undefined && removedMember?.success === true
@@ -155,7 +161,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
         teamMembersQueryKey('all'))?.data?.some(member => member.id === removedMember.data.membershipId && member.accountId === reading.text) === true;
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
       gatewayDestination: machine?.text || null,
-      preview: reviewPreview, kind: 'confirmation', removedAccountKey, heldByProvider, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
+      preview: reviewPreview, kind: 'confirmation', removedAccountKey, heldByProvider, providerKeyStays, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
     const presentation = present(preview);
     const removalNotices: (string | null)[] = [];
     if (removedMember?.success) {

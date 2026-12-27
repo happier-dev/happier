@@ -239,7 +239,7 @@ describe('Cloud computers', () => {
         expect(sent('providers/key/replace')).toEqual([{ expectedRevision: 3, providerId: 'first', key: 'other_key' }]);
     });
 
-    it('removes a provider only once it has no computers left', async () => {
+    it('removes a provider only once it has no computers left, and only after the person says so', async () => {
         const home = await openHome({ read: { providers: twoProviders() } });
         const busy = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
         await appears(busy, 'home-compute-remove');
@@ -248,10 +248,14 @@ describe('Cloud computers', () => {
         await busy.unmount();
         const free = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="second" />);
         await appears(free, 'home-compute-remove');
+        modal.spies.confirm.mockResolvedValueOnce(false);
+        await free.pressByTestIdAsync('home-compute-remove');
+        expect(modal.spies.confirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('homeGovernance.compute.removeProvider'),
+            expect.stringContaining('homeGovernance.compute.removeBody'), { confirmText: 'common.remove', destructive: true });
+        expect(sent('providers/remove')).toEqual([]);
         await free.pressByTestIdAsync('home-compute-remove');
         await waitForHomeGovernance(() => expect(routerBoundary.replace).toHaveBeenCalledWith(`/settings/home/${home.serverId}/compute`));
         expect(sent('providers/remove')).toEqual([{ expectedRevision: 3, providerId: 'second' }]);
-        expect(modal.spies.confirm).not.toHaveBeenCalled();
     });
 
     it('shows Stop for a bound restart and a running computer', async () => {

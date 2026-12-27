@@ -452,7 +452,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             startedTooLateBody: "Elle ne pouvait plus être annulée, elle est donc ouverte. Tu peux l’arrêter ici. Son ordinateur reste.",
             unreadTitle: ({ name }: { name: string }) => `Impossible de vérifier ${name} pour l’instant`,
             unreadCause: "Son état est illisible pour l’instant. L’ordinateur existe peut-être encore et peut être facturé tant qu’il tourne. Si cela dure, ouvrez sa page dans Machines pour l’annuler ou le gérer depuis un autre ordinateur.",
-            homeFilesMissing: "Home n’a pas encore de fichiers d’installation pour cet ordinateur. Réessaie dans quelques minutes. Si cela ne suffit pas, choisis une autre taille.",
+            homeFilesMissing: "Home n’a pas encore de fichiers d’installation pour cet ordinateur. Réessaie dans quelques minutes.",
             setupChanged: "L’ordinateur a changé pendant que Happier le configurait, donc la configuration s’est arrêtée. Réessaie.",
             absentUnderCurrentKey: ({ provider, then }: { provider?: string; then?: 'delete' | 'archive' }) => `${provider ?? "Le fournisseur"} ne trouve pas cette machine avec la connexion actuelle. Si tu as changé la clé, vérifie ton ancien compte là-bas.${then === 'delete' ? ' Si elle n’existe plus, supprime-la ici.' : then === 'archive' ? ' Si elle n’existe plus, archive-la ici.' : ''}`,
             notFoundShort: "Introuvable chez le fournisseur",

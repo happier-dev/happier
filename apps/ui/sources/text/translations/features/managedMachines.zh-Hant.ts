@@ -452,7 +452,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             startedTooLateBody: "它已無法取消，因此現在已開啟。你可以在那裡停止它。它的電腦會保留。",
             unreadTitle: ({ name }: { name: string }) => `目前無法檢查 ${name}`,
             unreadCause: "目前無法讀取它的狀態。這台電腦可能仍然存在，執行期間可能會計費。如果一直這樣，請在「機器」中開啟它的頁面，取消它或改由另一台電腦管理。",
-            homeFilesMissing: "Home 還沒有適用於這台電腦的安裝檔案。請過幾分鐘再試。如果仍然不行，請選擇其他規格。",
+            homeFilesMissing: "Home 還沒有適用於這台電腦的安裝檔案。請過幾分鐘再試。",
             setupChanged: "Happier 設定這台電腦時，電腦發生了變更，因此設定已停止。請再試一次。",
             absentUnderCurrentKey: ({ provider, then }: { provider?: string; then?: 'delete' | 'archive' }) => `使用目前的連線，${provider ?? "供應商"}找不到這台機器。如果你更換過金鑰，請檢查你在那裡的舊帳戶。${then === 'delete' ? '如果它已不存在，請在此刪除。' : then === 'archive' ? '如果它已不存在，請在此封存。' : ''}`,
             notFoundShort: "在供應商處找不到",

@@ -102,6 +102,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     removedAccountKey?: 'recovery' | 'device' | 'device_or_password' | null;
     /** The shared credential being deleted may have been handed to a cloud provider, which keeps it until Happier removes it there. */
     heldByProvider?: boolean;
+    /** The provider being removed uses a saved key, which removing it leaves under Secrets. */
+    providerKeyStays?: boolean;
 }>;
 
 /** Public presentation facts for the integration named by this incoming message. */
@@ -508,7 +510,8 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     if (spec.id === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1) {
         return {
             title: t('actionPresentation.title', { actionId: spec.id, source: t('settingsProviders.detail.deleteTitle'), subject }),
-            summary: t('settingsProviders.detail.deleteDescription'),
+            summary: [t('settingsProviders.detail.deleteDescription'),
+                input.providerKeyStays ? t('settingsProviders.detail.deleteKeyStays') : null].filter(Boolean).join(' '),
             confirmLabel,
             destructive: true,
         };

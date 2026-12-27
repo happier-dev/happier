@@ -452,7 +452,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             startedTooLateBody: "Não era mais possível cancelar, então ela está aberta agora. Você pode pará-la ali. O computador dela permanece.",
             unreadTitle: ({ name }: { name: string }) => `Não é possível verificar ${name} agora`,
             unreadCause: "Não é possível ler o estado agora. O computador ainda pode existir e ser cobrado enquanto estiver em execução. Se isso continuar, abra a página dele em Máquinas para cancelá-lo ou gerenciá-lo de outro computador.",
-            homeFilesMissing: "O Home ainda não tem arquivos de instalação para este computador. Tente novamente em alguns minutos. Se não resolver, escolha outro tamanho.",
+            homeFilesMissing: "O Home ainda não tem arquivos de instalação para este computador. Tente novamente em alguns minutos.",
             setupChanged: "O computador mudou enquanto o Happier o configurava, então a configuração parou. Tente novamente.",
             absentUnderCurrentKey: ({ provider, then }: { provider?: string; then?: 'delete' | 'archive' }) => `${provider ?? "O provedor"} não encontra esta máquina com a conexão atual. Se você trocou a chave, verifique lá a sua conta antiga.${then === 'delete' ? ' Se ela não existe mais, exclua-a aqui.' : then === 'archive' ? ' Se ela não existe mais, arquive-a aqui.' : ''}`,
             notFoundShort: "Não encontrada no provedor",

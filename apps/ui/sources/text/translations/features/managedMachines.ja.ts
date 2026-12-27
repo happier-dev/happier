@@ -452,7 +452,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             startedTooLateBody: "もうキャンセルできなかったため、開いています。そこで停止できます。コンピューターは残ります。",
             unreadTitle: ({ name }: { name: string }) => `現在 ${name} を確認できません`,
             unreadCause: "現在、状態を読み取れません。コンピューターはまだ存在している可能性があり、実行中は課金される場合があります。この状態が続く場合は、「マシン」のそのページでキャンセルするか、別のコンピューターから管理してください。",
-            homeFilesMissing: "このコンピューター用のインストールファイルが、まだ Home にありません。数分後にもう一度お試しください。解決しない場合は、別のサイズを選んでください。",
+            homeFilesMissing: "このコンピューター用のインストールファイルが、まだ Home にありません。数分後にもう一度お試しください。",
             setupChanged: "Happier が設定している間にコンピューターが変更されたため、設定を停止しました。もう一度お試しください。",
             absentUnderCurrentKey: ({ provider, then }: { provider?: string; then?: 'delete' | 'archive' }) => `現在の接続では、${provider ?? "プロバイダー"}でこのマシンが見つかりません。キーを変更した場合は、以前のアカウントを確認してください。${then === 'delete' ? 'もう存在しない場合は、ここで削除してください。' : then === 'archive' ? 'もう存在しない場合は、ここでアーカイブしてください。' : ''}`,
             notFoundShort: "プロバイダーで見つかりません",

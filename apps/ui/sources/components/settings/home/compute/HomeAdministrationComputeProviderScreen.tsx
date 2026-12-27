@@ -14,6 +14,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Modal } from '@/modal';
 import { removeHomeComputeProvider, setHomeComputeProviders } from '@/sync/ops/home/homeComputeOperations';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -101,6 +102,8 @@ function ProviderSections(props: Readonly<{ context: HomeAdministrationContext; 
   };
   const machines = row.running + row.stopped;
   const remove = async () => {
+    if (!await Modal.confirm(t('homeGovernance.compute.removeProvider', { name }), t('homeGovernance.compute.removeBody', { name }),
+      { confirmText: t('common.remove'), destructive: true })) return;
     setIsRemoving(true);
     const result = await write(({ revision }) => removeHomeComputeProvider({ scope, expectedRevision: revision, providerId: entry.id }));
     setIsRemoving(false);

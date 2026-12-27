@@ -7568,6 +7568,7 @@ const enSettingsProviders = {
     deleteTitle: 'Remove provider',
     deleteDescription:
       'Existing sessions keep their history, but cannot resume with this provider.',
+    deleteKeyStays: 'Its key stays in your Secrets.',
     advancedTitle: 'Advanced',
     endpointDefault: 'Default endpoint',
     endpointMachine: 'Endpoint on this machine',

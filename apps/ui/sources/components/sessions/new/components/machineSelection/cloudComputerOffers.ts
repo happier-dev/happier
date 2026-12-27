@@ -17,8 +17,8 @@ export function findCloudComputerPreset(presets: readonly ManagedMachinePresetLi
 }
 
 /** The name of a source's computer, and of the preset made for it. The person's own needs no owner beside it. */
-export function cloudComputerName(source: Pick<CloudComputerSource, 'team'>, only: boolean): string {
-    return source.team && !only ? t('cloudComputers.forTeam', { team: source.team.name }) : t('cloudComputers.title');
+export function cloudComputerName(source: Pick<CloudComputerSource, 'team'>): string {
+    return source.team ? t('cloudComputers.forTeam', { team: source.team.name }) : t('cloudComputers.title');
 }
 
 /** The group's one row while its first read runs, or after it failed. */
@@ -69,7 +69,7 @@ export function buildCloudComputerOffers(params: Readonly<{
             : t(params.compact || source.purchasedMillicredits ? 'cloudComputers.hoursLeftShort' : 'cloudComputers.hoursLeft', { hours: formatCloudComputerHours(source.availableMillicredits) });
         const usedUp = cloudComputerHoursUsedUp(source);
         const stoppable = usedUp ? runningOn(source).map(computer => computer.managedId) : [];
-        return [{ ...base, title: cloudComputerName(source, only),
+        return [{ ...base, title: source.team && !only ? cloudComputerName(source) : t('managedMachines.receipt.newCloudComputer'),
             id: preset ? managedMachineSelectionOptionId({ kind: 'preset', homeId, id: preset.id, revision: preset.revision })
                 : `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}`,
             ...(preset ? { presetId: preset.id } : {}),

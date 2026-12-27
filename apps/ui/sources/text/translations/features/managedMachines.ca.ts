@@ -452,7 +452,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             startedTooLateBody: "Ja no es podia cancel·lar, així que ara està oberta. La pots aturar allà. El seu ordinador es conserva.",
             unreadTitle: ({ name }: { name: string }) => `Ara mateix no es pot comprovar ${name}`,
             unreadCause: "Ara mateix no se’n pot llegir l’estat. L’ordinador encara pot existir i pot facturar mentre funcioni. Si això continua, obre’n la pàgina a Màquines per cancel·lar-lo o gestionar-lo des d’un altre ordinador.",
-            homeFilesMissing: "Home encara no té fitxers d’instal·lació per a aquest ordinador. Torna-ho a provar d’aquí a uns minuts. Si no funciona, tria una altra mida.",
+            homeFilesMissing: "Home encara no té fitxers d’instal·lació per a aquest ordinador. Torna-ho a provar d’aquí a uns minuts.",
             setupChanged: "L’ordinador ha canviat mentre Happier el configurava, així que la configuració s’ha aturat. Torna-ho a provar.",
             absentUnderCurrentKey: ({ provider, then }: { provider?: string; then?: 'delete' | 'archive' }) => `${provider ?? "El proveïdor"} no troba aquesta màquina amb la connexió actual. Si has canviat la clau, revisa-hi el teu compte anterior.${then === 'delete' ? ' Si ja no existeix, suprimeix-la aquí.' : then === 'archive' ? ' Si ja no existeix, arxiva-la aquí.' : ''}`,
             notFoundShort: "No trobada al proveïdor",

@@ -19491,7 +19491,7 @@ const fr = {
         apiKeySelected: 'Clé enregistrée sélectionnée', useAccountApiKey: 'Utilise la clé par défaut si aucune clé de machine n’est définie', modelsTitle: 'Modèles', manageModels: 'Gérer les modèles',
         modelCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'modèle' : 'modèles'}`,
         actionsTitle: 'Actions', duplicateTitle: 'Ajouter une autre connexion', duplicateDescription: 'Créer une connexion nommée séparément vers le même provider',
-        deleteTitle: 'Supprimer le provider', deleteDescription: 'Les sessions existantes conservent leur historique, mais ne peuvent pas reprendre avec ce provider.',
+        deleteTitle: 'Supprimer le provider', deleteDescription: 'Les sessions existantes conservent leur historique, mais ne peuvent pas reprendre avec ce provider.', deleteKeyStays: 'Sa clé reste dans tes Secrets.',
         advancedTitle: 'Avancé', endpointDefault: 'Endpoint par défaut', endpointMachine: 'Endpoint sur cette machine', endpointMachineDescription: 'Ne surcharger la valeur par défaut que là où cette machine exécute le provider',
         endpointPrompt: 'Saisis l’URL de base complète du provider.', resetEndpoint: 'Réinitialiser l’endpoint', resetMachineEndpoint: 'Utiliser l’endpoint par défaut sur cette machine', resetDefaultEndpoint: 'Utiliser l’endpoint fourni par le plugin du provider', clearEndpoint: 'Effacer cette adresse',
     },

@@ -21,7 +21,8 @@ function build(sources: CloudComputerOffer['sources'], over: Partial<Parameters<
 describe('cloud computer offers', () => {
     it('offers nothing without a source, and one unnamed entry when there is only one', () => {
         expect(build([])).toEqual([]);
-        for (const source of [own, north]) expect(build([source]).map(offer => offer.title)).toEqual([t('cloudComputers.title')]);
+        // The row makes a computer; one of the person's own may stand below it under the plain name.
+        for (const source of [own, north]) expect(build([source]).map(offer => offer.title)).toEqual([t('managedMachines.receipt.newCloudComputer')]);
         expect(build([own])[0]?.subtitle).toBe(t('cloudComputers.hoursLeft', { hours: '24.5' }));
         // Added hours outlast the month.
         expect(build([{ ...own, purchasedMillicredits: 10_000 }])[0]?.subtitle).toBe(t('cloudComputers.hoursLeftShort', { hours: '24.5' }));
@@ -39,7 +40,7 @@ describe('cloud computer offers', () => {
 
     it('names each source when there are several and puts the Project’s Team first', () => {
         expect(build([own, acme, north]).map(offer => offer.title))
-            .toEqual([t('cloudComputers.title'), t('cloudComputers.forTeam', { team: 'Acme' }), t('cloudComputers.forTeam', { team: 'North' })]);
+            .toEqual([t('managedMachines.receipt.newCloudComputer'), t('cloudComputers.forTeam', { team: 'Acme' }), t('cloudComputers.forTeam', { team: 'North' })]);
         expect(build([own, acme, north], { projectTeamId: 'north' })[0]?.title).toBe(t('cloudComputers.forTeam', { team: 'North' }));
     });
 
@@ -60,7 +61,7 @@ describe('cloud computer offers', () => {
         const offers = build([own, acme], { running, onStopRunning });
         expect(offers[0]?.sectionNote).toContain(t('cloudComputers.heldWhileOn'));
         // Only the source without hours needs the way out, and only its own computers give hours back to it.
-        expect(offers.map(offer => offer.title)).toEqual([t('cloudComputers.title'), t('cloudComputers.forTeam', { team: 'Acme' }), t('cloudComputers.stopRunning')]);
+        expect(offers.map(offer => offer.title)).toEqual([t('managedMachines.receipt.newCloudComputer'), t('cloudComputers.forTeam', { team: 'Acme' }), t('cloudComputers.stopRunning')]);
         offers[2]?.onSelect?.();
         expect(onStopRunning).toHaveBeenCalledExactlyOnceWith(['acme-1']);
         expect(build([own, acme], { running: running.slice(0, 1), onStopRunning })).toHaveLength(2);

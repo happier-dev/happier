@@ -14,6 +14,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { t } from '@/text';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
@@ -155,6 +156,25 @@ describe('Provider mutation deferred approval', () => {
         expect(catalog.writes).toBe(0);
         expect(harness.artifacts(serverId).list()).toEqual([]);
         expect(machineRpc).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['for every machine', { account: { apiKey: 'secret-a' } }, true],
+        ['for one machine', { byMachineId: { 'machine-a': { apiKey: 'secret-a' } } }, true],
+        ['nowhere', undefined, false],
+    ] as const)('says before removing a provider whose key is saved %s whether that key stays', async (_where, bindings, stays) => {
+        const saved = connectionCatalog();
+        const { serverId } = await scopedAccount.restore({ accountId: 'account-a', machines: [], catalog: ProviderConnectionsCatalogV1Schema.parse({
+            ...saved, ...(bindings ? { secretBindingsByConnectionId: { pc_a: bindings } } : {}) }) });
+        await harness.requireUiApproval(serverId, 'providers.connections.delete');
+        const hook = await renderHook(() => useProviderConnectionMutation({ serverId, resolveTarget: () => ({ machineId: 'machine-a', serverId }), refresh: async () => {} }));
+        const review = await pressWithNativeReview(async () => hook.getCurrent().run({ action: 'delete', connectionId: 'pc_a' }), 'reject');
+        const { done } = await review.start();
+        await act(async () => { await done; });
+        expect(review.confirm).toHaveBeenCalledOnce();
+        const question = String(review.confirm.mock.calls[0]?.[1]);
+        expect(question).toContain(t('settingsProviders.detail.deleteDescription'));
+        expect(question.includes(t('settingsProviders.detail.deleteKeyStays'))).toBe(stays);
     });
 
     it('holds the mutation at its native review and runs it once after the person confirms', async () => {
