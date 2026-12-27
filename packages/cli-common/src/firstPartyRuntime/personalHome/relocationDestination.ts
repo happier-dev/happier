@@ -260,6 +260,17 @@ async function readMarker(dataDir: string): Promise<Marker | null> {
   }
 }
 
+/** A pending candidate owns its completed restore rollback until abort or commit. */
+export async function personalHomeRelocationDestinationRetainsRestoreRollback(dataDir: string): Promise<boolean> {
+  try {
+    const marker = await readMarker(dataDir);
+    return marker !== null && marker.status !== 'aborted' && marker.status !== 'active';
+  } catch {
+    // An unreadable marker cannot prove that the rollback is safe to remove.
+    return true;
+  }
+}
+
 /** The remote management carrier consumes the same strict facts as local recovery. */
 export function parsePersonalHomeRelocationDestinationFacts(
   value: unknown,

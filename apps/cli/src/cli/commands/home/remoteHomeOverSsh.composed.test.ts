@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
@@ -62,7 +62,10 @@ if (action === 'show') {
   const known = fs.existsSync(path.join(units, unit)); const running = alive();
   process.stdout.write(known ? 'LoadState=loaded\\nActiveState=' + (running ? 'active' : 'inactive') + '\\nSubState=' + (running ? 'running' : 'dead') + '\\nUnitFileState=' + (state.enabled ? 'enabled' : 'disabled') + '\\n' : 'LoadState=not-found\\n');
 } else if (action === 'enable') { state.enabled = true; if (now) start(); save(); }
-else if (action === 'disable') { state.enabled = false; if (now) stop(); save(); }
+else if (action === 'disable') {
+  if (fs.existsSync(path.join(process.env.HOME, 'cannot-disable-service'))) process.exit(1);
+  state.enabled = false; if (now) stop(); save();
+}
 else if (action === 'start') { start(); save(); }
 else if (action === 'stop') { stop(); save(); }
 else if (action === 'restart') { if (fs.existsSync(path.join(process.env.HOME, 'no-services'))) process.exit(1); stop(); start(); save(); }
@@ -137,6 +140,13 @@ async function withTwoComputers(run: (computers: Readonly<{
     await writeFile(join(commandsDir, 'ssh'), `#!/bin/bash
 while [ "$#" -gt 0 ] && [ "$1" != '${target}' ]; do shift; done
 shift
+case "$*" in
+  *relocation-destination*stage*--prepare-upload*) ;;
+  *relocation-destination*stage*--bundle-sha256*)
+    if [ ! -e '${join(otherHome, 'previous-server.env')}' ]; then
+      cp '${join(resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: otherHome }).configDir, 'server.env')}' '${join(otherHome, 'previous-server.env')}'
+    fi ;;
+esac
 case "$*" in
   *relocation-destination*status*) step='destination status' ;;
   *relay*host*install*) step='destination install' ;;
@@ -254,10 +264,73 @@ it.skipIf(process.platform !== 'linux')('moves a Home to a computer that never h
     expect(moved.prepare('SELECT id FROM Account').all()).toEqual([{ id: 'owner' }]);
     moved.close();
 
+    await expect(readdir(join(other.dataDir, '.operations'))).resolves.not.toContain('restore-journal.json');
+    expect((await readdir(other.configDir)).some((name) => name.endsWith('.restore-rollback'))).toBe(false);
+    expect((await readdir(other.dataDir)).some((name) => name.includes('.restore-rollback-'))).toBe(false);
+    expect((await readdir(dirname(other.dataDir))).some((name) => name.startsWith(`${basename(other.dataDir)}.restore-stage-`))).toBe(false);
+
     await expect(runHome(['erase', '--ssh', target, '--yes'])).resolves.toMatchObject({
       ok: true, data: { action: 'personalHome.erase', personalHome: { stoppedRunningHome: true } },
     });
     expect(existsSync(join(other.dataDir, 'happier-server-light.sqlite'))).toBe(false);
+  });
+}, 240_000);
+
+it.skipIf(process.platform !== 'linux')('returns to the original Home after inspecting a staged destination, with repeatable abort', async () => {
+  await withTwoComputers(async ({ sourceHome, otherHome, descriptor, systemctl, seedHome }) => {
+    const source = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: sourceHome });
+    const other = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: otherHome });
+    const unit = `${source.serviceName}.service`;
+    const configPath = join(other.configDir, 'server.env');
+    const photoPath = join(other.dataDir, 'files', 'photo.txt');
+    const databasePath = join(other.dataDir, 'happier-server-light.sqlite');
+    await seedHome(sourceHome, homeId);
+    systemctl(sourceHome, 'enable', '--now', unit);
+    const { adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile } = await import('@/server/serverProfiles');
+    await adoptServerProfileHomeConnectionDescriptor({ descriptor: descriptor as never, observation: 'exact', createIfMissing: true, suggestedName: 'My Home', use: true });
+
+    const disableFailure = join(sourceHome, 'cannot-disable-service');
+    await writeFile(disableFailure, '');
+    try {
+      const failure: unknown = await runHome(['relocate', '--target', target, '--yes']).catch((error: unknown) => error);
+      expect(failure).toMatchObject({ code: 'system_task_failed', message: expect.stringContaining('Failed to quarantine the Home') });
+    } finally {
+      await unlink(disableFailure);
+    }
+    expect((await getActiveServerProfile()).homeConnectionDescriptor).toEqual(descriptor);
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=inactive');
+    await expect(readFile(photoPath, 'utf8')).resolves.toBe(`${homeId}-file`);
+    const previousSettings = await readFile(join(otherHome, 'previous-server.env'));
+    expect(await readFile(configPath)).not.toEqual(previousSettings);
+    const { result } = await runHome(['status']);
+    const { operationId } = (result as { data: { relocationRecovery: { operationId: string } } }).data.relocationRecovery;
+    const destinationCommand = (action: 'status' | 'abort') => {
+      expect(operationId).toMatch(/^[a-z0-9-]+$/u);
+      const binary = join(otherHome, '.happier', 'cli', 'current', 'happier');
+      const result = spawnSync('ssh', [target, `'${binary}' home relocation-destination ${action} --operation-id ${operationId} --json --channel stable --mode user`], { encoding: 'utf8' });
+      expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+      return JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '') as unknown;
+    };
+    expect(destinationCommand('status')).toMatchObject({ result: { ok: true, data: { status: 'quarantined' } } });
+
+    await expect(runHome(['relocate', '--target', target, '--recovery-action', 'return_to_source', '--yes'])).resolves.toMatchObject({
+      ok: true, data: { status: 'returned', publishedDescriptor: descriptor },
+    });
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=active');
+    expect(systemctl(otherHome, 'show', unit)).toContain('ActiveState=inactive');
+    await expect(readFile(configPath)).resolves.toEqual(previousSettings);
+    await expect(stat(photoPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(join(other.dataDir, 'handy-master-secret.txt'), 'utf8')).resolves.toBe('first-start-secret');
+    const restored = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      expect(restored.prepare('SELECT id FROM Account').all()).toEqual([]);
+      expect(restored.prepare('SELECT value FROM SimpleCache').get()).toEqual({ value: 'srv_first_start' });
+    } finally {
+      restored.close();
+    }
+    expect(destinationCommand('abort')).toMatchObject({ result: { ok: true, data: { status: 'aborted' } } });
+    await expect(readFile(configPath)).resolves.toEqual(previousSettings);
+    await expect(stat(photoPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 }, 240_000);
 

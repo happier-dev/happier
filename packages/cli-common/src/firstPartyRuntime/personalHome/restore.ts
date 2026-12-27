@@ -17,6 +17,7 @@ import { createPersonalHomePathProtection } from './protection.js';
 import { removePathDurably, renamePersonalHomePathDurably, replacePersonalHomeFileDurably, syncPersonalHomeParentDirectory } from './durableFile.js';
 import { preparePersonalHomeRestorePromotionSources } from './restorePromotion.js';
 import type { PersonalHomeAuthenticatedReadiness } from './readiness.js';
+import { personalHomeRelocationDestinationRetainsRestoreRollback } from './relocationDestination.js';
 
 export class PersonalHomeRestoreError extends Error {
   constructor(public readonly code: 'destination_not_empty' | 'identity_mismatch' | 'schema_unsupported' | 'insufficient_space' | 'restore_failed' | 'recovery_required', message: string) { super(message); this.name = 'PersonalHomeRestoreError'; }
@@ -388,6 +389,9 @@ export async function reconcilePersonalHomeRestoreWithLease(params: Readonly<{
   }
 
   if (journal.phase === 'completed') {
+    if (await personalHomeRelocationDestinationRetainsRestoreRollback(params.layout.dataDir)) {
+      return { outcome: 'none', removedPaths: [] };
+    }
     return finalizePersonalHomeRestoreWithLease(params);
   }
 
