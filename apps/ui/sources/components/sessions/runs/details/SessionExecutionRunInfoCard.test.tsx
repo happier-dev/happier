@@ -80,7 +80,9 @@ describe('SessionExecutionRunInfoCard', () => {
                 agentTargetKey: 'agent:codex', providerConnectionId: 'connection-parent', modelId: 'applied-model',
             } },
         })} />);
-        expect(screen.getTextContent()).toContain('applied-model · Low');
+        // Each part is a fact of its own, so the line owner puts a separator only between two shown parts.
+        expect(screen.findByTestId('session-run-header.subtitle')?.props.accessibilityLabel).toContain(
+            'runPage.menu.selectionInherited, applied-model, Low');
         expect(screen.getTextContent()).not.toContain('pending-model');
     });
 

@@ -15,7 +15,7 @@ import {
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
-import { readExecutionRunModelId, resolveExecutionRunSelectionLabel, resolveRunAnsweringEngine, resolveRunNativeModelLabel, type RunNativeModelCatalog, type RunSessionModels } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
+import { readExecutionRunModelId, resolveExecutionRunSelectionParts, resolveRunAnsweringEngine, resolveRunNativeModelLabel, type RunNativeModelCatalog, type RunSessionModels } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
 import { useExecutionRunSourceLabel } from '@/components/sessions/runs/useExecutionRunSourceLabel';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import { ExecutionRunActionsMenu, type ExecutionRunMenuFact } from '@/components/sessions/runs/details/ExecutionRunActionsMenu';
@@ -161,10 +161,11 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
     const providerConnections = useProviderSettingsForServer(props.serverId ?? undefined).connections;
     const resolvedSourceLabel = useExecutionRunSourceLabel(props.run.resolvedSelection, props.serverId);
     // D9: "Inherit session · <route> · <model>" or "Chosen for this run · …" when the host recorded it.
-    const selectionLabel = resolveExecutionRunSelectionLabel(props.run.resolvedSelection, (connectionId) => (
+    const selectionParts = resolveExecutionRunSelectionParts(props.run.resolvedSelection, (connectionId) => (
         providerConnections.find((connection) => connection.id === connectionId)?.displayName ?? null
     ), resolvedSourceLabel, nativeModelLabel, props.run.requestedConfiguration?.reasoningEffort);
-    const agentAndModel = [agentLabel, selectionLabel ?? (modelId && nativeModelLabel(modelId)) ?? modelId].filter((part): part is string => Boolean(part)).join(' · ') || null;
+    const agentAndModelParts = [agentLabel, ...(selectionParts ?? [(modelId && nativeModelLabel(modelId)) ?? modelId])].filter((part): part is string => Boolean(part));
+    const agentAndModel = agentAndModelParts.join(' · ') || null;
     const permissionLabel = resolvePermissionLabel(props.run, agentId);
     // `> 0`, not `typeof === 'number'`: an unrecorded start or finish arrives as 0, and a time or a
     // duration made from it would be presented as though it were a fact (D-8).
@@ -209,7 +210,8 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
         if (modelLabel) meta.push({ key: 'model', text: modelLabel });
         if (props.machineName) meta.push({ key: 'machine', text: props.machineName, icon: 'desktop', shrink: true });
     } else {
-        if (agentAndModel) meta.push({ key: 'agent', text: agentAndModel });
+        // One fact each: the header separates and wraps them, so a line never ends on a lone separator.
+        agentAndModelParts.forEach((text, index) => meta.push({ key: `agent:${index}`, text }));
         if (permissionLabel) meta.push({ key: 'permissions', text: permissionLabel });
         if (originLabel) meta.push({ key: 'origin', text: originLabel });
     }

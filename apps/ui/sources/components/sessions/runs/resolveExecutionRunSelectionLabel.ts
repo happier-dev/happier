@@ -25,7 +25,12 @@ export type RunNativeModelCatalog = readonly Pick<ScmDiffSummaryCatalogProfile, 
  * (plan R2/D9): "Inherit session · DeepSeek · deepseek-v4", "Chosen for this run · …". The route is
  * named from the recorded route's recipient-safe display facts; nothing is guessed.
  */
-export function resolveExecutionRunSelectionLabel(
+export function resolveExecutionRunSelectionLabel(...params: Parameters<typeof resolveExecutionRunSelectionParts>): string | null {
+  return resolveExecutionRunSelectionParts(...params)?.join(' · ') ?? null;
+}
+
+/** The same record as separate facts, for a line that wraps and separates its own facts. */
+export function resolveExecutionRunSelectionParts(
   selection: ExecutionRunResolvedSelection | undefined,
   connectionLabel: (connectionId: string) => string | null,
   /** Display only, from the canonical Connected/Team route presenter for this resolved selection. */
@@ -34,7 +39,7 @@ export function resolveExecutionRunSelectionLabel(
   nativeModelLabel?: (modelId: string) => string | null,
   /** The effort the Run was started with; none when its Agent has no such option. */
   reasoningEffort?: string | null,
-): string | null {
+): readonly string[] | null {
   if (!selection) return null;
   const connectionId = selection.modelSelection ? readSessionModelRefProviderConnectionId(selection.modelSelection) : null;
   const nativeModelId = connectionId || selection.teamCredentialModel
@@ -48,8 +53,7 @@ export function resolveExecutionRunSelectionLabel(
     model,
     reasoningEffort ? formatReasoningEffortTierLabel(reasoningEffort) : null,
   ]
-    .filter((part): part is string => Boolean(part))
-    .join(' · ');
+    .filter((part): part is string => Boolean(part));
 }
 
 /**
