@@ -70,7 +70,7 @@ export function createLocalInferenceService(
             const signal = options?.signal ?? new AbortController().signal;
             const cancelled = () => new PluginError({ code: 'plugin_operation_aborted', message: 'Background removal was cancelled.' });
             if (signal.aborted) throw cancelled();
-            const result = await readModel(request).catch((error: unknown) => {
+            const result = await raceWithAbort(readModel(request), signal).catch((error: unknown) => {
                 if (signal.aborted || readVoiceInferenceErrorCode(error) === 'cancelled') throw cancelled();
                 if (isPluginError(error)) throw error;
                 throw localInferenceUnavailable('This model is unavailable on the selected Machine.', error);
