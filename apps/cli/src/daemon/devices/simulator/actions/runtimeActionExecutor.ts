@@ -1,7 +1,11 @@
 import { BACKABLE_SIMULATOR_STREAM_CONTROLS_V1, classifySimulatorRuntimeActionBackingV1, isSimulatorRuntimeActionIdV1 } from '@happier-dev/protocol/devices/simulator/runtimeActionBacking';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/simulator';
-import { isSimulatorDeviceOperationRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+    isSimulatorDeviceOperationRuntimeActionIdV1,
+    isSimulatorQualityScalarRuntimeActionIdV1,
+    SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import type { SimulatorDeviceOperationV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
 import { isBackedSimulatorSidebandKindV1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
 import { isPooledSimulatorResourceIdV1 } from '@happier-dev/protocol/devices/simulator/v1';
@@ -12,7 +16,6 @@ import { randomUUID } from 'node:crypto';
 import type { SimulatorDaemonFeatureGate } from '../featureGate';
 import type { SimulatorPreviewRoutes } from '../previewRoutes.types';
 import {
-    isSimulatorQualityScalarRuntimeActionId,
     translateSimulatorQualityScalarRuntimeAction,
     type SimulatorQualityScalarInput,
 } from './qualityScalarTranslator';
@@ -78,8 +81,8 @@ const STREAM_CONTROL_RUNTIME_ACTION_REQUIRED_BIT: Readonly<Partial<Record<
 >>> = {
     'devices.simulator.stream.keyframe': 'requestKeyframe',
     'devices.simulator.stream.quality.set': 'setQuality',
-    'devices.simulator.stream.fps.set': 'setFps',
-    'devices.simulator.stream.scale.set': 'setScale',
+    [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.fps]: 'setFps',
+    [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.scale]: 'setScale',
 };
 
 function requiredStreamControlBitForAction(
@@ -256,7 +259,7 @@ export function createSimulatorDaemonRuntimeActionExecutor(
         // Fold them into the single `set_quality` sideband the producer actually backs (X3) before
         // dispatch, so the resource-gated controls reach the encoder reconfiguration path instead of
         // failing `invalid_simulator_action` at the runtime.
-        if (isSimulatorQualityScalarRuntimeActionId(args.actionId)) {
+        if (isSimulatorQualityScalarRuntimeActionIdV1(args.actionId)) {
             const event = translateSimulatorQualityScalarRuntimeAction({
                 actionId: args.actionId,
                 scalar: parsed.input as SimulatorQualityScalarInput,

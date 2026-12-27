@@ -4,7 +4,7 @@ import { PROJECT_STARTER_ACTION_IDS_V1 } from './specs/projectStartersActionIdsV
 import { ORGANIZATION_POLICY_ACTION_IDS } from './specs/organizationPolicyActionIdsV1.js';
 export * from './specs/organizationPolicyActionIdsV1.js';
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from './projectActionIdsV1.js';
-import { SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1 } from './actionIdsSimulatorV1.js';
+import { SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1, SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1 } from './actionIdsSimulatorV1.js';
 export * from './actionIdsSimulatorV1.js';
 import { BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
 export { BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1, isComputerRecordingActionIdV1, type ComputerRecordingActionIdV1 } from './recordingActionIds.js';
@@ -1383,8 +1383,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'devices.simulator.stream.keyframe',
     'devices.simulator.stream.snapshot',
     'devices.simulator.stream.quality.set',
-    'devices.simulator.stream.fps.set',
-    'devices.simulator.stream.scale.set',
+    ...Object.values(SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1),
     'devices.simulator.lease.acquire',
     'devices.simulator.lease.renew',
     'devices.simulator.lease.release',

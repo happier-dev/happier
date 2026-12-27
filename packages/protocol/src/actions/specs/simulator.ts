@@ -2,7 +2,7 @@ import { lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1, type RuntimeActionIdV1 } from '../actionIds.js';
+import { SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1, SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1, type RuntimeActionIdV1 } from '../actionIds.js';
 import { SIMULATOR_DEVICE_OPERATION_SCHEMAS_V1, SimulatorDeviceOperationResultV1Schema, SimulatorDeviceScreenshotResultV1Schema, SimulatorAccessibilitySnapshotResultV1Schema, SimulatorAccessibilityPressResultV1Schema, type SimulatorDeviceOperationKindV1 } from '../../devices/simulator/operationsV1.js';
 import {
   SimulatorPreviewActionResultV1Schema,
@@ -80,8 +80,8 @@ export const SIMULATOR_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeAct
   'devices.simulator.stream.keyframe': 'Request simulator stream keyframe',
   'devices.simulator.stream.snapshot': 'Capture simulator screenshot',
   'devices.simulator.stream.quality.set': 'Set simulator stream quality',
-  'devices.simulator.stream.fps.set': 'Set simulator stream frame rate',
-  'devices.simulator.stream.scale.set': 'Set simulator stream scale',
+  [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.fps]: 'Set simulator stream frame rate',
+  [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.scale]: 'Set simulator stream scale',
   'devices.simulator.lease.acquire': 'Acquire simulator control lease',
   'devices.simulator.lease.renew': 'Renew simulator control lease',
   'devices.simulator.lease.release': 'Release simulator control lease',
@@ -108,8 +108,8 @@ export const SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS = lazyActionSpecRecord(() =>
     'simulator.quality.set',
     'set_quality',
   ),
-  'devices.simulator.stream.fps.set': RuntimeSimulatorQualityScalarInputSchema,
-  'devices.simulator.stream.scale.set': RuntimeSimulatorQualityScalarInputSchema,
+  [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.fps]: RuntimeSimulatorQualityScalarInputSchema,
+  [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.scale]: RuntimeSimulatorQualityScalarInputSchema,
   'devices.simulator.lease.acquire': simulatorEventSchema('simulator.lease.acquire'),
   'devices.simulator.lease.renew': simulatorEventSchema('simulator.lease.renew'),
   'devices.simulator.lease.release': simulatorEventSchema('simulator.lease.release'),
@@ -130,8 +130,8 @@ export const SIMULATOR_RUNTIME_ACTION_OUTPUT_SCHEMAS = Object.freeze({
   'devices.simulator.stream.keyframe': SimulatorPreviewActionResultV1Schema,
   'devices.simulator.stream.snapshot': SimulatorDeviceScreenshotResultV1Schema,
   'devices.simulator.stream.quality.set': SimulatorPreviewActionResultV1Schema,
-  'devices.simulator.stream.fps.set': SimulatorPreviewActionResultV1Schema,
-  'devices.simulator.stream.scale.set': SimulatorPreviewActionResultV1Schema,
+  [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.fps]: SimulatorPreviewActionResultV1Schema,
+  [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.scale]: SimulatorPreviewActionResultV1Schema,
   'devices.simulator.lease.acquire': SimulatorPreviewActionResultV1Schema,
   'devices.simulator.lease.renew': SimulatorPreviewActionResultV1Schema,
   'devices.simulator.lease.release': SimulatorPreviewActionResultV1Schema,
@@ -152,8 +152,8 @@ export const SIMULATOR_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runt
   'devices.simulator.stream.keyframe': 'Ask the simulator preview for a fresh full picture when it looks broken.',
   'devices.simulator.stream.snapshot': 'Capture the simulator screen and return a Session image media reference.',
   'devices.simulator.stream.quality.set': 'Choose how sharp the simulator preview is. Sharper uses more data.',
-  'devices.simulator.stream.fps.set': 'Choose how smooth the simulator preview is. Smoother uses more data.',
-  'devices.simulator.stream.scale.set': 'Choose how large the simulator preview is sent.',
+  [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.fps]: 'Choose how smooth the simulator preview is. Smoother uses more data.',
+  [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.scale]: 'Choose how large the simulator preview is sent.',
   'devices.simulator.lease.acquire': 'Take control of a simulator, so only one person or agent drives it at a time.',
   'devices.simulator.lease.renew': 'Keep control of a simulator for longer.',
   'devices.simulator.lease.release': 'Give up control of a simulator, so someone else can drive it.',
