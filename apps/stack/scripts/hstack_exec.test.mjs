@@ -295,6 +295,20 @@ test('a script goes to a worker from a checkout whose runs wait for memory, and 
   assert.doesNotMatch(here.stderr, /running on/);
 });
 
+test('a lane cannot start a whole type check of the CLI, the App or the Server; checks after landing and runs by name can', { skip }, t => {
+  const { run, repo, env } = checkout(t);
+  mkdirSync(join(repo, 'apps/cli'), { recursive: true });
+  const refused = result => result.status === 64 && /ONE-LOOP\.md/.test(result.stderr);
+  for (const app of ['cli', 'ui', 'server']) assert.ok(refused(run('--worker', '--', 'pnpm', '--dir', `apps/${app}`, 'run', 'typecheck')), app);
+  assert.ok(refused(run('--cwd=apps/cli', '--script=typecheck:local')));
+  assert.ok(refused(run('--', 'node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/server/tsconfig.json')));
+  // One package's own types, a test file of an app, a worker chosen by name, and the check after landing (CI) still start.
+  assert.ok(!refused(run('--', 'echo', 'pnpm', '--dir', 'packages/protocol', 'run', 'typecheck')));
+  assert.ok(!refused(run('--', 'echo', 'apps/cli/src/a.test.ts')));
+  assert.ok(!refused(run('--target=w', '--', 'echo', 'pnpm', '--dir', 'apps/cli', 'run', 'typecheck')));
+  assert.ok(!refused(spawnSync(join(repo, 'apps/stack/bin/hstack-exec'), ['--env=CI=true', '--', 'echo', 'pnpm', '--dir', 'apps/ui', 'run', 'typecheck'], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 })));
+});
+
 test('a run that names more than three test files goes to a worker, and stays here with --local', { skip }, t => {
   const { run, repo } = checkout(t);
   const files = ['a.test.ts', 'b.spec.tsx', 'c.test.mjs', 'd.test.ts'];

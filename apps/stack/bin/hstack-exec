@@ -23,6 +23,20 @@
 
 say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 
+# A whole type check of the CLI, the App or the Server, by the folder it runs in or the one it names.
+whole_app_types() { # command...
+  for app in cli ui server; do
+    case "${PWD#"$root"}/ $* " in
+      /apps/$app/*' '*typecheck*|/apps/$app/*' '*runTypeScriptCli*) return 0 ;;
+    esac
+    case " $* " in
+      *" --dir apps/$app "*typecheck*|*" --dir apps/$app/ "*typecheck*|*" --dir=apps/$app "*typecheck*|*" -C apps/$app "*typecheck*) return 0 ;;
+      *runTypeScriptCli*" apps/$app/"*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 parse() {
   where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first='' arch='' docker=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
@@ -72,6 +86,9 @@ parse() {
     if [ "$direct$local" = true ]; then where=worker target=${target-}; fi
   fi
   if [ $# = 0 ]; then say 'name a command after --, or --script=NAME'; exit 64; fi
+  if [ -z "${target-}${CI-}${HSTACK_RUNNING-}${HAPPIER_DEV_TARGET_EXECUTION-}" ] && whole_app_types "$@"; then
+    say 'the types of apps/cli, apps/ui and apps/server are checked after each landing (.project/tmp/P03-ASSESS-1223/ONE-LOOP.md point 4); read LANDED-types.txt there instead of running them whole'; exit 64
+  fi
   if [ "$where$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
     if [ "$named" -gt 3 ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
