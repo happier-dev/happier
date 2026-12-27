@@ -163,7 +163,9 @@ describe('terminal connect frame', () => {
         const screen = await renderScreen(<TerminalConnectSurface state={{
             kind: 'sign-in',
             machineName: 'devbox',
+            homeUrl: 'https://home.example.test',
             action: { testID: 'sign-in', label: 'Sign in', onPress: vi.fn() },
+            onReject: vi.fn(),
         }} />);
         expect(screen.getTextContent()).toContain('terminal.linkNameHint');
     });

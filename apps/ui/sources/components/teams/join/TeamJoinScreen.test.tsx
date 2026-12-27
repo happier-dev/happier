@@ -651,7 +651,7 @@ describe('TeamJoinScreen', () => {
                 }, 'socket');
             } else {
                 publishHomeAccountChange('srv_acme_home', undefined, {
-                    source: 'connected', changesCatchUp: wake === 'primary reconnect',
+                    source: 'connected', changesCatchUp: wake === 'primary reconnect' ? true : undefined,
                 });
             }
         });

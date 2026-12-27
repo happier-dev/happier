@@ -148,6 +148,7 @@ it.each([
     const features = buildServerFeaturesResponse();
     const encryption = { ...features.capabilities.encryption, storagePolicy, defaultAccountMode };
     const { screenPromise } = renderPanel({ verifiedServerFeatures: {
+        source: 'endpoint_probe',
         endpointUrl: 'https://relay.example.test',
         snapshot: { status: 'ready', features: { ...features, capabilities: { ...features.capabilities, encryption } } },
     } });

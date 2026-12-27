@@ -30,7 +30,7 @@ type ShownConfig = Readonly<{
     onHostUnmount: () => void;
 }>;
 function shownConfig(): ShownConfig {
-    const config = mocks.show.mock.calls.map(([shown]) => shown).findLast(shown => shown.props.abandon);
+    const config = mocks.show.mock.calls.map(([shown]) => shown).findLast((shown: ShownConfig) => shown.props.abandon);
     if (!config) throw new Error('Expected recovery modal');
     return config as ShownConfig;
 }

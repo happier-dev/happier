@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { RELEASED_SERVER_V0_2_1_FEATURES_JSON } from '@/dev/testkit/fixtures/releasedServerV021Compatibility';
 
 const boundary = vi.hoisted(() => ({ fetch: vi.fn() }));
@@ -191,8 +192,8 @@ describe('connectHomeAtAddress', () => {
     ] as const)('settles the exact Home when cancellation or cleanup overlaps the native certificate write (%s)', async (scenario) => {
         vi.resetModules();
         const controller = new AbortController();
-        const bindingWritten = Promise.withResolvers<void>();
-        const finishCommit = Promise.withResolvers<void>();
+        const bindingWritten = createDeferred<void>();
+        const finishCommit = createDeferred<void>();
         const previous = {
             label: 'Original certificate', issuer: 'Fixture CA', expiresAt: null,
             status: 'available', managed: false, locked: false,

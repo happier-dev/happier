@@ -244,10 +244,8 @@ describe('cold destination Home through boot and root redirect admission', () =>
         { pathname: '/session/session-a', accountId: 'account-b' },
     ])('uses a saved Home for a bare $pathname (required Account: $accountId)', async ({ pathname, accountId }) => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://saved-home.example.test', source: 'manual', scope: 'device' });
-        const { screen, credentials, protectedMount, finishSignIn } = await coldLoad(pathname, undefined, {
-            ...(accountId ? { accountId } : {}),
-            unrelated: 'discard-me',
-        });
+        const { screen, credentials, protectedMount, finishSignIn } = await coldLoad(pathname, undefined,
+            accountId ? { accountId, unrelated: 'discard-me' } : { unrelated: 'discard-me' });
         try {
             expect(credentials).toBeNull();
             expect(profiles.getActiveServerSnapshot().serverId).toBe(home.id);
