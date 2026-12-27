@@ -1362,6 +1362,24 @@ it('admits and refreshes a B-only stored widget using current B inputs and Resou
         boardItem = { v: 1, title: 'Bound B', frame: 'card', height: { mode: 'auto', fallback: 'regular' }, source: { kind: 'widget', instance } };
         expect(await inputs.resolve(request)).toEqual({ status: 'ready', input: { session: { serverId: scope.serverId, sessionId: b.id }, mode: 'current-b' } });
         expect(await inputs.readSizeDeclaration(request)).toEqual({ sizes: ['medium', 'full', 'tall'], defaultSize: 'tall' });
+        // A saved widget names its Session itself: the Board's own computer A has nothing to add and is not asked.
+        const saved = (mode: string) => ({ ...request, instance: { ...instance, bindings: { ...instance.bindings, mode: { kind: 'value' as const, value: mode } },
+            definition: { kind: 'inline' as const, definition: { v: 1 as const, id: 'saved-status', name: 'Saved status', inputSchema,
+                sizeDeclaration: entry('current-b').sizeDeclaration, inputs: entry('current-b').inputs, sessionInputPath: 'session',
+                provenance: { source: { kind: 'authored' as const } }, body: definition } } } });
+        daemon.projections.delete('machine-a');
+        clearDaemonMergedProjectionCacheForTests();
+        daemon.projectionDescribe.mockClear();
+        expect(await inputs.readSizeDeclaration(saved('current-b'))).toEqual({ sizes: ['medium', 'full', 'tall'], defaultSize: 'tall' });
+        expect(await inputs.resolve(saved('current-b'))).toMatchObject({ status: 'ready', input: { mode: 'current-b' } });
+        expect(new Set(daemon.projectionDescribe.mock.calls.map(([machineId]) => machineId))).toEqual(new Set(['machine-b']));
+        // Without B's current declaration there is still nothing to admit it against.
+        daemon.projections.set('machine-b', projection());
+        clearDaemonMergedProjectionCacheForTests();
+        expect(await inputs.readSizeDeclaration(saved('current-b'))).toBeNull();
+        daemon.projections.set('machine-a', projection());
+        daemon.projections.set('machine-b', projection('current-b'));
+        clearDaemonMergedProjectionCacheForTests();
         expect(await inputs.resolve({ ...request, instance: { ...instance, bindings: { ...instance.bindings, mode: { kind: 'value', value: 'metadata-only' } } } }))
             .toMatchObject({ status: 'invalid', fields: [{ path: 'mode', reasonCode: 'widget_input_option_unavailable' }] });
         daemon.resourceRead.mockReset();

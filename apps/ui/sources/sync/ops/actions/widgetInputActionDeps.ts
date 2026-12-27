@@ -208,30 +208,37 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
                 return hydrated;
             }
             const definition = authored?.body.kind === 'installed' ? authored.body : reference;
-            const runtime = await readWidgetActionRuntimeV1(request.ref.surface, account, request.signal, undefined, deps,
-                definition.kind === 'installed' ? { pluginId: definition.surface.pluginId } : undefined);
-            if ('ok' in runtime) return null;
-            const { candidates } = runtime;
-            const matches = (candidate: typeof candidates[number]) => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition);
-            let candidate = candidates.find(matches);
+            const matches = (candidate: WidgetCandidate) => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition);
+            /** The widget as the Session its inputs name has it; `undefined` when they name none on this Home. */
+            const readAtNamedSession = async (described: WidgetCandidate): Promise<WidgetCandidate | null | undefined> => {
+                const declaration = readWidgetInputTargetV1(described);
+                if (declaration.kind !== 'session') return undefined;
+                const bound = resolveConfiguredWidgetTargetInputV1({ instance: request.instance, descriptor: described,
+                    providedContext: await readProvidedContext(request), viewerValues: (await readViewerValues(request, described)).values });
+                const target = bound.status === 'ready' ? VoiceTrackedSessionAddressV1Schema.safeParse(readInputPath(bound.input, declaration.path)) : null;
+                if (!target?.success || !areServerProfileIdentifiersEquivalent(target.data.serverId, account.serverId)) return undefined;
+                const current = await readWidgetActionCandidatesV1(request.ref.surface, account, request.signal, target.data, deps);
+                const found = 'ok' in current ? undefined : current.find(matches);
+                return found && sameStrictJsonValue(readWidgetInputTargetV1(found), declaration) ? found : null;
+            };
+            // A saved definition declares its inputs itself, so the Session it names is read without the surface's own host.
+            const atSavedSession = authored && (reference.kind === 'artifact' || reference.kind === 'inline')
+                ? await readAtNamedSession(describeAuthoredWidgetDefinitionV1(authored, reference)) : undefined;
+            if (atSavedSession === null) return null;
+            let candidate = atSavedSession;
             if (!candidate) {
+                const runtime = await readWidgetActionRuntimeV1(request.ref.surface, account, request.signal, undefined, deps,
+                    definition.kind === 'installed' ? { pluginId: definition.surface.pluginId } : undefined);
+                if ('ok' in runtime) return null;
+                candidate = runtime.candidates.find(matches);
                 // Account inventory supplies declaration metadata only. A widget
                 // absent from physical A must still be admitted by bound B below.
-                const metadata = readWidgetDescriptor(runtime.declarations, definition)
+                const metadata = candidate ? null : readWidgetDescriptor(runtime.declarations, definition)
                     ?? (isActive() ? readWidgetDescriptor(readCurrentAppShellPluginUiProjection({ scope: viewer, declarationsOnly: true }), definition) : null);
                 if (metadata && readWidgetInputTargetV1(metadata).kind === 'session') candidate = metadata;
-            }
-            const targetDeclaration = candidate ? readWidgetInputTargetV1(candidate) : null;
-            if (targetDeclaration?.kind === 'invalid') return null;
-            if (candidate && targetDeclaration?.kind === 'session') {
-                const bound = resolveConfiguredWidgetTargetInputV1({ instance: request.instance, descriptor: candidate,
-                    providedContext: await readProvidedContext(request), viewerValues: (await readViewerValues(request, candidate)).values });
-                const target = bound.status === 'ready' ? VoiceTrackedSessionAddressV1Schema.safeParse(readInputPath(bound.input, targetDeclaration.path)) : null;
-                if (target?.success && areServerProfileIdentifiersEquivalent(target.data.serverId, account.serverId)) {
-                    const current = await readWidgetActionCandidatesV1(request.ref.surface, account, request.signal, target.data, deps);
-                    const currentCandidate = 'ok' in current ? undefined : current.find(matches);
-                    candidate = currentCandidate && sameStrictJsonValue(readWidgetInputTargetV1(currentCandidate), targetDeclaration) ? currentCandidate : undefined;
-                }
+                if (candidate && readWidgetInputTargetV1(candidate).kind === 'invalid') return null;
+                const atNamedSession = candidate ? await readAtNamedSession(candidate) : undefined;
+                if (atNamedSession !== undefined) candidate = atNamedSession ?? undefined;
             }
             if (candidate && authored && (reference.kind === 'artifact' || reference.kind === 'inline')) {
                 if (!sameStrictJsonValue(readWidgetInputTargetV1(candidate), readWidgetInputTargetV1(authored))) return null;

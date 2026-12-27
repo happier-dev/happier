@@ -176,9 +176,13 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
             if (authored && authored.body.kind !== 'installed') {
                 const resources = readWidgetDefinitionResourcesV1(authored);
                 // Self-contained definitions already carry their input metadata.
-                // Only Resource consumers need declarations from a Machine registry.
-                const projection = resources.length > 0
+                // Only Resource consumers need declarations from a Machine registry, and one that names its
+                // Session takes them from there; the surface's own host answers for the others.
+                const readHostResources = async () => resources.length > 0
                     ? await input.readResources?.(request.signal, readWidgetActionSessionTargetV1(request.ref.surface), request.context) : undefined;
+                const hostResourcesFirst = readWidgetInputTargetV1(authored).kind !== 'session'
+                    || Object.values(request.instance.bindings).some(binding => binding.kind === 'viewer');
+                const projection = hostResourcesFirst ? await readHostResources() : undefined;
                 let descriptor: Descriptor = { sizeDeclaration: authored.sizeDeclaration, inputs: authored.inputs, inputSchema: authored.inputSchema, sessionInputPath: authored.sessionInputPath,
                     connectedAccountPurposeBindings: authored.connectedAccountPurposeBindings, resources,
                     resourceDeclarations: projection?.resources ?? [], connectedAccountDescriptors: projection?.connectedAccountDescriptors ?? [] };
@@ -197,6 +201,10 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
                         const target = resources.length > 0 ? await input.readResources?.(request.signal, session.data, request.context) : undefined;
                         descriptor = { ...descriptor, resourceDeclarations: target?.resources ?? [], connectedAccountDescriptors: target?.connectedAccountDescriptors ?? [] };
                     } else if (bound.status === 'ready') return null;
+                    else if (!hostResourcesFirst) {
+                        const host = await readHostResources();
+                        descriptor = { ...descriptor, resourceDeclarations: host?.resources ?? [], connectedAccountDescriptors: host?.connectedAccountDescriptors ?? [] };
+                    }
                 }
                 descriptors.set(request, descriptor);
                 return descriptor;
@@ -207,9 +215,11 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
                 && isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition);
             const ownerSession = readWidgetActionSessionTargetV1(request.ref.surface);
             const requiredPluginId = definition.kind === 'installed' ? definition.surface.pluginId : undefined;
-            let candidate = (await input.readCandidates(request.signal, ownerSession, requiredPluginId, request.context)).find(matches);
-            // A saved definition supplies its exact target field even when physical A
-            // has no matching plugin. Bare installed copies discover metadata through
+            const savedForSession = authored ? readWidgetInputTargetV1(authored).kind === 'session' : false;
+            let candidate = savedForSession ? undefined
+                : (await input.readCandidates(request.signal, ownerSession, requiredPluginId, request.context)).find(matches);
+            // A saved definition supplies its exact target field, so the surface's own
+            // host is not asked for it. Bare installed copies discover metadata through
             // a unique current binding value, retaining exact Session access checks.
             if (!candidate && !authored) {
                 const providedContext = await readProvidedContext(request);
