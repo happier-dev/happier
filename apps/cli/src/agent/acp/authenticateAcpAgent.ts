@@ -50,7 +50,7 @@ export async function authenticateAcpAgent(params: Readonly<{
     const { writable, readable } = nodeToWebStreams(child.stdin, child.stdout, rawIoCapture.bytesDirectory);
     connection = createAcpClientConnection({
       name: 'happier-cli-login',
-      transport: createAcpNdJsonStream(writable, createAcpFilteredStdoutReadable({ readable, transport }), rawIoCapture),
+      transport: createAcpNdJsonStream(writable, createAcpFilteredStdoutReadable({ readable, transport })),
       handlers: {
         sessionUpdate: () => {},
         requestPermission: () => ({ outcome: { outcome: 'cancelled' } }),
