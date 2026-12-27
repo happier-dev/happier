@@ -156,7 +156,7 @@ describe('executeScmDiffSummaryAction', () => {
             overrides: { reasoning_effort: { updatedAt: 1, value: 'minimal' } } };
         let admitted: ReturnType<typeof ExecutionRunStartRequestSchema.parse> | undefined;
         const output = await executeScmDiffSummaryAction({ request: { cwd: fixture.rootPath,
-            source: { kind: 'workingTree' }, modelSelector: { modelSelection, sessionConfigOptionOverrides } },
+            source: { kind: 'workingTree' }, outputs: ['commitPlan'], modelSelector: { modelSelection, sessionConfigOptionOverrides } },
             sessionId: 'team-summary-parent', backendTarget: BACKEND_TARGET,
             executeCanonicalAction: async (_actionId, input) => {
                 admitted = ExecutionRunStartRequestSchema.parse(input);
@@ -166,12 +166,14 @@ describe('executeScmDiffSummaryAction', () => {
                     details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
                 return { ok: true, result: { runId: 'team-summary-run', callId: 'call', sidechainId: 'sidechain' } };
             } });
-        expect(output).toMatchObject(refused ? { success: false, errorCode: 'SUMMARY_FAILED' } : { success: true, runId: 'team-summary-run' });
+        expect(output).toMatchObject(refused ? { success: false, errorCode: 'MODEL_UNAVAILABLE', nextAction: 'chooseModel' } : { success: true, runId: 'team-summary-run' });
         expect(admitted).toMatchObject({ teamCredentialModel: { resourceId: 'selected-resource', teamId: 'selected-team',
             expectedResourceRevision: 3, deliveryMode: 'brokered', modelId: 'team-model' } });
         expect(admitted).not.toHaveProperty('modelSelection');
         const saved = await scmDiffSummaryResultStore.read({ cwd: fixture.rootPath, sessionId: 'team-summary-parent', resultId: output.resultId! });
         expect(saved).toMatchObject({ success: true, result: { generator: { modelSelection, sessionConfigOptionOverrides } } });
+        if (refused) expect(saved).toMatchObject({ success: true, result: { output: { success: false, errorCode: 'MODEL_UNAVAILABLE',
+            outputs: { commitPlan: { state: 'failed', reasonCode: 'MODEL_UNAVAILABLE' } } } } });
     }));
 
     function savedSummaryOutput(captured: Awaited<ReturnType<typeof captureScmComparison>>, summaryMarkdown: string) {

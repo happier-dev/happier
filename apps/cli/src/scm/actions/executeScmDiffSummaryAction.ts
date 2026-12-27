@@ -277,6 +277,9 @@ async function executeScmDiffSummaryActionInAccountScope(
             // The typed refusal and its reason travel together; the code alone is not a reason.
             const refusal = startResult.error.includes(startResult.errorCode) ? startResult.error
                 : `${startResult.errorCode}: ${startResult.error}`;
+            if (startResult.errorCode === 'model_structured_output_unsupported') {
+                return failed(refusal, 'MODEL_UNAVAILABLE');
+            }
             const reasonCode = ScmDiffSummaryFailureReasonCodeSchema.safeParse(startResult.errorCode);
             return failed(refusal, startResult.errorCode === 'DIFF_UNAVAILABLE' ? 'DIFF_UNAVAILABLE' : undefined,
                 reasonCode.success ? reasonCode.data : 'SUMMARY_FAILED');
