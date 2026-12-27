@@ -655,6 +655,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type FailureState = Readonly<{
   consecutiveFailures: number;
+  refusedCredentialRevision?: string;
 }> & (Readonly<{ nextAllowedAt: number; providerDirected: boolean }>
   | Readonly<{ nextAllowedAt: null; providerDirected: false; nextResetAt: number | null }>);
 
@@ -846,6 +847,7 @@ export class ConnectedServiceQuotasCoordinator {
     pendingPublication?: ScheduledQuotaPublication;
     credentialRevision: QualifiedConnectedAccountProfileV4['credentialRevision'];
     configurationRevision: QualifiedConnectedAccountProfileV4['configurationRevision'];
+    authenticatedAt: number | null;
     providerAccountId: string | null; providerOrganizationId: string | null;
     groupContexts: ConnectedServiceQuotaGroupContext[];
     groupTargetsBasis: string;
@@ -3161,6 +3163,7 @@ export class ConnectedServiceQuotasCoordinator {
     idleObservation?: Pick<ProviderAccountUsageSnapshotV1, 'staleAfterMs' | 'meters'>;
     refreshAtResetForNotifications?: boolean;
     parkIdleFailure?: boolean;
+    refusedCredentialRevision?: string | null;
   }>): FailureState {
     const existing = this.failureStateByBindingKey.get(params.key);
     const consecutiveFailures = (existing?.consecutiveFailures ?? 0) + 1;
@@ -3168,8 +3171,11 @@ export class ConnectedServiceQuotasCoordinator {
       error: params.error,
       now: params.now,
     });
-    const providerDirected = providerRetryMs !== null || (isRecord(params.error)
-      && (params.error.status === 429 || params.error.quotaFetchErrorCode === 'provider_backoff'));
+    const error = isRecord(params.error) ? params.error : null;
+    const providerDirected = providerRetryMs !== null || error?.status === 429 || error?.quotaFetchErrorCode === 'provider_backoff';
+    const refusedCredentialRevision = params.refusedCredentialRevision
+      ?? (params.error === undefined ? existing?.refusedCredentialRevision : undefined);
+    const history = { consecutiveFailures, ...(refusedCredentialRevision ? { refusedCredentialRevision } : {}) };
     let state: FailureState;
     if (params.parkIdleFailure && !providerDirected) {
       // An idle failure creates no demand. Keep the next witnessed quota reset.
@@ -3181,10 +3187,10 @@ export class ConnectedServiceQuotasCoordinator {
         refreshWhenStale: false,
         refreshAtResetForNotifications: params.refreshAtResetForNotifications,
       }) : Infinity;
-      state = { consecutiveFailures, providerDirected: false, nextAllowedAt: null,
+      state = { ...history, providerDirected: false, nextAllowedAt: null,
         nextResetAt: Number.isFinite(nextResetAt) ? nextResetAt : null };
     } else {
-      state = { consecutiveFailures, providerDirected, nextAllowedAt: params.now + (providerRetryMs ?? this.probeIntervalMs) };
+      state = { ...history, providerDirected, nextAllowedAt: params.now + (providerRetryMs ?? this.probeIntervalMs) };
     }
     this.failureStateByBindingKey.set(params.key, state);
     return state;
@@ -4374,6 +4380,7 @@ export class ConnectedServiceQuotasCoordinator {
     let admittedBasis: Pick<QualifiedConnectedAccountEstablishedInvocationBasis,
       'credentialRevision' | 'credentialConfigurationRevision' | 'isCurrent'> | undefined;
     let providerDeferred: Error | undefined;
+    let renewedAfterUnauthorized = false;
     try {
       // Only attempts already ended when this acquisition starts can use its inventory.
       const completedRecoveryCreditAttempts = this.completedRecoveryCreditAttempts(profile);
@@ -4397,7 +4404,8 @@ export class ConnectedServiceQuotasCoordinator {
             ...(signal ? { signal } : {}),
           });
           input.onUnauthorizedRefresh?.(status);
-          return status === 'refreshed';
+          renewedAfterUnauthorized = status === 'refreshed';
+          return renewedAfterUnauthorized;
         },
         assertProviderCallAllowed: () => {
           if (!isDeferredByBackoff()) {
@@ -4440,9 +4448,13 @@ export class ConnectedServiceQuotasCoordinator {
       if (!admittedBasis?.isCurrent()) throw error;
       const now = this.now();
       const parkedBefore = this.failureStateByBindingKey.get(key)?.nextAllowedAt === null;
+      const failure = isRecord(error) ? error : null;
+      // A 401 on the old credential can still be cured by another daemon's renewal.
+      const refusedCredentialRevision = failure?.status === 403 || (failure?.status === 401 && renewedAfterUnauthorized)
+        ? admittedBasis.credentialRevision : undefined;
       const retry = deferred ? this.failureStateByBindingKey.get(key) : this.applyFailureBackoff({ now, key, error,
         idleObservation: lastKnown, parkIdleFailure: input.parkIdleFailure,
-        refreshAtResetForNotifications: input.refreshAtResetForNotifications,
+        refreshAtResetForNotifications: input.refreshAtResetForNotifications, refusedCredentialRevision,
       });
       if (accountStatus.gated && !parkedBefore && retry?.nextAllowedAt === null) {
         logger.infoFile('[ConnectedServices] Quota polling paused after a failure; resumes on next use or refresh', {
@@ -4455,7 +4467,6 @@ export class ConnectedServiceQuotasCoordinator {
       }
       // A missed background poll leaves the last Home observation intact.
       if (input.backgroundObservation && wasConnectedServiceQuotaObserved(lastKnown)) throw error;
-      const failure = isRecord(error) ? error : null;
       const previousFailure = lastKnown.diagnostics?.filter(diagnostic => diagnostic.kind === 'provider_http')
         .reduce<(NonNullable<ProviderAccountUsageSnapshotV1['diagnostics']>)[number] | undefined>(
           (latest, diagnostic) => (diagnostic.observedAtMs ?? -1) > (latest?.observedAtMs ?? -1) ? diagnostic : latest, undefined);
@@ -4793,7 +4804,7 @@ export class ConnectedServiceQuotasCoordinator {
         groupViewsByKey.has(`${serviceKey}\u0000${context.groupId}`)));
     }
     const quotaBasis = (profile: QualifiedConnectedAccountProfileV4) => JSON.stringify([
-      profile.credentialRevision, profile.configurationRevision,
+      profile.credentialRevision, profile.configurationRevision, profile.authenticationProvenance?.authenticatedAt,
       profile.authenticationModeId, profile.status, profile.kind, profile.expiresAt,
       profile.providerIdentity?.accountId, profile.providerIdentity?.organizationId,
       groupContextsByAccountKey.get(qualifiedAccountQuotaKey(profile.ref)) ?? [],
@@ -4910,20 +4921,36 @@ export class ConnectedServiceQuotasCoordinator {
       let schedule = this.qualifiedQuotaScheduleByKey.get(key);
       if (!schedule || schedule.basis !== basis) {
         const identity = { credentialRevision: profile.credentialRevision, configurationRevision: profile.configurationRevision,
+          authenticatedAt: profile.authenticationProvenance?.authenticatedAt ?? null,
           providerAccountId: profile.providerIdentity?.accountId ?? null,
           providerOrganizationId: profile.providerIdentity?.organizationId ?? null };
-        const authorityChanged = schedule && (schedule.credentialRevision !== identity.credentialRevision
-          || schedule.configurationRevision !== identity.configurationRevision
+        const accountChanged = schedule && (schedule.configurationRevision !== identity.configurationRevision
+          || schedule.authenticatedAt !== identity.authenticatedAt
           || schedule.providerAccountId !== identity.providerAccountId
           || schedule.providerOrganizationId !== identity.providerOrganizationId);
+        const authorityChanged = schedule && (accountChanged || schedule.credentialRevision !== identity.credentialRevision);
+        let failure = this.failureStateByBindingKey.get(key);
+        // OAuth rotations can change the revision within a sign-in. A replaced
+        // non-renewable key gets a new attempt on its new revision.
+        const refusedRevision = failure?.refusedCredentialRevision;
+        const retainAuthRefusal = schedule && refusedRevision && !accountChanged
+          && (profile.kind === 'oauth' || refusedRevision === identity.credentialRevision);
         if (schedule && authorityChanged) {
           if (schedule.recordId) this.usageDaySummaryAdmission.authorityChanged(schedule.recordId, {
             source: { bindingKind: 'account', ref: profile.ref },
             expectedCredentialRevision: identity.credentialRevision, expectedConfigurationRevision: identity.configurationRevision,
           });
-          if (!this.failureStateByBindingKey.get(key)?.providerDirected) this.failureStateByBindingKey.delete(key);
+          if (!failure?.providerDirected && !retainAuthRefusal) this.failureStateByBindingKey.delete(key);
+          if (retainAuthRefusal && failure?.nextAllowedAt === null && identity.authenticatedAt === null
+            && refusedRevision !== identity.credentialRevision) {
+            // Without sign-in provenance the replacement could be manual. Give it a
+            // read on the normal cadence, even if the previous observation was parked.
+            failure = this.applyFailureBackoff({ now: input.now, key });
+          }
         }
-        schedule = { basis, ...identity, at: -Infinity, recordId: null,
+        const at = retainAuthRefusal && failure?.nextAllowedAt === null
+          && schedule?.at !== -Infinity && !refreshWhenPoolMember(profile) ? failure.nextResetAt : -Infinity;
+        schedule = { basis, ...identity, at, recordId: null,
           serviceKey: buildQualifiedPluginContributionKey(profile.ref.service),
           groupContexts: groupContextsByAccountKey.get(qualifiedAccountQuotaKey(profile.ref)) ?? [],
           groupTargetsBasis: groupTargetsBasis(profile),

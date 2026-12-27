@@ -1867,6 +1867,81 @@ it('carries the qualified provider Retry-After through current-member observatio
     classificationProfileId: 'primary', nowMs: now })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: 1_330_000 });
 });
 
+it.each([
+  { status: 401, renewal: 'refreshed', kind: 'oauth', knownSignIn: true, nextRevision: 'defer' },
+  { status: 401, renewal: 'refreshed', kind: 'oauth', knownSignIn: false, nextRevision: 'defer' },
+  { status: 401, renewal: 'refresh_failed', kind: 'oauth', knownSignIn: true, nextRevision: 'read' },
+  { status: 401, renewal: 'unchanged', kind: 'token', knownSignIn: false, nextRevision: 'read' },
+  { status: 403, renewal: 'none', kind: 'token', knownSignIn: false, nextRevision: 'read' },
+  { status: 403, renewal: 'none', kind: 'oauth', knownSignIn: true, nextRevision: 'defer' },
+  { status: 403, renewal: 'none', kind: 'oauth', knownSignIn: false, nextRevision: 'after backoff' },
+] as const)('handles a usage refusal across credential revisions ($status, $renewal, $kind, known sign-in=$knownSignIn)', async ({
+  status, renewal, kind, knownSignIn, nextRevision,
+}) => {
+  let now = 1_000_000;
+  const probeIntervalMs = 60_000;
+  const machine = { serverId: 'home', machineId: 'machine' };
+  let revision = 1;
+  const credentialRevision = () => 'csr_' + String(revision).padStart(22, '0');
+  const profile: QualifiedConnectedAccountProfileV4 = {
+    ref: { service: { pluginId: 'example.quota-auth', localId: 'account' }, accountId: 'work' },
+    status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: credentialRevision(), configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: 'provider-work' }, scopes: [], kind,
+    ...(knownSignIn ? { authenticationProvenance: { authenticatedAt: now - 1, machine } } : {}),
+  };
+  const profiles = [profile];
+  const replaceCredential = (authenticationProvenance = profiles[0]!.authenticationProvenance) => {
+    revision += 1;
+    profiles[0] = { ...profiles[0]!, credentialRevision: credentialRevision(), authenticationProvenance };
+  };
+  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { profiles, nativeFailure: { status } });
+  const refreshQualifiedCredential = vi.fn(async () => {
+    if (renewal === 'refreshed') replaceCredential();
+    return renewal === 'refreshed' || renewal === 'unchanged'
+      ? { status: renewal, credentialRevision: credentialRevision(), metadata: { scopes: [] } }
+      : { status: 'refresh_failed' as const };
+  });
+  const coordinator = createQuotaCoordinatorFixture({
+    credentials: fixture.credentials, probeIntervalMs, now: () => now, randomBytes: length => new Uint8Array(length),
+    api: { getAccountEncryptionMode: async () => 'plain',
+      getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
+    qualifiedConnectedAccountRuntime: {
+      resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      listScheduledAccounts: async () => profiles, readQuota: async () => null,
+      writeProviderAccountUsage: async () => ({ success: true, source: { status: 'linked' } }),
+    },
+    qualifiedHealth: {
+      prepareScheduledQualifiedHealth: () => ({ due: false, nextDeadline: () => null, settle: async () => {} }),
+      retainScheduledQualifiedHealthAccounts() {},
+      refreshQualifiedCredential,
+    },
+  });
+  onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
+  const readAttempts = () => readFile(fixture.marker, 'utf8');
+  const quotaReadsPerAttempt = renewal === 'refreshed' ? 'work\nwork\n' : 'work\n';
+  await coordinator.tickOnce();
+  expect(await readAttempts()).toBe(quotaReadsPerAttempt);
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+
+  if (renewal !== 'refreshed') replaceCredential();
+  coordinator.invalidateInventory({ services: [profile.ref.service] });
+  await coordinator.tickOnce();
+  expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(nextRevision === 'read' ? 2 : 1));
+
+  if (nextRevision === 'after backoff') {
+    now += probeIntervalMs;
+    await coordinator.tickOnce();
+    expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(2));
+  }
+  if (nextRevision === 'defer') {
+    replaceCredential({ authenticatedAt: now, machine });
+    coordinator.invalidateInventory({ services: [profile.ref.service] });
+    await coordinator.tickOnce();
+    expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(2));
+  }
+});
+
 it('rechecks provider backoff when polling resumes after credential admission', async () => {
     let now = 1_000_000;
     const profile: QualifiedConnectedAccountProfileV4 = {
