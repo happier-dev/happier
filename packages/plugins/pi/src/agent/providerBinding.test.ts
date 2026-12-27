@@ -1,4 +1,7 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
@@ -9,6 +12,40 @@ import { activate, PLUGIN_MANIFEST } from '../index.js';
 // The models.json file is the native configuration boundary. Registration and
 // materialization use the real admitted plugin contribution.
 describe('Pi selected Provider binding', () => {
+  it.each([
+    { offered: ['low', 'medium', 'high', 'xhigh'], requested: 'xhigh', effective: 'xhigh' },
+    { offered: ['low', 'medium'], requested: 'high', effective: 'medium' },
+  ])('lets native Pi resolve $requested to $effective with $offered', async ({ offered, requested, effective }) => {
+    const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    onTestFinished(() => fixture.dispose());
+    const adapter = fixture.registration('agents', 'pi')?.providerBinding;
+    if (!adapter) throw new Error('selected Provider binding is missing');
+    const model = { id: 'local-reasoner', name: 'Local Reasoner', capabilities: { reasoningControls: 'supported' as const },
+      modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select' as const,
+        currentValue: offered[0]!, options: offered.map(value => ({ value, name: value })) }] };
+    const selection = { connectionId: 'pc_studio', model };
+    const materialized = await adapter.materialize({
+      v: 1, prepared: adapter.prepare({ v: 1, agentTargetKey: 'agent-target', ...selection }),
+      binding: { v: 1, agentTargetKey: 'agent-target', contributionKey: null, selection,
+        endpoint: { endpointTemplateId: 'chat', normalizedUrl: 'http://127.0.0.1:7777/v1', protocol: 'openai-chat', publicHeaders: {} },
+        compatibilityFingerprint: 'admitted' },
+      credential: { kind: 'none' },
+    });
+    if (materialized.kind !== 'configFile') throw new Error('Expected private configuration');
+    const dir = await mkdtemp(join(tmpdir(), 'happier-pi-model-config-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const { relativePath, utf8 } = materialized.files[0]!;
+    const modelsPath = join(dir, relativePath);
+    await writeFile(modelsPath, utf8);
+    const { ModelRuntime } = await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/model-runtime.js', import.meta.url).href);
+    const { getSupportedThinkingLevels, clampThinkingLevel } = await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-ai-180/dist/models.js', import.meta.url).href);
+    const runtime = await ModelRuntime.create({ modelsPath, authPath: join(dir, 'auth.json'), modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
+    const nativeModel = runtime.getModel('happier-provider', model.id);
+    expect(nativeModel, runtime.getError()).toBeDefined();
+    expect(clampThinkingLevel(nativeModel, requested)).toBe(effective);
+    expect(getSupportedThinkingLevels(nativeModel)).toEqual(['off', ...offered]);
+  });
+
   const museProvider = { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' };
   it.each([
     {
