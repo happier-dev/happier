@@ -1,4 +1,5 @@
 import type { ToolCallMessage } from '@happier-dev/session-core/messages';
+import { isNativeCommandDeclined } from '@happier-dev/session-core/tools';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
 import { formatApprovalDecisionFailureLabel, formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
@@ -72,7 +73,8 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
             }
         }
         if (kind === 'permission_blocked') {
-            const decisionLabel = formatToolPermissionDecisionLabel(tool.permission);
+            const decisionLabel = formatToolPermissionDecisionLabel(tool.permission)
+                ?? (isNativeCommandDeclined(tool.result) ? formatApprovalStatusLabel('rejected') : null);
             if (decisionLabel) {
                 refused += 1;
                 hasDecisionRefusal = true;

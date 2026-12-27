@@ -97,6 +97,13 @@ function hasToolResultFailure(tool: ToolCall): boolean {
     return hasFailure;
 }
 
+/** A native command can retain its decline even when the reader has no permission state. */
+export function isNativeCommandDeclined(result: unknown): boolean {
+    return result !== null && typeof result === 'object' && !Array.isArray(result)
+        && 'type' in result && result.type === 'commandExecution'
+        && 'status' in result && result.status === 'declined';
+}
+
 /**
  * `declinedApproval` is the matched approval's disposition (the approval is a separate artifact, not part
  * of the call): a call the person declined reads as blocked, never as a completed success. A real
@@ -127,13 +134,7 @@ export function resolveToolStatusIndicatorKind(
     }
     if (tool.state === 'completed') {
         if (hasToolResultFailure(tool)) return 'error';
-        // Public recipients do not receive owner AgentState. A native command's
-        // terminal decline is carried in the copied result, not an execution error.
-        const result: unknown = tool.result;
-        const commandDeclined = result !== null && typeof result === 'object' && !Array.isArray(result)
-            && 'type' in result && result.type === 'commandExecution'
-            && 'status' in result && result.status === 'declined';
-        return declinedApproval || commandDeclined ? 'permission_blocked' : 'completed';
+        return declinedApproval || isNativeCommandDeclined(result) ? 'permission_blocked' : 'completed';
     }
     return 'none';
 }

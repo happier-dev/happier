@@ -7,9 +7,11 @@ import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/prot
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 
+import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
 
 import { withCodexEngine } from './codex';
 import childApprovalRecording from './recordings/codex-child-approval.json';
+import commandRelayRecording from './recordings/codex-command-relay.json';
 import recording from './recordings/codex.json';
 import { describeEngine } from './engineContract';
 import { createRunParentSession, openSession, startRun, withLostSecondSendResponse } from './host';
@@ -23,7 +25,82 @@ vi.mock('node:os', async importOriginal => {
   return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
 });
 
+// The replay uses the App's presentation models without a native runtime.
+vi.mock('expo-updates', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')
+).createExpoUpdatesMock());
+vi.mock('react-native-unistyles', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/unistyles')
+).createUnistylesMock());
+vi.mock('@shopify/react-native-skia', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')
+).createReactNativeSkiaMock());
+vi.mock('react-native-typography', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/reactNativeTypography')
+).createReactNativeTypographyMock());
+
+installVitestRnShim();
+const { buildChatListItems } = await import('../../../../ui/sources/components/sessions/chatListItems');
+const { resolveToolCallsGroupSummary } = await import('../../../../ui/sources/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation');
+
 describeEngine('Codex', withCodexEngine, recording);
+
+it.each([
+  ['Session', 'approved'],
+  ['Session', 'denied'],
+  ['Run', 'approved'],
+  ['Run', 'denied'],
+] as const)('shows one command in a %s when its Codex relay is %s', (surface, decision) => withCodexEngine(async engine => {
+  const { input, beforeApproval, approval, afterApproval } = commandRelayRecording;
+  const conversation = surface === 'Session' ? await openSession(engine, input)
+    : await startRun(engine, input, { attached: createRunParentSession(engine) });
+  const readMessages = (withLivePermissions = true) => {
+    const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+    const state = createReducer();
+    const { messages } = reducer(state, rows, withLivePermissions ? agentState : undefined, [], { mainHistoryStartLoaded: true });
+    return sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+  };
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!(beforeApproval);
+    const reply = engine.vendor.requestCommandApproval(approval);
+    await vi.waitFor(() => {
+      expect(conversation.openAsks).toBe(1);
+      expect(readMessages().filter(message => message.kind === 'tool-call').map(({ tool }) => ({
+        name: tool.name, permission: tool.permission?.status,
+        denyChoices: tool.permission?.nativeChoices?.choices.filter(choice => choice.decision === 'denied').length,
+      }))).toEqual([
+        { name: 'Bash', permission: 'pending', denyChoices: 1 },
+      ]);
+    });
+    await conversation.answer(decision);
+    expect(await reply).toBe(decision === 'approved' ? 'accept' : 'decline');
+    await engine.vendor.replay!(afterApproval[decision]);
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => {
+      for (const withLivePermissions of [true, false]) {
+        const messages = readMessages(withLivePermissions);
+        const messagesById = Object.fromEntries(messages.map(message => [message.id, message]));
+        const items = buildChatListItems({
+          messageIdsOldestFirst: messages.map(message => message.id), messagesById,
+          pendingMessages: [], groupConsecutiveToolCalls: true,
+        });
+        const tools = items.flatMap(item => item.kind === 'tool-calls-group' ? item.toolMessageIds : [])
+          .map(id => messagesById[id]).filter(message => message?.kind === 'tool-call');
+        expect({
+          tools: tools.map(({ tool }) => ({ name: tool.name, result: tool.result })),
+          summary: resolveToolCallsGroupSummary({ toolMessages: tools }),
+        }, `withLivePermissions=${withLivePermissions}`).toMatchObject(decision === 'approved' ? {
+          tools: [{ name: 'Bash', result: { status: 'completed', aggregatedOutput: 'sample' } }],
+          summary: { status: 'completed', failed: 0, refused: 0 },
+        } : {
+          tools: [{ name: 'Bash', result: { status: 'declined' } }],
+          summary: { status: 'refused', failed: 0, refused: 1, refusalLabel: 'Declined' },
+        });
+      }
+    });
+  } finally { await conversation.dispose(); }
+}));
 
 it.each([['Session', openSession], ['background Run', startRun]] as const)('shows a Codex guardian warning once in a %s', (_surface, start) => withCodexEngine(async engine => {
   const conversation = await start(engine, 'First message');

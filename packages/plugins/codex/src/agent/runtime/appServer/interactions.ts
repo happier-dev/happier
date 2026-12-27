@@ -110,7 +110,7 @@ async function requestApproval(
       ...(input.allowSessionPersistence === undefined
         ? {}
         : { allowSessionPersistence: input.allowSessionPersistence }),
-    }, { signal, buildNativeChoices: ({ mcpTool }) => {
+    }, { signal, ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}), buildNativeChoices: ({ mcpTool }) => {
       const grant = nativeChoices.choices.find(choice => choice.decision === 'approved_for_session');
       const catalogChoice = grant ? createMcpCatalogPermissionChoiceV1({ mcpTool, grant, existingChoices: nativeChoices.choices }) : undefined;
       return catalogChoice ? { ...nativeChoices, choices: [...nativeChoices.choices, catalogChoice] } : nativeChoices;

@@ -185,7 +185,11 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
           return decision === 'acceptForSession' ? 'allowed from now on' : decision === 'accept' ? 'allowed' : 'refused';
         },
         requestCommandApproval(params) {
-          return requestApproval('item/commandExecution/requestApproval', params);
+          const { threadId, turnId } = readNative();
+          const [filled] = fillRecording<Record<string, unknown>>([params], {
+            conversation: threadId, turn: turnId, workspace: directory,
+          });
+          return requestApproval('item/commandExecution/requestApproval', filled!);
         },
         refuseStart(reason) { refusal = reason || null; },
         loseNextAnswer(activityBeforeRefusal) {

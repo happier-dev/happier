@@ -1,0 +1,315 @@
+{
+  "cli": "codex 0.177.3",
+  "madeWith": "Codex app-server with code mode and experimental raw events, an isolated Home, and a loopback Responses fixture. The command ran only after acceptance.",
+  "input": "Handle the sample.",
+  "beforeApproval": [
+    {
+      "method": "rawResponseItem/completed",
+      "params": {
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "item": {
+          "type": "custom_tool_call",
+          "id": "ctc_demo",
+          "status": "completed",
+          "call_id": "call_demo",
+          "name": "exec",
+          "input": "const result = await tools.exec_command({cmd: \"printf sample\", sandbox_permissions: \"require_escalated\", justification: \"May I print the sample?\"}); text(result.output);",
+          "internal_chat_message_metadata_passthrough": {
+            "turn_id": "$turn"
+          }
+        }
+      }
+    },
+    {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "commandExecution",
+          "id": "recorded-command",
+          "pluginId": null,
+          "scriptPath": null,
+          "command": "/bin/bash -lc 'printf sample'",
+          "cwd": "$workspace",
+          "processId": null,
+          "source": "agent",
+          "status": "inProgress",
+          "commandActions": [
+            {
+              "type": "unknown",
+              "command": "printf sample"
+            }
+          ],
+          "aggregatedOutput": null,
+          "exitCode": null
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn"
+      }
+    }
+  ],
+  "approval": {
+    "kind": "command",
+    "threadId": "$conversation",
+    "turnId": "$turn",
+    "itemId": "recorded-command",
+    "environmentId": "local",
+    "reason": "May I print the sample?",
+    "command": "/bin/bash -lc 'printf sample'",
+    "cwd": "$workspace",
+    "commandActions": [
+      {
+        "type": "unknown",
+        "command": "printf sample"
+      }
+    ],
+    "proposedExecpolicyAmendment": [
+      "printf",
+      "sample"
+    ],
+    "availableDecisions": [
+      "accept",
+      {
+        "acceptWithExecpolicyAmendment": {
+          "execpolicy_amendment": [
+            "printf",
+            "sample"
+          ]
+        }
+      },
+      "cancel"
+    ]
+  },
+  "afterApproval": {
+    "approved": [
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "commandExecution",
+            "id": "recorded-command",
+            "pluginId": null,
+            "scriptPath": null,
+            "command": "/bin/bash -lc 'printf sample'",
+            "cwd": "$workspace",
+            "processId": "98596",
+            "source": "unifiedExecStartup",
+            "status": "completed",
+            "commandActions": [
+              {
+                "type": "unknown",
+                "command": "printf sample"
+              }
+            ],
+            "aggregatedOutput": "sample",
+            "exitCode": 0
+          },
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "contentTokenCount": null
+        }
+      },
+      {
+        "method": "rawResponseItem/completed",
+        "params": {
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "item": {
+            "type": "custom_tool_call_output",
+            "id": "recorded-script-result",
+            "call_id": "call_demo",
+            "output": [
+              {
+                "type": "input_text",
+                "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"
+              },
+              {
+                "type": "input_text",
+                "text": "sample"
+              }
+            ],
+            "internal_chat_message_metadata_passthrough": {
+              "turn_id": "$turn",
+              "create_time": 1798353981.6934793
+            }
+          }
+        }
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "msg_demo",
+            "text": "",
+            "phase": null,
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null
+          },
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "startedAtMs": 1798353981716
+        },
+        "emittedAtMs": 1798353981716
+      },
+      {
+        "method": "item/agentMessage/delta",
+        "params": {
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "itemId": "msg_demo",
+          "delta": "The sample command finished."
+        },
+        "emittedAtMs": 1798353981716
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "msg_demo",
+            "text": "The sample command finished.",
+            "phase": null,
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null
+          },
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "contentTokenCount": null,
+          "completedAtMs": 1798353981716
+        },
+        "emittedAtMs": 1798353981718
+      },
+      {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "$conversation",
+          "turn": {
+            "id": "$turn",
+            "status": "completed",
+            "error": null
+          }
+        }
+      }
+    ],
+    "denied": [
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "commandExecution",
+            "id": "recorded-command",
+            "pluginId": null,
+            "scriptPath": null,
+            "command": "/bin/bash -lc 'printf sample'",
+            "cwd": "$workspace",
+            "processId": null,
+            "source": "agent",
+            "status": "declined",
+            "commandActions": [
+              {
+                "type": "unknown",
+                "command": "printf sample"
+              }
+            ],
+            "aggregatedOutput": null,
+            "exitCode": null
+          },
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "contentTokenCount": null
+        }
+      },
+      {
+        "method": "rawResponseItem/completed",
+        "params": {
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "item": {
+            "type": "custom_tool_call_output",
+            "id": "recorded-script-result",
+            "call_id": "call_demo",
+            "output": [
+              {
+                "type": "input_text",
+                "text": "Script failed\nWall time 0.0 seconds\nOutput:\n"
+              },
+              {
+                "type": "input_text",
+                "text": "Script error:\nexec_command failed: CreateProcess { message: \"Rejected(\\\"rejected by user\\\")\" }"
+              }
+            ],
+            "internal_chat_message_metadata_passthrough": {
+              "turn_id": "$turn",
+              "create_time": 1798353981.6608665
+            }
+          }
+        }
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "msg_demo",
+            "text": "",
+            "phase": null,
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null
+          },
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "startedAtMs": 1798353981683
+        },
+        "emittedAtMs": 1798353981683
+      },
+      {
+        "method": "item/agentMessage/delta",
+        "params": {
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "itemId": "msg_demo",
+          "delta": "The sample command finished."
+        },
+        "emittedAtMs": 1798353981683
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "msg_demo",
+            "text": "The sample command finished.",
+            "phase": null,
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null
+          },
+          "threadId": "$conversation",
+          "turnId": "$turn",
+          "contentTokenCount": null,
+          "completedAtMs": 1798353981683
+        },
+        "emittedAtMs": 1798353981685
+      },
+      {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "$conversation",
+          "turn": {
+            "id": "$turn",
+            "status": "completed",
+            "error": null
+          }
+        }
+      }
+    ]
+  }
+}
