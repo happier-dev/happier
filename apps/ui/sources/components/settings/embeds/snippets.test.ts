@@ -41,12 +41,15 @@ async function compile(snippets: Record<string, string>): Promise<void> {
     try {
         const packageRequire = createRequire(path.join(REPO_ROOT, 'apps/ui/package.json'));
         const reactTypes = path.dirname(packageRequire.resolve('@types/react/package.json'));
+        const nodeTypes = path.dirname(packageRequire.resolve('@types/node/package.json'));
         const project = path.join(dir, 'tsconfig.json');
         await Promise.all([
             ...Object.entries(snippets).map(([name, source]) =>
                 writeFile(path.join(dir, name), `${HOST_PRELUDE}\n${source}`)),
             writeFile(project, JSON.stringify({
                 compilerOptions: {
+                    // Examples typecheck against the public workspace source exports.
+                    disableSourceOfProjectReferenceRedirect: true,
                     strict: true,
                     noEmit: true,
                     skipLibCheck: true,
@@ -55,11 +58,9 @@ async function compile(snippets: Record<string, string>): Promise<void> {
                     moduleResolution: 'Bundler',
                     jsx: 'react-jsx',
                     lib: ['ES2022', 'DOM'],
-                    types: [],
+                    typeRoots: [path.dirname(nodeTypes)],
+                    types: ['node'],
                     paths: {
-                        '@happier-dev/sdk': [path.join(REPO_ROOT, 'packages/sdk/src/index.public.ts')],
-                        '@happier-dev/protocol/embed': [path.join(REPO_ROOT, 'packages/protocol/src/embed/index.ts')],
-                        '@happier-dev/embed/react': [path.join(REPO_ROOT, 'packages/embed/src/react/index.tsx')],
                         react: [path.join(reactTypes, 'index.d.ts')],
                         'react/jsx-runtime': [path.join(reactTypes, 'jsx-runtime.d.ts')],
                     },

@@ -5,18 +5,22 @@ import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/ap
 import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import {
+    apiTokenReadWireFixture,
+    createApiTokenSettingsControllerHarness,
+    disposeApiTokenSettingsControllerHarnesses,
+} from '@/components/settings/apiTokens/apiTokenSettingsControllerTestHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { McpOAuthConsentState } from '@/auth/routing/useMcpOAuthConsent';
-import type { ApiTokenSettingsController, ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
+import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
 
 const windowDimensions = vi.hoisted(() => ({ width: 1440, height: 900, fontScale: 1, scale: 1 }));
 const TEST_SCOPE = vi.hoisted(() => ({ serverId: 'srv-connect-perf', accountId: 'acc-connect-perf' } as const));
 const mockApiTokens = vi.hoisted(() => ({
     reapplyCurrentAccountApiTokensProfile: vi.fn(),
-    updateCurrentAccountApiToken: vi.fn(),
-    createCurrentAccountApiTokenEncryptedContentProof: vi.fn(async () => 'proof-1'),
 }));
+const profileScopeOverride = vi.hoisted(() => ({ enabled: false }));
 const mockApprovalProfilesStore = vi.hoisted(() => {
     let snapshot: Readonly<{
         ready: boolean;
@@ -49,19 +53,18 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key) => key });
 });
-vi.mock('@/sync/api/account/apiTokens', () => mockApiTokens);
+vi.mock('@/sync/api/account/apiTokens', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/api/account/apiTokens')>(),
+    reapplyCurrentAccountApiTokensProfile: mockApiTokens.reapplyCurrentAccountApiTokensProfile,
+}));
 vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/domains/state/storage')>();
     return {
         ...actual,
-        useActiveServerAccountScope: () => TEST_SCOPE,
-    };
-});
-vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => {
-    const lifetime = { scope: TEST_SCOPE, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-    return {
-        ...await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>(),
-        captureActiveServerAccountScopeLifetime: () => lifetime,
+        useActiveServerAccountScope: () => {
+            const scope = actual.useActiveServerAccountScope();
+            return profileScopeOverride.enabled ? TEST_SCOPE : scope;
+        },
     };
 });
 vi.mock('@/hooks/approvals/useApprovalProfiles', () => ({
@@ -91,10 +94,12 @@ const { useApiTokenProfileState } = await import('@/components/settings/apiToken
 const { useEncryptedContentConsentWrite } = await import('@/components/settings/apiTokens/encryptedContent/useEncryptedContentConsentWrite');
 const { McpOAuthConsentSheet } = await import('@/components/auth/mcpOAuth/McpOAuthConsentSheet');
 
-afterEach(() => {
+afterEach(async () => {
+    profileScopeOverride.enabled = false;
     vi.clearAllMocks();
     mockApprovalProfilesStore.set({ ready: false, unavailable: false, profileRows: [] });
     standardCleanup();
+    await disposeApiTokenSettingsControllerHarnesses();
 });
 
 function makeProfile(id: string, name: string, headerVersion = 1, bodyVersion = 1): ReadableApprovalProfileV1 {
@@ -130,6 +135,7 @@ function toSettingsToken(summary: AccountApiTokenSummaryV1): ApiTokenSettingsTok
 
 describe('Connect & Action Pages performance cost contracts', () => {
     it('redraws only the stopped keys of the profile being updated, once per step', async () => {
+        profileScopeOverride.enabled = true;
         const profileP = makeProfile('prof-p', 'Profile P', 1, 2);
         const profileQ = makeProfile('prof-q', 'Profile Q', 1, 1);
         const summary1 = makeTokenSummary('tok-1', profileP, true);
@@ -182,34 +188,30 @@ describe('Connect & Action Pages performance cost contracts', () => {
         expect(mockApiTokens.reapplyCurrentAccountApiTokensProfile).toHaveBeenCalledTimes(1);
     });
 
-    it('adopts the updated token directly on encrypted-content consent toggle instead of refreshing the whole list', async () => {
-        const updatedSummary = makeTokenSummary('tok-consent', null, false);
-        mockApiTokens.updateCurrentAccountApiToken.mockResolvedValueOnce({ apiToken: updatedSummary });
+    it.each([undefined, 'lost-response'] as const)(
+        'adopts the updated token without reloading the list unless the Home response is lost (%s)',
+        async (updateFailure) => {
+            const summary = makeTokenSummary('11111111-1111-4111-8111-111111111111', null);
+            const token = apiTokenReadWireFixture({
+                ...summary,
+                label: 'Assistant',
+                displayPrefix: 'hap_v1_11111111',
+                grant: { ...summary.grant, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp', encryptedContent: 'via_home' } },
+            });
+            const home = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [token], updateFailure });
+            await home.controller.refresh();
+            const row = home.controller.getState().tokens[0]!;
+            expect(row.grant.oauth?.encryptedContent).toBe('via_home');
+            const before = home.requests.length;
+            const consent = await renderHook(() => useEncryptedContentConsentWrite(home.controller, row, home.scope));
+            await act(async () => { await consent.getCurrent().write(false); });
 
-        const adoptUpdatedTokens = vi.fn(async () => true);
-        const refresh = vi.fn(async () => undefined);
-        const controller = { adoptUpdatedTokens, refreshAfterChange: refresh } as unknown as ApiTokenSettingsController;
-
-        let triggerWrite!: (allow: boolean) => Promise<void>;
-        function Harness() {
-            const { write } = useEncryptedContentConsentWrite(controller, {
-                tokenId: updatedSummary.tokenId, grant: { ...updatedSummary.grant, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp:tools' } },
-            }, TEST_SCOPE);
-            triggerWrite = write;
-            return null;
-        }
-        await renderScreen(React.createElement(Harness));
-
-        await act(async () => { await triggerWrite(true); });
-        expect(adoptUpdatedTokens).toHaveBeenCalledTimes(1);
-        expect(adoptUpdatedTokens).toHaveBeenCalledWith(TEST_SCOPE, [updatedSummary]);
-        expect(refresh).toHaveBeenCalledTimes(0);
-
-        // Only an unknown outcome reads back what Home recorded.
-        mockApiTokens.updateCurrentAccountApiToken.mockResolvedValueOnce({ ok: false, errorCode: 'outcome_unknown', error: 'offline' });
-        await act(async () => { await triggerWrite(false); });
-        expect(refresh).toHaveBeenCalledTimes(1);
-    });
+            expect(home.controller.getState().tokens[0]?.grant.oauth?.encryptedContent).toBeUndefined();
+            const requests = home.requests.slice(before);
+            expect(requests.filter(({ path }) => path === '/v1/auth/api-tokens/update')).toHaveLength(1);
+            expect(requests.filter(({ path }) => path === '/v1/auth/api-tokens/list')).toHaveLength(updateFailure ? 1 : 0);
+        },
+    );
 
     it('overlaps readProfileEligibility with approval profile loading when Limited is selected and avoids duplicate fetches on ready', async () => {
         const profile1 = makeProfile('prof-1', 'Docs bot', 1, 1);

@@ -711,12 +711,34 @@ describe('NotificationsSettingsView catalog control authority', () => {
         expect(catalogControl(fixture.screen, setting).value).toBe(true);
     });
 
-    it.each(['empty', 'deleted', 'absent'] as const)('does not reseed %s membership or report a finite preference write when the builtin is not admitted', async membership => {
+    it.each(['empty', 'deleted'] as const)('does not reseed %s membership or report a finite preference write when the builtin is not admitted', async membership => {
         const fixture = await openCatalogScreen(membership);
         await setControl(fixture, NOTIFICATIONS_SETTINGS.settings.pushEnabled, true, 'failed');
         expect(fixture.readRecord().channels).toEqual([]);
         expect(accountSettingsParse(fixture.readRaw()).attentionDeliveryPolicyV1.channels.expo_push.enabled).toBe(false);
         expect(storage.getState().settings.attentionDeliveryPolicyV1.channels.expo_push.enabled).toBe(false);
         expect(fixture.pairedWrites).toEqual([]);
+    });
+
+    it('saves the first push choice on an Account with no channel row after approval', async () => {
+        const fixture = await openCatalogScreen('absent');
+        expect(fixture.readRecord().channels).toEqual([]);
+        expect(fixture.catalogWrites).toEqual([]);
+        expect(fixture.settingsWrites).toEqual([]);
+        expect(fixture.pairedWrites).toEqual([]);
+
+        const setting = NOTIFICATIONS_SETTINGS.settings.pushEnabled;
+        await setControl(fixture, setting, true, 'executed', 'notifications.push.permission.request');
+
+        expect(fixture.readRecord().channels).toEqual([expect.objectContaining({
+            id: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID, enabled: true,
+        })]);
+        expect(fixture.catalogWrites).toEqual([expect.objectContaining({ expectedRevision: 'absent' })]);
+        expect(fixture.pairedWrites).toHaveLength(1);
+        expect(fixture.settingsWrites).toEqual([]);
+        expect(accountSettingsParse(fixture.readRaw()).attentionDeliveryPolicyV1.channels.expo_push.enabled).toBe(true);
+        expect(storage.getState().settings.attentionDeliveryPolicyV1.channels.expo_push.enabled).toBe(true);
+        expect(catalogControl(fixture.screen, setting).value).toBe(true);
+        expect(modalAlert).not.toHaveBeenCalled();
     });
 });

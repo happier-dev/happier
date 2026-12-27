@@ -129,14 +129,14 @@ describe('BuiltInProviderAuthoringView', () => {
             />,
         );
 
-        expect(screen.findByTestId('settings-provider-authoring-endpoint-acme')).toBeTruthy();
+        expect(screen.findHostByTestId('settings-provider-authoring-endpoint-acme')?.props.accessibilityLabel)
+            .toBe('acme-wire-v1');
+        expect(screen.findHostByTestId('settings-provider-authoring-endpoint-responses')?.props.accessibilityLabel)
+            .toBe('OpenAI Responses compatible');
         const text = screen.getTextContent();
-        // The contributed protocol is shown as declared, never as an
-        // unresolved `settingsProviders.authoring.protocol.<id>.title` key.
+        expect(text).toContain('OpenAI Responses compatible');
         expect(text).toContain('acme-wire-v1');
         expect(text).not.toContain('protocol.acme-wire-v1.title');
-        // The bundled protocol still resolves its copy through the text owner.
-        expect(text).toContain('settingsProviders.authoring.protocol.openai-responses.title');
     });
 
     it('keeps a key-based provider\'s endpoints behind their disclosure and says when Connect waits for approval', async () => {

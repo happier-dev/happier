@@ -6,7 +6,7 @@ import { buildRelayDriftRepairSystemTaskSpec } from './relayDriftSystemTask';
 
 beforeEach(async () => {
     // The real Home profile owner reads the active Home from the device persistence boundary.
-    const active = homeProfileForTests('active', 'https://relay.example.test', { serverIdentityId: 'srv_relay' });
+    const active = homeProfileForTests('active', 'https://relay.example.test/path', { serverIdentityId: 'srv_relay' });
     await seedPersistedHomeProfilesForTests({ profiles: [active], activeServerId: active.id });
 });
 
@@ -35,12 +35,12 @@ describe('buildRelayDriftRepairSystemTaskSpec', () => {
     // profiles on one URL resolves the right one instead of failing as ambiguous.
     it('names the active server\'s Home identity when repairing it, and no identity for another URL', () => {
         expect(buildRelayDriftRepairSystemTaskSpec({
-            activeRelayUrl: 'https://relay.example.test',
+            activeRelayUrl: 'https://relay.example.test/path/',
             activeWebappUrl: 'https://relay.example.test',
         }).params).toMatchObject({ activeServerIdentityId: 'srv_relay' });
         expect(buildRelayDriftRepairSystemTaskSpec({
-            activeRelayUrl: 'https://other.example.test',
-            activeWebappUrl: 'https://other.example.test',
+            activeRelayUrl: 'https://relay.example.test/other',
+            activeWebappUrl: 'https://app.example.test',
         }).params).not.toHaveProperty('activeServerIdentityId');
     });
 

@@ -686,13 +686,14 @@ describe('buildSessionListRuntimePriorityRowKeys', () => {
         expect(keys).toEqual(new Set());
     });
 
-    it('expires stale raw thinking while retaining the canonical in-progress turn projection as priority proof', () => {
+    it('expires stale thinking and prioritizes a long-running turn only while its runtime is attached', () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-05-30T12:00:00.000Z'));
         const now = Date.now();
         const items = [
             { type: 'session', serverId: 'server-a', sessionId: 'stale-thinking' },
-            { type: 'session', serverId: 'server-a', sessionId: 'stale-in-progress' },
+            { type: 'session', serverId: 'server-a', sessionId: 'detached-in-progress' },
+            { type: 'session', serverId: 'server-a', sessionId: 'attached-in-progress' },
         ] satisfies ReadonlyArray<SessionListIndexItem>;
         const baseRenderable = buildActiveRenderable({
             active: false,
@@ -715,16 +716,24 @@ describe('buildSessionListRuntimePriorityRowKeys', () => {
                     thinking: true,
                     thinkingAt: now - 300_000,
                 },
-                'stale-in-progress': {
+                'detached-in-progress': {
                     ...baseRenderable,
-                    id: 'stale-in-progress',
+                    id: 'detached-in-progress',
+                    presence: 'offline',
+                    latestTurnStatus: 'in_progress',
+                    latestTurnStatusObservedAt: now - 300_000,
+                },
+                'attached-in-progress': {
+                    ...baseRenderable,
+                    id: 'attached-in-progress',
+                    active: true,
                     latestTurnStatus: 'in_progress',
                     latestTurnStatusObservedAt: now - 300_000,
                 },
             },
         });
 
-        expect(keys).toEqual(new Set([buildSessionListRowScopeKey('server-a', 'stale-in-progress')]));
+        expect(keys).toEqual(new Set([buildSessionListRowScopeKey('server-a', 'attached-in-progress')]));
     });
 
     it('ignores unread-only row overlay updates when selecting runtime-priority rows', () => {
