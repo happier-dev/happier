@@ -57,3 +57,8 @@ export function sourceForSessionFollowEdgeV1(row: Readonly<{
 export function hasSessionFollowSessionSource<T extends { sourceSessionId: string | null }>(row: T): row is T & { sourceSessionId: string } {
     return row.sourceSessionId !== null;
 }
+
+/** Match both source relations that cascade with a Session. */
+export function sessionFollowSourceParentFilters(sessionId: string) {
+    return [{ sourceSessionId: sessionId }, { sourceExecutionRunSessionId: sessionId }];
+}

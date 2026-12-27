@@ -112,6 +112,7 @@ export async function deleteRetiredAccountSessionsInTx(
                 { grants: { some: {} } },
                 { managedCreationId: { not: null } },
                 { followSourceEdges: { some: {} } },
+                { followExecutionRunSourceEdges: { some: {} } },
                 { followDestinationEdges: { some: {} } },
                 { teamCredentialBindings: { some: {} } },
                 { usageEvents: { some: { teamCredentialResourceId: { not: null } } } },

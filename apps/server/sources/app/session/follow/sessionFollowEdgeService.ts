@@ -71,7 +71,7 @@ import { readSessionPendingReviewRunCountsInTx } from '@/app/session/awareness/s
 import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { createDeliveryMuteReaderInTx, isDeliveryMutedInTx } from './sessionDeliveryMuteService';
 import { markWorkflowFollowReceiversChangedInTx } from './changes';
-import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
+import { sessionFollowSourceParentFilters, sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { readUnsafeSessionFollowAccessEdgesInTx, type SessionFollowAccessEdge } from './sessionFollowAccessEdges';
 import { discussionContextStorageAdapter } from '@/app/discussions/access';
 import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
@@ -778,7 +778,7 @@ export async function invalidateSessionFollowDestinationsForSessionDeleteInTx(
     input: Readonly<{ sessionId: string }>,
 ): Promise<void> {
     const edges = await tx.sessionFollowEdge.findMany({
-        where: { sourceSessionId: input.sessionId },
+        where: { OR: sessionFollowSourceParentFilters(input.sessionId) },
         select: { destinationSessionId: true },
     });
     await invalidateSessionFollowDestinationsInTx(
@@ -810,7 +810,7 @@ export async function listSessionFollowSources(input: Readonly<{
     const source = selection.source;
     if (source?.kind === 'rule') return { ok: false, error: 'invalid_parameters' };
     const sourceWhere = !source ? {} : source.kind === 'session'
-        ? { OR: [{ sourceSessionId: source.sessionId }, { sourceExecutionRunSessionId: source.sessionId }] }
+        ? { OR: sessionFollowSourceParentFilters(source.sessionId) }
         : { sourceKey: sourceKeyForSessionFollowSourceV1(source) };
     const kindsWhere = selection.sourceKinds === undefined ? {} : { OR: selection.sourceKinds.map(kind => kind === 'session'
         ? { sourceSessionId: { not: null } } : { sourceKey: { startsWith: `${kind}:` } }) };

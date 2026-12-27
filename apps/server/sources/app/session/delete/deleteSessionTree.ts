@@ -8,7 +8,7 @@ import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { invalidateSessionFollowDestinationsForSessionDeleteInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { markWorkflowFollowReceiversChangedInTx } from '@/app/session/follow/changes';
 import { invalidateSessionManagerForSessionDeleteInTx } from '@/app/session/follow/sessionManagerService';
-import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
+import { hasSessionFollowSessionSource, sessionFollowSourceParentFilters } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { resolveSessionGrantedAccountIdsInTx } from '@/app/session/access/sessionRecipients';
 import { getDbProviderFromEnv } from '@/storage/prisma';
@@ -39,11 +39,12 @@ export async function readSessionDeleteFollowEdgesInTx(
     sessionId: string,
 ): Promise<Pick<PreloadedSessionDeleteFacts, 'followEdges' | 'managerEdges' | 'hasWorkflowFollowEdge'>> {
     const allEdges = await tx.sessionFollowEdge.findMany({
-        where: { OR: [{ sourceSessionId: sessionId }, { destinationSessionId: sessionId }] },
-        select: { relation: true, sourceSessionId: true, destinationSessionId: true, sourceWorkflowRunId: true },
+        where: { OR: [...sessionFollowSourceParentFilters(sessionId), { destinationSessionId: sessionId }] },
+        select: { relation: true, sourceSessionId: true, destinationSessionId: true,
+            sourceExecutionRunSessionId: true, sourceWorkflowRunId: true },
     });
     return {
-        followEdges: allEdges.filter((edge) => edge.sourceSessionId === sessionId),
+        followEdges: allEdges.filter((edge) => edge.sourceSessionId === sessionId || edge.sourceExecutionRunSessionId === sessionId),
         managerEdges: allEdges.filter((edge) => edge.relation === 'manager'),
         hasWorkflowFollowEdge: allEdges.some((edge) =>
             edge.destinationSessionId === sessionId
