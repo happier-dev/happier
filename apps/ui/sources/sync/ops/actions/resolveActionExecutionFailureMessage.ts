@@ -2,6 +2,7 @@ import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftO
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
@@ -363,6 +364,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
     if (record.error === API_TOKEN_PRESENT_USER_REFUSAL) return t('errors.apiTokenPresentUserRefusal');
     if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');
+    if (code === REASONING_EFFORT_NOT_ALLOWED) return t('teams.credentials.share.reasoningEffortNotAllowed');
     const savedSecret = presentStartSavedSecretUnavailable(code, record.details);
     if (savedSecret) return savedSecret;
     if (code === 'recipient_key_unavailable' && reason === 'plain_account') {

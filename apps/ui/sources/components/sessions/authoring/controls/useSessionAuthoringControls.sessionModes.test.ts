@@ -49,7 +49,7 @@ describe('useSessionAuthoringControls session modes', () => {
         await hook.unmount();
     });
 
-    it('shows the reported effort and title when only the running model is known', async () => {
+    it('shows one reported effort control and the title when only the running model is known', async () => {
         const modelId = 'vendor/current-model';
         const hook = await renderHook(() => useSessionAuthoringControls(modeInput({
             agentId: 'pi',
@@ -65,11 +65,16 @@ describe('useSessionAuthoringControls session modes', () => {
                         options: [{ value: 'high', name: 'High' }, { value: 'low', name: 'Low' }],
                     }],
                 } },
+                sessionConfigOptionsV1: { v: 1, agentId: 'pi', updatedAt: 1, configOptions: [{
+                    id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high',
+                    options: [{ value: 'high', name: 'High' }, { value: 'low', name: 'Low' }, { value: 'max', name: 'Max' }],
+                }] },
                 sessionConfigOptionOverridesV1: { v: 1, updatedAt: 2, overrides: {
                     reasoning_effort: { value: 'low', updatedAt: 2 },
                 } },
             }),
         })));
+        expect(hook.getCurrent().acpConfigOptionControls).toBeNull();
         expect(hook.getCurrent().selectedEffortLabel).toBe('High');
         expect(hook.getCurrent().selectedModelLabel).toBe('Current model');
         expect(hook.getCurrent().selectedModelOptionControls?.[0]?.isPending).toBe(true);

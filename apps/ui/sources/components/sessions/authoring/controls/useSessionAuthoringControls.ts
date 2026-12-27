@@ -358,8 +358,18 @@ export function useSessionAuthoringControls(
         });
     }, [sessionModeChipControl, sessionModePickerOptions]);
 
+    const selectedModelForControls = React.useMemo(() => {
+        const modelId = effectiveModelPolicy.selectedModelId;
+        const offered = findModelOptionForEffectiveModelId(modelOptions, modelId);
+        if (offered?.modelOptions?.length || input.sessionActive !== true) return offered;
+        return readObservedSessionModelOption(agentId, composerOptionsInput, modelId) ?? offered;
+    }, [agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId, input.sessionActive, modelOptions]);
+
     const acpConfigOptionControls = React.useMemo(() => {
         if (!canChangeConfigOption) return null;
+        const modelDescriptors = selectedModelForControls?.modelOptions?.length && !modelOptions.includes(selectedModelForControls)
+            ? [...modelOptions, selectedModelForControls]
+            : modelOptions;
         if (acpConfigOptionsOverride) {
             return computeAcpConfigOptionControlsFromOverride({
                 agentId,
@@ -367,10 +377,10 @@ export function useSessionAuthoringControls(
                 overrides: acpConfigOptionOverridesOverride?.overrides ?? null,
                 hideModelOption: canChangeModel && modelOptions.length > 0,
                 modelConfigOptionId: input.acpModelConfigOptionIdOverride,
-                modelDescriptors: modelOptions,
+                modelDescriptors,
             });
         }
-        return computeAcpConfigOptionControls({ agentId, metadata, modelDescriptors: modelOptions });
+        return computeAcpConfigOptionControls({ agentId, metadata, modelDescriptors });
     }, [
         acpConfigOptionOverridesOverride,
         acpConfigOptionsOverride,
@@ -380,14 +390,8 @@ export function useSessionAuthoringControls(
         input.acpModelConfigOptionIdOverride,
         modelOptions,
         metadata,
+        selectedModelForControls,
     ]);
-
-    const selectedModelForControls = React.useMemo(() => {
-        const modelId = effectiveModelPolicy.selectedModelId;
-        const offered = findModelOptionForEffectiveModelId(modelOptions, modelId);
-        if (offered?.modelOptions?.length || input.sessionActive !== true) return offered;
-        return readObservedSessionModelOption(agentId, composerOptionsInput, modelId) ?? offered;
-    }, [agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId, input.sessionActive, modelOptions]);
 
     const selectedModelOptionControls = React.useMemo(() => {
         const baseControls = canChangeConfigOption && selectedModelForControls?.modelOptions?.length

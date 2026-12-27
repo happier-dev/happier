@@ -26,6 +26,9 @@ export function presentSessionTeamCredentialRefusalPreview(
   if (reason === 'team_credential_usage_limit') {
     return `${SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE.usage_limit}.${resetsAtUtc ? ` Resets ${resetsAtUtc}.` : ''}`;
   }
+  if (reason === 'share_again_required') {
+    return 'The person who shared this account has to share it again. Choose another model.';
+  }
   if (reason === 'request_constraint_unsupported') {
     return 'This shared connection can’t apply its reasoning limits to the request’s reasoning settings.';
   }

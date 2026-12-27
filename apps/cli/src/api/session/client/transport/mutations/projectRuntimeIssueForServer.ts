@@ -54,8 +54,11 @@ export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue 
     const limit = issue.source === 'agent_session_error' ? classifyProviderLimitEvidence({ code: issue.code }) : null;
     const source = limit?.category === 'usage_limit' && limit.provenance.kind === 'structured' ? 'usage_limit' : issue.source;
     // Rebuild only the closed code's presentation: no native prose or binding context crosses this boundary.
+    const unscopedTeamReason = issue.failureCause?.code;
     const teamReason = issue.teamCredential?.reasonCode
-        ?? (source === 'team_credential' && issue.failureCause?.code === 'team_credential_usage_limit' ? issue.failureCause.code : undefined);
+        ?? (source === 'team_credential'
+            && (unscopedTeamReason === 'team_credential_usage_limit' || unscopedTeamReason === 'share_again_required')
+            ? unscopedTeamReason : undefined);
     const staticPreview = (teamReason ? presentSessionTeamCredentialRefusalPreview(teamReason, issue.teamCredential?.usageLimit?.resetsAtUtc) : null)
         ?? (readSessionModelTransitionFailureStatus(issue.code) === 'team_account_not_restored' ? SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW : null)
         ?? (issue.code === INPUT_STOPPED_BEFORE_READ ? INPUT_STOPPED_PREVIEW : null)

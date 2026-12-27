@@ -5,6 +5,7 @@ import {
   computeSessionConfigOptionControlsFromOverride,
   findModelOptionForEffectiveModelId,
   getAgentStaticModels,
+  readSessionReasoningEffortConfigOptionId,
   resolveAgentIdFromSessionMetadata,
   resolveSessionConfigOptionChoices,
   resolveSessionConfigOptionOverridesFromMetadata,
@@ -13,6 +14,7 @@ import {
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, PersistedBackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { findCurrentSessionModel, readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -20,6 +22,7 @@ import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/prov
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readAuthoredSessionModelSelection, resolveRetainedTeamProviderBindingRevisionV1, SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { RpcError } from '@happier-dev/protocol/rpc/errors';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import {
   SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID, SESSION_CONTEXT_USAGE_REFRESH_VALUE_ID,
@@ -48,7 +51,12 @@ export type SessionConfigOptionControlEnvironment = Readonly<{
   readProviderModels?: (request: DaemonProviderModelProjectionRequestV1) => Promise<DaemonProviderModelProjectionResponseV1>;
 }>;
 
-async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env: SessionConfigOptionControlEnvironment): Promise<SessionConfigOptionChoices> {
+type EffectiveConfigChoices = SessionConfigOptionChoices & Readonly<{
+  nativeModelEffortId?: string;
+  teamEffortValues?: readonly string[];
+}>;
+
+async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env: SessionConfigOptionControlEnvironment): Promise<EffectiveConfigChoices> {
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
   if (!agentId) return { options: [] };
   const target = resolveBackendTargetFromSessionMetadata(metadata);
@@ -65,13 +73,13 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
   const currentModel = findCurrentSessionModel(observed);
   const active = observed?.activeSelectionV1;
   const binding = readSessionProviderBindingMetadataV1(metadata);
+  const team = active && 'teamCredentialModel' in active ? active.teamCredentialModel : null;
+  const exactTeam = ref && 'source' in ref && ref.source === 'team_resource' && team
+    && team.agentTargetKey === ref.agentTargetKey && team.modelId === ref.modelId
+    && resolveRetainedTeamProviderBindingRevisionV1(ref, team) !== null;
   let model: ModelDescriptor | null | undefined;
   if (ref && isSessionModelRefSourceBound(ref)) {
     const connectionId = readSessionModelRefProviderConnectionId(ref);
-    const team = active && 'teamCredentialModel' in active ? active.teamCredentialModel : null;
-    const exactTeam = team && 'source' in ref && ref.source === 'team_resource'
-      && team.agentTargetKey === ref.agentTargetKey && team.modelId === ref.modelId
-      && resolveRetainedTeamProviderBindingRevisionV1(ref, team) !== null;
     if (binding?.model?.id === ref.modelId && (connectionId ? connectionId === binding.connectionId : exactTeam)) {
       model = binding.model;
     } else if (exactTeam) {
@@ -114,7 +122,8 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     }
     model ??= findModelOptionForEffectiveModelId(getAgentStaticModels(agentId, { catalogOnly: true }), modelId, candidate => candidate.id);
   }
-  const sessionControls = computeSessionConfigOptionControls({ agentId, metadata }) ?? [];
+  const sessionControls = computeSessionConfigOptionControls({ agentId, metadata,
+    ...(model ? { modelDescriptors: [model] } : {}) }) ?? [];
   const modelControls = computeSessionConfigOptionControlsFromOverride({
     agentId,
     configOptions: model?.modelOptions,
@@ -134,7 +143,11 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     id: SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID, label: 'Context usage',
     values: [{ id: SESSION_CONTEXT_USAGE_REFRESH_VALUE_ID, label: 'Refresh' }],
   });
-  return { options };
+  const modelEffort = modelControls.find(control => control.option.id === PROVIDER_REASONING_EFFORT_OPTION_ID)?.option;
+  return { options,
+    ...(modelEffort ? { nativeModelEffortId: readSessionReasoningEffortConfigOptionId(agentId, metadata) } : {}),
+    ...(exactTeam && modelEffort ? { teamEffortValues: resolveSessionConfigOptionChoices(modelEffort).map(choice => choice.value) } : {}),
+  };
 }
 
 export async function readSessionConfigOptionChoicesForTarget(sessionId: string, env: SessionConfigOptionControlEnvironment): Promise<SessionConfigOptionChoices> {
@@ -146,7 +159,8 @@ export async function readSessionConfigOptionChoicesForTarget(sessionId: string,
     credentials: env.credentials, rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
   });
   if (!metadata) throw new RpcError('session_metadata_unavailable', 'session_metadata_unavailable');
-  return await readEffectiveConfigChoices(metadata, env);
+  const { options } = await readEffectiveConfigChoices(metadata, env);
+  return { options };
 }
 
 export async function writeSessionConfigOptionForTarget(
@@ -157,15 +171,25 @@ export async function writeSessionConfigOptionForTarget(
   const result = await updateSessionMetadataForTarget({
     credentials: env.credentials, idOrPrefix: sessionId, expectedSessionId: sessionId, currentness: { signal: env.signal },
     updater: async metadata => {
-      if (valueId !== null) {
-        const { options } = await readEffectiveConfigChoices(metadata, env);
-        if (!options.find(option => option.id === configId)?.values.some(value => value.id === valueId)) {
+      const agentId = resolveAgentIdFromSessionMetadata(metadata);
+      const clearingNativeEffort = valueId === null && agentId && configId !== PROVIDER_REASONING_EFFORT_OPTION_ID
+        && readSessionReasoningEffortConfigOptionId(agentId, metadata) === configId;
+      const effective = valueId !== null || clearingNativeEffort ? await readEffectiveConfigChoices(metadata, env) : null;
+      const optionId = effective?.nativeModelEffortId === configId ? PROVIDER_REASONING_EFFORT_OPTION_ID : configId;
+      if (valueId !== null && effective) {
+        if (optionId === PROVIDER_REASONING_EFFORT_OPTION_ID && effective.teamEffortValues && !effective.teamEffortValues.includes(valueId)) {
+          throw new RpcError(
+            readSessionStartupFailurePreview(REASONING_EFFORT_NOT_ALLOWED) ?? REASONING_EFFORT_NOT_ALLOWED,
+            REASONING_EFFORT_NOT_ALLOWED,
+          );
+        }
+        if (!effective.options.find(option => option.id === optionId)?.values.some(value => value.id === valueId)) {
           throw new RpcError('invalid_parameters', 'invalid_parameters');
         }
       }
       // The Claude runtime consumes a changing metadata value for each refresh.
-      const value = configId === SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID && valueId !== null ? String(updatedAt) : valueId;
-      return applyAcpConfigOptionIntentSessionMetadata(metadata, { v: 1, configId, value, updatedAt });
+      const value = optionId === SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID && valueId !== null ? String(updatedAt) : valueId;
+      return applyAcpConfigOptionIntentSessionMetadata(metadata, { v: 1, configId: optionId, value, updatedAt });
     },
   });
   if (!result.ok) throw new RpcError(result.code, result.code);

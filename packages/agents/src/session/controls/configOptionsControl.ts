@@ -1,6 +1,6 @@
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { findReasoningEffortOption, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
 import { readAcpConfigOptionIntentFromMetadata } from '../state/metadataReaders.js';
 import { LEGACY_ACP_CONFIG_OPTION_OVERRIDES_KEY, SESSION_CONFIG_OPTION_OVERRIDES_KEY } from '../state/bindings/metadataKeys.js';
@@ -370,6 +370,10 @@ function buildSessionConfigOptionControls(params: Readonly<{
 }>): SessionConfigOptionControl[] | null {
     // Scope is a producer fact, not a category/name heuristic or the draft selection.
     const modelScopedIds = new Set(params.modelDescriptors?.flatMap((model) => model.modelOptions?.map((option) => option.id) ?? []) ?? []);
+    if (modelScopedIds.has(PROVIDER_REASONING_EFFORT_OPTION_ID)) {
+        const nativeEffortId = findReasoningEffortOption(params.configOptions)?.id;
+        if (typeof nativeEffortId === 'string') modelScopedIds.add(nativeEffortId);
+    }
 
     const controls: SessionConfigOptionControl[] = [];
     const idCounts = new Map<string, number>();
@@ -475,15 +479,27 @@ export function resolveSessionConfigOptionOverridesFromMetadata(params: Readonly
     return overrides;
 }
 
+function readAgentSessionConfigOptions(agentId: string, metadata: ComposerOptionsInputV1 | null | undefined) {
+    const state = parseSessionConfigOptionsState(
+        readMetadataAliasValue(metadata ?? {}, SESSION_CONFIG_OPTIONS_STATE_KEY, LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY),
+    );
+    return state && areSameAgentRoutingIdentity(state.agentId, agentId) ? state : null;
+}
+
+export function readSessionReasoningEffortConfigOptionId(
+    agentId: string,
+    metadata: ComposerOptionsInputV1 | null | undefined,
+): string | undefined {
+    return findReasoningEffortOption(readAgentSessionConfigOptions(agentId, metadata)?.configOptions ?? [])?.id;
+}
+
 export function computeSessionConfigOptionControls(params: {
     agentId: string;
     metadata: ComposerOptionsInputV1 | null | undefined;
     modelDescriptors?: ReadonlyArray<ModelDescriptorWithConfigOptions> | null;
 }): SessionConfigOptionControl[] | null {
-    const state = parseSessionConfigOptionsState(
-        readMetadataAliasValue(params.metadata ?? {}, SESSION_CONFIG_OPTIONS_STATE_KEY, LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY),
-    );
-    if (!state?.configOptions.length || !areSameAgentRoutingIdentity(state.agentId, params.agentId)) return null;
+    const state = readAgentSessionConfigOptions(params.agentId, params.metadata);
+    if (!state?.configOptions.length) return null;
 
     const sessionModes = parseSessionModesState(
         readMetadataAliasValue(params.metadata ?? {}, SESSION_MODES_STATE_KEY, LEGACY_ACP_SESSION_MODES_STATE_KEY),

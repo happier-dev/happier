@@ -1,4 +1,4 @@
-import { getAgentModelConfig, type AgentId } from '@happier-dev/agents';
+import { computeSessionConfigOptionControlsForProvider, getAgentModelConfig, type AgentId } from '@happier-dev/agents';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -459,6 +459,24 @@ describe('selected account native model catalog provenance', () => {
 });
 
 describe('FX model selection through the public ACP owner', () => {
+  it('uses the model card for effort when the ACP Agent publishes the same control under its own id', async () => {
+    await withTempDir('acp-effort-card-', async dir => {
+      const f = await fixture(dir, 'accept', 'codebuddy');
+      const session = await f.open(configuration('openai/selected-initial', 'explicit'));
+      try {
+        const events: AgentSessionRuntimeEvent[] = [];
+        await sendCompletedPrompt(session, 'effort-card', 'Run the selected model', event => events.push(event));
+        const configs = events.find(event => event.kind === 'config-options');
+        if (configs?.kind !== 'config-options') throw new Error('Expected the Agent config catalog');
+        const project = (modelOptions?: readonly { id: string; name: string; type: string; currentValue: string }[]) =>
+          computeSessionConfigOptionControlsForProvider({ providerId: 'codebuddy', configOptions: configs.configOptions,
+            hideModelOption: true, modelConfigOptionId: configs.modelConfigOptionId, modelDescriptors: [{ modelOptions }] });
+        expect(project()?.map(control => [control.option.id, control.option.options?.map(choice => choice.value)]))
+          .toEqual([['thought_level', ['low', 'medium', 'high']]]);
+        expect(project([{ id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'medium' }])).toBeNull();
+      } finally { await session.dispose(); await f.dispose(); }
+    });
+  });
   it.each([['fx', 'effort'], ['codebuddy', 'thought_level']] as const)('sends the chosen effort through the option %s marks as its effort', async (agentId, optionId) => {
     await withTempDir(`${agentId}-effort-`, async dir => {
       const f = await fixture(dir, 'accept', agentId, agentId !== 'fx', agentId === 'fx');

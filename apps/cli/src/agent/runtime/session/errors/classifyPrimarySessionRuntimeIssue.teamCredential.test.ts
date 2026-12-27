@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+
 import { classifyPrimarySessionRuntimeIssue } from './classifyPrimarySessionRuntimeIssue';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunch';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -57,6 +59,25 @@ describe('classifyPrimarySessionRuntimeIssue — Team credential broker refusals
       reasonCode: 'team_credential_usage_limit',
       usageLimit: { metric: 'total_tokens', remaining: '0', resetsAtUtc: '2026-09-15T00:00:00.000Z' },
     });
+  });
+
+  it.each([undefined, 'resource-xyz'])('gives the member recovery instructions when the sharer needs to share again (%s)', resourceId => {
+    const issue = classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error',
+      error: {
+        code: 'acp_turn_failed',
+        message: 'API Error: 403 ' + JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'permission_error', code: 'share_again_required', resourceId,
+            message: 'Happier refused this request: share_again_required.',
+          },
+        }),
+      },
+    });
+    const published = projectRuntimeIssueForServer(issue);
+    expect(published.teamCredential?.reasonCode ?? published.failureCause?.code).toBe('share_again_required');
+    expect(published.sanitizedPreview).toBe('The person who shared this account has to share it again. Choose another model.');
   });
 
   it('names a structural refusal that carries no allowance facts', () => {

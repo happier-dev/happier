@@ -51,7 +51,7 @@ installDisconnectedServerSocketBoundary(socket => {
     } catch (error) {
       const errorCode = readRpcErrorCode(error);
       if (!errorCode) throw error;
-      return { ok: true, result: { errorCode, error: errorCode } };
+      return { ok: true, result: { errorCode, error: error instanceof Error ? error.message : 'Unknown error' } };
     }
   });
 });
@@ -133,8 +133,9 @@ function installConfigSession(metadata: NonNullable<ReturnType<typeof createSess
 }
 
 describe('CLI current-Session control owners', () => {
-  it.each([false, true])('uses the requester’s options on a shared Machine (limited Team model: %s)', async limited => {
-    const agentTargetKey = 'agent:happier.agent.claude/claude';
+  it.each([false, true])('uses the requester’s Qwen effort options on a shared Machine (limited Team model: %s)', async limited => {
+    const agentId = 'qwen';
+    const agentTargetKey = 'agent:happier.agent.qwen/qwen';
     const modelId = 'standin-1';
     const model = { id: modelId, name: 'Shared model' };
     const teamRef = { source: 'team_resource' as const, deliveryMode: 'brokered' as const,
@@ -147,14 +148,19 @@ describe('CLI current-Session control owners', () => {
       teamCredentialModel: projectSessionModelRefToExecutionModelSelection({ ...teamRef, expectedResourceRevision: 4 }).teamCredentialModel,
     });
     if (!activeSelection) throw new Error('Expected the Agent’s admitted Team model');
-    const readRow = installConfigSession(limited ? {
-      path: '/checkout', host: 'test', flavor: 'claude', machineId,
-      modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: teamRef },
-      sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 2, currentModelId: modelId,
-        availableModels: [model], currentModel: { ...model, modelOptions: [effort] },
-        activeSelectionV1: activeSelection,
-      },
-    } : undefined);
+    const nativeEffort = { ...effort, id: 'thought_level', category: 'thought_level',
+      options: [...effort.options, { value: 'high', name: 'High' }] };
+    const readRow = installConfigSession({
+      path: '/checkout', host: 'test', flavor: agentId, machineId,
+      sessionConfigOptionsV1: { v: 1, agentId, updatedAt: 2, configOptions: [nativeEffort] },
+      ...(limited ? {
+        modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: teamRef },
+        sessionModelsV1: { v: 1, agentId, updatedAt: 2, currentModelId: modelId,
+          availableModels: [model], currentModel: { ...model, modelOptions: [effort] },
+          activeSelectionV1: activeSelection,
+        },
+      } : {}),
+    });
     const custodian = { token: createAccountTokenForTests('machine-custodian'), encryption: null };
     const installationId = 'test-installation';
     const attribution = { serverId, accountId, machineId, installationId };
@@ -203,12 +209,28 @@ describe('CLI current-Session control owners', () => {
       if (owner.t !== 'plain') throw new Error('Expected plain Account metadata');
       const visible = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(readRow().metadata), ownerMetadata: owner.v });
       expect(visible.acpConfigOptionOverridesV1).toMatchObject({ overrides: { [effort.id]: { value: 'low' } } });
-      expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, { ...request, valueId: 'high' }, actionContext))
-        .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      for (const configId of [effort.id, nativeEffort.id]) {
+        await expect(executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, { ...request, configId, valueId: 'high' }, actionContext))
+          .resolves.toMatchObject({ ok: false, errorCode: 'reasoning_effort_not_allowed',
+            error: 'This Team does not allow the selected reasoning effort for this model.' });
+      }
+      const aliasWrite = await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
+        { ...request, configId: 'thought_level', valueId: 'medium' }, actionContext);
+      expect(aliasWrite).toMatchObject({ ok: true, result: { ...request, configId: 'thought_level', valueId: 'medium' } });
+      const stored = SessionOwnerMetadataEnvelopeV1Schema.parse(readRow().ownerMetadata);
+      if (stored.t !== 'plain') throw new Error('Expected plain Account metadata');
+      expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(readRow().metadata), ownerMetadata: stored.v })
+        .acpConfigOptionOverridesV1).toMatchObject({ overrides: { [effort.id]: { value: 'medium' } } });
+      await expect(executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
+        { ...request, configId: nativeEffort.id, valueId: null }, actionContext)).resolves.toMatchObject({ ok: true });
+      const cleared = SessionOwnerMetadataEnvelopeV1Schema.parse(readRow().ownerMetadata);
+      if (cleared.t !== 'plain') throw new Error('Expected plain Account metadata');
+      expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(readRow().metadata), ownerMetadata: cleared.v })
+        .acpConfigOptionOverridesV1).toMatchObject({ overrides: { [effort.id]: { value: null } } });
     } else {
-      const request = { sessionId, configId: 'effort', valueId: 'high' };
+      const request = { sessionId, configId: nativeEffort.id, valueId: 'high' };
       expect(await read({ sessionId }, context)).toMatchObject({
-        options: expect.arrayContaining([{ id: 'effort', label: 'Thinking', values: expect.arrayContaining([{ id: 'high', label: 'High' }]) }]),
+        options: [{ id: nativeEffort.id, values: nativeEffort.options.map(choice => ({ id: choice.value })) }],
       });
       expect(await write(request, context)).toEqual({ ...request, metadataVersion: readRow().metadataVersion });
     }

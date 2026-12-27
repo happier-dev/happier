@@ -25,6 +25,14 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('explains a refused Team reasoning effort for direct and Action writes', () => {
+        const code = 'reasoning_effort_not_allowed';
+        const expected = t('teams.credentials.share.reasoningEffortNotAllowed');
+        const fallback = t('common.requestFailed');
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code }, fallback)).toBe(expected);
+        expect(resolveActionExecutionErrorMessage(new RpcError(code, code), fallback, { closedCodesOnly: true })).toBe(expected);
+    });
+
     it('says a plugin Action is turned off and where to change it, also behind a host code of denied', () => {
         const expected = t('actionConfirmations.turnedOffUnnamedMessage');
         // The Session Board's front door hands on the reason; a plugin page hears "denied" with the reason beside it.
