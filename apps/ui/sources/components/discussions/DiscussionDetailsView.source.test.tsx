@@ -14,6 +14,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
+import { DISCUSSION_HTTP_PATHS_V1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 
 const pushed = vi.hoisted(() => vi.fn());
@@ -88,6 +89,59 @@ it('leaves the person in the list without an error when their removal is asked a
     expect(homes.requests.some(request => request.path.includes('/access') && request.method !== 'GET')).toBe(false);
     expect(screen.getTextContent()).toContain('Bob');
     expect(bob('-retry:')).toBeUndefined();
+});
+
+it('offers Team sign-in when a retained Discussion message needs a different credential', async () => {
+    const serverUrl = 'https://discussion-team-credential.test';
+    const serverIdentityId = 'srv_discussion_team_credential';
+    const accountId = 'alice';
+    const serverId = resolveServerProfileScopeIdForIdentifier(
+        await homes.addHome({ name: 'Team Home', serverUrl, serverIdentityId, accountId, currentAccount: true }));
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    homes.answer(serverId, '/v2/cursor', { body: { cursor: 0, changesFloor: 0 } });
+    answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, request: createSessionReadBatchFetchBoundary(homes.request) });
+    await prepareSessionDraftPersistenceStorage();
+    const client = createDiscussionClient({ scope: { serverId, accountId }, availability: 'available' });
+    const created = await client.create({
+        creationLocalId: 'team-credential-room', messageLocalId: 'team-credential-root', title: 'Release discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'Ready for review.' }] },
+    });
+    if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
+    const { discussion, firstMessage } = created.value;
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: discussion.id }} active /></SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Release discussion'));
+    await vi.waitFor(() => expect(homes.requestsFor(`/v1/discussions/${discussion.id}/messages`).some(request => request.method === 'GET')).toBe(true));
+    await flushHookEffects();
+
+    const teamId = 'release-team';
+    const refusal = { status: 403, body: { error: 'team_authentication_required', signInTeamId: teamId } };
+    const expected = { kind: 'failed', errorCode: 'team_authentication_required', signInTeamId: teamId };
+    const blobId = 'afc137a3-5474-45c1-8c68-7612bbfbe931';
+    const messagePath = `/v1/discussions/${discussion.id}/messages/${firstMessage.id}`;
+    homes.answer(serverId, `GET ${messagePath}/attachments/${blobId}`, refusal);
+    homes.answer(serverId, `PUT ${messagePath}/reactions`, refusal);
+    homes.answer(serverId, `POST ${DISCUSSION_HTTP_PATHS_V1.exactMessages}`, refusal);
+    const attachment = await client.readAttachmentBytes({
+        discussionId: discussion.id, messageId: firstMessage.id, keyContext: discussion,
+        reference: { blobId, mime: 'text/plain', sizeBytes: 3, sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' },
+    });
+    expect.soft(attachment).toMatchObject(expected);
+    const reaction = await client.mutateReaction(discussion, firstMessage.id, { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } });
+    expect.soft(reaction).toMatchObject(expected);
+
+    const { publishMountedDiscussionChanges } = await import('@/sync/domains/discussions/discussionChangeWatch');
+    await act(async () => publishMountedDiscussionChanges({ serverId, accountId, changes: [
+        { kind: 'discussion', entityId: discussion.id, cursor: 1, changedAt: 1,
+            hint: { v: 1, discussions: true, changes: { resource: true },
+                messageChanges: { latestSeq: firstMessage.seq, previousResourceCursor: 0, previous: [] } } },
+    ] }));
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-discussion-team-sign-in-required')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('teams.entry.signInToTeam'));
 });
 
 it.each(['readable', 'deferred', 'alias', 'foreign_home', 'archived', 'missing', 'denied', 'key_unavailable', 'retired', 'phone'] as const)(

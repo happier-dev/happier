@@ -432,9 +432,9 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
                 const result = await mutateDiscussionMessageReaction(options, args.discussionId, args.messageId, args.change, signal);
                 if (result.kind === 'succeeded') return { ok: true, reactions: result.value };
-                const errorCode = result.kind === 'failed' ? result.errorCode : 'outcome_unknown';
+                const { errorCode, details } = result;
                 const typed = DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse({ ok: false, errorCode });
-                return typed.success ? typed.data : failure(errorCode);
+                return typed.success ? typed.data : { ...failure(errorCode), details };
             }
             if (actionId === 'discussion.attachment.read') {
                 const args = DiscussionAttachmentReadInputV1Schema.parse(input);
@@ -884,7 +884,7 @@ async function mutateDiscussionMessageReaction(
     messageId: string,
     change: MessageReactionChangeV1,
     signal?: AbortSignal,
-): Promise<Readonly<{ kind: 'succeeded'; value: OpenedMessageReactionV1[] } | { kind: 'failed'; errorCode: string }>> {
+): Promise<Readonly<{ kind: 'succeeded'; value: OpenedMessageReactionV1[] } | ({ kind: 'failed' } & Pick<ActionExecuteFailure, 'errorCode' | 'details'>)>> {
     if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
     const target = { targetKind: 'discussion_message' as const, targetId: messageId };
     try {
@@ -906,8 +906,7 @@ async function mutateDiscussionMessageReaction(
         options.assertCurrent?.();
         return { kind: 'succeeded', value: reactions };
     } catch (error) {
-        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
-            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown' };
+        return { kind: 'failed', ...discussionRequestFailure(error, signal?.aborted) };
     }
 }
 
@@ -996,8 +995,8 @@ export async function readDiscussionExactMessages(options: AdapterOptions, messa
         signal?.throwIfAborted();
         return { kind: 'succeeded', value: { discussions } };
     } catch (error) {
-        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
-            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown' };
+        const refusal = discussionRequestFailure(error, signal?.aborted);
+        return discussionClientFailure(refusal.errorCode, refusal);
     }
 }
 
@@ -1053,13 +1052,8 @@ async function readDiscussionAttachmentBytes(
         assertCurrent();
         return { kind: 'succeeded', value: { ...reference, bytes } };
     } catch (error) {
-        return {
-            kind: 'failed',
-            errorCode: signal?.aborted || isDataKeyOpeningCancelled(error) ? 'canceled'
-                : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
-                : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
-                : 'outcome_unknown',
-        };
+        const refusal = discussionRequestFailure(error, signal?.aborted || isDataKeyOpeningCancelled(error));
+        return discussionClientFailure(refusal.errorCode, refusal);
     }
 }
 
@@ -1068,7 +1062,19 @@ type DiscussionApprovalCallbacks<T> = Readonly<{
     onSettled: (outcome: DiscussionClientOutcome<T>) => void;
 }>;
 
-function discussionClientFailure(errorCode: string, refusal?: ActionExecuteFailure): DiscussionClientFailure {
+function discussionRequestFailure(error: unknown, canceled?: boolean): Pick<ActionExecuteFailure, 'errorCode' | 'details'> {
+    if (canceled) return { errorCode: 'canceled' };
+    if (isDemoUnavailable(error)) return { errorCode: DEMO_UNAVAILABLE };
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+        return { errorCode: error.code, ...('details' in error ? { details: error.details } : {}) };
+    }
+    return { errorCode: 'outcome_unknown' };
+}
+
+function discussionClientFailure(
+    errorCode: string,
+    refusal?: Pick<ActionExecuteFailure, 'details' | 'requestId' | 'failureCause'>,
+): DiscussionClientFailure {
     const start = SessionSpawnNewResultV1Schema.safeParse(refusal?.details);
     const signInTeamId = errorCode === 'team_authentication_required' && refusal?.details && typeof refusal.details === 'object'
         ? Reflect.get(refusal.details, 'signInTeamId') : undefined;

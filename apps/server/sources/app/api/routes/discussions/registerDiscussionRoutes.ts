@@ -392,7 +392,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             includeReactions: request.headers.accept === DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1,
         });
         reply.header('Vary', 'Accept');
-        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send(discussionFailureBody(result));
         return reply.send(result.value);
     });
 
@@ -416,7 +416,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         if (isMessageReactionMutationError(result.error)) {
             return reply.code(statusForMessageReactionMutationError(result.error)).send({ error: result.error });
         }
-        return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        return reply.code(statusForDiscussionFailure(result.error)).send(discussionFailureBody({ ...result, error: result.error }));
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.messages, {

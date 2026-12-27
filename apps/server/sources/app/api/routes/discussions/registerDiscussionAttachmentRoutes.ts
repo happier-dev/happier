@@ -156,7 +156,7 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
         }, async (request, reply) => {
             const result = await readDiscussionAttachment({ ...request.params, ...request.query, actorAccountId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request) });
-            return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send({ error: result.error });
+            return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send(discussionFailureBody(result));
         });
         routes.delete(DISCUSSION_HTTP_PATHS_V1.attachment, {
             preHandler: [scoped.authenticate, requireRouteActionAuthority(DISCUSSION_ATTACHMENT_REMOVE_ACTION_ID_V1, 'account')],
