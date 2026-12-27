@@ -20,7 +20,7 @@ import { ROW_MARK_PX } from '../StoreKindPage';
 
 type FollowingState =
   | Readonly<{ kind: 'loading' }>
-  | Readonly<{ kind: 'ready'; listings: readonly RegistryItemSummaryV1[] }>
+  | Readonly<{ kind: 'ready'; listings: readonly RegistryItemSummaryV1[]; incomplete?: true }>
   | Readonly<{ kind: 'error' }>;
 
 function asStoreKind(kind: RegistryKindV1): StoreKind | null {
@@ -72,11 +72,10 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
     if (!destinations.length) return;
     const lifetime = new AbortController();
     const setState = (state: FollowingState | null) => setRead({ destinations, state });
-    setState({ kind: 'loading' });
     void readCommunityFollowingListings(destinations, lifetime.signal).then((result) => {
       if (lifetime.signal.aborted) return;
       if (result.ok) {
-        setState({ kind: 'ready', listings: result.listings });
+        setState({ kind: 'ready', listings: result.listings, incomplete: result.incomplete });
       } else {
         setState(result.code === 'sign_in_required' ? null : { kind: 'error' });
       }
@@ -96,40 +95,41 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
         <ItemGroup title={title}>
           {state.kind === 'loading' ? (
             <SkeletonRows rows={3} accessibilityLabel={t('common.loading')} />
-          ) : state.kind === 'error' ? (
+          ) : null}
+          {state.kind === 'error' || state.kind === 'ready' && state.incomplete ? (
             <SurfaceStateCard
               testID="store.following.error"
               kind="error"
-              title={t('capabilities.store.community.mine.loadFailed')}
+              title={t(state.kind === 'ready' ? 'promptLibrary.registriesStatus.unreachable' : 'capabilities.store.community.mine.loadFailed')}
               action={{
                 label: t('common.retry'),
                 onPress: () => setReloadToken((token) => token + 1),
               }}
             />
-          ) : state.listings.length === 0 ? (
+          ) : null}
+          {state.kind === 'ready' && !state.incomplete && state.listings.length === 0 ? (
             <SurfaceStateCard
               testID="store.following.empty"
               kind="empty"
               title={props.emptyTitle ?? t('capabilities.store.community.mine.empty')}
             />
-          ) : (
-            state.listings.map((listing, index) => {
-              const byline = listing.publisher?.name
-                ? `${listingKindWord(listing.kind)} · ${listing.publisher.name}`
-                : listingKindWord(listing.kind);
-              return (
-                <CapabilityRow
-                  key={`${listing.sourceId}:${listing.itemId}`}
-                  testID={`store.following.row.${listing.itemId}`}
-                  title={listing.title}
-                  description={listing.description ? `${byline} · ${listing.description}` : byline}
-                  mark={<FollowingListingMark listing={listing} />}
-                  divider={index < state.listings.length - 1 ? undefined : false}
-                  onPress={props.onOpenListing ? () => props.onOpenListing?.(listing) : undefined}
-                />
-              );
-            })
-          )}
+          ) : null}
+          {state.kind === 'ready' && state.listings.map((listing, index) => {
+            const byline = listing.publisher?.name
+              ? `${listingKindWord(listing.kind)} · ${listing.publisher.name}`
+              : listingKindWord(listing.kind);
+            return (
+              <CapabilityRow
+                key={`${listing.sourceId}:${listing.itemId}`}
+                testID={`store.following.row.${listing.itemId}`}
+                title={listing.title}
+                description={listing.description ? `${byline} · ${listing.description}` : byline}
+                mark={<FollowingListingMark listing={listing} />}
+                divider={index < state.listings.length - 1 ? undefined : false}
+                onPress={props.onOpenListing ? () => props.onOpenListing?.(listing) : undefined}
+              />
+            );
+          })}
         </ItemGroup>
       </View>
     </CorePluginUiPresentationScope>

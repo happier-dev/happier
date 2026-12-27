@@ -12,7 +12,7 @@ import {
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 
 export type CommunityIndexFollowingResult =
-  | Readonly<{ ok: true; listings: readonly RegistryItemSummaryV1[] }>
+  | Readonly<{ ok: true; listings: readonly RegistryItemSummaryV1[]; incomplete?: true }>
   | Readonly<{ ok: false; code: 'failed' | 'sign_in_required' }>;
 
 export async function readCommunityFollowingListings(
@@ -26,16 +26,17 @@ export async function readCommunityFollowingListings(
     destination, result: await readFollowedCommunityListings(destination, signal),
   })));
   const available = [];
+  let incomplete = false;
   for (const { destination, result } of reads) {
     if (result.ok) {
       available.push({ destination, listings: result.value.listings });
     } else if (result.code !== 'action' ||
       (result.failure.errorCode !== 'account_service_sign_in_required' && result.failure.errorCode !== 'directory_identity_not_linked')) {
-      return { ok: false, code: 'failed' };
+      incomplete = true;
     }
   }
-  if (!available.length) return { ok: false, code: 'sign_in_required' };
-  if (available.every(({ listings }) => !listings.length)) return { ok: true, listings: [] };
+  if (!available.length) return { ok: false, code: incomplete ? 'failed' : 'sign_in_required' };
+  if (available.every(({ listings }) => !listings.length)) return { ok: true, listings: [], ...(incomplete ? { incomplete: true } : {}) };
 
   const registry = await scopedHomeActionExecutor(scope)('registries.sources.list', {}, {
     surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal,
@@ -50,5 +51,5 @@ export async function readCommunityFollowingListings(
     if (!source) return { ok: false, code: 'failed' };
     for (const listing of entry.listings) listings.push({ ...listing, sourceId: source.id });
   }
-  return { ok: true, listings };
+  return { ok: true, listings, ...(incomplete ? { incomplete: true } : {}) };
 }
