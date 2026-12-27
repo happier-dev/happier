@@ -957,14 +957,14 @@ function createClient(
   /** Hands the child the key of each encrypted Session its rules name and let it read. */
   const sealNamedSessionKeys = async (embedTokenId: string, recipientPublicKey: string,
     grant: AccountApiTokenChildCreateRequestV1['grant'], signal?: AbortSignal) => {
-    const [{ evaluateApiTokenGrantV1 }, { sealSessionEmbedRecipientEnvelopeV1 }] = await Promise.all([
+    const [{ isApiTokenGrantActionAllowedV1, readApiTokenGrantAvailabilityV1 }, { sealSessionEmbedRecipientEnvelopeV1 }] = await Promise.all([
       loadApiTokenGrantModule(),
       import('@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1'),
     ]);
+    if (readApiTokenGrantAvailabilityV1(grant) || !isApiTokenGrantActionAllowedV1(grant, 'session.transcript.get')) return [];
     const { serverIdentityId, accountId } = credential.encryption!.pins;
     const sessionKeys: NonNullable<AccountApiTokenChildCreateRequestV1['sessionKeys']> = [];
     for (const sessionId of new Set(grant.targets?.sessions)) {
-      if (!evaluateApiTokenGrantV1({ grant, actionId: 'session.transcript.get', target: { kind: 'session', sessionId } }).ok) continue;
       const sessionDataKey = await readLimitedTokenSessionKey(sessionId, signal);
       if (!sessionDataKey) continue;
       try {
