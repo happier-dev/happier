@@ -2616,9 +2616,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // Cloud Growth schedules retain no Machine assignment. A disable-only
       // update does not need a project; the Automation owner preserves its
       // sealed target and invalidates queued occurrences in the same write.
-      // A learning schedule needs none either, as when it was added.
+      // Hosted learning and Social scheduling retain their Home placement on edit.
       const selectedProject = nextProject ?? (usesInvocationPlacement || (row.assignments.length === 0
-        && (enabled === false || cloudGrowth?.jobKind === 'workflow_template'))
+        && (enabled === false || cloudGrowth?.jobKind === 'workflow_template' || cloudGrowth?.jobKind === 'social_publish'))
         ? undefined : project(row, current.context));
       const targetProject = scope || !selectedProject ? selectedProject : resolveWorkflowProjectTargetMachineV1(selectedProject);
       const { machineId: _machineId, ...workspace } = targetProject ?? {};

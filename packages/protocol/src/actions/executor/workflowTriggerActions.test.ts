@@ -475,6 +475,25 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined, undefined);
 });
 
+it('reschedules an existing Cloud Social post without moving it to the authoring Machine', async () => {
+  const f = fixture();
+  const reconcile = vi.fn(f.deps.automations.reconcile);
+  const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, reconcile } });
+  const cloudGrowth = { siteId: 'site-one', jobKind: 'social_publish', scheduledPostId: 'post-one', teamId: null } as const;
+  const scheduledAt = Date.now() + 60_000;
+  const saved = await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth,
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt } } });
+
+  const moved = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
+    expectedRevision: saved.set.revision, patch: { enabled: true, cloudGrowth,
+      trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: scheduledAt + 60_000 }, advanceRevision: true } } });
+
+  expect(moved).toMatchObject({ triggerRevision: (saved.triggerRevision ?? 0) + 1,
+    set: { automationId: saved.set.automationId, placements: [], enabled: true } });
+  expect(reconcile.mock.calls[0]?.[1]).toMatchObject({ assignments: [], cloudGrowth,
+    triggers: [{ triggerId: saved.triggerId, trigger: { schedule: { kind: 'once', scheduledAt: scheduledAt + 60_000 } } }] });
+});
+
 it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conflicting Sites and reopens the admitted Site for legacy inputs', async () => {
   const f = fixture();
   const automation = f.deps.automations;

@@ -60,6 +60,46 @@ describe('mounted operation Stop approval', () => {
   });
 });
 
+describe('a mounted page changing the schedule of its own Action', () => {
+  const actionId = WORKFLOW_TRIGGER_UPDATE_ACTION_ID;
+  const mounted = { surface: 'plugin', authority: 'account_automation', mountedHostedUiEffect: true,
+    actionCaller: { kind: 'plugin', pluginId: 'happier.social' } } as const;
+  const base = { automationId: 'post-schedule', expectedRevision: 1 };
+  const disable = { ...base, patch: { enabled: false } };
+  const reschedule = { ...base, triggerId: 'one-off', patch: { enabled: true,
+    trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800000000000 }, advanceRevision: true } } };
+  const cloud = { ...reschedule, patch: { ...reschedule.patch, cloudGrowth: {
+    jobKind: 'social_publish', siteId: 'site', teamId: null, scheduledPostId: '5dfa9aaa-e791-4bd0-8eb2-afc56f13cbd2', mediaHandoffs: [],
+  } } };
+  const route = (input: unknown, context: Parameters<typeof resolveActionApprovalRouting>[0]['context'] = mounted,
+    settings = EMPTY_SETTINGS) => resolveActionApprovalRouting({ actionId, input, spec: getActionSpec(actionId), settings, context }).required;
+
+  it.each([disable, reschedule, cloud])('uses the mounted press for the schedule change', input => {
+    expect(route(input)).toBe(false);
+  });
+
+  it('still asks for Agent, MCP, background and foreign HTML, and honors a saved Ask', () => {
+    for (const surface of ['agent', 'mcp', 'plugin'] as const) {
+      expect(route(disable, { ...mounted, surface, mountedHostedUiEffect: undefined })).toBe(true);
+    }
+    expect(route(disable, { ...mounted, callerSurface: 'foreign_session_html' })).toBe(true);
+    for (const surface of ['ui', 'plugin'] as const) {
+      const settings = normalizeActionsSettingsV1({ v: 1, actions: {
+        [actionId]: { approvalRequiredSurfaces: [surface] },
+      } });
+      expect(route(disable, mounted, settings)).toBe(true);
+    }
+  });
+
+  it('keeps approval for changing the executable target, future approvals and private Search Console enrollment', () => {
+    for (const patch of [
+      { target: { kind: 'inline', definition: { version: 1, blocks: [] } } },
+      { actionApproval: 'automatic' },
+      { cloudGrowth: { jobKind: 'gsc_sync', siteId: 'site', gscProperty: 'sc-domain:example.test' } },
+    ]) expect(route({ ...base, patch: { ...disable.patch, ...patch } })).toBe(true);
+  });
+});
+
 describe('mounted webhook setup approval', () => {
   it.each(['plugin.webhook.endpoint.ensure', 'plugin.webhook.endpoint.read', 'plugin.webhook.endpoint.routingPolicy.update'] as const)(
     'takes the press in the open page for %s, and still asks for any other plugin call', actionId => {

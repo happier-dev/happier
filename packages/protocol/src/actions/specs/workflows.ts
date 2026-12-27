@@ -10,6 +10,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
+import { WorkflowTriggerUpdateRequestV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { walkWorkflowBlocks, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
 import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DANGER_ACTION_IDS, WORKFLOW_READ_ACTION_IDS,
   WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
@@ -18,6 +19,19 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
+
+function isMountedScheduleChange(input: unknown): boolean {
+  const request = WorkflowTriggerUpdateRequestV1Schema.safeParse(input);
+  if (!request.success) return false;
+  const { automationId: _automationId, triggerId, expectedRevision: _expectedRevision, patch, ...otherRequest } = request.data;
+  const { enabled, trigger, cloudGrowth, ...otherPatch } = patch;
+  // The press covers stopping or changing the time of this schedule. Changing
+  // its authority, executable definition or credential has its own review.
+  if (Object.keys(otherRequest).length || Object.keys(otherPatch).length) return false;
+  if (enabled === false) return trigger === undefined && cloudGrowth === undefined;
+  return enabled === true && triggerId !== undefined && trigger?.kind === 'schedule' && trigger.schedule.kind === 'once'
+    && (cloudGrowth === undefined || cloudGrowth.jobKind === 'social_publish');
+}
 
 /** Spec guidance names authored step-selection fields through the schema's own keys. */
 type WorkflowStepSelectionFieldV1 = keyof WorkflowStepSelectionV1;
@@ -291,6 +305,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
         ? { agentDefaultForInput: (input: unknown) => readRecord(input).mode === 'recover' } : {}),
       ...(isTriggerWrite ? { uiConfirmationForInput: (input: unknown) =>
         isPrivateSearchConsoleEnrollmentInputV1(actionId, input) } : {}),
+      ...(actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? { mountedHostedUiDirect: isMountedScheduleChange } : {}),
       // Removing a child leaves the Habit intact; deleting the whole set loses its saved recipe.
       ...(actionId === 'workflow.trigger.remove' ? {
         uiConfirmationForInput: removesWholeTriggerSet,
