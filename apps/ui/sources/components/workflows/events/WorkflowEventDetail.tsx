@@ -278,7 +278,8 @@ export function useWorkflowEventIntents(
   const linkSource = options?.addTo === false ? null
     : draftIntent?.eventSeed ? { kind: 'eventSeed' as const, seed: draftIntent.eventSeed }
     : linkWhen ? { kind: 'when' as const, when: linkWhen } : null;
-  const title = presentation?.title ?? '';
+  // A Workflow made from an event is about that kind of event, not the one file that arrived.
+  const title = presentation?.kindTitle ?? presentation?.title ?? '';
   const readPlacement = React.useCallback(() => {
     // Read on the person's press: placing the draft on the event's Machine needs no live Machine/history subscription.
     const state = getStorage().getState();

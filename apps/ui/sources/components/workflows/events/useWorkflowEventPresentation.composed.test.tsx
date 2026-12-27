@@ -1,6 +1,9 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationRunCauseSchema, AutomationV3RunDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -214,4 +217,83 @@ it('names a source-produced selected MCP Event from its one private occurrence r
     releaseDetail.resolve();
     await screen.unmount();
   }
+});
+
+function installFolderArrivals(files: readonly Readonly<{ runId: string; relativePath: string; sizeBytes: number; locked?: boolean }>[]) {
+  const triggerId = AutomationTriggerIdSchema.parse('watched-folder');
+  const arrivals = files.map(({ runId, relativePath, sizeBytes, locked }, index) => {
+    const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1,
+      sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurredAt: 1_000 + index, occurrenceId: `arrival-${index}`,
+      payload: { relativePath, sizeBytes, arrivedAt: 1_000 + index, sourceInstanceId: 'folder-1' } });
+    const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1, triggerId,
+      occurredAt: evidence.occurredAt, occurrenceKey, evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+    const row = createAutomationRunFixture({ id: runId, automationId: pluginFact.automationId, cause, triggerId, state: 'succeeded' });
+    const detail = AutomationV3RunDetailSchema.parse({ ...row,
+      triggerEvidenceEnvelope: JSON.stringify(locked ? { t: 'encrypted', c: 'sealed-elsewhere' } : { t: 'plain', v: evidence }),
+      executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null, legacySummaryCiphertext: null,
+      executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [] });
+    return { runId, detail, eventKey: `pluginEvent:${occurrenceKey}`, summary: createWorkflowRunSummaryFixture({ id: runId, state: 'succeeded',
+      origin: { kind: 'automation', automationId: pluginFact.automationId, cause } }) };
+  });
+  const reads: string[] = [];
+  sessionRequest = async url => {
+    const arrival = arrivals.find(({ runId }) =>
+      new URL(String(url)).pathname === `/v3/automations/${pluginFact.automationId}/runs/${runId}`);
+    if (!arrival) return undefined;
+    reads.push(arrival.runId);
+    return Response.json(arrival.detail);
+  };
+  workflowResponse = async actionId => actionId === 'workflow.trigger.list'
+    ? { ok: true, result: { sets: [] } }
+    : { ok: true, result: { runs: arrivals.map(arrival => arrival.summary), metadataByRunId: {}, projection: 'activity' } };
+  return { arrivals, reads };
+}
+
+it('names each arrived file in its row and opens it once, however often the list renders', async () => {
+  const { reads } = installFolderArrivals([
+    { runId: 'arrival-a', relativePath: 'march/invoice-0412.pdf', sizeBytes: 2_100_000 },
+    { runId: 'arrival-b', relativePath: 'receipt.pdf', sizeBytes: 840 },
+    { runId: 'arrival-c', relativePath: 'secret.pdf', sizeBytes: 10, locked: true },
+  ]);
+  function Events({ render }: { render: number }) {
+    const { feed, scope } = useWorkflowEventsFeed(true);
+    return <WorkflowEventsRows key={render < 2 ? 'first' : 'reopened'} feed={feed} scope={scope} filter="all" selectedKey={null}
+      onSelect={() => {}} surface="plane" active testID="arrivals" />;
+  }
+  const screen = await renderScreen(<Events render={0} />);
+  const titles = () => screen.findAllByType(CollectionNavigationRow).map(row => row.props.title).sort();
+  const named = [t('workflows.events.fileArrived', { file: 'invoice-0412.pdf' }), t('workflows.events.fileArrived', { file: 'receipt.pdf' }),
+    readOfflineTriggerEventName(FOLDER_FILE_ARRIVED_EVENT_REF_V1)].sort();
+  await expect.poll(titles).toEqual(named);
+  // The one whose content does not open here says so instead of looking like any other arrival.
+  await expect.poll(() => screen.getTextContent()).toContain(t('workflows.events.contentLocked'));
+  expect(screen.getTextContent()).not.toContain('secret.pdf');
+  expect([...reads].sort()).toEqual(['arrival-a', 'arrival-b', 'arrival-c']);
+  await screen.update(<Events render={1} />);
+  expect(reads).toHaveLength(3);
+  // Mounted again, an opened arrival is named at once from the first read.
+  await screen.update(<Events render={2} />);
+  await expect.poll(titles).toEqual(named);
+  expect(reads.filter(runId => runId !== 'arrival-c')).toHaveLength(2);
+  await screen.unmount();
+});
+
+it('shows the file, folder and size of a selected arrival, and what is locked when it cannot be opened', async () => {
+  const { arrivals } = installFolderArrivals([
+    { runId: 'arrival-a', relativePath: 'march/invoice-0412.pdf', sizeBytes: 2_100_000 },
+    { runId: 'arrival-c', relativePath: 'secret.pdf', sizeBytes: 10, locked: true },
+  ]);
+  const screen = await renderScreen(<WorkflowEventDetailPage eventKey={arrivals[0]!.eventKey} />);
+  const header = () => screen.findAllByType(PageHeader).find(node => node.props.testID === 'workflow-events:detail:header')?.props.title;
+  const carried = (key: string) => screen.findAllByType(Item).find(row => row.props.testID === `workflow-events:detail:carries:${key}`)?.props;
+  await expect.poll(header).toBe(t('workflows.events.fileArrived', { file: 'invoice-0412.pdf' }));
+  expect(carried('file')?.detail).toBe('march/invoice-0412.pdf');
+  expect(carried('source')?.title).toBe(t('workflows.events.folder'));
+  expect(carried('size')?.detail).toMatch(/2/);
+  await screen.update(<WorkflowEventDetailPage eventKey={arrivals[1]!.eventKey} />);
+  await expect.poll(() => carried('file')?.detail).toBe(t('workflows.events.contentLocked'));
+  expect(header()).toBe(readOfflineTriggerEventName(FOLDER_FILE_ARRIVED_EVENT_REF_V1));
+  expect(carried('size')).toBeUndefined();
+  await screen.unmount();
 });
