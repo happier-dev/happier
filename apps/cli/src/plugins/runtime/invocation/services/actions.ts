@@ -959,8 +959,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             || retainsDesignUpload || retainsCapture;
         const invocationRetirement = retainsInput && !retainsCapture ? new AbortController() : null;
         const executionSignal = invocationRetirement ? AbortSignal.any([signal, invocationRetirement.signal]) : signal;
-        const invocationExecutor = retainsInput
-            ? params.actionExecutor.bindInvocation?.(executionSignal, {
+        const bindRetainedInvocation = (signedInvocation: boolean) =>
+            params.actionExecutor.bindInvocation?.(executionSignal, {
                 actionId, signal: executionSignal, surface: 'plugin',
                 isCurrent: () => !signal.aborted && params.seed.isOccurrenceCurrent()
                     && hasCurrentContributedActionCaller(params.seed, actionCaller),
@@ -968,9 +968,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 // abort therefore stays withdrawal even if retirement follows.
                 isRetired: () => params.seed.signal.aborted && !params.seed.isOccurrenceCurrent()
                     && signal.reason === params.seed.signal.reason,
-                ...(signedRetainedInput ? { signedInvocation: true as const } : {}),
-            }) ?? actionExecutor
-            : actionExecutor;
+                ...(signedInvocation ? { signedInvocation: true as const } : {}),
+            }) ?? actionExecutor;
+        const invocationExecutor = retainsInput ? bindRetainedInvocation(signedRetainedInput) : actionExecutor;
         const executionRunWorkflowRunId = readWorkflowRunId();
         const pressedSend = claimSend?.(actionId, parsedPluginInput.data,
             (sessionAddress?.serverId ?? source?.serverId) ?? undefined);
@@ -1097,16 +1097,18 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const confirmedHostEffect = confirmedTaskDelete
             ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
             : confirmedParent !== undefined && actionId !== ACTION_INVOKE_ACTION_ID_V1;
-        // The press or typed command answers the default questions of the Action's own host steps, never an "Ask first" that the person,
-        // their Team or the profile saved for such a step.
-        const savedAsk = !confirmedHostEffect && params.seed.reviewedParentByPress === true
-            && await hasSavedAsk(spec.id, parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope);
-        const reviewedParent = confirmedHostEffect
+        // The press, typed command or approval of the parent answers the default questions of its own host steps.
+        const candidateReviewedParent = confirmedHostEffect
             ? confirmedParent
-            : savedAsk ? undefined : (!(params.seed.reviewedParentByPress && (actionId === ACTION_INVOKE_ACTION_ID_V1
+            : (!(params.seed.reviewedParentByPress && (actionId === ACTION_INVOKE_ACTION_ID_V1
                 // Typed itself, this step would still ask; so it does here.
                 || source?.surface === 'cli' && asksAfterTypedCommandV1(spec))) || isDeploymentRepositoryLookup)
                 ? params.seed.reviewedParent : undefined;
+        // A mounted press can carry its own reviewed parent into the daemon. It never answers an "Ask first" that the
+        // person, their Team or the profile saved for the step; only their live approval of the parent does.
+        const savedAsk = !confirmedHostEffect && (candidateReviewedParent !== undefined || params.seed.reviewedParentByPress === true)
+            && await hasSavedAsk(spec.id, parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope);
+        const reviewedParent = savedAsk ? undefined : candidateReviewedParent;
         // An exact service read on the Action's installed Machine uses its captured
         // service owner. Relaying it would spend the root proof on a different RPC effect.
         const executeLocalServiceDetail = executionMachineId && spec.bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL
@@ -1133,6 +1135,11 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // A Run keeps who said yes to the Action that starts it: the owner's own yes covers its steps.
         const approvedBy = triggerPerson ? { accountId: triggerPerson }
             : actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && confirmedParent && reviewedParent === confirmedParent ? params.seed.approvedBy : undefined;
+        // Keep a signed mounted invocation alive through its child Ask so the plugin
+        // can consume the result and settle any work it staged before asking.
+        const effectExecutor = savedAsk && source?.mountedHostedUiEffect && executionSurface === 'plugin'
+            && Boolean(executionContext.externalActionExecutionAuthorization) && !signedRetainedInput
+            ? bindRetainedInvocation(true) : invocationExecutor;
         const execute = () => reviewedParent ? invokeHostReviewedChildV1({
             parent: reviewedParent,
             context: executionContext,
@@ -1148,7 +1155,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 // The issuer preserves this ordinary plugin provenance and
                 // augments it with host-private review; it does not replace the caller.
                 childContext as typeof executionContext),
-        }) : invocationExecutor.execute(actionId, parsedPluginInput.data, savedAsk
+        }) : effectExecutor.execute(actionId, parsedPluginInput.data, savedAsk
             ? { ...executionContext, approvalDeciderRequirement: 'person' as const } : executionContext);
         const result = await execute().finally(() => {
             invocationRetirement?.abort();
