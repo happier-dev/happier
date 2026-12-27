@@ -359,7 +359,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             try {
                 let responseLost = false;
                 const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(vercel), custody.credential,
-                    settings.fetchProvider ?? globalThis.fetch, () => { responseLost = true; });
+                    settings.fetchProvider ?? globalThis.fetch, mode === 'observe' ? () => { responseLost = true; } : undefined);
                 const result = mode === 'cancel'
                     ? await cancelPrivateBrokerDeploymentEffect(custody.effect, acknowledgement.data.result.providerDeploymentId,
                         { http, signal: controller.signal, now: Date.now })

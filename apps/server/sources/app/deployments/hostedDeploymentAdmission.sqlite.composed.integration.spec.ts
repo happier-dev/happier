@@ -16,7 +16,8 @@ import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifa
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
     DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import { DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1,
+    DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
@@ -1628,8 +1629,11 @@ describe('hosted deployment admission', () => {
         }, mode);
     });
 
-    it.each(['withdrawal', 'Project deletion'] as const)(
-        'relays signed inspection, deploy and rollback through Home and settles pending %s', async retirement => {
+    it.each([
+        ['relays signed inspection, deploy and rollback through Home and settles pending withdrawal', 'withdrawal'],
+        ['relays signed inspection, deploy and rollback through Home and settles pending Project deletion', 'Project deletion'],
+        ['stops a pending private Broker deployment and records the reconciled provider outcome on Home', 'Stop'],
+    ] as const)('%s', async (_title, outcome) => {
         await withHostedDeploymentFixture(async ({ source, account, other, agent, post, linkTarget }) => {
             const { createPrivateDeploymentBroker, registerPrivateBrokerCredential } = await import('./privateBroker/privateDeploymentBroker');
             const privateOrigin = 'https://private-broker.invalid';
@@ -1659,7 +1663,7 @@ describe('hosted deployment admission', () => {
             const failedObserveResponses: number[] = [];
             let failNextCustodyRead = false;
             let interruptNextProviderBody = false;
-            const nativeStatus = new Map<string, 'BUILDING' | 'READY' | 'ERROR'>();
+            const nativeStatus = new Map<string, 'BUILDING' | 'READY' | 'ERROR' | 'CANCELED'>();
             const provider = vi.fn<typeof fetch>(async (url, init) => {
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer isolated-provider-token');
                 const targetUrl = new URL(String(url));
@@ -1670,9 +1674,18 @@ describe('hosted deployment admission', () => {
                         project: 'prj_exact', gitSource: { repoId: '123', sha },
                     });
                     if (mutationResponseLost) throw new TypeError('provider mutation response lost');
+                    const ready = outcome !== 'Stop' && nativeDeploys === 1;
                     return Response.json({ id: `dpl_exact_${nativeDeploys}`, projectId: 'prj_exact', name: 'backend',
-                        target: 'production', readyState: nativeDeploys === 1 ? 'READY' : 'QUEUED', aliasAssigned: nativeDeploys === 1,
+                        target: 'production', readyState: ready ? 'READY' : 'QUEUED', aliasAssigned: ready,
                         alias: ['backend.vercel.app'] });
+                }
+                if (init?.method === 'PATCH') {
+                    if (targetUrl.pathname === '/v12/deployments/dpl_exact_1/cancel') {
+                        nativeStatus.set('dpl_exact_1', 'CANCELED');
+                        return Response.json({ error: { code: 'deployment_not_running' } }, { status: 400 });
+                    }
+                    expect(targetUrl.pathname).toBe('/v12/deployments/dpl_exact_2/cancel');
+                    return Response.json({ id: 'dpl_exact_2', target: 'production' });
                 }
                 if (targetUrl.pathname === '/v1/projects/prj_exact/rollback/dpl_exact_2') {
                     nativeRollbacks += 1;
@@ -1683,7 +1696,7 @@ describe('hosted deployment admission', () => {
                 if (targetUrl.pathname.startsWith('/v13/deployments/')) {
                     const id = targetUrl.pathname.split('/').at(-1)!;
                     statusReads.push(id);
-                    if (id === 'dpl_exact_2' && !servedRateLimit) {
+                    if (outcome !== 'Stop' && id === 'dpl_exact_2' && !servedRateLimit) {
                         servedRateLimit = true;
                         rateLimitResetAtMs = (Math.ceil(Date.now() / 1000) + 3) * 1000;
                         return Response.json({ error: { code: 'rate_limited' } }, { status: 429,
@@ -1721,7 +1734,8 @@ describe('hosted deployment admission', () => {
                         const destination = new URL(String(url));
                         expect(destination.origin).toBe(privateOrigin);
                         expect([DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
-                            DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, '/v1/private/deployments/observe'])
+                            DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
+                            DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1])
                             .toContain(destination.pathname);
                         const payload = String(init?.body);
                         expect(payload).not.toContain('isolated-provider-token');
@@ -1729,7 +1743,7 @@ describe('hosted deployment admission', () => {
                         expect(headers.get('authorization')).toBe(`Bearer ${submissionToken}`);
                         const send = () => broker.app.inject({ method: 'POST', url: destination.pathname,
                             headers: Object.fromEntries(headers), payload });
-                        const isObservation = destination.pathname === '/v1/private/deployments/observe';
+                        const isObservation = destination.pathname === DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1;
                         let response;
                         if (isObservation && failNextCustodyRead) {
                             failNextCustodyRead = false;
@@ -1803,6 +1817,58 @@ describe('hosted deployment admission', () => {
                         hostedCredential: { resourceId: binding.resourceId, resourceRevision: binding.resourceRevision } };
                     const deployProof = await signEffect({ ...effect, operation: 'vercel.deploy', operationId: randomUUID(), commitSha: sha });
                     const deploy = { ...intent, commitSha: sha, brokerEffect: deployProof };
+                    if (outcome === 'Stop') {
+                        const worker = startDeploymentWorker();
+                        try {
+                            for (const [providerDeploymentId, expectedState] of [
+                                ['dpl_exact_1', 'cancelled'],
+                                ['dpl_exact_2', 'outcome_unknown'],
+                            ] as const) {
+                                const proof = await signEffect({ ...deployProof.request, operationId: randomUUID(),
+                                    expectedTargetLinkRevision: await currentTargetLinkRevision() });
+                                const deploymentId = proof.request.operationId;
+                                const accepted = await post(`${path}/deploy`, { ...deploy, brokerEffect: proof });
+                                expect(accepted.statusCode, accepted.body).toBe(200);
+                                await worker.settled();
+                                const readReceipt = () => db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                                const pending = await readReceipt();
+                                expect(pending).toMatchObject({
+                                    state: 'running', settledAt: null, acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId } },
+                                });
+
+                                const providerCalls = provider.mock.calls.length;
+                                const observed = await broker.app.inject({
+                                    method: 'POST', url: DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
+                                    headers: { authorization: `Bearer ${submissionToken}` },
+                                    payload: { effect: proof.request, providerDeploymentId },
+                                });
+                                expect(observed.statusCode, observed.body).toBe(200);
+                                expect(PrivateBrokerEffectResultV1Schema.parse(observed.json()))
+                                    .toMatchObject({ ok: true, result: { state: 'running', providerDeploymentId } });
+                                expect(provider.mock.calls.slice(providerCalls).map(([url, init]) => [init?.method, new URL(String(url)).pathname]))
+                                    .toEqual([['GET', `/v13/deployments/${providerDeploymentId}`]]);
+
+                                const stopped = await post(`${path}/deployments/${deploymentId}/transitions`, {
+                                    kind: 'cancel', serverId, environmentId: env.environmentId, deploymentId,
+                                    expectedReceiptRevision: pending.revision,
+                                });
+                                expect(stopped.statusCode, stopped.body).toBe(200);
+                                expect(stopped.json()).toMatchObject({ ok: true, deploymentId });
+                                await worker.settled();
+                                const lifecycleCalls = provider.mock.calls.slice(providerCalls + 1)
+                                    .map(([url, init]) => [init?.method, new URL(String(url)).pathname]);
+                                expect(lifecycleCalls, `Broker HTTP status after Stop: ${workerStatus}`).toEqual([
+                                    ['PATCH', `/v12/deployments/${providerDeploymentId}/cancel`],
+                                    ...(expectedState === 'cancelled' ? [['GET', `/v13/deployments/${providerDeploymentId}`]] : []),
+                                ]);
+                                await expect(readReceipt()).resolves.toMatchObject({
+                                    state: expectedState, settledAt: expectedState === 'cancelled' ? expect.any(Date) : null,
+                                    acceptedHostedOperation: { outcome: { result: { state: expectedState, providerDeploymentId } } },
+                                });
+                            }
+                        } finally { await worker.stop(); }
+                        return;
+                    }
                     const privateSubmit = async (proof: typeof deployProof) => (await broker.app.inject({ method: 'POST',
                         url: DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, headers: { authorization: `Bearer ${submissionToken}` }, payload: proof }));
                     expect((await privateSubmit({ ...deployProof, request: { ...deployProof.request, providerProjectId: 'prj_substituted' } })).json())
@@ -2064,7 +2130,7 @@ describe('hosted deployment admission', () => {
                     expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, withdrawal)).json())
                         .toEqual({ ok: true, resourceRevision: 3 });
                     const readsBeforeRetirement = statusReads.slice();
-                    if (retirement === 'Project deletion') {
+                    if (outcome === 'Project deletion') {
                         expect(await inTx(tx => deleteProjectSourceInTx(tx, account.id, {
                             serverId, sourceId: source.source.id, expectedRevision: target.sourceRevision + 1,
                         }))).toMatchObject({ ok: true });
@@ -2072,11 +2138,11 @@ describe('hosted deployment admission', () => {
                     const resumed = startDeploymentWorker();
                     try {
                         await vi.waitFor(async () => expect(await db.deployment.findFirst({
-                            where: { environmentId: env.environmentId, state: retirement === 'withdrawal' ? 'outcome_unknown' : 'failed' },
+                            where: { environmentId: env.environmentId, state: outcome === 'withdrawal' ? 'outcome_unknown' : 'failed' },
                             orderBy: { requestedAt: 'desc' },
                         })).toMatchObject({
                             acceptedHostedOperation: { outcome: {
-                                error: retirement === 'withdrawal' ? 'broker_credential_withdrawn' : 'source_unavailable',
+                                error: outcome === 'withdrawal' ? 'broker_credential_withdrawn' : 'source_unavailable',
                             } },
                         }), { timeout: 5000 });
                         await resumed.settled();
