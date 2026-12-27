@@ -55,9 +55,11 @@ Conversion for the selected named funnel. Add it to a Board as a
 For a **Data View** widget, set **Period** or **Query parameters** in the
 Board's filter bar, then open the widget's **Edit inputs** and choose
 **Following group** for each input you want to share. A period uses a JSON
-object with `from` and `to` Unix timestamps in milliseconds. Saved database
-queries need parameters named `from` and `to` with integer or temporal defaults
-to use that period. For a saved database query, **Query parameters** takes a JSON
+object with `from` and `to` Unix timestamps in milliseconds. For a saved database
+query, parameters named `from` and `to` with integer or temporal defaults let
+the query apply that period. Table views require both parameters. If a
+database chart's query lacks either parameter, the chart applies the period to
+the rows the query returns. For a saved database query, **Query parameters** takes a JSON
 array of typed values in parameter order, such as `[{ "type": "text", "value": "paid" }]`.
 Leave either input unset to use the saved View's settings.
 

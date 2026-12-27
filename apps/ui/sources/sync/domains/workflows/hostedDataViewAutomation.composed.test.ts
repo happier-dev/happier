@@ -23,11 +23,11 @@ const account = createProviderSettingsAccountHarness();
 const { callWorkflowAction } = await import('./callWorkflowAction');
 const { readHostedDataViewBacktestInput } = await import('./hostedDataViewAutomation');
 
-it('backtests a saved hourly database View using the Machine that serves its preview', async () => {
+it.each([false, true])('backtests a saved hourly database View with cold Machine discovery=%s', async cold => {
     const machineId = 'database-machine';
     const serverIdentityId = 'srv_data_view';
     await account.restore({ serverIdentityId, currentAccount: true,
-        machines: [createMachineFixture({ id: machineId, active: true, activeAt: Date.now() })],
+        machines: cold ? [] : [createMachineFixture({ id: machineId, active: true, activeAt: Date.now() })],
         features: createRootLayoutFeaturesResponse({
             capabilities: { serverIdentity: { serverIdentityId } },
             features: { plugins: {
@@ -90,7 +90,22 @@ it('backtests a saved hourly database View using the Machine that serves its pre
         [buildQualifiedPluginContributionKey(SAVED_DATABASE_QUERY_READ_ACTION_V1)]: daemonAction(SAVED_DATABASE_QUERY_READ_ACTION_V1),
         [buildQualifiedPluginContributionKey(runViewStatement)]: daemonAction(runViewStatement),
     } };
-    onTestFinished(publishCommittedAppShellPluginUiProjection(() => projection));
+    const { [buildQualifiedPluginContributionKey(preview)]: _preview, ...discoveredActions } = projection.actionsById;
+    const discovering = { ...projection, actionsById: discoveredActions };
+    let current = cold ? discovering : projection;
+    let publishDiscovery: () => void = () => {};
+    const discoveryStarted = Promise.withResolvers<void>();
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => current, undefined,
+        listener => { publishDiscovery = listener; return () => {}; }, undefined, undefined, undefined, undefined,
+        id => {
+            if (id !== pluginId || current === projection) return false;
+            discoveryStarted.resolve();
+            return true;
+        }, undefined, {
+            read: () => ({ projection: current, platform: resolvePluginUiClientExecutablePlatform(),
+                activation: { status: 'ready' }, accountLifetime }),
+            subscribe: () => () => {},
+        }));
     expect(resolveCurrentContributedAction(() => projection, readSeries)?.kind).toBe('account');
     expect(resolveCurrentContributedAction(() => projection, preview)).toMatchObject({ kind: 'machine', origin: { machineId } });
 
@@ -138,11 +153,23 @@ it('backtests a saved hourly database View using the Machine that serves its pre
         series: { kind: 'result', producer: { blockId: 'read-series' } },
     });
     const actionId = WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1;
-    const actionInput = { ...await readHostedDataViewBacktestInput(artifactId, condition, { accountLifetime, signal }), previewTo };
-    await expect(callWorkflowAction({ actionId, input: actionInput, accountLifetime, signal,
-        context: { externalActionTarget: resolveExternalActionTargetFromInputV1(actionId, actionInput) },
-        parseResult: WorkflowAnomalyBacktestResultV1Schema.parse,
-    })).resolves.toMatchObject({ kind: 'available', source: { periods: [{ period: { from: period, to: previewTo }, value: 12 }] } });
+    const checkNow = async () => {
+        const actionInput = { ...await readHostedDataViewBacktestInput(artifactId, condition, { accountLifetime, signal }), previewTo };
+        return callWorkflowAction({ actionId, input: actionInput, accountLifetime, signal,
+            context: { externalActionTarget: resolveExternalActionTargetFromInputV1(actionId, actionInput) },
+            parseResult: WorkflowAnomalyBacktestResultV1Schema.parse,
+        });
+    };
+    const firstCheck = checkNow();
+    if (cold) {
+        // Release discovery once the press starts waiting, or let a premature refusal reach the test.
+        await Promise.race([discoveryStarted.promise, firstCheck]);
+        current = projection;
+        publishDiscovery();
+    }
+    await expect(firstCheck).resolves.toMatchObject({
+        kind: 'available', source: { periods: [{ period: { from: period, to: previewTo }, value: 12 }] },
+    });
     expect(invokes).toEqual([
         expect.objectContaining({ action: SAVED_DATABASE_QUERY_READ_ACTION_V1, input: queryRef }),
         expect.objectContaining({ action: runViewStatement, input: expect.objectContaining({ savedQuery: queryRef }) }),

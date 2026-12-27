@@ -170,12 +170,12 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
                 chartSelection: { style: chart.style, measure }, ...observation,
             });
         }
-        if (!value || typeof value !== 'object' || !('result' in value) || !('title' in value) || typeof value.title !== 'string') {
+        if (!value || typeof value !== 'object' || !('title' in value) || typeof value.title !== 'string') {
             throw new PluginError({ code: 'analytics_view_invalid_source_result' });
         }
-        // The View Read Action forwards the result validated by the Workbench Action.
-        const result = value.result as DatabaseOperationResultV1;
-        if (result.ok && result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
+        // The View Read Action forwards Workbench's validated result or its projected chart.
+        const result = 'result' in value ? value.result as DatabaseOperationResultV1 : undefined;
+        if (result?.ok && result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
 
         const title: PluginUiDeclarativeNodeV2 = { kind: 'text', text: value.title };
         // Where the data comes from and how far to trust it reads under the data itself.
@@ -185,24 +185,32 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             about.push({ kind: 'status', label: 'Query trust', value: status.charAt(0).toUpperCase() + status.slice(1),
                 ...(status === 'draft' ? { tone: 'warning' as const } : {}) });
         }
-        if (!result.ok) {
+        if (result?.ok === false) {
             if (!('cost' in result)) throw new PluginError({ code: result.code, details: result });
             const { cost: _cost, ...failure } = result;
             throw new PluginError({ code: failure.code, details: failure });
         }
         const observedAtMs = 'observedAtMs' in value && typeof value.observedAtMs === 'number' ? value.observedAtMs : undefined;
-        const observation = addSourceObservation(about, observedAtMs, detailPage ? result.provenance?.savedQuery.revision : undefined);
-        if (result.completeness?.complete === false) about.unshift({ kind: 'text', text: 'Some results are unavailable.' });
+        const sourceRevision = result?.provenance?.savedQuery.revision
+            ?? ('sourceRevision' in value && typeof value.sourceRevision === 'number' ? value.sourceRevision : undefined);
+        const observation = addSourceObservation(about, observedAtMs, detailPage ? sourceRevision : undefined);
+        const completeness = result?.completeness ?? ('completeness' in value
+            ? value.completeness as NonNullable<typeof result>['completeness'] : undefined);
+        if (completeness?.complete === false) about.unshift({ kind: 'text', text: 'Some results are unavailable.' });
         about.push(...openView);
-        if ('chartSeries' in value && observedAtMs !== undefined) {
-            const mapping = value.chartSeries as AnalyticsViewSeriesMappingV1;
-            const chart = projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
-            const document = renderChart(title, about, mapping.measureColumn, chart, 'period');
-            return resourceContent(document, {
-                sourceKind: 'database-query', dimensions: ['period'], period: input.range,
-                chartSelection: { style: chart.style, measure: mapping.measureColumn }, ...observation,
-            }, 'canEditChart' in value && value.canEditChart === true);
+        const mapping = 'chartSeries' in value ? value.chartSeries as AnalyticsViewSeriesMappingV1 : undefined;
+        if (mapping && observedAtMs !== undefined) {
+            const chart = 'chart' in value ? value.chart as AnalyticsViewChart
+                : result && projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
+            if (chart) {
+                const document = renderChart(title, about, mapping.measureColumn, chart, 'period');
+                return resourceContent(document, {
+                    sourceKind: 'database-query', dimensions: ['period'], period: input.range,
+                    chartSelection: { style: chart.style, measure: mapping.measureColumn }, ...observation,
+                }, 'canEditChart' in value && value.canEditChart === true);
+            }
         }
+        if (!result) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
         for (const statement of result.results) {
             if (statement.columns.length === 0) continue;

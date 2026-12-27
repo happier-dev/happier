@@ -3,7 +3,7 @@ import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, Analyti
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionDefinition, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolLiteral,
     defineProtocolNumber,
@@ -125,12 +125,21 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
                         || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
                 return projectReadResult(await readProductAnalyticsChart(view, context, range, mounted));
             }
-            const operand: DatabaseStatementReadSavedQueryInputV1 = {
+            let operand: DatabaseStatementReadSavedQueryInputV1 = {
                 operation: 'statement.run', mode: 'read',
                 savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
                 ...(range ? { range } : {}), ...(pricing === undefined ? {} : { pricing }),
             };
-            const output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
+            let output: Awaited<ReturnType<ActionsService['execute']>>;
+            try {
+                output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
+            } catch (error) {
+                if (!range || view.presentation.kind !== 'chart' || !isPluginError(error) || error.code !== 'range_parameters_not_declared') throw error;
+                // Workbench refused before executing SQL. Apply the period to the chart's mapped rows instead.
+                const { range: _range, ...unranged } = operand;
+                operand = unranged;
+                output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
+            }
             if (isPluginActionApprovalRequestCreated(output)) return projectReadResult(output);
             // The registered Workbench Action validates its result before returning it.
             const result = output as DatabaseOperationResultV1;
@@ -144,10 +153,12 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
                 ...retainViewSourceBillingOperand(context.caller, result.cost, operand),
                 ...(trustStatus === undefined ? {} : { trustStatus }),
             };
-            if (preview && view.presentation.kind === 'chart') {
+            const chartAccess = 'access' in view && canEditAnalyticsViewChartV1(view.access) ? { canEditChart: true } : {};
+            if (view.presentation.kind === 'chart' && (preview || (range && !operand.range))) {
                 return projectReadResult({
                     ...data,
                     chart: projectDatabaseViewChart({ mapping: view.presentation.series, range, observedAtMs: data.observedAtMs, result }),
+                    ...(!preview ? { chartSeries: view.presentation.series, sourceRevision: result.provenance?.savedQuery.revision, ...chartAccess } : {}),
                     ...(result.completeness === undefined ? {} : { completeness: result.completeness }),
                     ...(result.cost === undefined ? {} : { sourceCost: result.cost }),
                 });
@@ -156,7 +167,7 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
                 ...data, result,
                 ...(view.presentation.kind === 'chart' ? {
                     chartSeries: view.presentation.series,
-                    ...('access' in view && canEditAnalyticsViewChartV1(view.access) ? { canEditChart: true } : {}),
+                    ...chartAccess,
                 } : {}),
             });
         },
@@ -204,7 +215,8 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         },
         [ANALYTICS_VIEW_ACTION_IDS.place]: {
             ...write, title: { key: 'plugins.analytics-views.actions.board-place', fallback: 'Add Data View to Board' },
-            confirmation: { title: { key: 'plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion', fallback: 'Add this Data View to the Board?' } }, inputSchema: placeInput,
+            confirmation: { title: { key: 'plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion', fallback: 'Add this Data View to the Board?' } }, confirmationWhen: { presentUserUi: false },
+            inputSchema: placeInput,
             async run({ artifactId, accountId, serverId, boardId, instanceId }: ReturnType<typeof placeInput.parse>, context: ActionContext) {
                 const view = await readAnalyticsView(context, artifactId);
                 const placed = await context.services.actions.execute('widgets.item.add', {

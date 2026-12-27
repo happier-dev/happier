@@ -31,8 +31,8 @@ import type { WorkflowHostedSeriesCondition } from '@happier-dev/protocol/workfl
 import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
-import { resolveCurrentContributedAction } from '@/components/appShell/currentUiContext/contributedActionInvocation';
-import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { acquireCurrentContributedAction, resolveCurrentContributedAction } from '@/components/appShell/currentUiContext/contributedActionInvocation';
+import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { metricSeriesSeasonalityLabels } from '@/components/workflows/presentation/workflowValuePresentation';
 import { log } from '@/log';
@@ -118,15 +118,22 @@ export async function readDataViewSeriesSource(artifactId: string, operation: Vi
 export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowHostedSeriesCondition,
     operation: ViewOperation) {
     const { viewRef, granularity, sourceKind } = await readDataViewSeriesSource(artifactId, operation);
-    const { scope } = operation.accountLifetime;
+    const { accountLifetime, signal } = operation;
+    const { scope } = accountLifetime;
     let machineId: string | null | undefined;
     if (sourceKind === 'database-query') {
         // The Account Action needs the View preview's Machine to read the saved query.
-        const preview = resolveCurrentContributedAction(
-            () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
-            { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read },
-        );
+        const readProjection = () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true });
+        const identity = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
+        const preview = resolveCurrentContributedAction(readProjection, identity);
         machineId = preview?.kind === 'machine' ? preview.origin.machineId : resolveUiAccountActionFallbackMachineId(scope);
+        if (!machineId) {
+            const settled = await acquireCurrentContributedAction({
+                readProjection, identity, scope, signal,
+                admission: readCommittedAppShellClientActionAdmission(), callerLifetime: accountLifetime, isCurrent: accountLifetime.isCurrent,
+            });
+            machineId = settled?.kind === 'machine' ? settled.origin.machineId : resolveUiAccountActionFallbackMachineId(scope);
+        }
     } else {
         machineId = viewAuthoringContext(operation.accountLifetime, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1).externalActionTarget?.machineId;
     }
