@@ -3404,12 +3404,13 @@ async function executeContributedAction(
         }
         return runMachineAccountAction(input, projectedAction, { serverId, accountId }, settlement.input, readOnly,
             sourceMachineId ?? undefined, accountOrigin ? true : undefined,
-            localInput => prepareAndRun({ ...localInput, spokenActionRequest: undefined }, projectedAction, true));
+            localInput => prepareAndRun({ ...localInput, spokenActionRequest: undefined }, projectedAction, identity, settlement, true));
     }
-    return prepareAndRun(input, projectedAction);
+    return prepareAndRun(input, projectedAction, identity, settlement);
 
     async function prepareAndRun(
-        input: DispatchPluginSurfaceActionInput, projectedAction: PluginUiActionProjection, localAccountPlacement?: true,
+        input: DispatchPluginSurfaceActionInput, projectedAction: PluginUiActionProjection,
+        identity: PluginContributionIdentityV1, settlement: SettledSelectedTargetedOperation, localAccountPlacement?: true,
     ): Promise<PluginSurfaceActionDispatchOutcome> {
         if (projectedAction.execution.target === 'account' && accountOrigin
             && areServerAccountScopesEqual(input.actionAccountLifetime?.scope, accountOrigin)
