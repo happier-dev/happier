@@ -271,6 +271,7 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
       previousSessionId: params.sessionId,
       transcriptEpoch: 7,
       limit: 50,
+      wantSynopsisText: true,
     });
   }
 
@@ -307,7 +308,7 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
     ] });
     const { hydrateVoiceReplayDialogFromTranscript } = await import('./hydrateVoiceReplayDialogFromTranscript');
     const result = await hydrateVoiceReplayDialogFromTranscript({
-      credentials, previousSessionId: sessionId, transcriptEpoch: readLegacyVoiceTranscriptEpoch(saved.raw), limit: 50,
+      credentials, previousSessionId: sessionId, transcriptEpoch: readLegacyVoiceTranscriptEpoch(saved.raw), limit: 50, wantSynopsisText: false,
     });
     expect(result?.dialog.map(turn => turn.text)).toEqual(['Turn after Forget']);
   });
@@ -396,6 +397,25 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
 
     expect(result).toMatchObject({ status: 'seeded', summaryText: 'Continue the plan' });
     expect(started).toEqual([expect.objectContaining({ modelSelection: sourceModel })]);
+  });
+
+  it.each([
+    { strategy: 'recent_messages', epoch: 7, reads: 0, expected: { status: 'seeded', summaryText: null } },
+    { strategy: 'summary_plus_recent', epoch: 8, reads: 0, expected: { status: 'no_source_dialog' } },
+    { strategy: 'summary_plus_recent', epoch: 7, reads: 1, expected: { status: 'seeded', summaryText: 'Stored summary' } },
+  ] as const)('reads the stored summary $reads times for $strategy of conversation $epoch', async ({ strategy, epoch, reads, expected }) => {
+    let requests = 0;
+    const credentials = await serveVoiceReplaySource({
+      sessionId: 'voice-stored-summary', systemRecordSynopsis: 'Stored summary', onSystemRecordRequest: () => { requests += 1; },
+      rows: [createVoiceTurnRow({ seq: 1, createdAt: 1000, role: 'user', turnRole: 'user',
+        transcriptText: { type: 'text', text: 'Continue the plan' } })],
+    });
+    const { resolveReplaySeedDraft } = await import('./resolveReplaySeedDraft');
+    expect(await resolveReplaySeedDraft({
+      credentials, cwd: '/tmp', strategy, recentMessagesCount: 2, maxSeedChars: 4_000, candidateLimit: 50,
+      source: { kind: 'voice_session.v1', previousSessionId: 'voice-stored-summary', transcriptEpoch: epoch },
+    })).toMatchObject(expected);
+    expect(requests).toBe(reads);
   });
 
   it('falls back to transcript synopsis when optional memory synopsis lookup is unauthorized', async () => {

@@ -58,6 +58,8 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   transcriptEpoch: number;
   limit: number;
   maxTextChars?: number;
+  /** Only a replay that opens with a summary needs the stored one. */
+  wantSynopsisText: boolean;
 }>): Promise<{
   dialog: HappierReplayDialogItem[];
   sourceCutoffSeqInclusive: number;
@@ -113,12 +115,6 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
       historyIncomplete,
       sourceCutoffSeqInclusive: sessionSeq,
       sourceAgentTargetKey,
-      synopsisText: await tryHydrateSynopsisFromSystemRecord({
-        credentials: params.credentials,
-        sessionId: params.previousSessionId,
-        encryptionMode,
-        ctx,
-      }),
     };
   }
 
@@ -180,12 +176,14 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   }
 
   dialog.sort((left, right) => left.createdAt - right.createdAt);
-  const synopsisFromSystemRecord = await tryHydrateSynopsisFromSystemRecord({
-    credentials: params.credentials,
-    sessionId: params.previousSessionId,
-    encryptionMode,
-    ctx,
-  });
+  const synopsisFromSystemRecord = params.wantSynopsisText && dialog.length > 0
+    ? await tryHydrateSynopsisFromSystemRecord({
+        credentials: params.credentials,
+        sessionId: params.previousSessionId,
+        encryptionMode,
+        ctx,
+      })
+    : null;
 
   return {
     dialog,

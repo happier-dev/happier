@@ -243,6 +243,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
           transcriptEpoch: params.source.transcriptEpoch,
           limit: params.candidateLimit,
           maxTextChars: params.maxTextChars,
+          wantSynopsisText: params.strategy === 'summary_plus_recent',
         }).catch((error) => {
           if (isAuthenticationError(error)) throw error;
           return null;

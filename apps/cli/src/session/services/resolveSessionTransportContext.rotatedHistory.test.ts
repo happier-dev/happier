@@ -542,7 +542,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       f.storeRetainedMessage('retained', { content: { type: 'text', text: 'Recorded orchard notes' },
         meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 7, role: 'user', voiceAgentId: 'voice-1', ts: 1 } } } });
       const { hydrateVoiceReplayDialogFromTranscript } = await import('@/session/replay/hydrateVoiceReplayDialogFromTranscript');
-      expect(await hydrateVoiceReplayDialogFromTranscript({ credentials: f.credentials, previousSessionId: 'retained', transcriptEpoch: 7, limit: 10 }))
+      expect(await hydrateVoiceReplayDialogFromTranscript({ credentials: f.credentials, previousSessionId: 'retained', transcriptEpoch: 7, limit: 10, wantSynopsisText: false }))
         .toMatchObject({ historyIncomplete: false, dialog: [expect.objectContaining({ text: 'Recorded orchard notes' })] });
     });
   });
