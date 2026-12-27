@@ -2176,6 +2176,7 @@ export async function executeSpawnSessionRequest(
                     }
                     try {
                     const committedRecipe = launchSessionAttachPayload?.snapshot?.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe;
+                    const managedController = committedRecipe?.managedCreation?.controller;
                     const retainedOrigin = committedRecipe?.projectFilesOrigin;
                     const retainedGitCheckout = committedRecipe?.managedGitCheckout;
                     sessionTargetOrigin = retainedOrigin;
@@ -2188,8 +2189,7 @@ export async function executeSpawnSessionRequest(
                     const projectFilesCustody = (signal: AbortSignal) => {
                         if (!requesterAccountId) throw Object.assign(new Error('Requester Sync custody is unavailable'), { code: 'project_requester_authority_unavailable' });
                         return { targetManaged: { managedId: managedPlacement.managedId,
-                            ...(effectiveOptionsForSpawn.managedCreation?.controller
-                                ? { controller: effectiveOptionsForSpawn.managedCreation.controller } : {}) },
+                            ...(managedController ? { controller: managedController } : {}) },
                             requesterAccountId, credentials: params.credentials,
                             openProject: async (request: OpenProjectInputV1) => {
                                 const result = await invokeReviewedProjectOpen({ request,

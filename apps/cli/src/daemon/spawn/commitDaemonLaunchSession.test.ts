@@ -29,7 +29,7 @@ import { PluginConnectedAccountAuthenticationV2Schema, resolveConnectedAccountEx
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { buildSessionCreationCorrespondence, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
@@ -358,7 +358,12 @@ describe('commitDaemonLaunchSession', () => {
           created.push(birth.sessionId);
           return directoryBinding;
         },
-        options: { directory: '/repo', projectSetupOperation: operation, managedCreation,
+        options: { directory: '/repo', projectSetupOperation: operation,
+          sessionCreationCorrespondence: buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'user', creationKey: input.creationKey },
+            recipe: { execution: { machineId, directory: input.directory }, organization: { folderId: null, tagIds: [] },
+              agentTarget: input.agentTarget, managedCreation },
+          }),
           spawnActionContext: { externalActionExecutionAuthorization: { ...authorization, requesterHttpProjection } } } });
       if (!result.ok) {
         const { errorCode, errorDetail } = result.result;
@@ -1536,7 +1541,13 @@ describe('commitDaemonLaunchSession', () => {
     const result = await commitDaemonLaunchSession({
       api: { getOrCreateSession } as never, credentials, agentId, startingMachineId,
       options: { directory: '/repo', transcriptStorage,
-        ...(startingMachineId === 'cloud' ? { managedCreation: { homeId: 'home', managedId: 'cloud' } } : {}),
+        ...(startingMachineId === 'cloud' ? { sessionCreationCorrespondence: buildSessionCreationCorrespondence({
+          identity: { callerCreationNamespace: 'user', creationKey: 'cloud-start' },
+          recipe: { execution: { machineId: startingMachineId, directory: { kind: 'path', path: '/repo' } },
+            organization: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            managedCreation: { homeId: 'home', managedId: 'cloud' } },
+        }) } : {}),
         ...(saved ? { spawnActionContext: { surface: 'rpc' as const, admittedPresetSecretBindingsV1: { requirements: [], bindings: {},
           directTargets: ['agent:happier.agent.codex/codex', 'agent:happier.agent.cursor/cursor'] } } } : {}) },
       directory: '/repo', accountSettings: {},

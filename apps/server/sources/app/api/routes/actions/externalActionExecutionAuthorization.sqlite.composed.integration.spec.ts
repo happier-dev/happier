@@ -261,7 +261,7 @@ import { createAuthenticatedFakeSocket, createFakeSocket, getSocketHandler, crea
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveMachineAccess, resolveMachineAdmission, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { readMachineDevcontainerWorkspaceSyncRouteInTx } from '@/app/machines/managed/managedRows';
+import { projectManagedMachine, readMachineDevcontainerWorkspaceSyncRouteInTx } from '@/app/machines/managed/managedRows';
 import { enqueuePendingMessage, deletePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
@@ -27183,7 +27183,7 @@ describe("external Action execution authorization", () => {
     describe('a guest Session process on another person\'s Restricted Machine makes its own Session\'s declared calls', () => {
         // G, the person who started the Session, is not M, the Machine's owner. Every admitted call acts as G,
         // for G's running Session only, with the same proof as the process's live connection.
-        async function startGuestSession() {
+        async function startGuestSession(managed = false) {
             const fixture = await createFixture({ qualifiedPat: false });
             const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
             const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
@@ -27245,8 +27245,39 @@ describe("external Action execution authorization", () => {
                 sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } },
                 dataEncryptionKey: null, encryptionMode: 'plain',
             };
-            const born = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth,
-                headers: { authorization: `Bearer ${installedBearer}`, ...signed('POST', '/v1/sessions', birth) } });
+            const postBirth = (payload: typeof birth & { managedCreation?: object }) => app.inject({
+                method: 'POST', url: '/v1/sessions', payload,
+                headers: { authorization: `Bearer ${installedBearer}`, ...signed('POST', '/v1/sessions', payload) },
+            });
+            let managedCreation;
+            if (managed) {
+                const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: guest.id,
+                    installationId: crypto.randomUUID(), metadata: '{}' } });
+                const controller = { machineId, installationId };
+                const otherController = { machineId: otherMachine.id, installationId: otherMachine.installationId! };
+                const allocation = async (target: typeof controller, requesterAccountId: string, custodianAccountId: string) => {
+                    const row = await db.managedMachine.create({ data: { homeId, custodianAccountId,
+                        controllerMachineId: target.machineId, controllerInstallationId: target.installationId,
+                        admittedActionRequestId: crypto.randomUUID(), admittedInput: { enrollmentAccountId: requesterAccountId,
+                            acquisitionMode: 'resource-bound', creationScopeRetention: { effect: 'delete' } },
+                        allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                        resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+                        launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Local guest', choices: {} } } });
+                    return { homeId, managedId: row.id, controller: target };
+                };
+                managedCreation = await allocation(controller, guest.id, fixture.account.id);
+                for (const refused of [
+                    await allocation(controller, fixture.account.id, fixture.account.id),
+                    await allocation(otherController, guest.id, guest.id),
+                    { ...managedCreation, managedId: crypto.randomUUID() },
+                ]) {
+                    const response = await postBirth({ ...birth, managedCreation: refused });
+                    expect(response.statusCode).toBe(403);
+                    expect(response.json()).toEqual({ error: 'session-origin-forbidden' });
+                }
+                expect(await db.session.count({ where: { accountId: guest.id, tag: birth.tag } })).toBe(0);
+            }
+            const born = await postBirth({ ...birth, ...(managedCreation ? { managedCreation } : {}) });
             expect(born.statusCode, born.body).toBe(200);
             const sessionId: string = born.json().session.id;
             // G's other Session on the same Machine and placement, so its different birth is the deciding refusal.
@@ -27296,8 +27327,29 @@ describe("external Action execution authorization", () => {
                 return client;
             };
             const detailProof = (id: string) => signed('GET', `/v2/sessions/${id}`);
-            return { app, fixture, guest, guestBearer, sessionId, sibling, ownersSession, installedBearer, runtimeProof, detailProof, connectGuestSocket };
+            return { app, fixture, guest, guestBearer, sessionId, sibling, ownersSession, installedBearer, runtimeProof, detailProof,
+                connectGuestSocket, managedCreation };
         }
+
+        it('links only the signed plain Restricted birth’s admitted allocation and schedules deletion on archive', async () => {
+            const { app, guest, guestBearer, sessionId, managedCreation } = await startGuestSession(true);
+            try {
+                if (!managedCreation) throw new Error('Expected the admitted allocation');
+                expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({
+                    accountId: guest.id, encryptionMode: 'plain', managedCreationId: managedCreation.managedId,
+                });
+                const archived = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/archive`,
+                    headers: { authorization: `Bearer ${guestBearer}` } });
+                expect(archived.statusCode, archived.body).toBe(200);
+                const ended = await db.managedMachine.findUniqueOrThrow({ where: { id: managedCreation.managedId } });
+                expect(projectManagedMachine(ended)).toMatchObject({
+                    retention: { kind: 'unused', effect: 'delete', afterMs: 0 },
+                    creationScopeRetention: { effect: 'delete', source: { kind: 'session', sessionId }, endedAt: expect.any(Number) },
+                });
+            } finally {
+                await app.close();
+            }
+        });
 
         it('declares every read accepted for a guest\'s own Session', async () => {
             const { RESTRICTED_SESSION_RUNTIME_CALLS_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');

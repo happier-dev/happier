@@ -123,8 +123,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   | Readonly<{ ok: false; result: SpawnError }>
 > {
   const scoped = isScopedSessionLaunch({ token: input.credentials.token, options: input.options });
+  const managedCreation = input.options.sessionCreationCorrespondence?.recipe.managedCreation;
   // A cloud computer goes away, and the conversation with it.
-  const computerStays = !input.options.managedCreation && !input.options.managedTargetPlacement;
+  const computerStays = !managedCreation && !input.options.managedTargetPlacement;
   const signal = input.signal ?? input.options.projectSetupOperation?.signal;
   signal?.throwIfAborted();
   const savedDirect = input.options.transcriptStorage === undefined && computerStays
@@ -206,7 +207,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const birth = existingSessionId !== undefined
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
-      metadata: launchMetadata, keptOutsideHome: direct, managedCreation: options.managedCreation,
+      metadata: launchMetadata, keptOutsideHome: direct, managedCreation,
       onHttpRefusal: status => noteRefusal('birth', status),
     }).catch(error => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);

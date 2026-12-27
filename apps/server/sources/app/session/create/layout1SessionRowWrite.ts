@@ -421,7 +421,7 @@ export async function insertLayout1SessionRowInTx(
     const startedByApiToken = authorization && !('binding' in authorization) && authorization.startedByApiTokenId !== undefined;
     const boundMachineId = signedOwnedMachineId ?? (startedByApiToken && prepared.restrictedSpawnBirth ? authorizedMachineId : undefined);
     let machineAccessBindingCommittedFor: string | undefined;
-    if (!managedBirth && boundMachineId) {
+    if (boundMachineId && (!managedBirth || restrictedBirthInstallation)) {
         const binding = await createSessionMachineAccessKeyInTx(tx, {
             newbornSession: session, machineId: boundMachineId, data: randomUUID(),
         });

@@ -58,11 +58,10 @@ import { readCliMachineOwnerShareMaterial } from '@/api/machine/machineOwnerShar
 import { readItemShares } from '@/api/client/readShareRecord';
 import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
-import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
-import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Delegated cap admission/release edge cases remain covered by
@@ -475,21 +474,26 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                                 expect(sessionId).toBe(launchedSessionId);
                                 return { status: 'opened', request: { kind: 'create', sessionId, cwd: homeDirectory } };
                             },
-                            // Substitute the guest Agent process. Its birth uses the real Home and guest sign-in.
+                            // Substitute the guest Agent process and stop at durable birth, before grants and attach.
                             spawnSession: async options => {
                                 expect(launchedSessionId).toBeUndefined();
                                 const token = guest.daemonToken;
                                 const authorization = options.spawnActionContext?.externalActionExecutionAuthorization;
-                                const authority = token && authorization && readRestrictedSessionHttpAuthority(authorization, token);
-                                if (!token || !authorization || !authority) throw new Error('Home did not authorize the Restricted guest’s Session birth');
+                                if (!token || !authorization) throw new Error('Home did not authorize the Restricted guest’s Session birth');
                                 await expectOnlyOwnManagedRead(authorization, guest.machineId);
-                                const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token,
-                                    metadata: createTestMetadata({ machineId: guest.machineId, path: options.directory, flavor: 'claude' }),
-                                    onHttpRefusal: status => { throw new Error(`Session birth refused (HTTP ${status})`); } });
-                                if (!birth?.created) throw new Error('The Restricted guest did not create its Session');
-                                launchedSessionId = birth.sessionId;
-                                return { type: 'success', sessionId: birth.sessionId,
-                                    sessionCreationOutcome: { disposition: 'created', organizationPlacement: birth.organizationPlacement } };
+                                const stopAfterBirth = new Error('Durable birth reached');
+                                await commitDaemonLaunchSession({
+                                    api: { getOrCreateSession: async () => { throw new Error('Expected the signed Restricted birth'); } },
+                                    credentials: { token, encryption: null }, options, directory: options.directory,
+                                    onCommitted: birth => {
+                                        expect(birth.created).toBe(true);
+                                        launchedSessionId = birth.sessionId;
+                                        throw stopAfterBirth;
+                                    },
+                                }).catch(error => { if (error !== stopAfterBirth) throw error; });
+                                if (!launchedSessionId) throw new Error('The Restricted guest did not create its Session');
+                                return { type: 'success', sessionId: launchedSessionId,
+                                    sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
                             } }),
                     }) } : {}),
                 }).catch(error => {
@@ -529,7 +533,9 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
             expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { type: 'success',
                 sessionId: launchedSessionId, executionTarget: { machineId: guest.machineId } } });
             expect(await db.session.findUniqueOrThrow({ where: { id: launchedSessionId! } }))
-                .toMatchObject({ accountId: requester.accountId });
+                .toMatchObject({ accountId: requester.accountId, encryptionMode: 'e2ee', managedCreationId: managed.id });
+            expect(await db.accessKey.findFirst({ where: { accountId: requester.accountId, sessionId: launchedSessionId,
+                machineId: guest.machineId } })).not.toBeNull();
             // Home adds its signed installer selection to this member's exact request.
             const upgrade = await pressAsMember('machines.managed.bootstrap.retry', {
                 homeId: home.serverId, managedId: managed.id, expectedIntentRevision: managed.intentRevision,
