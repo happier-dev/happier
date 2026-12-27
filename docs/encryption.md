@@ -606,7 +606,8 @@ Home; without that record the person starts a new Review. For a Review in a Sess
 the daemon leaves the key in a private file beside that Session's sign-in only while
 the Session reads and removes it. At the end of the call, the daemon removes any file
 the Session left behind. The Run holds the key in memory until its round is written,
-and the next round brings its own.
+and the next round brings its own. An ordinary Session on that Machine cannot open
+the encrypted Review.
 
 When the Review starts, the App seals the person's start choices in
 `sealRunStartChoicesReceiptV1`, bound to their Home, Account, the target installation,

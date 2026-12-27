@@ -206,10 +206,11 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     // A reviewer's answer comes from the computer its finding names, which can belong to another Account.
     const answersAsReviewer = answersInReview && actor.kind === "executionRun";
     let machine = await params.reads.machine(params.accountId, proof.machineId, usesAssignedInstallation || answersAsReviewer);
-    if (!machine && actor.kind === "agent" && currentIntent?.kind === "review_findings_materialization") {
-        // An attached Run uses the Session owner's bearer and its admitted
-        // Machine installation to sign findings. Both must match placement.
-        const placement = await params.reads.sessionPlacement(actor.sessionId);
+    if (!machine && actor.kind === "agent") {
+        const usesSessionInstallation = currentIntent?.kind === "review_findings_materialization"
+            || (await params.reviewAccess)?.ownerAccountId === params.accountId;
+        // A Session on a shared Machine signs with its committed installation.
+        const placement = usesSessionInstallation ? await params.reads.sessionPlacement(actor.sessionId) : undefined;
         if (placement?.accountId === params.accountId && placement.machineId === proof.machineId
             && placement.installationId === proof.installationId) {
             machine = await params.reads.machine(params.accountId, proof.machineId, true);

@@ -244,7 +244,7 @@ export async function canUseLocalRuntimeReviewAccount(
       || binding.workflowActionOrigin
       || !sameStrictJsonValue(sessionActionOrigin, binding.sessionActionOrigin)) return false;
   }
-  return await canUseAttributedRuntimeAccount(context, localAccountId, serverId);
+  return await canUseAttributedRuntimeAccount(context, localAccountId, serverId, 'accountOwner');
 }
 
 /**

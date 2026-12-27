@@ -1,3 +1,4 @@
+import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { SESSION_WORKSPACE_FILE_ACTIONS } from './sessionWorkspaceFileActions';
 import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import { runsWithGuestSessionSignIn } from './guestSessionSignInActions';
@@ -332,6 +333,14 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       || reviewCommentPrincipal.actor.sessionId !== authority.sessionId
       || reviewCommentPrincipal.currentIntent !== undefined || reviewCommentPrincipal.proof !== undefined)) {
       return { ok: false, errorCode: 'review_comment_permission_denied', error: 'review_comment_permission_denied' };
+    }
+    if (params.anotherAccountSession && admitted.accountEncryptionMode === 'e2ee'
+      && params.credentials?.encryption === null && !params.credentials.heldWorkflowRun?.birth.reviewKey
+      && !operation.executionRun && ReviewCommentActionIdV1Schema.safeParse(operation.actionId).success) {
+      return {
+        ok: false, errorCode: 'review_comment_encryption_material_unavailable', effectAttempted: false,
+        error: 'This Session can’t open Review comments on this computer because your account is encrypted. Open Happier to read the comments and mark findings you have permission to change.',
+      };
     }
     const placement = readSessionCreationCorrespondence(admitted.sessionStart)?.recipe.inPlaceWorkspace;
     if (operationSurface === 'agent' && SESSION_WORKSPACE_FILE_ACTIONS.has(operation.actionId)) {

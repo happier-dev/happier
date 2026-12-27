@@ -6,6 +6,7 @@ import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountAr
 import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
 import { registerReviewCommentRoutes } from '../../../../server/sources/app/reviews/comments/routes';
 import { registerReviewReadRoutes } from '../../../../server/sources/app/reviews/readRoutes';
+import { formatHappierMcpToolFailure } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -1398,6 +1399,110 @@ it("answers a turn another person asked for only from this Session's Reviews", a
   await expect(list(ownReviewId, requester.accountId)).resolves.toMatchObject({ ok: true, result: { items: [{ id: ownComment.id }] } });
   await expect(list(otherReviewId)).resolves.toMatchObject({ ok: true, result: { items: [{ id: otherComment.id }] } });
 }, 180_000);
+
+it.each(['plain', 'e2ee'] as const)('handles a %s Review from its owner’s Session on a shared computer', async (mode) => {
+  const fixture = await openHome(undefined, true);
+  const { home } = fixture;
+  await ensureLocalMachineId({ accountId: home.accountId, initialMachineId: home.machineId });
+  await updateMachineRegistration(current => ({ ...current, confirmedByServer: true }));
+  await allowForAgent(home.accountId, { 'reviews.comments.bulkTransition': { disabledSurfaces: ['agent'] } });
+  const guest = await addGuest(fixture, mode, 'admin');
+  const guestSession = await openSessionActions(fixture, guest);
+  const { sessionId, bootstrap, issued } = guestSession;
+  expect(bootstrap?.credentials.encryption).toBeNull();
+  const credentials: StoredCredentials = guest.secret
+    ? { ...guest.credentials, encryption: { type: 'legacy', secret: guest.secret } }
+    : guest.credentials;
+  const reviewId = randomUUID();
+  const body = 'Check the calculation';
+  await startCommentFixtureReview(home, credentials, reviewId, sessionId);
+  const comment = await addCommentFixture(home, credentials, reviewId, sessionId, body);
+  const otherAccount = createCliReviewCommentActionExecutorFromCredentials({ credentials: fixture.ownerCredentials });
+  await expect(runWithServerHttpBaseUrl(home.baseUrl, () => otherAccount('reviews.comments.get', { reviewId, commentId: comment.id })))
+    .rejects.toMatchObject({ code: 'review_comment_encryption_material_unavailable' });
+  const ownerSession = await openSessionActions(fixture);
+  await expect(runReviewActionAsAgent(home, ownerSession, 'reviews.comments.get', { reviewId, commentId: comment.id }))
+    .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_encryption_material_unavailable' });
+
+  const list = await runReviewActionAsAgent(home, guestSession, 'reviews.comments.list', { reviewId });
+  const get = await runReviewActionAsAgent(home, guestSession, 'reviews.comments.get', { reviewId, commentId: comment.id });
+  const transitionInput = { reviewId, commentIds: [comment.id],
+    toState: 'resolved', expectedState: comment.state, expectedServerRevisions: { [comment.id]: comment.serverRevision },
+    reason: 'Calculation corrected', clientMutationId: randomUUID() };
+  const transition = await runReviewActionAsAgent(home, guestSession, 'reviews.comments.bulkTransition', transitionInput);
+
+  if (mode === 'e2ee') {
+    const sharedReviewId = randomUUID();
+    await startCommentFixtureReview(home, fixture.ownerCredentials, sharedReviewId, ownerSession.sessionId);
+    await db.artifactGrant.create({ data: { artifactId: sharedReviewId, principalKind: 'account',
+      accountId: guest.accountId, accessLevel: 'view', createdByAccountId: home.accountId } });
+    const loose = await runReviewActionAsAgent(home, guestSession, 'reviews.comments.list', {});
+    const shared = await runReviewActionAsAgent(home, guestSession, 'reviews.comments.list', { reviewId: sharedReviewId });
+    for (const result of [list, get, transition, loose, shared]) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'review_comment_encryption_material_unavailable', effectAttempted: false });
+      if (result.ok) throw new Error('Expected the Review to stay encrypted');
+      expect(formatHappierMcpToolFailure(result).content).toEqual([
+        expect.objectContaining({ type: 'text', text: expect.stringContaining(
+          'This Session can’t open Review comments on this computer because your account is encrypted. Open Happier to read the comments and mark findings you have permission to change.') }),
+      ]);
+    }
+    return;
+  }
+  expect({ list, get, transition }, JSON.stringify([list, get, transition].map(outcome => outcome.ok ? 'ok' : {
+    code: outcome.errorCode, phase: outcome.failureCause?.phase, reason: outcome.failureCause?.nativeErrorReason, message: outcome.error,
+  }))).toMatchObject({
+    list: { ok: true, result: { items: [{ id: comment.id, body }] } },
+    get: { ok: true, result: { comment: { id: comment.id, body } } },
+    transition: { ok: true, result: { updated: [{ id: comment.id, state: 'resolved' }], failed: [] } },
+  });
+  expect(issued.map(prepared => prepared && 'authorization' in prepared ? prepared.authorization?.binding : undefined))
+    .toContainEqual(expect.objectContaining({ actionId: 'reviews.comments.bulkTransition', accountId: guest.accountId,
+      custodianAccountId: home.accountId, authentication: expect.objectContaining({ kind: 'account' }),
+      sessionActionOrigin: expect.objectContaining({ caller: expect.objectContaining({ kind: 'session', sessionId }) }) }));
+
+  const otherHost = await addGuest(fixture, 'plain');
+  const refusal = { ok: false, errorCode: 'permission_denied', error: expect.stringContaining('Ask the Session owner to send this request') };
+  const anotherSession = await openSessionActions(fixture, guest);
+  const anotherReviewId = randomUUID();
+  await startCommentFixtureReview(home, credentials, anotherReviewId, anotherSession.sessionId);
+  await expect(runReviewActionAsAgent(home, guestSession, 'reviews.comments.list', { reviewId: anotherReviewId }, otherHost.accountId))
+    .resolves.toMatchObject(refusal);
+  await expect(runReviewActionAsAgent(home, guestSession, 'reviews.comments.list', { reviewId, includeHistory: true }, otherHost.accountId))
+    .resolves.toMatchObject({ ok: true, result: { items: [{ id: comment.id }] } });
+  await expect(runReviewActionAsAgent(home, guestSession, 'reviews.comments.list', { reviewId: anotherReviewId }))
+    .resolves.toMatchObject({ ok: true, result: { items: [] } });
+  const signedByOtherInstallation = createCliReviewCommentActionExecutorFromCredentials({
+    credentials,
+    resolvePrincipalSigningContext: async () => ({ machineId: otherHost.machineId, installationId: otherHost.installationId,
+      privateKeyBase64Url: encodeBase64(otherHost.installation.secretKey, 'base64url') }),
+  });
+  await expect(runWithServerHttpBaseUrl(home.baseUrl, () => signedByOtherInstallation('reviews.comments.list', { reviewId }, {
+    principal: { actor: { kind: 'agent', agentId: 'happier.agent.claude/claude', sessionId } },
+  }))).rejects.toMatchObject({ code: 'review_comment_permission_denied' });
+
+  const sharedReviewId = randomUUID();
+  await startCommentFixtureReview(home, fixture.ownerCredentials, sharedReviewId, ownerSession.sessionId);
+  await db.artifactGrant.create({ data: { artifactId: sharedReviewId, principalKind: 'account',
+    accountId: guest.accountId, accessLevel: 'edit', createdByAccountId: home.accountId } });
+  const asGuest = createCliReviewCommentActionExecutorFromCredentials({ credentials });
+  await expect(runWithServerHttpBaseUrl(home.baseUrl, () => asGuest('reviews.comments.list', { reviewId: sharedReviewId })))
+    .resolves.toMatchObject({ items: [] });
+  await expect(runReviewActionAsAgent(home, guestSession, 'reviews.comments.list', { reviewId: sharedReviewId }))
+    .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied' });
+
+  await allowForAgent(guest.accountId, { 'reviews.comments.bulkTransition': { disabledSurfaces: ['agent'] } });
+  const guestWithActionOff = await openSessionActions(fixture, guest);
+  await expect(runReviewActionAsAgent(home, guestWithActionOff, 'reviews.comments.bulkTransition', { ...transitionInput, clientMutationId: randomUUID() }))
+    .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled', failureCause: { nativeErrorReason: 'disabled_by_settings' } });
+
+  if (!transition.ok) throw new Error('Expected the bulk transition to resolve the comment');
+  const { updated: [resolved] } = ReviewCommentActionOutputSchemasV1['reviews.comments.bulkTransition'].parse(transition.result);
+  if (!resolved) throw new Error('Expected one resolved comment');
+  const reopened = await runReviewActionAsAgent(home, guestSession, 'reviews.comments.transition', { reviewId, commentId: comment.id,
+    toState: 'open', expectedState: 'resolved', expectedServerRevision: resolved.serverRevision, clientMutationId: randomUUID() });
+  expect(reopened, reopened.ok ? undefined : `${reopened.errorCode}: ${reopened.error}`)
+    .toMatchObject({ ok: true, result: { comment: { id: comment.id, state: 'open' } } });
+});
 
 it("starts a Review in an encrypted guest's Session from their own device, with the engines of the owner's computer", async () => {
   // The Session's own process notes what it is asked to start; the Agent itself isn't started here.
