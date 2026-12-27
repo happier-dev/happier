@@ -311,9 +311,9 @@ test('a lane cannot start a whole type check of the CLI, the App or the Server; 
   assert.ok(!refused(spawnSync(join(repo, 'apps/stack/bin/hstack-exec'), ['--env=CI=true', '--', 'echo', 'pnpm', '--dir', 'apps/ui', 'run', 'typecheck'], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 })));
 });
 
-test('a run that names more than six test files goes to a worker, and stays here with --local', { skip }, t => {
+test('a run that names more than three test files goes to a worker, and stays here with --local', { skip }, t => {
   const { run, repo } = checkout(t);
-  const files = ['a.test.ts', 'b.spec.tsx', 'c.test.mjs', 'd.test.ts', 'e.test.ts', 'f.test.ts', 'g.test.ts'];
+  const files = ['a.test.ts', 'b.spec.tsx', 'c.test.mjs', 'd.test.ts'];
   const where = (...options) => {
     const result = run(...options);
     assert.equal(result.status, 0, result.stderr);

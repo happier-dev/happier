@@ -16,7 +16,7 @@
 # installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
-# and sends --script runs, and those that name more than six test files, to a worker unless --local is given; the types
+# and sends --script runs, and those that name more than three test files, to a worker unless --local is given; the types
 # of one package are checked here.
 # happier.workerConfig names the JSON file that lists the
 # workers; --workers=FILE names another one. A checkout named with --repo that does not set the first has it from this one.
@@ -91,7 +91,7 @@ parse() {
   fi
   if [ "$where$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
-    if [ "$named" -gt 6 ]; then say "$named test files run on a worker; up to six run here, more with --local"; where=worker target=''; fi
+    if [ "$named" -gt 3 ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
     # happier.directTestMaxLoad: at or above this one-minute load, named tests go to a worker too.
     busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
     load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
