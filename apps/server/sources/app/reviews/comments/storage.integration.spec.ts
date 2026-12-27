@@ -1978,7 +1978,7 @@ describe("review comment durable storage", () => {
             const run = (actionId: "reviews.comments.create" | "reviews.comments.list", input: Record<string, unknown>) =>
                 executeReviewCommentTransportV1({ actionId, input, context, actor, randomBytes, request: async request => {
                     const response = await app.inject({ method: request.method === "get" ? "GET" : "POST", url: request.path,
-                        headers: { "x-test-user-id": account.id }, payload: request.body, query: request.query });
+                        headers: { "x-test-user-id": account.id }, payload: request.body, query: request.query as Record<string, string> | undefined });
                     expect(response.statusCode, response.body).toBe(200);
                     return response.json();
                 } });

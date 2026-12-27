@@ -9,6 +9,7 @@ import { type TurnChangeSet } from '@happier-dev/protocol/sessions/changes/types
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { getScmDiffSummaryOperationState, type ScmDiffSummaryGenerateRpc } from './generate';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { answerScmRunMachineCustodyForTests, createScmDiffSummaryOperationsWithTransport as createScmDiffSummaryOperations } from '@/dev/testkit/harness/scmActionTransport';
 import { getPreferredLanguage } from '@/text';
 import { createUiScmAction } from '@/sync/ops/actions/scmActionDeps';
@@ -276,12 +277,12 @@ describe('SCM diff summary operations', () => {
             requestedOutputs: ['commitPlan'], outputs: { commitPlan: { state: 'pending' } } } satisfies ScmDiffSummaryGenerateSuccess;
         const finished = { ...initial, revision: 2, outputs: { commitPlan: { state: 'complete',
             value: { groups: [], leftOutChangeRefs: [] } } } } satisfies ScmDiffSummaryGenerateSuccess;
-        const receipt = Promise.withResolvers<ScmDiffSummaryGenerateOutput>();
+        const receipt = createDeferred<ScmDiffSummaryGenerateOutput>();
         const ops = createScmDiffSummaryOperations({ generateSummary: () => receipt.promise, nowMs: () => 10 });
         const generation = ops.generateFromUserAction({ sessionId: 'session_1', scope,
             input: { cwd: '/repo', source, outputs: ['commitPlan'] } });
         const load = (output: ScmDiffSummaryGenerateSuccess) => ops.loadSavedResult({ sessionId: 'session_1', scope, savedAtMs: 20,
-            result: { resultId: output.resultId, revision: output.revision, canUndo: false, output } });
+            result: { resultId: output.resultId!, revision: output.revision!, canUndo: false, output } });
         load(terminalBeforeStart ? finished : initial);
         receipt.resolve(initial);
         const generated = await generation;
