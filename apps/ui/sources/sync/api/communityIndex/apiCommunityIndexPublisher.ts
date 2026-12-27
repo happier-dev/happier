@@ -8,6 +8,10 @@ import {
 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import {
   CommunityIndexActionErrorV1Schema,
+  CommunityIndexAdoptionReceiptV1Schema,
+  CommunityIndexFollowingV1Schema,
+  findCommunityIndexRegistrySourceV1,
+  type RegistrySourceDescriptorV1,
   CommunityIndexListingUpdateReceiptV1Schema,
   CommunityIndexMineV1Schema,
   CommunityIndexPublisherPreviewV1Schema,
@@ -25,6 +29,7 @@ import {
 } from '@happier-dev/protocol/registries';
 import { z } from 'zod/mini';
 
+import { readHomeCommunityIndexUrl } from '@/registries/homeCommunitySource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureAccountDirectoryCredentialCustody } from '@/auth/storage/tokenStorage';
 import { AccountDirectoryRequestError, createAccountDirectoryClient, readHomeDirectoryLinkSubject } from '@/sync/api/accountDirectory/accountDirectoryClient';
@@ -37,7 +42,8 @@ import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestO
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveSelectedAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 
 /** Where a public listing can be published: this Home's index or a connected Account Service's Community Index. */
 export type StorePublishDestination =
@@ -70,6 +76,42 @@ export function storePublishDestinationForListing(
   return destinations.find(destination => destination.kind === 'home'
     ? areServerProfileIdentifiersEquivalent(destination.scope.serverId, publishedAs.indexUrl)
     : destination.endpoint === normalizeAccountDirectoryEndpoint(publishedAs.indexUrl));
+}
+
+export function readStorePublishDestinationIndexUrl(destination: StorePublishDestination): string | undefined {
+  if (destination.kind === 'account_service') return destination.endpoint;
+  const home = getServerProfileById(destination.scope.serverId);
+  return home && readHomeCommunityIndexUrl(home);
+}
+
+export function storePublishDestinationForSource(
+  destinations: readonly StorePublishDestination[],
+  source: RegistrySourceDescriptorV1 | undefined,
+): StorePublishDestination | undefined {
+  if (!source) return undefined;
+  return destinations.find(destination => {
+    const indexUrl = readStorePublishDestinationIndexUrl(destination);
+    return indexUrl && findCommunityIndexRegistrySourceV1([source], indexUrl);
+  });
+}
+
+export async function resolveConnectedStoreUseDestination(
+  scope: ServerAccountScope,
+  source: RegistrySourceDescriptorV1,
+  signal?: AbortSignal,
+): Promise<CommunityIndexPublisherDestinationV1 | undefined> {
+  const { url, serverIdentityId } = resolveSelectedAccountServiceEndpoint();
+  if (!serverIdentityId || !url || !findCommunityIndexRegistrySourceV1([source], url)) return undefined;
+  const destinations = resolveStorePublishDestinations({
+    scope,
+    homeCommunityIndexEnabled: false,
+    cloudCommunityPublishEnabled: await isRuntimeFeatureEnabled({ featureId: 'happierCloud.publishToCommunity', serverId: scope.serverId, signal }),
+    homeLabel: '',
+    accountServiceLabel: '',
+    accountServiceTarget: { endpoint: url, serverIdentityId },
+  });
+  const destination = destinations[0];
+  return destination && (await readStorePublisherActionRouting(destination))?.destination;
 }
 
 export function resolveStorePublishDestinations(input: Readonly<{
@@ -155,6 +197,14 @@ export async function readCommunityIndexPublisherPreview(destination: StorePubli
     slug ? { slug } : {}, CommunityIndexPublisherPreviewV1Schema, signal);
   if (result.ok && ('listing' in result.value) !== (slug !== undefined)) return { ok: false, code: 'failed' } as const;
   return result;
+}
+
+export function readFollowedCommunityListings(destination: StorePublishDestination, signal?: AbortSignal) {
+  return readFromPublisherIndex(destination, COMMUNITY_INDEX_ACTION_IDS_V1.following, {}, CommunityIndexFollowingV1Schema, signal);
+}
+
+export function recordCommunityIndexUse(destination: StorePublishDestination, slug: string, signal?: AbortSignal) {
+  return executePublisherAction(destination, COMMUNITY_INDEX_ACTION_IDS_V1.use, { slug }, CommunityIndexAdoptionReceiptV1Schema, signal);
 }
 
 type CommunityIndexActionId = typeof COMMUNITY_INDEX_ACTION_IDS_V1[keyof typeof COMMUNITY_INDEX_ACTION_IDS_V1];
@@ -272,14 +322,20 @@ async function executePublisherAction<T>(
   schema: z.ZodMiniType<T>,
   signal?: AbortSignal,
 ): Promise<CommunityIndexPublisherResult<T>> {
-  if (destination.kind === 'home') return executeCommunityIndexAction(destination.scope, actionId, input, schema, signal);
-  const { kind, endpoint, serverIdentityId } = destination;
-  const custody = captureAccountDirectoryCredentialCustody({ endpoint, serverIdentityId });
-  const accountId = await readPublisherSubject(custody);
-  if (!accountId) {
+  const routing = await readStorePublisherActionRouting(destination);
+  if (!routing) {
     return { ok: false, code: 'action', failure: { ok: false, errorCode: 'account_service_sign_in_required', error: 'account_service_sign_in_required' } };
   }
-  return executeCommunityIndexAction(destination.scope, actionId, { ...input, destination: { kind, endpoint, serverIdentityId, accountId } }, schema, signal);
+  return executeCommunityIndexAction(destination.scope, actionId, { ...input, ...routing }, schema, signal);
+}
+
+export async function readStorePublisherActionRouting(
+  destination: StorePublishDestination,
+): Promise<Readonly<{ destination?: CommunityIndexPublisherDestinationV1 }> | null> {
+  if (destination.kind === 'home') return {};
+  const { kind, endpoint, serverIdentityId } = destination;
+  const accountId = await readPublisherSubject(captureAccountDirectoryCredentialCustody({ endpoint, serverIdentityId }));
+  return accountId ? { destination: { kind, endpoint, serverIdentityId, accountId } } : null;
 }
 
 export function publishCommunityListingToDestination(

@@ -8,11 +8,11 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { readCommunityFollowingListings } from '@/sync/api/communityIndex/apiCommunityIndexFollowing';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
+import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { StoreItemMark } from '../catalog/StoreItemMark';
 import { storeKindWord } from '../catalog/storeKindCopy';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
@@ -54,40 +54,39 @@ export type StoreFollowingSectionProps = Readonly<{
 
 /**
  * Zero-poll `"Following"` section for Store surfaces, backed by the canonical
- * `community.following.list` Action. Fails closed when `communityIndex` is disabled.
+ * `community.following.list` Action at each eligible Store destination.
  */
 export const StoreFollowingSection = React.memo(function StoreFollowingSection(
   props: StoreFollowingSectionProps,
 ) {
   const scope = useAccountSettingsScope();
-  const enabled = useFeatureEnabled('communityIndex', {
-    scopeKind: 'spawn',
-    serverId: scope?.serverId,
-  });
+  const { destinations } = useStorePublishDestinations(scope);
   const [reloadToken, setReloadToken] = React.useState(0);
-  const [state, setState] = React.useState<FollowingState>({ kind: 'loading' });
+  const [read, setRead] = React.useState<Readonly<{
+    destinations: typeof destinations;
+    state: FollowingState | null;
+  }> | null>(null);
+  const state = read && read.destinations === destinations ? read.state : { kind: 'loading' } as const;
 
   React.useEffect(() => {
-    if (!enabled || !scope?.serverId || !scope?.accountId) return;
+    if (!destinations.length) return;
     const lifetime = new AbortController();
+    const setState = (state: FollowingState | null) => setRead({ destinations, state });
     setState({ kind: 'loading' });
-    void readCommunityFollowingListings({
-      serverId: scope.serverId,
-      accountId: scope.accountId,
-    }, lifetime.signal).then((result) => {
+    void readCommunityFollowingListings(destinations, lifetime.signal).then((result) => {
       if (lifetime.signal.aborted) return;
       if (result.ok) {
         setState({ kind: 'ready', listings: result.listings });
       } else {
-        setState({ kind: 'error' });
+        setState(result.code === 'sign_in_required' ? null : { kind: 'error' });
       }
     }, () => {
       if (!lifetime.signal.aborted) setState({ kind: 'error' });
     });
     return () => lifetime.abort();
-  }, [enabled, scope?.serverId, scope?.accountId, reloadToken]);
+  }, [destinations, reloadToken]);
 
-  if (!enabled) return null;
+  if (!destinations.length || !state) return null;
 
   const title = props.title ?? t('settingsFeatures.following');
 

@@ -2032,6 +2032,10 @@ export type ActionExecutorDeps = Readonly<{
     input: unknown; context: ActionExecutorContext }>) => Promise<unknown>;
   /** Host platform UUID randomness. */
   randomUUID?: () => string;
+  resolveConnectedStoreUseDestination?: (
+    source: import('../../registries/registrySourcesV1.js').RegistrySourceDescriptorV1,
+    context: ActionExecutorContext,
+  ) => Promise<import('../communityIndexPublisher.js').CommunityIndexPublisherDestinationV1 | undefined>;
   registryActionExecute?: (args: Readonly<{actionId:import('../../registries/registryActionsV1.js').RegistryActionIdV1;
     input:unknown;context:ActionExecutorContext;
     onReadSources?: (

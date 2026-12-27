@@ -1,53 +1,54 @@
 import {
-  COMMUNITY_INDEX_HTTP_PATH_V1,
-  CommunityIndexFollowingV1Schema,
   findCommunityIndexRegistrySourceV1,
   REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
   type RegistryItemSummaryV1,
 } from '@happier-dev/protocol/registries';
 
-import { readHomeCommunityIndexUrl } from '@/registries/homeCommunitySource';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import {
+  readFollowedCommunityListings,
+  readStorePublishDestinationIndexUrl,
+  type StorePublishDestination,
+} from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 
 export type CommunityIndexFollowingResult =
   | Readonly<{ ok: true; listings: readonly RegistryItemSummaryV1[] }>
-  | Readonly<{ ok: false; code: 'failed' }>;
+  | Readonly<{ ok: false; code: 'failed' | 'sign_in_required' }>;
 
-/**
- * Reads published listings from creators the current Account follows through the
- * canonical `community.following.list` route (`GET /v1/community-index/following`).
- */
 export async function readCommunityFollowingListings(
-  scope: ServerAccountScope,
+  destinations: readonly StorePublishDestination[],
   signal?: AbortSignal,
 ): Promise<CommunityIndexFollowingResult> {
-  const transport = await captureActionAccountTransport(scope, signal);
-  try {
-    const home = getServerProfileById(scope.serverId);
-    if (!home) return { ok: false, code: 'failed' };
-    const response = await transport.request(`${COMMUNITY_INDEX_HTTP_PATH_V1}/following`, {
-      method: 'GET',
-      signal,
-    });
-    if (!response.ok) return { ok: false, code: 'failed' };
-    const parsed = CommunityIndexFollowingV1Schema.safeParse(await response.json());
-    if (!parsed.success) return { ok: false, code: 'failed' };
-    if (!parsed.data.listings.length) return { ok: true, listings: [] };
+  const scope = destinations[0]?.scope;
+  if (!scope) return { ok: false, code: 'sign_in_required' };
 
-    const registry = await scopedHomeActionExecutor(scope)('registries.sources.list', {}, {
-      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal,
-    });
-    if (!registry.ok || !transport.accountLifetime.isCurrent()) return { ok: false, code: 'failed' };
-    // The registry action validates its output before returning it.
-    const { sources } = registry.result as ReturnType<typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']['parse']>;
-    const source = findCommunityIndexRegistrySourceV1(sources, readHomeCommunityIndexUrl(home));
-    if (!source) return { ok: false, code: 'failed' };
-
-    return { ok: true, listings: parsed.data.listings.map(listing => ({ ...listing, sourceId: source.id })) };
-  } finally {
-    transport.dispose();
+  const reads = await Promise.all(destinations.map(async destination => ({
+    destination, result: await readFollowedCommunityListings(destination, signal),
+  })));
+  const available = [];
+  for (const { destination, result } of reads) {
+    if (result.ok) {
+      available.push({ destination, listings: result.value.listings });
+    } else if (result.code !== 'action' ||
+      (result.failure.errorCode !== 'account_service_sign_in_required' && result.failure.errorCode !== 'directory_identity_not_linked')) {
+      return { ok: false, code: 'failed' };
+    }
   }
+  if (!available.length) return { ok: false, code: 'sign_in_required' };
+  if (available.every(({ listings }) => !listings.length)) return { ok: true, listings: [] };
+
+  const registry = await scopedHomeActionExecutor(scope)('registries.sources.list', {}, {
+    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal,
+  });
+  if (!registry.ok) return { ok: false, code: 'failed' };
+  const { sources } = registry.result as ReturnType<typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']['parse']>;
+  const listings: RegistryItemSummaryV1[] = [];
+  for (const entry of available) {
+    if (!entry.listings.length) continue;
+    const indexUrl = readStorePublishDestinationIndexUrl(entry.destination);
+    const source = indexUrl && findCommunityIndexRegistrySourceV1(sources, indexUrl);
+    if (!source) return { ok: false, code: 'failed' };
+    for (const listing of entry.listings) listings.push({ ...listing, sourceId: source.id });
+  }
+  return { ok: true, listings };
 }

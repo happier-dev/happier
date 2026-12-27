@@ -1,5 +1,5 @@
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { COMMUNITY_INDEX_ACTION_IDS_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { STORE_ADOPT_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readPortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { CrewStoreCopyV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
@@ -9,7 +9,8 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, StoreAdoptResultV1Schema, materializ
 import { preparePortableCrewDraft } from '@/components/settings/crews/preparePortableCrewDraft';
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
 import { randomUUID } from '@/platform/randomUUID';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { recordCommunityIndexUse, type StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { HappyError } from '@/utils/errors/errors';
@@ -94,7 +95,7 @@ async function adoptStoreItem(
 
 /** A Crew opens as a draft: this reads the pinned listing and prepares the person's copy without saving it. */
 export async function prepareStoreCrewDraft(
-  source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime, indexScope: ServerAccountScope | null = null,
+  source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime, destination?: StorePublishDestination,
 ) {
   const id = REGISTRY_ITEMS_READ_ACTION_ID_V1;
   const result = await scopedHomeActionExecutor(recipient.scope)(id, { kind: 'crew', ...source },
@@ -110,18 +111,17 @@ export async function prepareStoreCrewDraft(
     ...CrewStoreCopyV1Schema.parse(prepared.header.storeCopy), title: item.summary.title,
     ...(item.summary.publisher ? { publisherName: item.summary.publisher.name } : {}),
   } });
-  if (!indexScope) return draft;
+  if (!destination) return draft;
   const save: typeof draft.save = async crew => {
     const result = await draft.save(crew);
-    if (result.ok) recordStoreUse(indexScope, source);
+    if (result.ok) recordStoreUse(destination, source);
     return result;
   };
   return { ...draft, save };
 }
 
-export function recordStoreUse(indexScope: ServerAccountScope | null, source: RegistryItemPointerV1): void {
-  if (indexScope) {
-    fireAndForget(scopedHomeActionExecutor(indexScope)(COMMUNITY_INDEX_ACTION_IDS_V1.use, { slug: source.itemId },
-      { surface: 'ui', authority: 'present_user' }), { tag: 'store.use' });
+export function recordStoreUse(destination: StorePublishDestination | undefined, source: RegistryItemPointerV1): void {
+  if (destination) {
+    fireAndForget(recordCommunityIndexUse(destination, source.itemId), { tag: 'store.use' });
   }
 }

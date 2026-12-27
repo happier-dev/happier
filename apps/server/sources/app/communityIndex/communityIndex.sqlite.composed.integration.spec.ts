@@ -11,6 +11,7 @@ import { deriveArtifactStoredKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@hap
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, CommunityIndexListingReadV1Schema,
+    CommunityIndexAdoptionReceiptV1Schema, CommunityIndexEngagementV1Schema, CommunityIndexFollowingV1Schema,
     CommunityIndexListingV1Schema, CommunityIndexPublisherPreviewV1Schema, CommunityIndexReportsV1Schema, freezeRegistryWorkflowV1,
     RegistryItemPayloadV1Schema, RegistryItemV1Schema, checkRegistryUpstreamV1,
     createHappierCommunitySourceV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1 } from '@happier-dev/protocol/registries';
@@ -769,16 +770,82 @@ describe('Community Index through the server API', () => {
             expect(unchangedCatalog.summary?.sqlFingerprints?.filter(({ table }) =>
                 typeof table === 'string' && /^CommunityIndex(?:Listing|Version|Use|Like|Follow)$/.test(table))).toEqual([]);
 
-            expect((await send('POST', `${path}/use`, readerToken)).json()).toEqual({ recorded: true });
-            expect((await send('POST', `${path}/use`, readerToken)).json()).toEqual({ recorded: false });
-            expect((await send('PUT', `${path}/like`, readerToken)).json()).toEqual({ recorded: true });
-            expect((await send('PUT', `/v1/community-index/creators/${creator.id}/follow`, readerToken)).statusCode).toBe(200);
             const engagementPath = `${path}/engagement`;
-            expect((await app.inject(engagementPath)).statusCode).toBe(401);
-            const engagement = await app.inject({ url: engagementPath, headers: bearer(readerToken) });
-            expect(engagement.statusCode).toBe(200);
-            expect(engagement.headers['cache-control']).toBe('no-store');
-            expect(engagement.json()).toEqual({ liked: true, following: true });
+            const followingPath = '/v1/community-index/following';
+            const followPath = `/v1/community-index/creators/${creator.id}/follow`;
+            const likePath = `${path}/like`;
+            const usePath = `${path}/use`;
+            const routes = [
+                { method: 'POST', url: usePath },
+                { method: 'POST', url: likePath, payload: { liked: true } },
+                { method: 'PUT', url: likePath },
+                { method: 'DELETE', url: likePath },
+                { method: 'POST', url: followPath, payload: { following: true } },
+                { method: 'PUT', url: followPath },
+                { method: 'DELETE', url: followPath },
+                { method: 'GET', url: engagementPath },
+                { method: 'GET', url: followingPath },
+            ] as const;
+            const engage = (route: typeof routes[number], token?: string) =>
+                app.inject({ ...route, headers: token ? bearer(token) : {} });
+            const readEngagement = async (token: string) => {
+                const response = await app.inject({ url: engagementPath, headers: bearer(token) });
+                expect(response.statusCode).toBe(200);
+                expect(response.headers['cache-control']).toBe('no-store');
+                return CommunityIndexEngagementV1Schema.parse(response.json());
+            };
+            expect(await readEngagement(readerToken)).toEqual({ liked: false, following: false });
+            const readerTerminal = await auth.createToken(reader.id, undefined, {
+                kind: 'terminal', authority: 'account_automation', signIn: { none: 'readiness' },
+            });
+            const readerDirectory = await auth.createToken(reader.id, undefined, {
+                kind: 'account_directory', authority: 'present_user', signIn: 'new',
+            });
+            const readerSignIn = await db.accountSignIn.findFirstOrThrow({ where: { accountId: reader.id, kind: 'account_directory' } });
+            const readerCredential = await send('POST', publisherCredentialPath, readerDirectory);
+            expect(readerCredential.statusCode).toBe(200);
+            const readerPublisher: string = readerCredential.json().token;
+            const foreignPublisher = await auth.createToken(reader.id, {
+                communityIndexPublisher: { issuerKind: 'cloud_account_service', issuerServerIdentityId: 'other-issuer',
+                    scope: 'community_index:publish' },
+            }, { kind: 'community_index_publisher', authority: 'account_automation', signIn: { existing: readerSignIn.id } });
+            for (const route of routes) {
+                expect((await engage(route)).statusCode, route.url).toBe(401);
+                expect((await engage(route, readerDirectory)).statusCode, route.url).toBe(403);
+                expect((await engage(route, foreignPublisher)).statusCode, route.url).toBe(401);
+            }
+            const record = async (route: typeof routes[number], token = readerPublisher, recorded = true) => {
+                const response = await engage(route, token);
+                expect(response.statusCode, `${route.method} ${route.url}`).toBe(200);
+                expect(CommunityIndexAdoptionReceiptV1Schema.parse(response.json())).toEqual({ recorded });
+            };
+            await record({ method: 'POST', url: usePath });
+            await record({ method: 'POST', url: usePath }, readerToken, false);
+            await record({ method: 'POST', url: likePath, payload: { liked: true } });
+            await record({ method: 'PUT', url: likePath }, readerToken, false);
+            await record({ method: 'DELETE', url: likePath });
+            await record({ method: 'PUT', url: likePath });
+            await record({ method: 'POST', url: followPath, payload: { following: true } });
+            await record({ method: 'PUT', url: followPath }, readerToken, false);
+            await record({ method: 'DELETE', url: followPath });
+            await record({ method: 'PUT', url: followPath });
+            await record({ method: 'PUT', url: likePath }, readerTerminal, false);
+            await record({ method: 'PUT', url: followPath }, readerTerminal, false);
+            expect(await readEngagement(readerPublisher)).toEqual({ liked: true, following: true });
+            expect(await readEngagement(readerToken)).toEqual({ liked: true, following: true });
+            expect(await readEngagement(credential.json().token)).toEqual({ liked: false, following: false });
+            const forgedLike = await app.inject({
+                method: 'POST', url: likePath, headers: bearer(readerPublisher), payload: { liked: false, accountId: creator.id },
+            });
+            expect(forgedLike.statusCode).toBe(400);
+            const following = await app.inject({ url: followingPath, headers: bearer(readerPublisher) });
+            expect(following.statusCode).toBe(200);
+            expect(CommunityIndexFollowingV1Schema.parse(following.json()).listings).toContainEqual(expect.objectContaining({
+                itemId: 'weekly-review', version: '2.0.0',
+                publisher: { name: 'Weekly author', accountId: creator.id },
+            }));
+            await db.accountSignIn.delete({ where: { id: readerSignIn.id } });
+            for (const route of routes) expect((await engage(route, readerPublisher)).statusCode, route.url).toBe(401);
             const otherReader = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
             const otherReaderToken = await auth.createToken(otherReader.id, undefined, {
                 kind: 'account', authority: 'present_user', signIn: { none: 'readiness' },
@@ -793,13 +860,6 @@ describe('Community Index through the server API', () => {
                 publisher: { name: 'Weekly author', accountId: creator.id },
                 adoption: { uses: 1, likes: 1, followers: 1 },
             }) });
-            const following = await app.inject({ url: '/v1/community-index/following', headers: bearer(readerToken) });
-            expect(following.statusCode).toBe(200);
-            expect(following.json().listings).toContainEqual(expect.objectContaining({
-                itemId: 'weekly-review', version: '2.0.0',
-                publisher: { name: 'Weekly author', accountId: creator.id },
-            }));
-
             expect((await send('PUT', `${path}/like`, otherReaderToken)).json()).toEqual({ recorded: true });
             const catalogWithOtherLike = await app.inject({
                 url: catalogPath, headers: { 'if-none-match': catalogAfterAdoption.headers.etag! },

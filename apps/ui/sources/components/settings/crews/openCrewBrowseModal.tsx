@@ -11,7 +11,8 @@ import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/
 import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
 import { storeCommunityFacts } from '@/components/store/catalog/storeCommunityFacts';
 import { openStoreCrewCopy } from '@/components/store/catalog/storePayloadPreview';
-import { resolveCommunityReportTarget } from '@/components/store/community/useCommunityReportScope';
+import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
+import { storePublishDestinationForSource } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -70,6 +71,7 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
     const [query, setQuery] = React.useState('');
     const needle = query.trim();
     const registry = useRegistrySources('crew', true, scope);
+    const { destinations } = useStorePublishDestinations(scope);
     const slot = useRegistrySourcesSlotWithSources('crew', registry, { testID: `${TEST_ID}.registries` });
     const sourceTitle = React.useCallback((sourceId: string) => registry.sources.find(source => source.id === sourceId)?.title
         ?? t('capabilities.store.unnamedCatalog'), [registry.sources]);
@@ -112,14 +114,13 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
             : preparePortableCrewDraft(row.copy, binding.scope);
         async function prepareListing(pointer: Listing['pointer']) {
             const source = registry.sources.find(entry => entry.id === pointer.sourceId);
-            const target = resolveCommunityReportTarget(source && 'url' in source ? source.url : undefined, scope);
             return (await import('@/components/store/community/adoptStoreItem'))
-                .prepareStoreCrewDraft(pointer, binding, target?.kind === 'governed' ? target.scope : null);
+                .prepareStoreCrewDraft(pointer, binding, storePublishDestinationForSource(destinations, source));
         }
         onClose();
         onMakeOwn(draft);
         return null;
-    }, [binding, onClose, onMakeOwn, registry.sources, scope]);
+    }, [binding, destinations, onClose, onMakeOwn, registry.sources]);
     const detailFooter = React.useCallback((row: Row): ReturnType<CapabilityAddModalConfig<Row>['detailFooter']> => {
         const copied = row.kind === 'listing' ? saved.find(crew => crew.crewId === row.copiedCrewId) : undefined;
         const own = { label: t('crews.makeMyOwn'), onPress: () => makeOwn(row) };

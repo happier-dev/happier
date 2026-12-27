@@ -98,6 +98,10 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         preHandler: [gate, app.authenticate],
         config: { allowCommunityIndexPublisherToken: true as const },
     };
+    const publisherAction = (actionId: ActionId) => ({
+        ...publisher,
+        config: { ...publisher.config, allowAdmittedRemoteMcpAction: actionId },
+    });
     const native = { preHandler: [gate, app.authenticate, requirePresentUser] };
     const admittedAction = (actionId: ActionId) => ({
         preHandler: [gate, app.authenticate],
@@ -160,16 +164,14 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         sendResult(reply, await withdrawCommunityIndexListing(request.userId, request.params.slug)));
     app.delete(listing, { ...publisher, schema: { params } }, async (request, reply) =>
         sendResult(reply, await deleteCommunityIndexListing(request.userId, request.params.slug)));
-    app.get(homeDomainActionPathForMethod(action.mine, 'GET'), { ...publisher,
-        config: { ...publisher.config, allowAdmittedRemoteMcpAction: action.mine },
+    app.get(homeDomainActionPathForMethod(action.mine, 'GET'), { ...publisherAction(action.mine),
         schema: {
             querystring: z.object(CommunityIndexPublisherPreviewQueryV1Schema.shape),
             response: { 200: CommunityIndexMineV1Schema },
         },
     }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readOwnedCommunityIndexListings(request.userId, request.query.slug)));
-    app.get(homeDomainActionPathForMethod(action.publisherPreview, 'GET'), { ...publisher,
-        config: { ...publisher.config, allowAdmittedRemoteMcpAction: action.publisherPreview },
+    app.get(homeDomainActionPathForMethod(action.publisherPreview, 'GET'), { ...publisherAction(action.publisherPreview),
         schema: {
             querystring: CommunityIndexPublisherPreviewQueryV1Schema,
             response: { 200: CommunityIndexPublisherPreviewV1Schema, 404: CommunityIndexActionErrorV1Schema },
@@ -184,38 +186,38 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         return sendResult(reply, { status: 200, body: { publicByline } });
     });
 
-    app.post(homeDomainActionPathForMethod(action.use, 'POST'), { ...admittedAction(action.use), schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } } },
+    app.post(homeDomainActionPathForMethod(action.use, 'POST'), { ...publisherAction(action.use), schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } } },
         async (request, reply) => sendResult(reply, await recordCommunityIndexAdoption(request.userId, request.params.slug, 'use')));
     app.post(likePath, {
-        ...admittedAction(action.like), schema: { params, body: CommunityIndexLikeInputV1Schema, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
+        ...publisherAction(action.like), schema: { params, body: CommunityIndexLikeInputV1Schema, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
     }, async (request, reply) => sendResult(reply, await recordCommunityIndexAdoption(
         request.userId, request.params.slug, request.body.liked ? 'like' : 'unlike',
     )));
     app.post(followPath, {
-        ...admittedAction(action.follow), schema: { params: CommunityIndexCreatorParamsV1Schema, body: CommunityIndexFollowInputV1Schema,
+        ...publisherAction(action.follow), schema: { params: CommunityIndexCreatorParamsV1Schema, body: CommunityIndexFollowInputV1Schema,
             response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
     }, async (request, reply) => sendResult(reply, await setCommunityIndexCreatorFollow(
         request.userId, request.params.accountId, request.body.following,
     )));
     for (const method of ['PUT', 'DELETE'] as const) {
         app.route({
-            ...native, method, url: likePath, schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
+            ...publisher, method, url: likePath, schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
             handler: async (request, reply) => sendResult(reply,
                 await recordCommunityIndexAdoption(request.userId, request.params.slug, method === 'PUT' ? 'like' : 'unlike')),
         });
         app.route({
-            ...native, method, url: followPath,
+            ...publisher, method, url: followPath,
             schema: { params: CommunityIndexCreatorParamsV1Schema, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
             handler: async (request, reply) => sendResult(reply,
                 await setCommunityIndexCreatorFollow(request.userId, request.params.accountId, method === 'PUT')),
         });
     }
     app.get(homeDomainActionPathForMethod(action.following, 'GET'), {
-        ...admittedAction(action.following),
+        ...publisherAction(action.following),
         schema: { response: { 200: CommunityIndexFollowingV1Schema } },
     }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readFollowedCommunityIndexListings(request.userId)));
-    app.get(engagementPath, { ...admittedAction(action.engagementRead), schema: { params, response: {
+    app.get(engagementPath, { ...publisherAction(action.engagementRead), schema: { params, response: {
         200: CommunityIndexEngagementV1Schema,
         ...publicReadRefusals,
         403: z.union([CommunityIndexRestrictedV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),

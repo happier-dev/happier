@@ -21,6 +21,9 @@ const {
   resolveStorePublishDestinations,
   publishCommunityListingToDestination,
   readCommunityIndexPublisherPreview,
+  readFollowedCommunityListings,
+  readStorePublisherActionRouting,
+  recordCommunityIndexUse,
   readMyCommunityListings,
   reportCommunityListing,
   updateCommunityListingMetadata,
@@ -225,6 +228,81 @@ describe('Community Index publisher client', () => {
       expect(seen).toHaveLength(2);
     } finally {
       await TokenStorage.accountDirectoryAuthCredentials.remove(credentialTarget);
+    }
+  });
+
+  it('sends engagement through the linked Index and refuses an unlinked requester before acquiring a credential', async () => {
+    const endpoint = 'https://store-index.example.test';
+    const serverIdentityId = 'srv_store_index';
+    const directoryAccountId = 'store-reader';
+    const target = { endpoint, serverIdentityId };
+    const linkPath = buildAccountDirectoryLinkHttpPathV1(serverIdentityId);
+    const credentialPath = '/v1/account-directory/community-index/publisher-credential';
+    const root = '/v1/community-index';
+    const item = `${root}/listings/${pack.slug}`;
+    const likePath = `${item}/like`;
+    const followPath = `${root}/creators/store-creator/follow`;
+    let linked = false;
+    let issued = 0;
+    let liked = false;
+    let following = false;
+    served = await serveActionHomes({
+      homes: [
+        { key: 'index', serverUrl: endpoint, serverIdentityId, accountId: directoryAccountId, currentAccount: true },
+        { key: 'home', serverUrl: 'https://reader-home.example.test', accountId, currentAccount: true },
+      ],
+      route: request => {
+        if (request.path === linkPath) {
+          expect(request).toMatchObject({ home: 'home', accountId });
+          return linked ? Response.json({ v: 1, issuerSubjectId: directoryAccountId }) : new Response(null, { status: 404 });
+        }
+        if (request.path === credentialPath) {
+          expect(request).toMatchObject({ home: 'index', accountId: directoryAccountId });
+          issued += 1;
+          return Response.json({ token: 'linked-publisher-credential' });
+        }
+        if (!request.path.startsWith(root)) return undefined;
+        expect(request.home).toBe('index');
+        expect(request.headers.get('Authorization') === 'Bearer linked-publisher-credential').toBe(true);
+        if (request.path === likePath) {
+          expect(request.body).toEqual({ liked: true });
+          liked = true;
+        }
+        if (request.path === followPath) {
+          expect(request.body).toEqual({ following: true });
+          following = true;
+        }
+        if (request.path === `${item}/engagement`) return Response.json({ liked, following });
+        if (request.path === `${root}/following`) return Response.json({ listings: [] });
+        return Response.json({ recorded: true });
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const [destination] = resolveStorePublishDestinations({
+      scope, homeCommunityIndexEnabled: false, cloudCommunityPublishEnabled: true,
+      homeLabel: 'Home', accountServiceLabel: 'Community', accountServiceTarget: target,
+    });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: createServedHomeAccountToken(directoryAccountId) });
+    try {
+      await expect(recordCommunityIndexUse(destination!, pack.slug)).resolves.toMatchObject({
+        ok: false, code: 'action', failure: { errorCode: 'directory_identity_not_linked' },
+      });
+      expect(issued).toBe(0);
+      linked = true;
+      const routing = await readStorePublisherActionRouting(destination!);
+      const context = { surface: 'ui', authority: 'present_user' } as const;
+      const run = scopedHomeActionExecutor(scope).confirmed;
+      await expect(run(COMMUNITY_INDEX_ACTION_IDS_V1.like, { slug: pack.slug, liked: true, ...routing }, context)).resolves.toMatchObject({ ok: true });
+      await expect(run(COMMUNITY_INDEX_ACTION_IDS_V1.follow, { accountId: 'store-creator', following: true, ...routing }, context)).resolves.toMatchObject({ ok: true });
+      await expect(recordCommunityIndexUse(destination!, pack.slug)).resolves.toEqual({ ok: true, value: { recorded: true } });
+      await expect(readFollowedCommunityListings(destination!)).resolves.toEqual({ ok: true, value: { listings: [] } });
+      await expect(scopedHomeActionExecutor(scope).confirmed(
+        COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead, { slug: pack.slug, ...routing }, context,
+      )).resolves.toMatchObject({ ok: true, result: { liked: true, following: true } });
+    } finally {
+      await TokenStorage.accountDirectoryAuthCredentials.remove(target);
     }
   });
 

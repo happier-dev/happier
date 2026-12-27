@@ -119,6 +119,9 @@ export const COMMUNITY_INDEX_PUBLISHER_ACTION_IDS_V1 = [
   COMMUNITY_INDEX_ACTION_IDS_V1.updateMetadata, COMMUNITY_INDEX_ACTION_IDS_V1.withdraw,
   COMMUNITY_INDEX_ACTION_IDS_V1.appeal, COMMUNITY_INDEX_ACTION_IDS_V1.mine,
   COMMUNITY_INDEX_ACTION_IDS_V1.publisherPreview,
+  COMMUNITY_INDEX_ACTION_IDS_V1.use, COMMUNITY_INDEX_ACTION_IDS_V1.like,
+  COMMUNITY_INDEX_ACTION_IDS_V1.follow, COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead,
+  COMMUNITY_INDEX_ACTION_IDS_V1.following,
 ] as const;
 const communityIndexPublisherActionIds: ReadonlySet<string> = new Set(COMMUNITY_INDEX_PUBLISHER_ACTION_IDS_V1);
 export function isCommunityIndexPublisherActionIdV1(actionId: string): actionId is typeof COMMUNITY_INDEX_PUBLISHER_ACTION_IDS_V1[number] {

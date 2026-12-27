@@ -7427,14 +7427,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (replaceArtifactId && !reviewAdmitted && (isAgentCaller(ctx) || ctx.surface === 'mcp')) {
           return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };
         }
+        let useSource: import('../registries/registrySourcesV1.js').RegistrySourceDescriptorV1 | undefined;
         let countsTowardHomeUse = false;
         const read = completeActionResult(await deps.registryActionExecute({
           actionId: REGISTRY_ITEMS_READ_ACTION_ID_V1, input: { kind, ...source }, context: ctx,
           onReadSources: replaceArtifactId || !deps.homeDomainAction ? undefined : (sources, home) => {
-            if (!home) return;
             const sourceId = resolveLegacyRegistrySourceRefV1(source.sourceId);
-            const selected = sources.find(entry => entry.id === sourceId);
-            countsTowardHomeUse = selected !== undefined && findCommunityIndexRegistrySourceV1([selected], home.url) !== undefined;
+            useSource = sources.find(entry => entry.id === sourceId);
+            countsTowardHomeUse = useSource !== undefined && home !== null
+              && findCommunityIndexRegistrySourceV1([useSource], home.url) !== undefined;
           },
         }));
         if (!read.ok) return read;
@@ -7468,10 +7469,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!receipt.success || receipt.data.artifactId !== copy.artifactId) {
           return invalidActionOutputFailure(receipt.success ? undefined : receipt.error);
         }
-        if (countsTowardHomeUse && deps.homeDomainAction) {
+        if (useSource && deps.homeDomainAction) {
           try {
-            await deps.homeDomainAction({ actionId: COMMUNITY_INDEX_ACTION_IDS_V1.use, input: { slug: source.itemId },
-              context: ctx, signal: ctx.signal });
+            const destination = countsTowardHomeUse ? undefined : await deps.resolveConnectedStoreUseDestination?.(useSource, ctx);
+            if (countsTowardHomeUse || destination) {
+              await deps.homeDomainAction({ actionId: COMMUNITY_INDEX_ACTION_IDS_V1.use,
+                input: { slug: source.itemId, ...(destination ? { destination } : {}) }, context: ctx, signal: ctx.signal });
+            }
           } catch {
             // The private copy has already been saved. Use is an ancillary catalog signal.
           }

@@ -53,6 +53,10 @@ import { isStoreArtifactPayload, isStoreExactDocumentPayload, openStoreCrewCopy 
 import { StoreListingFacts, type StoreListingFactRow } from './StoreListingFacts';
 import { showStoreReportSheet } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
+import { useStorePublishDestinations } from './publish/useStorePublishDestinations';
+import { readStorePublisherActionRouting, storePublishDestinationForSource,
+    type StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
+import type { CommunityIndexPublisherDestinationV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
 import { HappyError } from '@/utils/errors/errors';
@@ -106,7 +110,11 @@ type StoreListingEngagementMutation =
     | Readonly<{ kind: 'like'; actionId: typeof COMMUNITY_INDEX_ACTION_IDS_V1.like; input: Readonly<{ slug: string; liked: boolean }> }>
     | Readonly<{ kind: 'follow'; actionId: typeof COMMUNITY_INDEX_ACTION_IDS_V1.follow; input: Readonly<{ accountId: string; following: boolean }> }>;
 
-type StoreListingEngagement = Readonly<{ identity: string; value: CommunityIndexEngagementV1 }>;
+type StoreListingEngagement = Readonly<{
+    identity: string;
+    value: CommunityIndexEngagementV1;
+    destination?: CommunityIndexPublisherDestinationV1;
+}>;
 
 type StoreListingEngagementToggles = Readonly<{
     like: StoreListingToggle | null;
@@ -115,21 +123,20 @@ type StoreListingEngagementToggles = Readonly<{
 
 const NO_ENGAGEMENT: StoreListingEngagementToggles = { like: null, follow: null };
 
-/**
- * Store detail invokes the Index's typed actions only through the Account whose
- * Home actually serves this listing. The checked state comes from that same
- * Home's private read rather than the public Registry representation.
- */
+/** Read and change engagement at the exact Index that serves the listing. */
 function useStoreListingEngagement(
-    scope: ServerAccountScope | null,
+    destination: StorePublishDestination | undefined,
     summary: RegistryItemV1['summary'] | null | undefined,
 ): StoreListingEngagementToggles {
+    const scope = destination?.scope ?? null;
     const { executeForPresentation, executeValue, ready } = useMountedActionExecution(scope);
     const slug = summary?.itemId;
     const creatorAccountId = summary?.publisher?.accountId;
-    const viewerAccountId = scope?.accountId;
-    const engagementIdentity = scope && slug
-        ? JSON.stringify([scope.serverId, scope.accountId, slug, creatorAccountId ?? null])
+    const engagementIdentity = destination && slug
+        ? JSON.stringify([
+            destination.id, destination.scope.serverId, destination.scope.accountId,
+            destination.kind === 'account_service' ? destination.endpoint : null, slug, creatorAccountId ?? null,
+        ])
         : null;
     const [engagement, setEngagement] = React.useState<StoreListingEngagement | null>(null);
     const engagementIdentityRef = React.useRef(engagementIdentity);
@@ -138,22 +145,25 @@ function useStoreListingEngagement(
     const followId = COMMUNITY_INDEX_ACTION_IDS_V1.follow;
     React.useEffect(() => {
         setEngagement(null);
-        if (!ready || !slug || !engagementIdentity) return;
+        if (!ready || !slug || !engagementIdentity || !destination) return;
         let active = true;
-        void executeValue(COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead, { slug }).then(
-            next => {
-                if (active) setEngagement({ identity: engagementIdentity, value: CommunityIndexEngagementV1Schema.parse(next) });
-            },
-        ).catch(() => { if (active) setEngagement(null); });
+        void (async () => {
+            const routing = await readStorePublisherActionRouting(destination);
+            if (!active || !routing) return;
+            const next = await executeValue(COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead, { slug, ...routing });
+            if (active) setEngagement({ identity: engagementIdentity, value: CommunityIndexEngagementV1Schema.parse(next), ...routing });
+        })().catch(() => { if (active) setEngagement(null); });
         return () => { active = false; };
-    }, [engagementIdentity, executeValue, ready, slug]);
+    }, [destination, engagementIdentity, executeValue, ready, slug]);
     // Each press returns its mutation's promise to its own button, whose pressable holds it pending; Like and Follow
     // never share a pending slot.
     const run = React.useCallback(async (mutation: StoreListingEngagementMutation) => {
-        if (!ready || !engagementIdentity) return;
+        if (!ready || !engagementIdentity || engagement?.identity !== engagementIdentity) return;
         const identity = engagementIdentity;
         try {
-            const result = await executeForPresentation(mutation.actionId, mutation.input);
+            const result = await executeForPresentation(mutation.actionId, {
+                ...mutation.input, ...(engagement.destination ? { destination: engagement.destination } : {}),
+            });
             if (result && engagementIdentityRef.current === identity) {
                 presentActionExecutionResult(result);
                 if (result.ok) setEngagement(current => current?.identity === identity ? {
@@ -168,7 +178,8 @@ function useStoreListingEngagement(
                 Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.unknown'));
             }
         }
-    }, [engagementIdentity, executeForPresentation, ready]);
+    }, [engagement, engagementIdentity, executeForPresentation, ready]);
+    const viewerAccountId = engagement?.destination?.accountId ?? scope?.accountId;
     return React.useMemo(() => {
         if (!viewerAccountId || !slug || !engagement || engagement.identity !== engagementIdentity) return NO_ENGAGEMENT;
         const { value } = engagement;
@@ -241,7 +252,7 @@ type StoreArtifactListingContent = Readonly<{
     render: (item: RegistryItemV1, recipient: ServerAccountScope | null) => React.ReactNode;
     hint: string;
     actionLabel: string;
-    adopt: (source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime, reportScope: ServerAccountScope | null) => Promise<void>;
+    adopt: (source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime, destination: StorePublishDestination | undefined) => Promise<void>;
 }>;
 
 function StoreArtifactListing({ kind, reference, openRoute, children, content }: Readonly<{
@@ -256,10 +267,13 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
         ...(reference.version ? { version: reference.version } : {}),
         ...(reportTarget ? { creatorProfile: true } : {}),
         ...(reportTarget ? { listingDetails: true } : {}) });
-    const reportScope = reportTarget?.kind === 'governed' ? reportTarget.scope : null;
     const recipient = useActiveServerAccountScope();
-    const sourceTitle = useRegistrySourceDescriptor(reference.sourceId)?.title;
-    const engagement = useStoreListingEngagement(reportScope, read.item?.summary);
+    const source = useRegistrySourceDescriptor(reference.sourceId);
+    const sourceTitle = source?.title;
+    const storeScope = useAccountSettingsScope(!!reportTarget);
+    const { destinations } = useStorePublishDestinations(storeScope);
+    const destination = storePublishDestinationForSource(destinations, source);
+    const engagement = useStoreListingEngagement(destination, read.item?.summary);
     // The Like button beside Use carries the public count only when the footer shows it; otherwise the byline does.
     const likeInFooter = Boolean(recipient) && engagement.like !== null;
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
@@ -311,7 +325,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 const lifetime = captureActiveServerAccountScopeLifetime();
                 if (!lifetime || lifetime.scope.serverId !== recipient.serverId || lifetime.scope.accountId !== recipient.accountId) return null;
                 if (content) {
-                    await content.adopt(source, lifetime, reportScope);
+                    await content.adopt(source, lifetime, destination);
                     return null;
                 }
                 if (storeWorkflowNeedsChoices(payload)) {
@@ -333,7 +347,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                                 : null;
                 if (!itemId) return null;
                 if (payload.kind === 'workflow' || payload.kind === 'designTemplate' || payload.kind === 'designSystem') {
-                    adoption.recordStoreUse(reportScope, source);
+                    adoption.recordStoreUse(destination, source);
                 }
                 if (payload.kind === 'botTemplate' && lifetime.isCurrent()) {
                     setMade({ listingKey, artifactId: itemId, version: payload.version });
@@ -378,7 +392,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 },
             };
         } } : {}),
-    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
+    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, reportTarget, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 
@@ -468,9 +482,9 @@ export function StoreCrewKindListing(props: RegistryListingProps) {
         },
         hint: t('crews.makeOwnHint'),
         actionLabel: t('crews.makeMyOwn'),
-        adopt: async (source, recipient, reportScope) => {
+        adopt: async (source, recipient, destination) => {
             const { prepareStoreCrewDraft } = await import('./community/adoptStoreItem');
-            openDraft(await prepareStoreCrewDraft(source, recipient, reportScope), recipient.scope);
+            openDraft(await prepareStoreCrewDraft(source, recipient, destination), recipient.scope);
         },
     }), [openDraft]);
     return <StoreArtifactListing kind="crew" reference={reference} openRoute={openRoute} content={content}>

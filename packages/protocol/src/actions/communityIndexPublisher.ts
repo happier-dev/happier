@@ -4,6 +4,7 @@ import {
   CommunityIndexMetadataPatchV1Schema, CommunityIndexPublishInputV1Schema,
   CommunityIndexRepublishInputV1Schema, CommunityIndexReportDetailsInputV1Schema,
   CommunityIndexPublisherPreviewQueryV1Schema, CommunityIndexSlugParamsV1Schema,
+  CommunityIndexCreatorParamsV1Schema, CommunityIndexFollowInputV1Schema, CommunityIndexLikeInputV1Schema,
 } from '../registries/communityIndexV1.js';
 
 /** Host routing only. The selected Account Service's credential owner admits the exact saved target. */
@@ -25,9 +26,16 @@ export const CommunityIndexRepublishActionInputV1Schema = lazyZodSchema(() => z.
 export const CommunityIndexMetadataActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexMetadataPatchV1Schema.shape, destination,
 }).check(z.refine(({ slug: _slug, destination: _destination, ...patch }) => CommunityIndexMetadataPatchV1Schema.safeParse(patch).success)));
-export const CommunityIndexWithdrawActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const CommunityIndexListingActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...CommunityIndexSlugParamsV1Schema.shape, destination,
 }));
+export const CommunityIndexLikeActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexLikeInputV1Schema.shape, destination,
+}));
+export const CommunityIndexFollowActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...CommunityIndexCreatorParamsV1Schema.shape, ...CommunityIndexFollowInputV1Schema.shape, destination,
+}));
+export const CommunityIndexFollowingActionInputV1Schema = lazyZodSchema(() => z.strictObject({ destination }));
 /** The two publisher reads name the same optional slug the Home reads take, plus the connected Index. */
 export const CommunityIndexPublisherReadActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...CommunityIndexPublisherPreviewQueryV1Schema.shape, destination,

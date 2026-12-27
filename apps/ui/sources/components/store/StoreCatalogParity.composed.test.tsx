@@ -101,7 +101,9 @@ it('D7 draws curated app marks from one source listing without acquiring app pay
 
 async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow' | 'botTemplate' | 'crew',
     handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>, sourceServerUrl?: string,
-    alsoKinds: readonly RegistryKindV1[] = [], offersCommunity = kind === 'workflow' || kind === 'botTemplate' || kind === 'crew') {
+    alsoKinds: readonly RegistryKindV1[] = [],
+    offersCommunity = kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew',
+    offersConnectedCommunity = false) {
     const serverUrl = `https://store-parity-${suffix}.test`;
     const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -121,10 +123,16 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
     const baseFeatures = createRootLayoutFeaturesResponse();
     const serverFeatures = {
         ...baseFeatures,
-        features: { ...baseFeatures.features, workflows: { enabled: true }, communityIndex: { enabled: true } },
+        features: { ...baseFeatures.features, workflows: { enabled: true },
+            communityIndex: { enabled: offersCommunity } },
     };
+    if (offersConnectedCommunity) {
+        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        expect(tryWriteServerEnabledBitInPlace(serverFeatures, 'happierCloud.publishToCommunity', true)).toBe(true);
+    }
+    const offeredFeatures = offersCommunity || offersConnectedCommunity ? { serverFeatures } : {};
     const fixture = await createPlainArtifactHomeFixture(serverUrl, { accountId: 'alice', currentAccount: true, handleExternalRequest,
-        ...(offersCommunity ? { serverFeatures } : {}),
+        ...offeredFeatures,
         handleRequest: async (path, init) => {
             const catalogResponse = await catalog.handle(path, init);
             if (catalogResponse) return catalogResponse;
@@ -137,6 +145,10 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
             return Response.json(response.body);
         } });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    if (offersCommunity || offersConnectedCommunity) {
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId: fixture.home.id, snapshot: { status: 'ready', features: serverFeatures } });
+    }
     await fixture.hydrateAccountSettings();
     return { sourceId, sourceUrl, serverUrl, serverIdentityId, fixture,
         serve: (handler: NonNullable<typeof transport>) => { transport = handler; },
@@ -1288,6 +1300,105 @@ it('reports a Community listing through its foreign public Index without forward
     }
 });
 
+it.each([true, false])('opens and uses the connected Store with Home link present = %s', async linked => {
+    const endpoint = 'https://linked-store-engagement.test';
+    const serverIdentityId = 'srv_linked_store_engagement';
+    const directoryAccountId = 'reader-at-store';
+    const slug = 'connected-pack';
+    const prefix = '/v1/community-index';
+    const listingPath = `${prefix}/listings/${slug}`;
+    const publisherCredentialPath = '/v1/account-directory/community-index/publisher-credential';
+    const sourceId = deriveMarketplaceSourceId(`${endpoint}${prefix}/catalog.json`);
+    const summary = { sourceId, kind: 'asset', itemId: slug, title: 'Linked icons', version: '2',
+        publisher: { name: 'Ana Ruiz', accountId: 'creator-ana' },
+        assetPackMetadata: { itemType: 'sticker', itemCount: 1 } };
+    const payload = { kind: 'asset', itemType: 'sticker', version: '2', items: [{ id: 'wave', label: 'Wave',
+        mediaType: 'image/png', contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] };
+    const effects: Array<Readonly<{ path: string; body: unknown }>> = [];
+    let engagement = { liked: false, following: false };
+    let linkReads = 0;
+    let mints = 0;
+    const { fixture, serve } = await setup('asset-linked-engagement', 'asset', async (url, init) => {
+        const { origin, pathname: path } = new URL(url);
+        if (origin !== endpoint) return null;
+        const auth = new Headers(init?.headers).get('Authorization');
+        if (path === `${listingPath}/versions/2`) {
+            expect(auth).toBeNull();
+            return Response.json({ fetchedAt: 1, summary, payload });
+        }
+        if (path === publisherCredentialPath) {
+            mints++;
+            expect(auth === `Bearer ${directoryToken}`).toBe(true);
+            return Response.json({ token: 'linked-engagement-test-credential' });
+        }
+        if (!path.startsWith(prefix)) return null;
+        expect(auth === 'Bearer linked-engagement-test-credential').toBe(true);
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+        effects.push({ path, body });
+        if (path === `${listingPath}/engagement`) return Response.json(engagement);
+        if (path === `${prefix}/following`) return Response.json({ listings: engagement.following ? [summary] : [] });
+        if (path === `${listingPath}/like`) engagement = { ...engagement, liked: body.liked };
+        if (path === `${prefix}/creators/creator-ana/follow`) engagement = { ...engagement, following: body.following };
+        if (path === `${listingPath}/use`) expect(fixture.boundary.list()).toHaveLength(1);
+        return Response.json({ recorded: true });
+    }, endpoint, [], false, true);
+    const { buildAccountDirectoryLinkHttpPathV1 } = await import('@happier-dev/protocol/auth/accountDirectory');
+    serve(async (path) => {
+        if (path !== buildAccountDirectoryLinkHttpPathV1(serverIdentityId)) return null;
+        linkReads++;
+        return linked ? Response.json({ v: 1, issuerSubjectId: directoryAccountId }) : new Response(null, { status: 404 });
+    });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { getAccountServiceEndpointSnapshot, setAccountServiceEndpoint, DEFAULT_ACCOUNT_SERVICE_ENDPOINT } =
+        await import('@/sync/domains/server/serverProfiles');
+    const service = getAccountServiceEndpointSnapshot();
+    const target = { endpoint, serverIdentityId };
+    const directoryToken = createServedHomeAccountToken(directoryAccountId);
+    await setAccountServiceEndpoint({ url: endpoint, serverIdentityId, source: 'user' });
+    await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: directoryToken });
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: slug, version: '2' } as const;
+    const open = () => renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    try {
+        const screen = await open();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset:primary')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(linkReads).toBeGreaterThan(0));
+        if (linked) {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
+            await screen.pressByTestIdAsync('store.listing.like');
+            await screen.pressByTestIdAsync('store.listing.follow');
+            await waitForHomeGovernance(() => expect(engagement).toEqual({ liked: true, following: true }));
+        } else {
+            expect(screen.findByTestId('store.listing.like')).toBeNull();
+            expect(screen.findByTestId('store.listing.follow')).toBeNull();
+        }
+        await screen.pressByTestIdAsync('store.asset:primary');
+        await waitForHomeGovernance(() => expect(fixture.boundary.list()).toHaveLength(1));
+        if (linked) {
+            await waitForHomeGovernance(() => expect(effects).toContainEqual({ path: `${listingPath}/use`, body: {} }));
+            expect(effects).toContainEqual({ path: `${listingPath}/like`, body: { liked: true } });
+            expect(effects).toContainEqual({ path: `${prefix}/creators/creator-ana/follow`, body: { following: true } });
+        } else {
+            await waitForHomeGovernance(() => expect(linkReads).toBeGreaterThan(1));
+            expect(mints).toBe(0);
+            expect(effects).toEqual([]);
+        }
+        await screen.unmount();
+        if (linked) {
+            const { StoreFollowingSection } = await import('./community/StoreFollowingSection');
+            const reopened = await renderScreen(<><StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />
+                <StoreFollowingSection /></>);
+            await waitForHomeGovernance(() => expect(reopened.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
+            expect(reopened.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(true);
+            await waitForHomeGovernance(() => expect(reopened.findByTestId(`store.following.row.${slug}`)).not.toBeNull());
+            await reopened.unmount();
+        }
+    } finally {
+        await TokenStorage.accountDirectoryAuthCredentials.remove(target);
+        await setAccountServiceEndpoint(service ?? DEFAULT_ACCOUNT_SERVICE_ENDPOINT);
+    }
+});
+
 it('sends Like and Follow through the listing source’s typed Community Actions', async () => {
     const { answer, serve, sourceId } = await setup('asset-engagement', 'asset');
     const requests: Array<Readonly<{ path: string; body: unknown }>> = [];
@@ -1336,17 +1447,25 @@ it('sends Like and Follow through the listing source’s typed Community Actions
         await screen.pressByTestIdAsync('store.listing.follow');
         await waitForHomeGovernance(() => expect(requests).toContainEqual({ path: '/v1/community-index/creators/creator-ana/follow', body: { following: false } }));
         const { storage } = await import('@/sync/domains/state/storage');
-        const { applyPromptLibraryCatalogAcknowledgedRecord, getPromptLibraryCatalogValue } =
-            await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        const { getPromptLibraryCatalogValue } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        const { writePromptLibraryRecord } = await import('@/sync/api/account/apiPromptLibraryCatalog');
         const scope = storage.getState().settingsScope;
         const snapshot = getPromptLibraryCatalogValue(scope, 'registry-sources');
         if (!scope || !snapshot.value || typeof snapshot.revision !== 'number') throw new Error('Expected the live registry-source setting');
-        await act(async () => applyPromptLibraryCatalogAcknowledgedRecord(scope, { key: 'registry-sources', value: {
-            ...snapshot.value,
-            sources: snapshot.value.sources.map(source => source.id === sourceId
-                ? { ...source, url: 'https://another-home.example.test/v1/community-index/catalog.json' }
-                : source),
-        } }, snapshot.revision + 1, true));
+        const { value, revision } = snapshot;
+        await act(async () => {
+            const receipt = await writePromptLibraryRecord(scope, {
+                expectedRevision: revision,
+                record: { key: 'registry-sources', value: { ...value,
+                    // Moving the user catalog frees the generated Home source with the old ID. Retire that source too.
+                    disabledSourceIds: [...value.disabledSourceIds, sourceId],
+                    sources: value.sources.map(source => source.id === sourceId
+                        ? { ...source, url: 'https://another-home.example.test/v1/community-index/catalog.json' }
+                        : source),
+                } },
+            });
+            expect(receipt.status).toBe('updated');
+        });
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).toBeNull());
         expect(screen.findByTestId('store.listing.follow')).toBeNull();
         expect(requests.filter(request => request.path === '/v1/community-index/listings/hello/engagement')).toHaveLength(1);

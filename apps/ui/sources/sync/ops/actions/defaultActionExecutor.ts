@@ -3094,6 +3094,10 @@ function deferActionPort<T>(create: () => T): () => T {
     get profileActionExecute() { return readProfileAction(); },
     randomUUID,
     get registryActionExecute() { return readRegistryAction(); },
+    resolveConnectedStoreUseDestination: accountContext ? async (source, context) => {
+      const { resolveConnectedStoreUseDestination } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
+      return resolveConnectedStoreUseDestination(accountContext.accountLifetime.scope, source, context.signal);
+    } : undefined,
     get mcpServerAction() { return readMcpServerAction(); },
     get providerActionExecute() { return readProviderAction(); },
     get remoteHostActionExecute() { return readRemoteHostAction(); },
