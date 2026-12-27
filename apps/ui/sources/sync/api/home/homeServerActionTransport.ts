@@ -18,7 +18,14 @@ import { isLegacyHomeAccountToken, readCredentialAuthorityKind } from '@/auth/co
 import {
     TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1, TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchResultV1Schema,
 } from '@happier-dev/protocol/teams/projections';
-import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
+import {
+    TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1,
+    TEAM_GROUPS_LIST_BATCH_PATH_V1,
+    TeamGroupsListBatchResultV1Schema,
+    teamErrorHttpStatusV1,
+    type TeamGroupsListBatchItemInputV1,
+    type TeamGroupsListInputV1,
+} from '@happier-dev/protocol/teams';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { isAbortError } from '@/sync/http/abortError';
@@ -218,6 +225,53 @@ function readTeamSummaryBatch(readTransport: CapturedServerReadTransport, teamId
     }, { scope: [readTransport.scope ?? readTransport.key, readTransport.key], signal });
 }
 
+type BatchableTeamRead =
+    | Readonly<{ kind: 'summary'; teamId: string }>
+    | Readonly<{ kind: 'groups'; query: TeamGroupsListInputV1 }>;
+
+async function readTeamGroupsBatch(
+    readTransport: CapturedServerReadTransport,
+    query: TeamGroupsListInputV1,
+    signal?: AbortSignal,
+): Promise<TeamBatchAnswer | undefined> {
+    const { teamId, archived, limit, cursor } = query;
+    const id = JSON.stringify({ teamId, limit, cursor: cursor ?? undefined } satisfies TeamGroupsListBatchItemInputV1);
+    const answers = await teamBatchReads.run('team-groups-v1:' + archived, [id], async (ids, sharedSignal, publish) => {
+        const results = new Map<string, TeamBatchAnswer | undefined>();
+        if (ids.length === 1) return new Map([[ids[0]!, undefined]]);
+        for (let start = 0; start < ids.length; start += TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1) {
+            const keys = ids.slice(start, start + TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1);
+            // The local keys are serialized from admitted queries. The batch echoes Team ids in request order.
+            const items = keys.map(key => JSON.parse(key) as TeamGroupsListBatchItemInputV1);
+            const chunk = await readTransport.read(TEAM_GROUPS_LIST_BATCH_PATH_V1, {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ v: 1, archived, items }), signal: sharedSignal,
+            }, undefined, async response => {
+                const forAll = (answer: TeamBatchAnswer | undefined) => new Map(keys.map(key => [key, answer]));
+                if (response.status === 404) return forAll(undefined);
+                const body = await readJsonBody(response);
+                if (!response.ok) return forAll({ status: response.status, body });
+                const batch = TeamGroupsListBatchResultV1Schema.safeParse(body);
+                if (!batch.success) return forAll({ status: 200, body: null });
+                const rows = batch.data.results;
+                if (rows.length !== items.length || rows.some((row, index) => row.teamId !== items[index]?.teamId)) {
+                    return forAll(undefined);
+                }
+                return new Map(keys.map((key, index): [string, TeamBatchAnswer] => {
+                    const row = rows[index]!;
+                    return [key, row.ok
+                        ? { status: 200, body: { items: row.items, nextCursor: row.nextCursor } }
+                        : { status: teamErrorHttpStatusV1(row.error), body: { error: row.error } }];
+                }));
+            });
+            for (const [key, answer] of chunk) results.set(key, answer);
+            publish(chunk);
+        }
+        return results;
+    }, { scope: [readTransport.scope ?? readTransport.key, readTransport.key], signal });
+    return answers.get(id);
+}
+
 export type HomeDomainRequestAuthority = Readonly<{
     request: ServerFetch;
     assertCurrent: () => void;
@@ -249,8 +303,8 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     preference?: Readonly<{ headerName: string; headerValue: string }>;
     /** The operator's TLS connection supplies the evidence for this read. */
     certificateEvidence?: true;
-    /** An admitted UI teams.get read eligible for a negotiated physical batch. */
-    batchableTeamId?: string;
+    /** An admitted UI Team read eligible for a negotiated physical batch. */
+    batchableTeamRead?: BatchableTeamRead;
     signal?: AbortSignal;
     /** An Agent, plugin or caller-authored document's invocation: the Home must not treat it as the person. */
     authorityCeiling?: 'account_automation';
@@ -269,11 +323,13 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
             & Partial<Pick<ServerAccountRequestAuthority, 'context' | 'readTransport'>>) => {
             params.requestAuthority?.assertCurrent();
             const credentials = params.requestAuthority?.credentials ?? authority.context?.credentials;
-            if (params.batchableTeamId && authority.readTransport && credentials
+            const teamRead = params.batchableTeamRead;
+            if (teamRead && authority.readTransport && credentials
                 && readCredentialAuthorityKind(credentials.token) === 'account' && !isLegacyHomeAccountToken(credentials.token)) {
-                const batch = await readTeamSummaryBatch(authority.readTransport, params.batchableTeamId, params.signal);
+                const answer = teamRead.kind === 'groups'
+                    ? await readTeamGroupsBatch(authority.readTransport, teamRead.query, params.signal)
+                    : (await readTeamSummaryBatch(authority.readTransport, teamRead.teamId, params.signal)).get(teamRead.teamId);
                 params.requestAuthority?.assertCurrent();
-                const answer = batch.get(params.batchableTeamId);
                 if (answer) {
                     if (answer.status !== 200) return classifyAnswer<TCode>(answer.status, answer.body, params.errorSchema);
                     const parsed = params.schema.safeParse(answer.body);

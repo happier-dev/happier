@@ -24,13 +24,14 @@ import {
     TeamCredentialErrorCodeV1Schema,
     teamCredentialErrorHttpStatusV1,
     TeamErrorCodeV1Schema,
+    type TeamGroupsListInputV1,
+    TeamRefInputV1Schema,
     teamErrorHttpStatusV1,
 } from '@happier-dev/protocol/teams';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { TeamRefInputV1Schema } from '@happier-dev/protocol/teams';
 
 import { homeDomainFailureKindForHttpStatus, requestHomeDomain, type HomeDomainFailure, type HomeDomainResult } from './homeServerActionTransport';
 
@@ -268,11 +269,19 @@ export function createHomeDomainActionExecutorForScope(
         if (readCurrentness?.() === false) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
         const retiredSessionId = actionId === 'session.delete' && typeof input === 'object' && input !== null
             && 'sessionId' in input && typeof input.sessionId === 'string' ? input.sessionId : null;
-        const features = actionId === 'teams.get' && context?.surface === 'ui'
-            && context.authority === 'present_user' && !preparedRequest
+        const features = (actionId === 'teams.get' || actionId === 'teams.groups.list')
+            && context?.surface === 'ui' && context.authority === 'present_user' && !preparedRequest
             ? readKnownServerFeaturesSnapshot({ serverId: scope.serverId }) : null;
-        const teamRef = features?.status === 'ready' && features.features.capabilities.teams?.summariesReadBatchVersion === 1
-            ? TeamRefInputV1Schema.safeParse(input) : null;
+        const teams = features?.status === 'ready' ? features.features.capabilities.teams : undefined;
+        let batchableTeamRead: Parameters<typeof requestHomeDomain>[0]['batchableTeamRead'];
+        if (actionId === 'teams.get' && teams?.summariesReadBatchVersion === 1) {
+            const teamRef = TeamRefInputV1Schema.safeParse(input);
+            if (teamRef.success) batchableTeamRead = { kind: 'summary', teamId: teamRef.data.teamId };
+        }
+        if (actionId === 'teams.groups.list' && teams?.groupsListBatchVersion === 1) {
+            // HTTP binding already parsed this Action's exact wire schema.
+            batchableTeamRead = { kind: 'groups', query: request.body as TeamGroupsListInputV1 };
+        }
         const result = await requestHomeDomain<unknown, string>({
             scope,
             method: request.method,
@@ -282,7 +291,7 @@ export function createHomeDomainActionExecutorForScope(
             ...(requestAuthority ? { requestAuthority } : {}),
             effect: spec.sideEffectClass === 'read' ? 'read' : 'write',
             ...(actionId === 'home.mtls.test' ? { certificateEvidence: true as const } : {}),
-            ...(teamRef?.success ? { batchableTeamId: teamRef.data.teamId } : {}),
+            ...(batchableTeamRead ? { batchableTeamRead } : {}),
             // The host-stamped caller authority travels to the Home, as on every other Account transport.
             ...(context?.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
             ...(actionId === PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1
