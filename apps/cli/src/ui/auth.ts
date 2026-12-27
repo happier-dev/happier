@@ -1,7 +1,7 @@
 import { buildTerminalInstallationBindingCandidate, recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { decodeBase64, encodeBase64, encodeBase64Url } from "@/api/encryption";
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { configuration, reloadConfiguration } from "@/configuration";
+import { configuration } from "@/configuration";
 import { createHash, randomBytes } from "node:crypto";
 import tweetnacl from 'tweetnacl';
 import { delay, delayUnrefAbortable } from "@/utils/time";
@@ -26,6 +26,8 @@ import { activeMachineRegistrationServerId, ensureLocalMachineId, readMachineReg
 import { logger } from './logger';
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
 import { ensureDaemonRunningForSessionCommand, shouldAutoStartDaemonAfterAuth } from '@/daemon/ensureDaemon';
+import { getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 import { buildConfigureServerLinks, buildTerminalConnectLinks } from '@happier-dev/cli-common/links';
 import { HAPPIER_APP_STORE_SHORT_URL, HAPPIER_GOOGLE_PLAY_SHORT_URL } from '@happier-dev/protocol/server/urls';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
@@ -83,6 +85,7 @@ type InteractiveTerminalAuthContext = Readonly<{
     pairing: TerminalPairingAuthentication;
     serverIdentityId: string;
     target: ResolvedHomeTarget;
+    linkUrls: Readonly<{ serverUrl: string; webappUrl: string }>;
     runtime: TerminalAuthEnrollmentRuntime;
     signal?: AbortSignal;
     retainedCredentialForMaterialRecovery?: StoredCredentials;
@@ -174,7 +177,7 @@ function printMobileLinkMissingServerUrlHint(params: Readonly<{ serverUrl: strin
     console.log('');
 }
 
-async function applyAutoPublicServerUrlFromTailscaleServeBestEffort(): Promise<void> {
+async function inferPublicPairingUrlFromTailscaleServe(serverId: string): Promise<string | undefined> {
     if (!shouldAutoInferPublicServerUrl()) return;
     if (String(process.env.HAPPIER_PUBLIC_SERVER_URL ?? '').trim()) return;
 
@@ -196,17 +199,12 @@ async function applyAutoPublicServerUrlFromTailscaleServeBestEffort(): Promise<v
     });
     if (!inferred) return;
 
-    process.env.HAPPIER_PUBLIC_SERVER_URL = inferred;
-    reloadConfiguration();
-
-    const serverId = String(configuration.activeServerId ?? '').trim();
-    if (!serverId) return;
-
     try {
         await recordServerProfileTailscaleServe(serverId, serverUrl, inferred);
     } catch {
-        // Best effort: this invocation already has the inferred route.
+        // Best effort: the pairing links can still use the inferred route.
     }
+    return getOrganizationPolicyLock(configuration.organizationPolicy, 'home') ? undefined : inferred;
 }
 
 function rehydrateRelayScopeEnvFromConfiguration(): void {
@@ -260,13 +258,9 @@ export async function doAuth(options: Readonly<{
     const target = await resolveTerminalAuthHomeTarget();
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
     if (!target) return null;
-    // Tailscale inference is a released URL-only compatibility adapter for
-    // legacy QR/deep links. A descriptor is already the route authority; adding
-    // and persisting another inferred route here would compete with descriptor
-    // publication/reconciliation and is unnecessary for Iroh first contact.
-    if (!target.descriptor) {
-        await applyAutoPublicServerUrlFromTailscaleServeBestEffort();
-    }
+    // Serve discovery supplies a route for URL-only pairing links. Configuration
+    // owns the selected Home and credential scope, and descriptors own their routes.
+    const inferredPublicUrl = target.descriptor ? undefined : await inferPublicPairingUrlFromTailscaleServe(serverId);
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
     const acquiredRuntime = await acquireTerminalAuthEnrollmentRuntime(
         target, target.preferredTransport, options.signal,
@@ -482,6 +476,14 @@ export async function doAuth(options: Readonly<{
         pairing,
         serverIdentityId: verifiedRuntime.homeServerIdentityId,
         target,
+        linkUrls: {
+            serverUrl: inferredPublicUrl ?? configuration.publicServerUrl,
+            webappUrl: inferredPublicUrl
+                && !process.env.HAPPIER_WEBAPP_URL?.trim()
+                && configuration.webappUrl === resolveDefaultWebappUrl(configuration.serverUrl, configuration.buildDefaultProfile)
+                ? resolveDefaultWebappUrl(inferredPublicUrl, configuration.buildDefaultProfile)
+                : configuration.webappUrl,
+        },
         runtime: acquiredRuntime.runtime,
         ...(options.beforePersistCredential ? { deferCredentialPersistence: true } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
@@ -515,7 +517,7 @@ function toTerminalConnectPairingContext(pairing: TerminalPairingAuthentication)
 
 function buildInteractiveTerminalConnectLinks(params: InteractiveTerminalAuthContext) {
     const common = {
-        webappUrl: configuration.webappUrl,
+        webappUrl: params.linkUrls.webappUrl,
         publicKeyB64Url: encodeBase64Url(params.keypair.publicKey),
         pairing: toTerminalConnectPairingContext(params.pairing),
         supportsTokenOnly: true,
@@ -528,7 +530,7 @@ function buildInteractiveTerminalConnectLinks(params: InteractiveTerminalAuthCon
         })
         : buildTerminalConnectLinks({
             ...common,
-            serverUrl: configuration.publicServerUrl,
+            serverUrl: params.linkUrls.serverUrl,
             verifiedApplicationUrl: params.target.applicationUrl,
             serverIdentityId: params.serverIdentityId,
         });
@@ -540,7 +542,7 @@ async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<Termi
 
     console.log('\nAuthenticate this machine\n');
     console.log(`Home: ${configuration.serverUrl}\n`);
-    printServerUrlReachabilityHint(configuration.serverUrl);
+    printServerUrlReachabilityHint(params.linkUrls.serverUrl);
     console.log('Recommended: use the mobile app first. It makes linking additional devices easier.');
     console.log(PHONE_APPROVAL_NOTE);
     console.log('');
@@ -563,10 +565,7 @@ async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<Termi
     const printConfigureLinksRaw = String(process.env.HAPPIER_AUTH_PRINT_CONFIGURE_LINKS ?? '').trim().toLowerCase();
     const printConfigureLinks = ['1', 'true', 'yes', 'on'].includes(printConfigureLinksRaw);
     if (printConfigureLinks) {
-        const configureLinks = buildConfigureServerLinks({
-            webappUrl: configuration.webappUrl,
-            serverUrl: configuration.serverUrl,
-        });
+        const configureLinks = buildConfigureServerLinks(params.linkUrls);
         console.log('Optional — Configure server in app/web (advanced)');
         console.log('Web (prefill + confirm):');
         console.log(configureLinks.webUrl);
@@ -659,7 +658,7 @@ async function printTerminalMobilePairing(mobileUrl: string): Promise<void> {
 async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
     console.log('\nConnect this computer\n');
     console.log(`Home: ${configuration.serverUrl}\n`);
-    printServerUrlReachabilityHint(configuration.serverUrl);
+    printServerUrlReachabilityHint(params.linkUrls.serverUrl);
     console.log('Approve this computer with Happier on your phone.');
     console.log(PHONE_APPROVAL_NOTE);
     console.log('If you already have a Happier account on another device, sign in with that same account.\n');
@@ -670,10 +669,7 @@ async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<Ter
     const printConfigureLinksRaw = String(process.env.HAPPIER_AUTH_PRINT_CONFIGURE_LINKS ?? '').trim().toLowerCase();
     const printConfigureLinks = ['1', 'true', 'yes', 'on'].includes(printConfigureLinksRaw);
     if (printConfigureLinks) {
-        const configureLinks = buildConfigureServerLinks({
-            webappUrl: configuration.webappUrl,
-            serverUrl: configuration.serverUrl,
-        });
+        const configureLinks = buildConfigureServerLinks(params.linkUrls);
         console.log('Optional — Configure server in app/web (advanced)');
         console.log('Web (prefill + confirm):');
         console.log(configureLinks.webUrl);
@@ -729,7 +725,7 @@ async function openTerminalWebLink(webUrl: string): Promise<void> {
 async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
     console.log('\nConnect this computer\n');
     console.log(`Home: ${configuration.serverUrl}\n`);
-    printServerUrlReachabilityHint(configuration.serverUrl);
+    printServerUrlReachabilityHint(params.linkUrls.serverUrl);
     console.log(`${PHONE_APPROVAL_NOTE}\n`);
     console.log('If you already have a Happier account on another device, sign in with that same account.\n');
 

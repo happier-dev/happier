@@ -17,6 +17,7 @@ const runTailscaleServeStatusMock = vi.fn<
 >();
 
 const displayQRCodeMock = vi.fn<typeof import('./qrcode').displayQRCode>();
+const openBrowserMock = vi.fn<typeof import('./openBrowser').openBrowser>().mockResolvedValue(false);
 const acquireTerminalAuthEnrollmentRuntimeMock = vi.fn();
 const machineRegistrationMocks = vi.hoisted(() => ({
   apiCreate: vi.fn(async () => ({})),
@@ -56,6 +57,11 @@ vi.mock('@/integrations/tailscale/tailscaleCommand', () => ({
 
 vi.mock('./qrcode', () => ({
   displayQRCode: (...args: Parameters<typeof displayQRCodeMock>) => displayQRCodeMock(...args),
+}));
+
+vi.mock('./openBrowser', async importOriginal => ({
+  ...await importOriginal<typeof import('./openBrowser')>(),
+  openBrowser: openBrowserMock,
 }));
 
 vi.mock('@/features/serverFeaturesClient', async importOriginal => ({
@@ -185,6 +191,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
   const envKeys = [
     'HAPPIER_HOME_DIR',
     'HAPPIER_SERVER_URL',
+    'HAPPIER_LOCAL_SERVER_URL',
     'HAPPIER_WEBAPP_URL',
     'HAPPIER_PUBLIC_SERVER_URL',
     'HAPPIER_ACTIVE_SERVER_ID',
@@ -201,6 +208,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     beforeStatusResponse = null;
     redirectedAuthPath = null;
     displayQRCodeMock.mockClear();
+    openBrowserMock.mockClear();
     fetchServerFeaturesSnapshotMock.mockClear();
     acquireTerminalAuthEnrollmentRuntimeMock.mockReset();
     machineRegistrationMocks.apiCreate.mockClear();
@@ -685,12 +693,32 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     }
   }, 15_000);
 
-  it('prefers Tailscale Serve https:// URL for QR/deep links when serverUrl is loopback and public url is unset', async () => {
+  it.each([
+    {
+      name: 'saved default app address',
+      savedWebappUrl: 'http://127.0.0.1:53545',
+      envWebappUrl: undefined,
+      expectedBrowserOrigin: 'https://my-machine.tailnet.ts.net',
+    },
+    {
+      name: 'custom saved app address',
+      savedWebappUrl: 'https://saved-app.example.test',
+      envWebappUrl: undefined,
+      expectedBrowserOrigin: 'https://saved-app.example.test',
+    },
+    {
+      name: 'custom app address from the environment',
+      savedWebappUrl: 'http://127.0.0.1:53545',
+      envWebappUrl: 'https://env-app.example.test',
+      expectedBrowserOrigin: 'https://env-app.example.test',
+    },
+  ])('links a saved loopback Home through Tailscale Serve with a $name', async ({
+    savedWebappUrl, envWebappUrl, expectedBrowserOrigin,
+  }) => {
     const home = await createTempDir('happier-cli-auth-noninteractive-tailscale-');
     const envScope = createEnvKeyScope(envKeys);
-    const restoreTty = setStdioTtyForTest({ stdin: false, stdout: false });
+    const restoreTty = setStdioTtyForTest({ stdin: false, stdout: true });
     const output = captureConsoleLogAndMuteStdout();
-    displayQRCodeMock.mockClear();
 
     runTailscaleServeStatusMock.mockResolvedValueOnce(
       [
@@ -703,12 +731,15 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     try {
       envScope.patch({
         HAPPIER_HOME_DIR: home,
-        HAPPIER_SERVER_URL: 'http://127.0.0.1:53545',
-        HAPPIER_WEBAPP_URL: 'https://webapp.example.test',
+        HAPPIER_SERVER_URL: undefined,
+        HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_WEBAPP_URL: envWebappUrl,
         HAPPIER_PUBLIC_SERVER_URL: undefined,
-        HAPPIER_NO_BROWSER_OPEN: '1',
+        HAPPIER_NO_BROWSER_OPEN: undefined,
         HAPPIER_AUTH_POLL_INTERVAL_MS: '1',
         HAPPIER_AUTH_METHOD: undefined,
+        HAPPIER_TAILSCALE_AUTO_PUBLIC_URL: undefined,
       });
 
       vi.resetModules();
@@ -716,7 +747,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       const { join } = await import('node:path');
       const settingsPath = join(home, 'settings.json');
       const serverUrl = 'http://127.0.0.1:53545';
-      const profile = { id: 'my-home', name: 'My Home', serverUrl, webappUrl: 'https://webapp.example.test',
+      const profile = { id: 'my-home', name: 'My Home', serverUrl, webappUrl: savedWebappUrl,
         createdAt: 1, updatedAt: 1 };
       const preferences = JSON.stringify({ schemaVersion: 6, onboardingCompleted: true, activeServerId: profile.id,
         servers: { [profile.id]: profile } });
@@ -726,12 +757,17 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       const creds = await doAuth();
       expect(creds?.token).toBe('tok');
 
-      const out = output.logs.join('\n');
-      expect(out).toContain(encodeURIComponent('https://my-machine.tailnet.ts.net'));
-      expect(out).not.toContain(encodeURIComponent('http://127.0.0.1:53545'));
       expect(displayQRCodeMock).toHaveBeenCalledTimes(1);
+      expect(openBrowserMock).toHaveBeenCalledTimes(1);
+      const mobile = new URL(displayQRCodeMock.mock.calls[0]![0]);
+      const browser = new URL(openBrowserMock.mock.calls[0]![0]);
+      const publicUrl = 'https://my-machine.tailnet.ts.net';
+      expect(mobile.searchParams.get('server')).toBe(publicUrl);
+      expect(browser.origin).toBe(expectedBrowserOrigin);
+      expect(browser.pathname).toBe('/terminal/connect');
+      expect(new URLSearchParams(browser.hash.slice(1)).get('server')).toBe(publicUrl);
+      expect(output.logs.join('\n')).not.toContain('same machine');
       expect(await readFile(settingsPath, 'utf8')).toBe(preferences);
-      envScope.patch({ HAPPIER_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined });
       vi.resetModules();
       const { configuration } = await import('@/configuration');
       expect(configuration.publicServerUrl).toBe('https://my-machine.tailnet.ts.net');
@@ -745,11 +781,12 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     }
   }, 15_000);
 
-  it('keeps the mount of a Home whose address root serves something else in the sign-in links', async () => {
+  it('uses the Serve mount in pairing links and reuses the sign-in from the same shell', async () => {
     const home = await createTempDir('happier-cli-auth-noninteractive-tailscale-path-');
     const envScope = createEnvKeyScope(envKeys);
-    const restoreTty = setStdioTtyForTest({ stdin: false, stdout: false });
+    const restoreTty = setStdioTtyForTest({ stdin: false, stdout: true });
     const output = captureConsoleLogAndMuteStdout();
+    const publicUrl = 'https://my-machine.tailnet.ts.net/home';
     runTailscaleServeStatusMock.mockResolvedValueOnce([
       'https://my-machine.tailnet.ts.net (tailnet only)',
       '|-- /     proxy http://127.0.0.1:9999',
@@ -757,30 +794,45 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     ].join('\n'));
 
     try {
-      envScope.patch({
+      const shellEnv = {
         HAPPIER_HOME_DIR: home,
         HAPPIER_SERVER_URL: 'http://127.0.0.1:53545',
-        HAPPIER_WEBAPP_URL: 'https://webapp.example.test',
+        HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_WEBAPP_URL: undefined,
         HAPPIER_PUBLIC_SERVER_URL: undefined,
-        HAPPIER_NO_BROWSER_OPEN: '1',
+        HAPPIER_NO_BROWSER_OPEN: undefined,
         HAPPIER_AUTH_POLL_INTERVAL_MS: '1',
         HAPPIER_AUTH_METHOD: undefined,
-      });
+        HAPPIER_TAILSCALE_AUTO_PUBLIC_URL: undefined,
+      };
+      envScope.patch(shellEnv);
       vi.resetModules();
-      const { doAuth } = await import('./auth');
+      const { authAndSetupMachineIfNeeded } = await import('./auth');
+      const first = await authAndSetupMachineIfNeeded({ deferDaemonAutostart: true });
 
-      expect((await doAuth())?.token).toBe('tok');
+      expect(displayQRCodeMock).toHaveBeenCalledTimes(1);
+      expect(openBrowserMock).toHaveBeenCalledTimes(1);
+      const mobile = new URL(displayQRCodeMock.mock.calls[0]![0]);
+      const browser = new URL(openBrowserMock.mock.calls[0]![0]);
+      expect(mobile.searchParams.get('server')).toBe(publicUrl);
+      expect(browser.origin).toBe(new URL(publicUrl).origin);
+      expect(browser.pathname).toBe('/terminal/connect');
+      expect(new URLSearchParams(browser.hash.slice(1)).get('server')).toBe(publicUrl);
 
-      expect(runTailscaleServeStatusMock).toHaveBeenCalledTimes(1);
-      expect(output.logs.join('\n')).toContain(encodeURIComponent('https://my-machine.tailnet.ts.net/home'));
-      const { configuration } = await import('@/configuration');
-      expect(configuration.publicServerUrl).toBe('https://my-machine.tailnet.ts.net/home');
+      envScope.patch(shellEnv);
+      vi.resetModules();
+      const { readStoredCredentials } = await import('@/persistence');
+      expect(await readStoredCredentials() !== null).toBe(true);
+      const next = await (await import('./auth')).authAndSetupMachineIfNeeded({ deferDaemonAutostart: true });
+      expect(next.credentials.token === first.credentials.token).toBe(true);
+      expect(displayQRCodeMock).toHaveBeenCalledTimes(1);
+      expect(openBrowserMock).toHaveBeenCalledTimes(1);
     } finally {
       output.restore();
       restoreTty();
       envScope.restore();
       await removeTempDir(home);
-      runTailscaleServeStatusMock.mockReset();
     }
   }, 15_000);
 
