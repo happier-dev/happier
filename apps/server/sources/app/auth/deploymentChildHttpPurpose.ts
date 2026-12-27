@@ -225,11 +225,9 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, environmentRead.data))
         return { metadataRead: { environmentId: input.environmentId, contentCustody: true } };
     const environment = await tx.deploymentEnvironment.findUnique({ where: { id: input.environmentId },
-        select: { projectSourceId: true, contentArtifactId: true, controllerMachineId: true, buildMachineId: true } });
+        select: { projectSourceId: true, contentArtifactId: true } });
     if (!environment) return false;
     if (!native && matchesDeclaredRead(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId: input.serverId, sourceId: environment.projectSourceId })) return true;
-    if (!native && [routing.machineId, environment.controllerMachineId, environment.buildMachineId].some(id => id
-        && proof.path === `/v1/machines/${encodeURIComponent(id)}`)) return true;
     const readLineage = async () => {
         const links = await tx.deploymentTargetLink.findMany({ where: { environmentId: input.environmentId, role: 'runtime' },
             select: { id: true, environmentId: true, predecessorTargetLinkId: true, contentArtifactId: true, activeDeploymentId: true } });

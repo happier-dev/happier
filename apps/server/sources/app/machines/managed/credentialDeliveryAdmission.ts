@@ -312,7 +312,7 @@ async function readManagedCredentialDeliveryAuthority(tx: Tx, input: ManagedCred
         input.continuingRequestId ? { sessionId: request.sessionId, requestId: input.continuingRequestId, operation } : undefined)) return null;
     const eligible = await validateSessionTeamCredentialNativeCensusInTx(tx, {
         accountId: input.actorAccountId, request, censusBindings: census.bindings, authentication: input.authentication,
-    });
+    }, target);
     if (!eligible.ok) return null;
     // Exact installed lifetime cleanup reduces authority. Revoked consumption,
     // an ended Session or a disabled source must not prevent removing its rule.

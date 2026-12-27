@@ -94,6 +94,15 @@ describe('managed Machine host Action contracts', () => {
       expectedResourceRevision: 3, expectedSourceRevision: 'source-3', expectedProviderTicket: 'opaque-ticket' };
     expect(spec.inputSchema.parse(input)).toEqual(input);
     expect(spec.inputSchema.parse({ ...input, operation: 'release' })).toEqual({ ...input, operation: 'release' });
+    const attachedRunInput = { ...input, executionRunId: 'attached-run' };
+    expect(spec.inputSchema.parse(attachedRunInput)).toEqual(attachedRunInput);
+    const definition = actionSpecToActionDefinitionV1(spec, { surface: 'agent' });
+    const fields = resolveEffectiveActionInputFields(definition, input);
+    expect(fields).toContainEqual(expect.objectContaining({ path: 'sessionId', required: true }));
+    expect(fields).toContainEqual(expect.objectContaining({
+      path: 'executionRunId', required: false,
+      description: expect.stringMatching(/omit.*owning Session/i),
+    }));
     expect(spec.inputSchema.safeParse({ ...input, operation: 'recompute_all' }).success).toBe(false);
     expect(spec.inputSchema.safeParse({ ...input, headers: { Authorization: 'secret' } }).success).toBe(false);
     expect(spec.inputSchema.safeParse({ ...input, controller: 'other' }).success).toBe(false);

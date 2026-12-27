@@ -24,6 +24,7 @@ import { registerSessionDataKeyEnvelopeRoutes } from '@/app/api/routes/session/r
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { admitAccountPqEnrollmentInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { getOrCreateServerIdentityId, initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import tweetnacl from 'tweetnacl';
@@ -77,7 +78,6 @@ import { storeRunnerEndpointFacts } from './activationFacts';
 import { runnerArtifactPublicationSnapshots } from './runnerArtifactAvailability';
 import { revokeMaterializedEphemeralRunnerBindingInTx } from './materializedTeardown';
 import {
-    expectedRunnerHomeName,
     runnerOpenAiProviderProjection,
     presentUserAuthentication,
     createEphemeralRunnerActivation,
@@ -2313,6 +2313,7 @@ describe('Runner activation and draft lifecycle', () => {
             async () => ({ ok: true, result: runnerOpenAiProviderProjection(application, sourceRevision) }));
         const factsUrl = `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/facts`;
         const creatorHeaders = { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })}` };
+        const homeName = 'Studio Home';
         try {
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: facts })).statusCode).toBe(404);
             expect(await claimEphemeralRunnerActivation({ activationId: request.activationId, claim }, options)).toMatchObject({ status: 'claimed' });
@@ -2341,6 +2342,11 @@ describe('Runner activation and draft lifecycle', () => {
                 activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: corrected })).json()).toEqual({ status: 'stored', endpointFacts: corrected });
             const readinessResource = await materializationCredentialFixture(account.id, request.activationId);
+            const homeOwner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+            await expect(setHomeSettings({
+                actorAccountId: homeOwner.id,
+                write: { expectedRevision: 0, values: { HAPPIER_HOME_DISPLAY_NAME: homeName } },
+            })).resolves.toMatchObject({ status: 'applied', projection: { revision: 1 } });
             const teamName = mode === 'plain' ? 'الفريق\u200f Alpha' : '\u200f';
             await db.team.update({ where: { id: readinessResource.team.id }, data: { name: teamName } });
             const machineContentKeyBinding = mode === 'plain' ? null : signRunnerMachineContentKeyBindingV1({
@@ -2375,7 +2381,7 @@ describe('Runner activation and draft lifecycle', () => {
                 displayFacts: {
                     v: 1 as const,
                     homeId: request.homeServerIdentityId,
-                    homeName: expectedRunnerHomeName(),
+                    homeName,
                     requesterId: account.id,
                     requesterName: 'Alice Example',
                     teamId: readinessResource.team.id,
@@ -2615,7 +2621,10 @@ describe('Runner activation and draft lifecycle', () => {
             }
             await app.inject({ method: 'DELETE', url: `/v1/ephemeral-runners/activations/${request.activationId}`, headers: creatorHeaders });
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: facts })).statusCode).toBe(404);
-        } finally { await app.close(); }
+        } finally {
+            await app.close();
+            await db.homeSettings.deleteMany({ where: { id: 'home', revision: 1 } });
+        }
     });
 
     it('projects the current signed E2EE Account binding in canonical Runner encoding', async () => {

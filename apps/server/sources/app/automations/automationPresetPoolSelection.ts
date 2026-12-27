@@ -161,7 +161,7 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
     const presence = 'io' in params ? { io: params.io } : { readMachinePresence: params.readMachinePresence };
     const selectController = async ({ homeId, presetId }: Readonly<{ homeId: string; presetId: string }>,
         requestKey: string): Promise<PresetControllerSelection | undefined> => {
-        const found = await getMachinePreset({ accountId: params.accountId, input: { homeId, id: presetId } });
+        const found = await getMachinePreset({ accountId: params.accountId, input: { homeId, id: presetId }, includeLastUsedAt: false });
         if (found.kind !== 'found' || !found.preset.controllerPoolId) return undefined;
         const poolId = found.preset.controllerPoolId;
         const resolved = await resolveManagedPresetPool({ accountId: params.accountId,

@@ -790,6 +790,9 @@ export async function resolveMachinePool(params: Readonly<{
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
         return { ok: true, value: { kind: "unavailable", poolId, reason: "presence_unavailable" } };
     }
+    if (availableMachineIds.size === 0 && presets.length === 0) {
+        return { ok: true, value: { kind: "unavailable", poolId, reason: "no_available_machine" } };
+    }
     let locality = params.input.localRepositoryMachineIds;
     if (locality === undefined && params.input.repository) {
         const serverId = await initializeServerIdentityCache();

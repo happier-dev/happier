@@ -1083,7 +1083,12 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
     return { status: 'applied' };
 }
 
-export async function getMachinePreset(params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetGetInputV1 }>): Promise<ManagedMachinePresetGetResultV1> {
+type MachinePresetGetParams = PresetPreparationContext & Readonly<{
+    input: ManagedMachinePresetGetInputV1;
+    includeLastUsedAt?: boolean;
+}>;
+
+export async function getMachinePreset(params: MachinePresetGetParams): Promise<ManagedMachinePresetGetResultV1> {
     try { return await inReadSnapshot(tx => getMachinePresetInTx(tx, params)); } catch (error) { return refusal(error); }
 }
 
@@ -1134,10 +1139,7 @@ export async function readMachinePresetSetupSourcesInTx(tx: Tx, params: PresetCo
     };
 }
 
-export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationContext & Readonly<{
-    input: ManagedMachinePresetGetInputV1;
-    includeLastUsedAt?: boolean;
-}>): Promise<ManagedMachinePresetGetResultV1> {
+export async function getMachinePresetInTx(tx: Tx, params: MachinePresetGetParams): Promise<ManagedMachinePresetGetResultV1> {
     if (!params.presetPreparationAdmission) await requireHomeInTx(tx, params.input.homeId);
     const row = await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } });
     const owner = row ? ownerOf(row) : null;

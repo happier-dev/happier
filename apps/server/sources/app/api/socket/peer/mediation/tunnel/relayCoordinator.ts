@@ -161,7 +161,7 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
         ? input.config.createRelayAdmissionRedis()
         : null;
     const ignoreHandledRedisAdmissionError = (): void => {
-        // Admission commands surface their failure through `consumeGrant`; avoid
+        // Admission commands already surface their failures. Avoid
         // ioredis' duplicate "unhandled error event" diagnostic for this client.
     };
     relayAdmissionRedis?.on("error", ignoreHandledRedisAdmissionError);
@@ -421,25 +421,17 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
         }
     }
 
-    async function consumeGrant(params: Readonly<{
+    function consumeMemoryGrant(params: Readonly<{
         grantId: string;
         expiresAt: number;
         nowMs: number;
-    }>): Promise<"consumed" | "duplicate" | "unavailable"> {
+    }>): "consumed" | "duplicate" | "unavailable" {
         if (closed || params.expiresAt <= params.nowMs) return "unavailable";
-        if (input.config.mode === "memory") {
-            cleanupMemoryGrants(params.nowMs);
-            if (consumedGrantExpById.has(params.grantId)) return "duplicate";
-            consumedGrantExpById.set(params.grantId, params.expiresAt);
-            pushMemoryGrantExpiry(params.grantId, params.expiresAt);
-            return "consumed";
-        }
-        const reservation = await reserveRedisGrant(params);
-        if (reservation.status !== "reserved") return reservation.status;
-        const committed = await commitRedisGrantClaim(reservation.claim);
-        if (committed === "committed") return "consumed";
-        await releaseRedisGrantClaim(reservation.claim);
-        return committed === "not_owner" ? "duplicate" : "unavailable";
+        cleanupMemoryGrants(params.nowMs);
+        if (consumedGrantExpById.has(params.grantId)) return "duplicate";
+        consumedGrantExpById.set(params.grantId, params.expiresAt);
+        pushMemoryGrantExpiry(params.grantId, params.expiresAt);
+        return "consumed";
     }
 
     function relayAdmissionRejectionReason(
@@ -723,7 +715,7 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
                 }
                 durableGrantClaimCommitted = true;
             } else {
-                const consumed = await consumeGrant({
+                const consumed = consumeMemoryGrant({
                     grantId: params.grantId,
                     expiresAt: params.grantExpiresAt,
                     nowMs: params.nowMs,

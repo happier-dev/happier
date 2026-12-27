@@ -9,6 +9,7 @@ import {
     resolveAccountDisplayLabelV1,
 } from "@/app/account/profile/accountDisplayProfile";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
+import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
 import { resolveJoinScreenHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 import type { Tx } from "@/storage/inTx";
 
@@ -37,8 +38,9 @@ export async function readRunnerConsentDisplayFactsInTx(input: Readonly<{
 
     const profile = projectAccountDisplayProfileV1(account, false);
     const requesterName = resolveAccountDisplayLabelV1(profile) ?? "Happier member";
-    const homeName = resolveAuthPolicyFromEnv(process.env).accountServicePresentation?.displayName
-        ?? resolveJoinScreenHomeDisplayName(process.env)
+    const homeEnv = await readHomeConfigEnvInTx(input.tx);
+    const homeName = resolveAuthPolicyFromEnv(homeEnv).accountServicePresentation?.displayName
+        ?? resolveJoinScreenHomeDisplayName(homeEnv)
         ?? "Happier Home";
 
     const parsed = RunnerConsentDisplayFactsV1Schema.safeParse({
