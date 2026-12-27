@@ -4,6 +4,7 @@ import type { Socket } from 'socket.io';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { readSessionMemoryPushedFactsV1 } from '@happier-dev/protocol/changes';
+import { CONTINUATION_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { db, getActivePrismaRuntime } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -18,7 +19,7 @@ import { parseAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-de
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createFakeSocket } from '@/app/api/testkit/socketHarness';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
-import { deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, settlePendingInputAdmission, updatePendingMessage } from './pendingMessageService';
+import { blockPendingDelivery, deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, settlePendingInputAdmission, updatePendingMessage } from './pendingMessageService';
 
 const SERVER_IDENTITY_ID = 'srv_01234567890123456789012345678901';
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -69,6 +70,44 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
     const count = (operations: readonly string[], predicate: (operation: string) => boolean) => operations.filter(predicate).length;
     const placementRead = (operation: string) => /^(Machine|ManagedMachine|AccessKey)\./.test(operation);
     const sessionRead = (operation: string) => operation.startsWith('Session.find');
+
+    it.each(['provider_rejected_before_acceptance', 'provider_unavailable_before_acceptance'] as const)(
+        'clears a claimed automatic Continue on %s and keeps a refused typed input',
+        async reason => {
+            const { owner, machine, session } = await placedSession();
+            const context = { actorUserId: owner.id, sessionId: session.id };
+            const continuation = CONTINUATION_LOCAL_ID_PREFIX + randomUUID();
+            const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+            const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+                binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+            const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+            const claim = () => materializeNextPendingMessage({ ...context, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+            const content = (text: string) => ({ t: 'plain', v: { role: 'user', content: { type: 'text', text } } } as const);
+            const send = async (localId: string, text: string) => {
+                expect(await enqueuePendingMessage({ ...context, authentication, localId, messageRole: 'user',
+                    requestedAction: { v: 1, kind: 'enqueue' }, content: content(text) })).toMatchObject({ ok: true, didWrite: true });
+            };
+            const block = (localId: string) => blockPendingDelivery({ ...context, publisherAuthority, localId, reason });
+
+            await send(continuation, 'Continue where you left off');
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: continuation } });
+            await send('typed-before-stop', 'first');
+            const settled = await block(continuation);
+            await send('typed-after-stop', 'second');
+
+            expect.soft(settled).toMatchObject({ ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 0 });
+            expect.soft(await block(continuation)).toMatchObject({ ok: true, didUpdate: false, pendingCount: 2, pendingBlockedCount: 0 });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'typed-before-stop' } });
+            expect(await settlePendingInputAdmission({ ...context, publisherAuthority, localId: 'typed-before-stop',
+                decision: { kind: 'admit', finalContent: content('first') } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId: 'typed-before-stop' }))
+                .toMatchObject({ ok: true, didResolve: true });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'typed-after-stop' } });
+            expect(await block('typed-after-stop')).toMatchObject({ ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1 });
+        },
+    );
 
     it('sends one message deciding the Machine target once', async () => {
         const f = await placedSession();

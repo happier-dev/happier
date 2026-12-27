@@ -70,7 +70,7 @@ import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/se
 import { isSessionReactionWakeLocalIdV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { normalizePendingRequestedActionV1, PendingMessageRequestedActionV1Schema, PendingRequestedActionV1StoredSchema,
     PENDING_NATIVE_ANSWER_REQUESTED_ACTION, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { isContinuationLocalId, isPendingLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { isContinuationLocalId, isHostSentLocalId, isPendingLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
@@ -5356,8 +5356,14 @@ export async function blockPendingDelivery(params: {
                     const state = await applyPendingSessionStateChange({ tx, sessionId });
                     return { ok: true, ...state, didUpdate: true } as const;
                 }
-                const target = { status: "blocked", reason } as const;
-                if (!canTransitionPendingDeliveryStatus(existing, target)) {
+                const current = readPendingDeliveryStatus(existing);
+                // A definite refusal ends an automatic input. Typed input keeps its place for the person.
+                const retireAutomaticInput = isHostSentLocalId(localId)
+                    && (reason === "provider_rejected_before_acceptance" || reason === "provider_unavailable_before_acceptance");
+                const target = retireAutomaticInput ? { status: "discarded", reason } as const : { status: "blocked", reason } as const;
+                if (current.status === "discarded"
+                    || (retireAutomaticInput && current.status === "blocked" && isPendingDeliveryProviderEffectPossibleV1(current))
+                    || !isPendingDeliveryStatusTransitionAllowedV1(current, target)) {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                 }
                 const progress = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress);
@@ -5378,6 +5384,7 @@ export async function blockPendingDelivery(params: {
                     where: { sessionId_localId: { sessionId, localId } },
                     data: {
                         ...persisted,
+                        ...(target.status === "discarded" ? { discardedAt: new Date() } : {}),
                         deliveryFailure: params.runtimeIssueV1
                             ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)
                             : getActivePrismaRuntime().DbNull,
@@ -5388,7 +5395,10 @@ export async function blockPendingDelivery(params: {
                 const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
                     tx,
                     sessionId,
-                    pendingBlockedCountDelta: targetExecutionRunId !== null || readPendingDeliveryStatus(existing).status === "blocked" ? 0 : 1,
+                    pendingCountDelta: targetExecutionRunId === null && target.status === "discarded" ? -1 : 0,
+                    pendingBlockedCountDelta: targetExecutionRunId === null
+                        ? Number(target.status === "blocked") - Number(current.status === "blocked")
+                        : 0,
                 });
                 return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged, didUpdate: true };
             })();

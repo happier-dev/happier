@@ -43,7 +43,7 @@ import { fetchSessionById } from '../../../../apps/cli/src/session/transport/htt
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { storeFailedTurn } from '../../src/testkit/storedFailedTurn';
 import { afterEach, describe, expect, it } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { decodeStoredCredentials, type StoredCredentials } from '../../../../apps/cli/src/persistence';
@@ -52,6 +52,8 @@ import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 
 import type { ConnectedServiceId } from '@happier-dev/protocol';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 
 import {
   spawnConnectedCodexGroupSession,
@@ -387,7 +389,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     holdOldExit: boolean;
     queueWaiting: boolean;
     creditRefusal?: boolean;
-    stopCreditRecoveryAt?: 'replacement attach' | 'provider continuation';
+    stopCreditRecoveryAt?: 'replacement attach' | 'turn admission' | 'provider submission' | 'provider continuation';
     stopAt?: 'during move' | 'during continuation admission';
   }>) {
     const groupId = `claude-pool-continuation-${randomUUID()}`;
@@ -399,6 +401,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     });
     const testDir = run.testDir(groupId);
     const refusalSignal = join(testDir, 'release-pool-refusal');
+    const holdBeforeProvider = stopCreditRecoveryAt === 'turn admission' || stopCreditRecoveryAt === 'provider submission';
     const waiting = queueWaiting ? [
       { localId: randomUUID(), text: 'waiting maple' },
       { localId: randomUUID(), text: 'waiting oak' },
@@ -408,6 +411,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       { localId: randomUUID(), text: 'waiting maple' },
       { localId: randomUUID(), text: 'waiting oak' },
     ] : [];
+    const phase = (name: string) => {
+      if (holdBeforeProvider) console.info('[pool Stop journey]', name);
+    };
     let stopSessionId: string | undefined;
     let replacementAttachEntered = false;
     const releaseReplacementAttach = Promise.withResolvers<void>();
@@ -427,6 +433,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       const name = (await readdir(dir)).find(file => file.endsWith(`-pid-${pid}.log`));
       return name ? readFile(join(dir, name), 'utf8') : '';
     };
+    phase('starting Home and daemon');
     claudeFixture = await startConnectedServicesClaudeDaemon({
       testDir,
       testName: 'claude-pool-continuation',
@@ -439,6 +446,12 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       extraEnv: {
         ...(queueWaiting || creditRefusal || stopAt ? { HAPPIER_E2E_FAKE_CLAUDE_POOL_REFUSAL_SIGNAL: refusalSignal } : {}),
         ...(creditRefusal ? { HAPPIER_E2E_FAKE_CLAUDE_POOL_CONTINUATION_SIGNAL: continuationSignal } : {}),
+        ...(holdBeforeProvider ? {
+          HAPPIER_E2E_HOLD_CLAUDE_TURN_DIR: testDir,
+          NODE_OPTIONS: [withWorkspaceSourceRuntime(process.env).NODE_OPTIONS,
+            `--import=${new URL('../../src/fixtures/fake-claude-oauth-profile.mjs', import.meta.url).href}`,
+            `--import=${new URL('../../src/fixtures/hold-claude-turn-before-provider.mjs', import.meta.url).href}`].join(' '),
+        } : {}),
       },
       serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
       ...(holdOldExit || queueWaiting || creditRefusal || stopAt ? { homeRequestProxy: {
@@ -482,6 +495,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         },
       } } : {}),
     });
+    phase('daemon started');
     const current = claudeFixture;
     for (const profileId of ['a', 'b']) {
       await createConnectedServiceProfile({
@@ -531,6 +545,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     const readSession = () => fetchSessionV2(query.baseUrl, query.token, sessionId);
     const providerInputs = async () => (await events()).filter(event => event.type === 'sdk_pool_input');
     if (creditRefusal) expect((await readSession()).dataEncryptionKey).toEqual(expect.any(String));
+    phase('Session attached');
     await send({ text: 'pool continuation ash' });
     await waitFor(async () => (await providerInputs()).some(event => event.account === 'a' && event.input === 'pool continuation ash')
       && (await readSession()).latestTurnStatus === 'completed',
@@ -540,6 +555,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       if (!storedCredentials) throw new Error('Expected account credentials for the encrypted Session');
       const refused = 'pool continuation birch after partial output';
       const continuation = 'Continue where you left off';
+      const before = { localId: randomUUID(), text: 'queued fennel before Stop' };
       const next = { localId: randomUUID(), text: 'next dill' };
       const continued = async () => (await providerInputs()).filter(event => event.account === 'b' && event.input === continuation);
       const { crypto } = await openSessionForRead({
@@ -549,6 +565,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       const readAnswers = async () => (await fetchMessagesSince({ ...query, afterSeq: 0 }))
         .map(row => JSON.stringify(decryptStoredSessionPayload({ ...crypto, value: row.content.c })));
       let stop: unknown;
+      let continuationLocalId: string | undefined;
+      const readQueue = async () => (await listPendingQueueV2(query)).data.pending ?? [];
+      phase('control turn answered');
       try {
         await send({ text: refused, requestedAction: { v: 1, kind: 'send_now' } });
         await waitFor(async () => (await providerInputs()).some(event => event.account === 'a'
@@ -557,22 +576,47 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         stopSessionId = sessionId;
         if (originalPid === undefined) throw new Error('Expected the Session to have a host process');
         continuationIngress = { sessionId, pid: originalPid };
+        if (holdBeforeProvider) {
+          const priorEchoes = (await fetchMessagesSince({ ...query, afterSeq: 0 }))
+            .map(row => row.localId).filter(localId => localId?.startsWith('claude-jsonl:main:user:'));
+          await writeFile(join(testDir, 'hold'), JSON.stringify({
+            boundary: stopCreditRecoveryAt,
+            sessionId,
+            gitIdentity: createHash('sha256').update(sessionId).digest('hex'),
+            priorEchoes,
+          }));
+        }
+        phase('releasing A refusal');
         await writeFile(refusalSignal, '');
         await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === 'b',
           { timeoutMs: 45_000, context: 'the credit refusal moves the pool to B' });
+        phase('B selected');
         if (stopCreditRecoveryAt === 'replacement attach') {
           await waitFor(() => replacementAttachEntered,
             { timeoutMs: 45_000, context: 'the replacement reads the Session before attaching' });
           expect(await continued()).toHaveLength(0);
+        } else if (holdBeforeProvider) {
+          await waitFor(async () => (await readdir(testDir)).includes('entered'),
+            { timeoutMs: 45_000, context: `the replacement takes Continue into ${stopCreditRecoveryAt}` });
+          phase(`${stopCreditRecoveryAt} held`);
+          const claim = (await readQueue()).find(row => isContinuationLocalId(row.localId));
+          expect(claim).toMatchObject({ status: 'queued', deliveryState: 'delivering' });
+          continuationLocalId = claim?.localId;
+          expect(await continued()).toHaveLength(0);
+          await send({ ...before, requestedAction: { v: 1, kind: 'enqueue' } });
+          expect((await readQueue()).map(row => row.localId)).toEqual([continuationLocalId, before.localId]);
         } else {
           await waitFor(async () => (await continued()).length > 0,
             { timeoutMs: 60_000, context: 'the automatic Continue reaches B' });
         }
+        phase('calling Stop');
         stop = await stopForegroundTurn(current, sessionId, storedCredentials).catch((error: unknown) => ({
           ok: false, errorCode: readRpcErrorCode(error) ?? 'session_rpc_failed',
         }));
+        phase('Stop returned');
       } finally {
         releaseReplacementAttach.resolve();
+        if (holdBeforeProvider) await writeFile(join(testDir, 'release'), '');
         await writeFile(continuationSignal, '');
         await writeFile(refusalSignal, '');
       }
@@ -585,6 +629,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       }
       await waitFor(async () => (await readSession()).latestTurnStatus !== 'in_progress',
         { timeoutMs: 45_000, context: 'the interrupted turn settles' });
+      phase('sending next input');
       await send({ ...next, requestedAction: { v: 1, kind: 'enqueue' } });
       if (!(await readSession()).active) {
         const resumed = await runWithServerHttpBaseUrl(query.baseUrl, async () => {
@@ -601,11 +646,38 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         });
         expect(resumed).toMatchObject({ ok: true });
       }
+      if (holdBeforeProvider) {
+        await expect.poll(async () => {
+          const session = await readSession();
+          const queue = await readQueue();
+          const row = asRecord(queue.find(row => row.localId === continuationLocalId));
+          const typedInputs = (await providerInputs()).filter(event => event.input === before.text || event.input === next.text);
+          const discarded = (await listPendingQueueV2({ ...query, includeDiscarded: true })).data.pending
+            ?.find(row => row.localId === continuationLocalId && row.status === 'discarded');
+          return {
+            typedInputs: typedInputs.map(({ account, input }) => [account, input]),
+            discardedReason: discarded?.discardedReason,
+            continuation: row ? { status: row.status, deliveryStatus: row.deliveryStatus, failure: row.failure } : undefined,
+            typedStillPending: queue.filter(row => row.localId === before.localId || row.localId === next.localId).map(row => row.localId),
+            pendingCount: session.pendingCount,
+            pendingBlockedCount: session.pendingBlockedCount,
+            latestTurnStatus: session.latestTurnStatus,
+          };
+        }, { timeout: 45_000, message: 'B answers the next typed message and Stop leaves no blocked Continue' }).toMatchObject({
+          typedInputs: [['b', before.text], ['b', next.text]],
+          discardedReason: stopCreditRecoveryAt === 'turn admission'
+            ? 'provider_rejected_before_acceptance'
+            : 'provider_unavailable_before_acceptance',
+          continuation: undefined, typedStillPending: [],
+          pendingCount: 0, pendingBlockedCount: 0, latestTurnStatus: 'completed',
+        });
+      }
       await waitFor(async () => (await readAnswers()).some(answer => answer?.includes(` replied to ${next.text}`))
         && (await readSession()).latestTurnStatus === 'completed',
       { timeoutMs: 60_000, context: 'B answers the next message after the interrupted turn' });
       const answers = await readAnswers();
-      const maximumContinuations = stopCreditRecoveryAt === 'replacement attach' ? 0 : 1;
+      if (holdBeforeProvider) expect(answers.filter(answer => answer?.includes(` replied to ${before.text}`))).toHaveLength(1);
+      const maximumContinuations = stopCreditRecoveryAt === 'provider continuation' ? 1 : 0;
       expect.soft((await continued()).length).toBeLessThanOrEqual(maximumContinuations);
       expect.soft(answers.filter(answer => answer?.includes(` replied to ${continuation}`)).length).toBeLessThanOrEqual(maximumContinuations);
       expect(answers.filter(answer => answer?.includes(` replied to ${next.text}`))).toHaveLength(1);
@@ -849,7 +921,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     }, 360_000,
   );
 
-  it.each(['replacement attach', 'provider continuation'] as const)(
+  it.each(['replacement attach', 'turn admission', 'provider submission', 'provider continuation'] as const)(
     'stops API-key pool recovery at %s',
     async stopCreditRecoveryAt => {
       await checkPoolContinuation({
