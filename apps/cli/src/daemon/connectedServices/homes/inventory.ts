@@ -1,5 +1,11 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+
+import type { CatalogAgentId } from '@/agent/catalog/ids';
+import { CatalogAgentNotInstalledError } from '@/agent/catalog/registry';
+import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+
 import { CONNECTED_SERVICE_GROUPS_HOME_SEGMENT, resolveConnectedServiceHomesDir } from './resolveConnectedServiceHomeDir';
 
 export async function readConnectedServiceHomeDirectoryNames(directory: string): Promise<readonly string[]> {
@@ -9,6 +15,43 @@ export async function readConnectedServiceHomeDirectoryNames(directory: string):
     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
     throw error;
   }
+}
+
+function resolveHomeAgentId(name: string): CatalogAgentId | null {
+  const agentId = resolveCatalogAgentId(name);
+  if (!agentId && readCurrentContributionRegistry().unavailableAgentPluginsByBackendId?.[name]) {
+    throw new CatalogAgentNotInstalledError(name);
+  }
+  return agentId;
+}
+
+export async function listConnectedServiceSelectionAgentHomes(selectionDirectory: string): Promise<readonly Readonly<{
+  agentId: CatalogAgentId;
+  path: string;
+}>[]> {
+  const homes: Array<{ agentId: CatalogAgentId; path: string }> = [];
+  for (const name of await readConnectedServiceHomeDirectoryNames(selectionDirectory)) {
+    const path = join(selectionDirectory, name);
+    if (name === '.quarantine') {
+      for (const entry of await readConnectedServiceHomeDirectoryNames(path)) {
+        // The quarantine owner writes <time>-<agent>[-<collision>].
+        const original = entry.replace(/^\d+-/u, '');
+        const agentId = resolveHomeAgentId(original) ?? resolveHomeAgentId(original.replace(/-\d+$/u, ''));
+        if (agentId) homes.push({ agentId, path: join(path, entry) });
+      }
+      continue;
+    }
+    const agentId = resolveHomeAgentId(name);
+    if (agentId) {
+      homes.push({ agentId, path });
+      continue;
+    }
+    for (const localId of await readConnectedServiceHomeDirectoryNames(path)) {
+      const qualifiedAgentId = resolveHomeAgentId(name + '/' + localId);
+      if (qualifiedAgentId) homes.push({ agentId: qualifiedAgentId, path: join(path, localId) });
+    }
+  }
+  return homes;
 }
 
 /** Enumerates only selection roots; Agent state beneath a home is never traversed. */
