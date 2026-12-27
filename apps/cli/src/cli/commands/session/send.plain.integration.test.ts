@@ -61,6 +61,26 @@ describe('happier session send plaintext sessions (integration)', () => {
   const mutationPaths: string[] = [];
   const machineReadPaths: string[] = [];
 
+  function guestGatewayMetadata() {
+    const agentTargetKey = 'agent:happier.agent.claude/claude';
+    const modelId = 'private-model';
+    const ref = { source: 'connected_account', agentTargetKey, modelId,
+      purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'messages' };
+    return {
+      flavor: 'claude',
+      modelSelectionIntentV2: { v: 2, updatedAt: 10, ref },
+      ...(sessionActive ? { sessionModelsV1: {
+        v: 1, agentId: 'claude', updatedAt: 12, currentModelId: modelId,
+        activeSelectionV1: {
+          v: 2, source: 'runtime_readback', runner: { pid: 123, processStartTimeMs: 1 },
+          selection: { agentTargetKey, providerConnectionId: null, modelId },
+          connectedAccountSelection: ref,
+        },
+      } } : {}),
+    };
+  }
+
   beforeEach(async () => {
     happyHomeDir = await createTempDir('happier-cli-session-send-plain-');
     receivedMessages.length = 0;
@@ -114,22 +134,7 @@ describe('happier session send plaintext sessions (integration)', () => {
               updatedAt: 2,
               active: sessionActive,
               activeAt: sessionActiveAt,
-              metadata: guestGateway ? JSON.stringify(projectSessionSharedMetadataV1({ metadata: {
-                flavor: 'claude',
-                sessionModelsV1: {
-                  v: 1, agentId: 'claude', updatedAt: 12, currentModelId: 'private-model',
-                  activeSelectionV1: {
-                    v: 2, source: 'runtime_readback', runner: { pid: 123, processStartTimeMs: 1 },
-                    selection: {
-                      agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'private-model',
-                    },
-                    connectedAccountSelection: { source: 'connected_account', modelId: 'private-model',
-                      agentTargetKey: 'agent:happier.agent.claude/claude',
-                      purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
-                      endpointTemplateId: 'messages' },
-                  },
-                },
-              } })) : metadataPlain(),
+              metadata: guestGateway ? JSON.stringify(projectSessionSharedMetadataV1({ metadata: guestGatewayMetadata() })) : metadataPlain(),
               ...(guestGateway ? { metadataLayoutVersion: 1 } : {}),
               metadataVersion: 0,
               agentState: guestGateway ? null : JSON.stringify({ controlledByUser: false, requests: {} }),
@@ -459,11 +464,12 @@ describe('happier session send plaintext sessions (integration)', () => {
     }
   });
 
-  it('explains why a guest cannot send with a different model in a gateway Session', async () => {
+  it.each([true, false])('explains why a guest cannot send with a different model in a gateway Session (active: %s)', async (active) => {
     const { handleSessionCommand } = await import('./index');
     const previousExitCode = process.exitCode;
     const output = captureConsoleJsonOutput();
     guestGateway = true;
+    sessionActive = active;
     try {
       await handleSessionCommand(['send', 'sess_integration_send_plain_123', 'Hello', '--model', 'claude-haiku-4-5', '--json'], {
         readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),

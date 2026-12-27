@@ -6208,20 +6208,26 @@ describe('SessionView (direct sessions)', () => {
   });
 
   describe('model card options in an existing Session', () => {
-    it.each(['gateway', 'ordinary'] as const)('presents model choice to an editor of a %s Session', async (route) => {
+    it.each([
+      { route: 'gateway', active: true },
+      { route: 'gateway', active: false },
+      { route: 'ordinary', active: true },
+    ] as const)('presents model choice to an editor of a $route Session (active: $active)', async ({ route, active }) => {
       const agentTargetKey = 'agent:happier.agent.claude/claude';
       const modelId = 'private-gateway-model';
+      const gatewayRef = { source: 'connected_account', agentTargetKey, modelId,
+        purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
+        endpointTemplateId: 'messages' };
       const shared = projectSessionSharedMetadataV1({
         metadata: {
           flavor: 'claude',
-          ...(route === 'gateway' ? { sessionModelsV1: {
+          ...(route === 'gateway' ? { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: gatewayRef } } : {}),
+          ...(route === 'gateway' && active ? { sessionModelsV1: {
             v: 1, agentId: 'claude', updatedAt: 12, currentModelId: modelId,
             activeSelectionV1: {
               v: 2, source: 'runtime_readback', runner: { pid: 123, processStartTimeMs: 1 },
               selection: { agentTargetKey, providerConnectionId: null, modelId },
-              connectedAccountSelection: { source: 'connected_account', agentTargetKey, modelId,
-                purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
-                endpointTemplateId: 'messages' },
+              connectedAccountSelection: gatewayRef,
             },
           } } : {}),
         },
@@ -6230,6 +6236,7 @@ describe('SessionView (direct sessions)', () => {
         ...storageState.sessions.s1,
         accessLevel: 'edit',
         access: createSessionAccessFixture('edit'),
+        active,
         metadataLayoutVersion: 1,
         ownerMetadataView: null,
         metadata: shared,

@@ -53,7 +53,7 @@ import { SessionComposerAgentInput } from "@/components/sessions/composer/Sessio
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
-import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { hasSessionAgentInputAccess, isSessionAccessOwner, isSessionModelChoiceByOwnerForViewer } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { canStartSession, nextMessageStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -1673,10 +1673,7 @@ export function useSessionComposerController({
     const hasWriteAccess = hasSessionAgentInputAccess(session);
     // Changing the model is its own capability: text submission, or an embed credential that grants
     // `session.model.set` on its own (Change model without Send). The server rechecks the exact Action.
-    const modelChoiceByOwner = session.metadataLayoutVersion === 1
-        && session.metadata !== null && session.metadata !== undefined
-        && 'modelChoiceByOwner' in session.metadata && session.metadata.modelChoiceByOwner === true
-        && !isSessionAccessOwner(session.access, session.accessLevel);
+    const modelChoiceByOwner = isSessionModelChoiceByOwnerForViewer(session);
     const canSelectModel = !modelChoiceByOwner && (hasWriteAccess
         || (!session.historicalContentReadOnly && embedded?.modelSelectionGranted === true && embedded.modelPicker === true));
     // Send keeps its composer, but Resume is offered only to a person who may start this Session; an embed

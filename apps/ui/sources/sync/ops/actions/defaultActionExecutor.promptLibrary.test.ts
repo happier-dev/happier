@@ -1494,6 +1494,30 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(homes.requests.some(({ path, input }) => path.startsWith('/v2/sessions') && input !== null)).toBe(false);
     });
 
+    it.each([
+        { gateway: true, active: true },
+        { gateway: true, active: false },
+        { gateway: false, active: true },
+        { gateway: false, active: false },
+    ])('handles a model press from an editor (gateway: $gateway, active: $active)', async ({ gateway, active }) => {
+        const session = seedSession(active, gateway ? { modelSelectionIntentV2: SessionModelSelectionV2Schema.parse({
+            v: 2, updatedAt: 10, ref: {
+                source: 'connected_account', agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'private-model',
+                purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' },
+                endpointTemplateId: 'api',
+            },
+        }) } : {});
+        storage.getState().applySessions([{ ...session, accessLevel: 'edit', access: createSessionAccessFixture('edit'),
+            ownerMetadataView: null }]);
+
+        const result = await executeModel(modelInput('claude-sonnet-5', null));
+        expect(result).toMatchObject({ ok: false, errorCode: gateway
+            ? 'session_model_choice_by_owner' : 'model_selection_agent_target_unknown' });
+        expect(resolveActionExecutionFailureMessage(result, 'Request failed', { closedCodesOnly: true })).toBe(gateway
+            ? "The Session's owner chooses the model here." : 'Request failed');
+        expect(rpc.session).not.toHaveBeenCalled();
+    });
+
     it('explains a denied model press from a stale Session picker', async () => {
         seedSession(true);
         const sentence = "The Session's owner chooses the model here.";
@@ -1646,7 +1670,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         // A collaborator's account is not the owner's.
         storage.getState().applySessions([{ ...session, accessLevel: 'edit', access: createSessionAccessFixture('edit') }]);
         const writes = remote.writes.length;
-        expect(await pick()).toMatchObject({ ok: false, errorCode: 'session_model_not_saved' });
+        expect(await pick()).toMatchObject({ ok: false, errorCode: 'session_model_choice_by_owner' });
         expect(remote.writes).toHaveLength(writes);
     });
 

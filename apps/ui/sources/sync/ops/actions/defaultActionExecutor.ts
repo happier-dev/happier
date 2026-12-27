@@ -5,7 +5,7 @@ import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/wo
 import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { readDemoActionDispatch } from '@/sync/runtime/demoDispatchSlots';
 import { DEMO_UNAVAILABLE, demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
-import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { isSessionAccessOwner, isSessionModelChoiceByOwnerForViewer } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { openSessionAtHome } from './openSessionAtHome';
 import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
@@ -699,9 +699,15 @@ function canChangeAccountEncryptionModeOnHome(
   });
 }
 
+const sessionModelChoiceByOwnerRefusal = {
+  ok: false as const,
+  errorCode: SESSION_MODEL_CHOICE_BY_OWNER_V1,
+  error: SESSION_MODEL_CHOICE_BY_OWNER_V1,
+};
+
 function projectSessionModelChoiceByOwnerRefusal(result: unknown) {
   if (result && typeof result === 'object' && 'errorCode' in result && result.errorCode === SESSION_MODEL_CHOICE_BY_OWNER_V1) {
-    return { ok: false as const, errorCode: SESSION_MODEL_CHOICE_BY_OWNER_V1, error: SESSION_MODEL_CHOICE_BY_OWNER_V1 };
+    return sessionModelChoiceByOwnerRefusal;
   }
   return null;
 }
@@ -6005,6 +6011,8 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!session) {
         return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
       }
+      if (isSessionModelChoiceByOwnerForViewer(session)) return sessionModelChoiceByOwnerRefusal;
+
       const teamCredentialModel = args.teamCredentialModel ?? (
         modelSelection || Object.prototype.hasOwnProperty.call(args, 'providerConnectionId') ? null
           : resolveAmbientTeamCredentialModelForModelIntent(readSessionOwnerMetadataView(session), normalizedModelId)

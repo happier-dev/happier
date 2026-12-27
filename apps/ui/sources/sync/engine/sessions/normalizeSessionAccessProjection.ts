@@ -61,6 +61,18 @@ export function isSessionAccessOwner(
     return legacyAccessLevel == null;
 }
 
+export function isSessionModelChoiceByOwnerForViewer(session: Readonly<{
+    metadataLayoutVersion?: number;
+    metadata?: object | null;
+    access?: NormalizedSessionAccessProjection | null;
+    accessLevel?: unknown;
+}>): boolean {
+    const metadata = session.metadata;
+    return session.metadataLayoutVersion === 1 && metadata != null
+        && 'modelChoiceByOwner' in metadata && metadata.modelChoiceByOwner === true
+        && !isSessionAccessOwner(session.access, session.accessLevel);
+}
+
 type SessionAccessInput = Readonly<{
     effectiveAccess?: unknown;
     share?: unknown;

@@ -65,6 +65,7 @@ import {
   SessionAppliedModelV1Schema,
   SessionModelSelectionIntentV1Schema,
 } from '../../providers/selection/v1.js';
+import { ConnectedAccountSessionModelSelectionV2Schema } from '../../providers/selection/schemas.js';
 import { SessionModelSelectionV2Schema } from '../../providers/selection/v2.js';
 import { SessionProviderBindingMetadataV1Schema } from '../../providers/sessions/bindingMetadataV1.js';
 import { SessionActiveModelSelectionV2Schema } from '../../providers/selection/activeSelectionSchema.js';
@@ -1848,7 +1849,8 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
   const agentPresentation = projectAgentPresentation(metadata);
   const appliedModel = SessionActiveModelSelectionV2Schema.safeParse(readRecord(metadata.sessionModelsV1)?.activeSelectionV1);
   const modelChoiceByOwner = (appliedModel.success && 'connectedAccountSelection' in appliedModel.data)
-    || SessionProviderBindingMetadataV1Schema.safeParse(metadata.providerBindingV1).success;
+    || SessionProviderBindingMetadataV1Schema.safeParse(metadata.providerBindingV1).success
+    || ConnectedAccountSessionModelSelectionV2Schema.safeParse(metadata.modelSelectionIntentV2).success;
   const externalSessionOperationPresentationV1 =
     projectOperationPresentation(metadata);
   const publicAgentState = projectPublicAgentState(params.agentState);
