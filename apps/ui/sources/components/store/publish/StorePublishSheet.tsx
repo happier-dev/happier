@@ -174,12 +174,13 @@ export function StorePublishSheet(
     const request = new AbortController();
     void readCommunityIndexPublisherPreview(selectedDestination, listingSlug, request.signal).then(async result => {
       if (request.signal.aborted) return;
-      let suggestedByline: string | undefined;
+      const preview = { destination: selectedDestination, slug: listingSlug, result };
+      setPreviewState(preview);
       if (result.ok && 'publicByline' in result.value && result.value.publicByline === null) {
         const mine = await readMyCommunityListings(selectedDestination, { signal: request.signal });
-        suggestedByline = mine.ok ? mine.value.listings[0]?.publisherByline : undefined;
+        const suggestedByline = mine.ok ? mine.value.listings[0]?.publisherByline : undefined;
+        if (!request.signal.aborted && suggestedByline) setPreviewState({ ...preview, suggestedByline });
       }
-      if (!request.signal.aborted) setPreviewState({ destination: selectedDestination, slug: listingSlug, result, suggestedByline });
     });
     return () => request.abort();
   }, [listingSlug, previewAttempt, selectedDestination]);

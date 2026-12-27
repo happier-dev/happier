@@ -5,6 +5,7 @@ import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttp
 import { freezeRegistryWorkflowV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import {
   serveActionHomes,
   type ServedHomeRequest,
@@ -57,13 +58,13 @@ afterEach(async () => {
 });
 
 async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }, homeUrl = 'https://home.example.test',
-  destinations?: readonly StorePublishDestination[], mine: readonly unknown[] = []) {
+  destinations?: readonly StorePublishDestination[], mine: readonly unknown[] | Promise<readonly unknown[]> = []) {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
     homes: [{ key: 'home', serverUrl: homeUrl, accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
-    route: (request) => {
+    route: async (request) => {
       if (request.path === '/v1/community-index/publisher-preview') return Response.json({ publicByline });
-      if (request.path === '/v1/community-index/mine') return Response.json({ listings: mine });
+      if (request.path === '/v1/community-index/mine') return Response.json({ listings: await mine });
       if (request.path !== '/v1/community-index/listings') return undefined;
       posts.push(request);
       return answer(request);
@@ -479,6 +480,22 @@ describe('Publish to Store', () => {
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(posts[0]?.body).toMatchObject({ publisherByline: 'Mika Tanaka' }));
     } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('publishes under a typed byline while the previous-byline suggestion is pending', async () => {
+    const mine = createDeferred<readonly unknown[]>();
+    const { screen, posts } = await open(
+      () => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+      undefined, null, undefined, undefined, undefined, mine.promise,
+    );
+    try {
+      await fillListing(screen);
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(posts[0]?.body).toMatchObject({ publisherByline: 'Mika Tanaka' }));
+    } finally {
+      mine.resolve([]);
       await screen.unmount();
     }
   });
