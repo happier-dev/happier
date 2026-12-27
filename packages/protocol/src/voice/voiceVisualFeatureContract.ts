@@ -168,21 +168,6 @@ type ComputerVoiceActionDispatch = (input: Readonly<Record<string, unknown>>, sc
     account: AccountScope; machineId: string; signal: AbortSignal;
 }>) => Promise<ActionExecuteResult>;
 
-export type VoiceVisualCapture = Readonly<{ kind: 'image' | 'recording' }>;
-export type VoiceVisualHandoffDestination = Readonly<{ serverId: string; sessionId: string }>;
-export type VoiceVisualDraftReceipt = Readonly<{ destination: VoiceVisualHandoffDestination; attachmentIds: readonly string[] }>;
-type HandoffRefusal = Readonly<{ ok: false; errorCode: string }>;
-type CaptureReview<Media> = Readonly<{ capture: Media; signal: AbortSignal }>;
-type DraftAttached = Readonly<{ ok: true; receipt: VoiceVisualDraftReceipt }>;
-export type VoiceVisualHandoffHost<Media, AttachRefusal> = Readonly<{
-    attach(capture: Media, destination: VoiceVisualHandoffDestination, signal: AbortSignal): Promise<DraftAttached | AttachRefusal>;
-}>;
-export type VoiceVisualHandoff<Media, AttachRefusal> = Readonly<{
-    offer(capture: Media, sourceSignal: AbortSignal): CaptureReview<Media> | null;
-    dismiss(review: CaptureReview<Media>): void;
-    attach(review: CaptureReview<Media>, destination: VoiceVisualHandoffDestination): Promise<DraftAttached | AttachRefusal | VoiceVisualRefusal>;
-}>;
-
 export type VoiceMediaImagePart = Readonly<{
     kind: 'image';
     mimeType: `image/${string}`;
@@ -356,10 +341,6 @@ export type VoiceVisualFeatureModule = Readonly<{
     executeComputerAnnotation(request: MediaAnnotationActionRequestV1):
         MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1;
     presentComputerCapture(selection: VoiceVisualComputerBinding, answer: ActionExecuteResult): ActionExecuteResult;
-    createVisualHandoff<Media extends VoiceVisualCapture, AttachRefusal extends HandoffRefusal>(
-        host: VoiceVisualHandoffHost<Media, AttachRefusal>,
-        reviewSignal?: AbortSignal,
-    ): VoiceVisualHandoff<Media, AttachRefusal>;
     prepareMountedTurn<Result>(input: MountedVoiceVisualTurn, ports: MountedVoiceVisualTurnPorts<Result>): Promise<VoiceVisualMediaResult<Result>>;
     createVoiceWatch(
         publish: (state: VoiceVisualWatchState) => void, reportCleanupError: (error: unknown) => void, surfaceSignal?: AbortSignal,

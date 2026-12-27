@@ -19,7 +19,6 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { mountVoiceBrowserPicker } from './browserPicker.js';
 import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment } from './computerSharing.js';
 import { showDesktopGuidance } from './desktopGuidance.js';
-import { createVisualHandoff } from './handoff.js';
 import { prepareMountedVoiceVisualTurn } from './multimodalClient.js';
 import { createBrowserWatchSource, createComputerRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
@@ -189,7 +188,6 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 ? binding.marks : undefined, request);
         },
         presentComputerCapture,
-        createVisualHandoff: (ports, reviewSignal = host.signal) => createVisualHandoff(reviewSignal, ports),
         prepareMountedTurn: (input, ports) => prepareMountedVoiceVisualTurn(host, input, ports),
         createVoiceWatch: createVoiceWatch(host.signal),
         createRunWatchSource,
