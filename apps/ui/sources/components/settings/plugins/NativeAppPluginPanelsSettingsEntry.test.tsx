@@ -11,9 +11,6 @@ import {
 } from '@/sync/domains/plugins/ui/projection';
 
 const routerPushSpy = vi.hoisted(() => vi.fn());
-const appShellProjectionState = vi.hoisted(() => ({
-    value: null as PluginUiProjectionModel | null,
-}));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -37,25 +34,6 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key) => key });
 });
-
-import { EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY } from '@/sync/domains/skills/pluginSkillSourceIdentity';
-
-vi.mock('@/components/appShell/plugins/AppShellPluginUiProjection', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/components/appShell/plugins/AppShellPluginUiProjection')>(),
-    useAppShellPluginUiDeclarationSources: () => ({
-        projection: appShellProjectionState.value, skillSourceIdentity: EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY, accountLifetime: null, ready: true,
-    }),
-    useAppShellPluginUiProjection: () => ({
-        pluginUiProjection: appShellProjectionState.value,
-        machineId: null,
-        serverId: null,
-        platform: 'ios',
-    }),
-    useProjectedPluginLocalizedTextResolver: () => (
-        _pluginId: string,
-        value: string | Readonly<{ key: string; fallback: string }>,
-    ) => typeof value === 'string' ? value : value.fallback,
-}));
 
 const appSidebarBinding = normalizePluginUiDestinationBindingV1({
     pluginId: 'happier.dev.inspector',
@@ -98,53 +76,58 @@ function projectionWith(...placements: readonly PluginUiSurfacePlacementProjecti
 afterEach(() => {
     standardCleanup();
     routerPushSpy.mockClear();
-    appShellProjectionState.value = null;
 });
 
 // Load real screen owners after boundary setup, outside behavior deadlines.
 const { NativeAppPluginPanelsSettingsEntry } = await import('./NativeAppPluginPanelsSettingsEntry');
+const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+
+function renderEntry(platform: 'ios' | 'android' | 'web', ...placements: readonly PluginUiSurfacePlacementProjection[]) {
+    return renderScreen(
+        <AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: projectionWith(...placements),
+            pluginBrowserProjection: null,
+            phase: 'current',
+            interactionEnabled: true,
+            machineId: null,
+            serverId: null,
+            platform,
+            accountLifetime: null,
+            reloadConnectedAccountProjection: () => {},
+            clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables: () => {},
+        }}>
+            <NativeAppPluginPanelsSettingsEntry platform={platform} />
+        </AppShellPluginUiProjectionValueProvider>,
+    );
+}
 
 describe('NativeAppPluginPanelsSettingsEntry', () => {
     it.each(['ios', 'android'] as const)(
         'exposes renderable app-scoped plugin panels through native settings navigation on %s',
         async (platform) => {
-            appShellProjectionState.value = projectionWith(appSidebarPlacement);
-            const screen = await renderScreen(
-                <NativeAppPluginPanelsSettingsEntry
-                    platform={platform}
-                />,
-            );
+            const screen = await renderEntry(platform, appSidebarPlacement);
 
-            const entry = screen.findByTestId('settings.plugins.appPanels');
-            expect(entry?.props.accessibilityLabel).toBe('settingsPlugins.appPanelsTitle');
+            const entry = screen.findHostByTestId('settings.plugins.appPanels');
+            expect(entry?.props).toMatchObject({ accessibilityLabel: 'settingsPlugins.appPanelsTitle' });
 
-            entry?.props.onPress();
+            await screen.pressByTestIdAsync('settings.plugins.appPanels');
 
             expect(routerPushSpy).toHaveBeenCalledWith('/plugins/panels');
         },
     );
 
     it('does not advertise the native route when no app panel is renderable', async () => {
-        appShellProjectionState.value = projectionWith({
+        const screen = await renderEntry('ios', {
             ...appSidebarPlacement,
             availability: { state: 'fallback', reason: 'feature_disabled', diagnostics: [] },
         });
-        const screen = await renderScreen(
-            <NativeAppPluginPanelsSettingsEntry
-                platform="ios"
-            />,
-        );
 
         expect(screen.findByTestId('settings.plugins.appPanels')).toBeNull();
     });
 
     it('leaves the established web/desktop path unchanged', async () => {
-        appShellProjectionState.value = projectionWith(appSidebarPlacement);
-        const screen = await renderScreen(
-            <NativeAppPluginPanelsSettingsEntry
-                platform="web"
-            />,
-        );
+        const screen = await renderEntry('web', appSidebarPlacement);
 
         expect(screen.findByTestId('settings.plugins.appPanels')).toBeNull();
     });
