@@ -477,7 +477,7 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
             <View style={styles.listHeader}>
                 <View style={styles.titleBlock}>
                     <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{props.title}</Text>
-                    {props.hint ? <Text style={styles.hint} numberOfLines={1}>{props.hint}</Text> : null}
+                    {props.hint ? <Text style={styles.hint} numberOfLines={2}>{props.hint}</Text> : null}
                 </View>
                 {props.phone ? (
                     <WidgetSheetDone testID={`${props.testID}.done`} onPress={props.onRequestClose} />

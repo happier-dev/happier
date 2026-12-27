@@ -39,7 +39,8 @@ function parseDigits(text: string, start: number, length: number): number {
 }
 
 function readAlignedTimestamp(cell: DatabaseCellV1 | undefined): number {
-    if (cell?.type !== 'temporal') return NaN;
+    // SQLite keeps dates in TEXT columns; the strict shape below refuses any other text.
+    if (cell?.type !== 'temporal' && cell?.type !== 'text') return NaN;
     // PostgreSQL returns a space separator and can report an hour-only offset.
     // Offset-less TIMESTAMP and DATE values represent UTC period starts here.
     const raw = cell.value;
@@ -179,7 +180,8 @@ export function projectDatabaseViewChartRows({ mapping, range, observedAtMs, res
     const projection = readMappedDatabasePeriods(result, mapping, alignment, alignment.floor(from), to);
     if ('unavailable' in projection) return projection;
     const rows = (to <= from ? [] : projection.periods).map(({ period, value }) => {
-        const partial = period.from < from || period.to > to;
+        // Only a period that is still running is "to date"; one the range cuts is over.
+        const partial = period.to > observedAtMs;
         const key = new Date(period.from).toISOString();
         return { key, value, partial };
     });
@@ -187,12 +189,12 @@ export function projectDatabaseViewChartRows({ mapping, range, observedAtMs, res
 }
 
 export function projectNativeAnalyticsBucketChart<T extends { at: number }>(
-    buckets: readonly T[], readValue: (bucket: T) => number | null, since: number, until: number, bucketMs: number,
+    buckets: readonly T[], readValue: (bucket: T) => number | null, observedAtMs: number, bucketMs: number,
 ) {
     const rows = buckets.flatMap(bucket => {
         const value = readValue(bucket);
         if (value === null) return [];
-        const partial = bucket.at + bucketMs > until || bucket.at < since;
+        const partial = bucket.at + bucketMs > observedAtMs;
         const period = new Date(bucket.at).toISOString();
         return [{ key: period, value, partial }];
     });
@@ -206,8 +208,8 @@ function readVisitBucketValue(bucket: VisitBucket, measure: AnalyticsViewVisitMe
     return measure === 'visits' ? bucket.visits : readTelemetryVisitBounceRateV1(bucket);
 }
 
-export function projectNativeAnalyticsVisitChart(result: VisitResult, measure: AnalyticsViewVisitMeasureV1, since: number, until: number, bucketMs: number) {
-    return projectNativeAnalyticsBucketChart(result.buckets, bucket => readVisitBucketValue(bucket, measure), since, until, bucketMs);
+export function projectNativeAnalyticsVisitChart(result: VisitResult, measure: AnalyticsViewVisitMeasureV1, observedAtMs: number, bucketMs: number) {
+    return projectNativeAnalyticsBucketChart(result.buckets, bucket => readVisitBucketValue(bucket, measure), observedAtMs, bucketMs);
 }
 
 type NativeBreakdownResult = ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result>;

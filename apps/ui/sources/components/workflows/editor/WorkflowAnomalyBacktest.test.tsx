@@ -25,8 +25,20 @@ const account = createProviderSettingsAccountHarness();
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { WorkflowAccountLifetimeProvider } = await import('../workflowAccountScope');
 const { WorkflowInspector } = await import('./WorkflowInspector');
+const { WorkflowBacktestPreview } = await import('./WorkflowAnomalyBacktest');
+const { t } = await import('@/text');
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
+
+it('says it is checking while a check the person pressed runs', async () => {
+    await account.restore({ accountId: 'check-requester', currentAccount: true, serverIdentityId: 'srv_check_now' });
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const screen = await renderScreen(<WorkflowBacktestPreview testID="alert" conditionKind="threshold" accountLifetime={lifetime}
+        resolveInput={() => new Promise(() => {})} />);
+    await screen.pressByTestIdAsync('alert-check-now');
+    expect(screen.getTextContent()).toContain(t('updates.row.checking'));
+    expect(screen.getTextContent()).not.toContain(t('workflows.condition.anomalyBacktestLoading'));
+});
 
 it.each([
     { kind: 'anomaly', robustScoreThreshold: 3 },

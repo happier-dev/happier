@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
-import { projectAnalyticsViewSeries, projectNativeAnalyticsTrendSeries } from './viewSeries.js';
+import { projectAnalyticsViewSeries, projectDatabaseViewChartRows, projectNativeAnalyticsTrendSeries } from './viewSeries.js';
 
 const day = 86_400_000;
 const week = 7 * day;
@@ -102,6 +102,37 @@ describe('analytics view series projection', () => {
             queryRef, mapping, range: { from: start, to: start + week }, result: rows(values),
         });
         expect(series).toEqual({ unavailable, provenance: { queryRef, completeness: { complete: true } } });
+    });
+
+    it('marks only the period that is still running, not one the chosen range cuts', () => {
+        const partials = (range: { from: number; to: number }, observedAtMs: number) => {
+            const chart = projectDatabaseViewChartRows({
+                mapping: { ...mapping, granularity: 'day' }, range, observedAtMs,
+                result: rows([[start, 1], [start + day, 2], [start + 2 * day, 3]]),
+            });
+            if ('unavailable' in chart) throw new Error(chart.unavailable);
+            return chart.rows.map(row => row.partial);
+        };
+        // Midnight in Amsterdam: the range starts and ends inside a UTC day.
+        const range = { from: start - day / 12 + day, to: start - day / 12 + 3 * day };
+        expect(partials(range, start + 2.5 * day)).toEqual([false, false, true]);
+        expect(partials(range, start + 9 * day)).toEqual([false, false, false]);
+    });
+
+    it('reads a day written as text as that UTC day', () => {
+        const result = rows([[start, 12], [start + day, 7]]);
+        for (const [index, row] of result.rows.entries()) {
+            row.cells[0] = { type: 'text', value: new Date(start + index * day).toISOString().slice(0, 10) };
+        }
+        const dayMapping = { ...mapping, granularity: 'day' } as const;
+        const range = { from: start, to: start + 2 * day };
+        expect(projectAnalyticsViewSeries({ queryRef, mapping: dayMapping, range, result })).toMatchObject({ periods: [
+            { period: { from: start, to: start + day }, value: 12 },
+            { period: { from: start + day, to: start + 2 * day }, value: 7 },
+        ] });
+        result.rows[1]!.cells[0] = { type: 'text', value: '06/10/2026' };
+        expect(projectAnalyticsViewSeries({ queryRef, mapping: dayMapping, range, result }))
+            .toMatchObject({ unavailable: 'period_start_unaligned' });
     });
 
     it('returns typed unavailable for an ambiguous named column or a nonnumeric measure', () => {

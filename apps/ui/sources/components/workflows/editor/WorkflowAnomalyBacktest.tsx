@@ -94,7 +94,7 @@ export function WorkflowBacktestPreview(props: Readonly<{
             label={t(state.kind === 'loading' && mode === 'backtest' ? 'workflows.condition.anomalyBacktestLoading' : 'workflows.condition.anomalyBacktest')}
             onPress={() => { void preview('backtest'); }} />
         {'resolveInput' in props ? <WorkflowQuietAction testID={`${props.testID}-check-now`}
-            label={t(state.kind === 'loading' && mode === 'check' ? 'workflows.condition.anomalyBacktestLoading' : 'workflows.bi.scheduledCheckNow')}
+            label={t(state.kind === 'loading' && mode === 'check' ? 'updates.row.checking' : 'workflows.bi.scheduledCheckNow')}
             onPress={() => { void preview('check'); }} /> : null}
         {state.kind === 'ready' ? <Text style={workflowEditorStyles.metaText}>{mode === 'backtest' ? t(summaryKey, state.summary)
             : t(state.summary.latest === 'anomaly' ? 'workflows.bi.scheduledCheckMatch'

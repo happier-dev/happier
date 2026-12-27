@@ -478,6 +478,8 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
             } satisfies ActionsService } };
         }
+        // The second hour is still running when the View is read.
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1.5 * bucketMs);
         try {
             const owner = bindRequester(surface.accountId);
             expect(registeredPlugin.manifest.contributes.actions?.find(action => action.id === ANALYTICS_VIEW_ACTION_IDS.create)?.execution)
@@ -546,6 +548,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             expect(lists).toEqual([surface.accountId]);
             expect(writes).toBe(1);
         } finally {
+            clock.mockRestore();
             await kit.dispose();
         }
     });

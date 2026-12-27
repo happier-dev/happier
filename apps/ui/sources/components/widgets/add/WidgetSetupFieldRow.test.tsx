@@ -701,6 +701,21 @@ describe('widget setup fields share the typed-field owners', () => {
     });
 });
 
+it('never reads a stored id as the name of a choice while its choices load', async () => {
+    const viewId = '9832a37e-b6e8-4d3c-98ac-d982820eb104';
+    const props = {
+        entry: { field: { path: 'artifactId', title: 'Data View', widget: 'select' as const, optionsSourceId: 'analytics.views' } },
+        row: { kind: 'pinned' as const, value: null, label: viewId }, plainValue: viewId,
+        phone: false, onChange: () => {}, testID: 'setup.view',
+    };
+    const screen = await renderScreen(<WidgetSetupFieldRow {...props} options={[]} optionsStatus="loading" />);
+    expect(screen.getTextContent()).not.toContain(viewId);
+    expect(screen.findByTestId('setup.view.control.trigger')?.props.accessibilityLabel).not.toContain(viewId);
+    const sales = { value: viewId, label: 'Sales' };
+    await screen.update(<WidgetSetupFieldRow {...props} row={{ kind: 'pinned', value: sales, label: 'Sales' }} options={[sales]} optionsStatus="ready" />);
+    expect(screen.getTextContent()).toContain('Sales');
+});
+
 describe('a sourced input with nothing to choose (DESIGN-1118-B M6)', () => {
     const sourced = (optionsSourceId: string, options: readonly { value: string; label: string }[] = []) => ({
         entry: { field: { path: 'check', title: 'Check', prompt: 'Which check?', widget: 'select' as const, required: true, optionsSourceId } },

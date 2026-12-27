@@ -320,7 +320,10 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
     // control, anything else one compact choice field); the row only places them: beside the title when
     // there is room, and multi-line text beneath it.
     // A value the choices cannot name (a period) is read from the row's own label.
-    const valueLabel = props.waitingReading ?? (row.kind === 'pinned' ? row.label : row.kind === 'invalid' ? row.label ?? undefined : undefined);
+    // Until its choices arrive, a sourced value has only its stored id: the field's own name stands in for it.
+    const unnamed = row.kind === 'pinned' && row.value === null && row.label === value && props.optionsStatus !== 'ready'
+        && field.optionsSourceId !== undefined && field.allowCustomValue !== true;
+    const valueLabel = props.waitingReading ?? (unnamed ? field.title : row.kind === 'pinned' ? row.label : row.kind === 'invalid' ? row.label ?? undefined : undefined);
     const stacked = props.phone || presentation.kind === 'structured' || (presentation.kind === 'text' && presentation.multiline);
     // A source that settled with nothing to offer and nothing chosen: no choice field that cannot succeed, but what is
     // missing and, where the source names one, the place to make the first choice (DESIGN-1118-B M6).
