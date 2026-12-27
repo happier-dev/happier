@@ -116,6 +116,23 @@ describe('new repository for a stored definition', () => {
     } finally { await rm(f.root, { recursive: true, force: true }); }
   });
 
+  it('publishes the same repository on retry after the first commit failed', async () => {
+    const f = await fixture();
+    try {
+      vi.stubEnv('GIT_AUTHOR_NAME', '');
+      const failed = await provisionRepositoryForDefinition(f.input, f.host);
+      expect(failed).toMatchObject({ kind: 'partial', phase: 'commit' });
+      expect(f.created()).toBe(false);
+      expect(await readFile(join(f.checkout.rootPath, 'README.md'), 'utf8')).toBe('# application\n');
+
+      vi.stubEnv('GIT_AUTHOR_NAME', 'Provision Test');
+      const retried = await provisionRepositoryForDefinition(f.input, f.host);
+      expect(retried).toMatchObject({ kind: 'provisioned', baseBranch: 'main' });
+      expect(runScmExecutable(f.remote, 'git', ['rev-list', '--count', 'main'])).toBe('1');
+      expect(runScmExecutable(f.remote, 'git', ['show', 'main:README.md'])).toBe('# application');
+    } finally { await rm(f.root, { recursive: true, force: true }); }
+  });
+
   it('publishes the existing committed branch without changing its history or adding a seed', async () => {
     const f = await fixture();
     try {
