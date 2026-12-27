@@ -733,6 +733,10 @@ describe('Publish to Store', () => {
           expect(screen.findByTestId('store.publish.notice')?.props.children)
             .toBe(t('capabilities.store.community.publish.errors.listing_unavailable'));
           expect(screen.getTextContent()).toContain(t('capabilities.store.community.mine.status.withdrawn'));
+          expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+          expect(homePosts).toHaveLength(0);
+          expect(cloudRequests.some(request => request.path.endsWith('/versions'))).toBe(false);
+          return;
         } else {
           expect(screen.findByTestId('store.publish.notice')).toBeNull();
         }
@@ -745,12 +749,7 @@ describe('Publish to Store', () => {
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
       await screen.pressByTestIdAsync('store.publish.primary');
 
-      if (status === 'withdrawn') {
-        await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
-        expect(screen.findByTestId('store.publish.result')).toBeNull();
-      } else {
-        await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
-      }
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(homePosts).toHaveLength(0);
       expect(cloudRequests).toHaveLength(4);
       expect(cloudRequests[0]!.path).toBe('/v1/account-directory/community-index/publisher-credential');
@@ -772,7 +771,7 @@ describe('Publish to Store', () => {
         expect(screen.findByTestId('store.publish.copyLink')).toBeNull();
         expect(screen.findByTestId('store.publish.openListing')).toBeNull();
         expect(screen.findByTestId('store.publish.mine')).not.toBeNull();
-      } else if (status !== 'withdrawn') {
+      } else {
         expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull();
       }
     } finally {

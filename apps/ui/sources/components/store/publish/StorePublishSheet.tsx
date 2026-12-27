@@ -269,7 +269,8 @@ export function StorePublishSheet(
   const publishedSlug = published ? phase.slug : null;
   const publishedDestinationId = published ? phase.destination.id : null;
   const listingTarget = usePublishedListingTarget(published && !restricted ? { ...phase, listingKind: publication.registryKind } : null);
-  const canPublish = phase.kind === 'draft' && settled && (existingListing !== undefined || input !== null);
+  const canPublish = phase.kind === 'draft' && settled
+    && (existingListing !== undefined ? existingListing.status !== 'withdrawn' : input !== null);
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
   const license = existingListing?.license ?? (publishedAs ? '' : storePublishLicenceName(draft));
