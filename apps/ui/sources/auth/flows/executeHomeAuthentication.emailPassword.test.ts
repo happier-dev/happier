@@ -1,5 +1,7 @@
 import { afterAll, beforeEach, expect, it, vi } from 'vitest';
 
+import { Linking } from 'react-native';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
@@ -148,6 +150,60 @@ it.each([
             otherTarget.serverUrl, { serverId: otherTarget.serverId },
         )).value).toEqual(otherPending);
     } finally {
+        vi.unstubAllGlobals();
+    }
+});
+
+it.each([
+    { result: 'success', laterChoice: false },
+    { result: 'success', laterChoice: true },
+    { result: 'failure', laterChoice: true },
+])('settles an abandoned browser open on late $result with later OAuth choice $laterChoice', async ({ result, laterChoice }) => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { home } = createDirectoryHttpFixture();
+    const target = { kind: 'descriptor', descriptor: home.connectionDescriptor, authority: 'current_connection' } as const;
+    const action = { id: 'login', mode: 'keyless' } as const;
+    const request = {
+        method: { id: 'github', enabledActions: [action] },
+        action,
+        execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
+        authority: { purpose: 'home', target },
+        intendedHome: target,
+    } satisfies WelcomeAuthenticationMethod;
+    const readPending = async () => (await TokenStorage.readPendingExternalAuthStateForServerUrl(
+        home.canonicalServerUrl, { serverId: home.homeServerIdentityId },
+    )).value;
+    const opening = createDeferred<void>();
+    const abandonedOpen = vi.spyOn(Linking, 'openURL')
+        .mockImplementationOnce(() => opening.promise)
+        .mockResolvedValue(undefined);
+    const selection = new AbortController();
+    const onExternalAuthStarted = vi.fn();
+    const options = { request, loginWithCredentials: vi.fn() };
+    boundary.request.mockImplementation(async () => Response.json({ url: 'https://provider.example.test/login' }));
+    vi.stubGlobal('window', { location: {} });
+    const first = executeHomeAuthentication({
+        ...options, returnTo: '/abandoned', signal: selection.signal, onExternalAuthStarted,
+    });
+    try {
+        await vi.waitFor(() => expect(abandonedOpen).toHaveBeenCalledOnce());
+        expect(await readPending()).toMatchObject({ returnTo: '/abandoned' });
+        selection.abort();
+
+        if (laterChoice) await executeHomeAuthentication({ ...options, returnTo: '/later' });
+        const retained = laterChoice ? await readPending() : null;
+        if (laterChoice) expect(retained).toMatchObject({ returnTo: '/later' });
+
+        if (result === 'failure') opening.reject(new Error('Browser open failed'));
+        else opening.resolve();
+        await first;
+
+        expect(onExternalAuthStarted).not.toHaveBeenCalled();
+        expect(await readPending()).toEqual(retained);
+    } finally {
+        opening.resolve();
+        await first;
+        abandonedOpen.mockRestore();
         vi.unstubAllGlobals();
     }
 });

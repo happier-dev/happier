@@ -485,6 +485,7 @@ async function runExecutableHomeAuthentication(
                 });
             }
         }
+        let persistedPending: PendingExternalAuth | undefined;
         try {
             let mayStart = false;
             await presentFirstKeyCredentialLifecycle({
@@ -573,13 +574,15 @@ async function runExecutableHomeAuthentication(
                     ...(options.accountContinuation ? { accountContinuation: options.accountContinuation } : {}),
                 };
             }
+            options.signal?.throwIfAborted();
             if (!await TokenStorage.setPendingExternalAuth(pending, callbackTarget)) {
                 throw new Error('Failed to persist pending external authentication');
             }
-            if (options.signal?.aborted) throw new Error('Home authentication cancelled');
+            persistedPending = pending;
+            options.signal?.throwIfAborted();
             if (!isSafeExternalAuthUrl(url)) throw new Error('Invalid Home OAuth URL');
             const handoff = await openExternalAuthenticationUrl(url, pending.desktopAttemptId);
-            if (options.signal?.aborted) return;
+            options.signal?.throwIfAborted();
             if (handoff === 'system_browser') {
                 options.onBrowserHandoff?.({
                     ...describeOAuthProvider(providerId, request.method.presentation),
@@ -590,7 +593,9 @@ async function runExecutableHomeAuthentication(
             }
             await options.onExternalAuthStarted?.();
         } catch (error) {
-            await TokenStorage.clearPendingExternalAuth(callbackTarget).catch(() => false);
+            if (persistedPending) {
+                await TokenStorage.clearPendingExternalAuth({ ...callbackTarget, removeExact: persistedPending }).catch(() => false);
+            }
             if (!options.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error) };
         }
         return;
