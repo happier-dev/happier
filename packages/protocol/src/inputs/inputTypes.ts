@@ -22,6 +22,7 @@ export const SESSION_ID_INPUT_OPTIONS_SOURCE_ID = 'sessions.ids';
 export const UNTITLED_SESSION_OPTION_LABEL = 'Untitled session';
 /** The host option source a widget, Workflow or Action field names to pick one Environment whose telemetry is on. */
 export const DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 = 'deployments.environments.telemetry' as const;
+export const REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1 = 'review.engines.repository_transcript' as const;
 /** Existing execution Runs by id, read from each Machine's own Run list (the Runs screen's read). */
 export const EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID = 'execution.runs.ids';
 export const EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID = 'execution.backends.enabled';

@@ -489,15 +489,16 @@ and a reviewer. Enable the Workflow when you are ready for it to claim matching
 Tasks, subject to your Action approval settings. Each Run uses a new worktree
 and reviews the committed fix before pushing the branch and opening a pull request.
 
-**Fix an incident** takes a Task ID, its owning Account ID, and the linked Sentry
-issue ID. Supply the Environment ID and Project Source ID that will deploy the
-merged fix. Choose a project, base branch, review engine, and source Session.
-The draft investigates the Task, reviews the investigation and transcript, then
-fixes the issue in a new worktree and opens a pull request. The Task handoff
-records the Sentry issue ID and deployment destination alongside the pull request.
-For a GitHub pull request, **Watch CI** follows up in the source Session when a
-check fails or the deadline arrives, whichever comes first. Choose the deadline
-at Run start as a Unix timestamp in milliseconds.
+**Fix an incident** takes the Task ID, its owning Account ID, and the linked
+error issue ID. Choose a project, base branch, and deployment Environment. The
+Environment supplies the Project Source. Choose a reviewer that supports
+repository reviews with transcripts, and choose the Session whose transcript to
+include. The Run investigates the Task, reviews the findings alongside the chosen
+transcript, and opens a pull request from a new worktree. The Task handoff records
+the linked issue and deployment destination alongside the pull request.
+For supported pull requests, **Watch CI** follows up in the chosen Session when
+a check fails or the deadline arrives. Enter the deadline at Run start as a Unix
+timestamp in milliseconds.
 
 After either workflow opens a pull request, the Run links it to the Task and
 leaves the Task **Ready for review**. The Run releases the claim if work finishes

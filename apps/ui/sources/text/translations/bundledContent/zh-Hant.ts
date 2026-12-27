@@ -1381,6 +1381,7 @@ export const bundledContentZhHant = {
         "Review with the selected steps": "用所選步驟審查",
         "Review the repository": "審查儲存庫",
         "Read the Task": "讀取任務",
+        "Read the deployment Environment": "讀取部署環境",
         "Start a work Session": "開始工作階段",
         "Claim the Task": "認領任務",
         "Work the claimed Task": "處理已認領的任務",

@@ -4,6 +4,8 @@ import {
   SCM_REMOTE_PUSH_ACTION_ID_V1,
 } from '../../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../../actions/workflowTriggerActionIds.js';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1 } from '../../inputs/inputTypes.js';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../../runtime/input/mentionRefV1.js';
 import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
 import type { PluginUiOpenAutomationEventRequestV1 } from '../../plugins/ui/hostApiRequests.js';
@@ -31,6 +33,7 @@ const task = result('take-task', ['todo'], workScope);
 const readVersion = result('read-task', ['todo', 'version']);
 const takeVersion = result('take-task', ['todo', 'version']);
 const taskWasRead: WorkflowCondition = { kind: 'exists', value: readVersion };
+const deploymentProjectSource = (scope?: WorkflowReferenceScope) => result('read-environment', ['environment', 'projectSourceId'], scope);
 
 type TaskAddress = Readonly<{ taskId: WorkflowValueReference; ownerAccountId: WorkflowValueReference }>;
 
@@ -52,7 +55,8 @@ function claimResult(sentryIssueId?: WorkflowValueReference): WorkflowActionLeaf
   return { kind: 'text', document: {
     text: `${finish},"sentryIssueId":${sentry.token},"deployTo":{"environmentId":${environment.token},"projectSourceId":${source.token}}}}`,
     references: [pr, sentry, environment, source],
-  }, input: [scopedPr(settlementScope), sentryIssueId, input('environmentId'), input('projectSourceId')] };
+  }, input: [scopedPr(settlementScope), sentryIssueId, input('environment', ['environmentId']),
+    deploymentProjectSource(settlementScope)] };
 }
 
 function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: WorkflowValueReference): Pick<WorkflowDefinitionV1, 'blocks' | 'alwaysAtEnd'> {
@@ -72,6 +76,7 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: 
       when: { kind: 'all', conditions: [
         { kind: 'exists', value: takeVersion },
         { kind: 'exists', value: result(acquiredWorkSession.blockId) },
+        ...(sentryIssueId === undefined ? [] : [{ kind: 'exists' as const, value: deploymentProjectSource() }]),
       ] },
       then: [{ kind: 'if', id: 'check-pr', name: 'Check whether the Run opened a pull request',
         when: { kind: 'exists', value: scopedPr(workScope) },
@@ -89,9 +94,9 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: 
   ] };
 }
 
-const reviewInputs: WorkflowDefinitionV1['inputs'] = [
+const reviewInputs = (optionsSourceId = 'review.engines.available'): WorkflowDefinitionV1['inputs'] => [
   { name: 'base', valueType: 'string', required: true, description: 'The pull request base branch.' },
-  { name: 'reviewEngine', valueType: 'string', required: true, optionsSourceId: 'review.engines.available',
+  { name: 'reviewEngine', valueType: 'string', required: true, optionsSourceId,
     description: 'The independent review engine.' },
 ];
 const fix = {
@@ -205,7 +210,7 @@ const incidentReview = review({
 const queueReview = review(literal('Review the committed fix for correctness, tests, and risk.'));
 
 export const WORK_A_LABELLED_QUEUE_EXAMPLE_V1: WorkflowDefinitionV1 = {
-  version: 1, defaults: { conversation: { kind: 'fresh' } }, inputs: reviewInputs,
+  version: 1, defaults: { conversation: { kind: 'fresh' } }, inputs: reviewInputs(),
   ...taskWork({ taskId: matchedTask('taskId'), ownerAccountId: matchedTask('ownerAccountId') }, [
     { ...fix, input: [task] },
     { ...queueReview,
@@ -218,30 +223,39 @@ export const WORK_A_LABELLED_QUEUE_EXAMPLE_V1: WorkflowDefinitionV1 = {
   finalOutput: scopedPr(),
 };
 
+const incidentTaskWork = taskWork({ taskId: input('taskId'), ownerAccountId: input('ownerAccountId') }, [
+  { ...agent('investigate', 'Investigate', 'scout',
+    'Read the Task and investigate the linked incident. Report the observed impact, likely cause, way to reproduce it, and what evidence a fix must establish.',
+    [task], true) },
+  { ...incidentReview, onlyWhen: { kind: 'exists', value: result('investigate') },
+    input: { ...incidentReview.input, scope: literal('repository'), sourceSession: input('sourceSession') } },
+  { ...fix, input: [task, result('investigate'), result('review')], onlyWhen: reviewCompleted },
+  publish,
+  openPr,
+  watchIncidentCi,
+], input('sentryIssueId'));
+
 export const FIX_AN_INCIDENT_EXAMPLE_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: { conversation: { kind: 'fresh' } },
   inputs: [
     { name: 'taskId', valueType: 'string', required: true, description: 'The incident Task ID.' },
     { name: 'ownerAccountId', valueType: 'string', required: true, description: 'The Account that owns the incident Task.' },
     { name: 'sentryIssueId', valueType: 'string', required: true, description: 'The Sentry issue ID linked to the incident.' },
-    { name: 'environmentId', valueType: 'string', required: true, description: 'The Environment that will receive the merged fix.' },
-    { name: 'projectSourceId', valueType: 'string', required: true, description: 'The Project Source that deploys the merged fix.' },
+    { name: 'environment', valueType: 'json', multiple: false, required: true,
+      optionsSourceId: DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1,
+      presentation: { title: { key: 'plugins.telemetry.text.environment', fallback: 'Environment' } } },
     { name: 'sourceSession', valueType: 'json', required: true, inputType: { hostType: 'session' },
       defaultFrom: 'origin_session', description: 'The Session whose transcript the reviewer checks and where CI follows up.' },
     { name: 'watchCiDeadlineMs', valueType: 'number', required: true,
       description: 'The CI watch deadline in Unix milliseconds.' },
-    ...reviewInputs,
+    ...reviewInputs(REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1),
   ],
-  ...taskWork({ taskId: input('taskId'), ownerAccountId: input('ownerAccountId') }, [
-    { ...agent('investigate', 'Investigate', 'scout',
-      'Read the Task and investigate the linked incident. Report the observed impact, likely cause, way to reproduce it, and what evidence a fix must establish.',
-      [task], true) },
-    { ...incidentReview, onlyWhen: { kind: 'exists', value: result('investigate') },
-      input: { ...incidentReview.input, scope: literal('repository'), sourceSession: input('sourceSession') } },
-    { ...fix, input: [task, result('investigate'), result('review')], onlyWhen: reviewCompleted },
-    publish,
-    openPr,
-    watchIncidentCi,
-  ], input('sentryIssueId')),
+  ...incidentTaskWork,
+  blocks: [
+    { kind: 'action', id: 'read-environment', name: 'Read the deployment Environment',
+      actionId: DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+      input: { serverId: input('environment', ['serverId']), environmentId: input('environment', ['environmentId']) } },
+    ...incidentTaskWork.blocks,
+  ],
   finalOutput: scopedPr(),
 };

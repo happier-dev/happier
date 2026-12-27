@@ -1386,6 +1386,7 @@ export const bundledContentEn = {
         "Review with the selected steps": "Review with the selected steps",
         "Review the repository": "Review the repository",
         "Read the Task": "Read the Task",
+        "Read the deployment Environment": "Read the deployment Environment",
         "Start a work Session": "Start a work Session",
         "Claim the Task": "Claim the Task",
         "Work the claimed Task": "Work the claimed Task",

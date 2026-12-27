@@ -20,6 +20,7 @@ import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { projectActionWorkflowSelectionInputV1 } from './executor/agentStartAdmission.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ReviewEngineInventorySchema } from '../reviews/reviewEngines.js';
+import { FIX_AN_INCIDENT_EXAMPLE_V1 } from '../workflows/builtins/taskWorkExamples.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
@@ -889,6 +890,26 @@ it.each([false, true])('keeps mixed-Agent fan-out inheritance local to each chil
   const other = received.find(input => buildBackendTargetKeyV2(input.backendTarget) === otherKey);
   expect(other).not.toHaveProperty('connectedServices');
   expect(other).not.toHaveProperty('launchProfileId');
+});
+
+it('offers only repository reviewers that accept a transcript in incident setup', async () => {
+  const field = FIX_AN_INCIDENT_EXAMPLE_V1.inputs.find(input => input.name === 'reviewEngine');
+  if (!field?.optionsSourceId) throw new Error('missing_incident_reviewer_options');
+  const rows = [
+    { engineId: 'repository-reader', label: 'Repository reader', reviewScopes: ['repository'], sessionTranscript: true },
+    { engineId: 'repository-diff', label: 'Repository diff', reviewScopes: ['repository'], sessionTranscript: false },
+    { engineId: 'worktree-reader', label: 'Worktree reader', reviewScopes: ['worktree'], sessionTranscript: true },
+  ];
+  const deps = createDeps({ reviewEnginesList: async ({ scope }) => ({
+    items: rows.filter(row => !scope || row.reviewScopes.includes(scope)).map(row => ({
+      engineId: row.engineId, value: row.engineId, label: row.label, enabled: true,
+      capabilities: { structuredNarration: false, ...(row.sessionTranscript ? { sessionTranscript: true } : {}) },
+    })),
+  }) });
+  const result = await createActionExecutor(deps).execute('action.options.resolve', {
+    optionsSourceId: field.optionsSourceId, draftInput: { sessionId: null, machineId: 'm1' },
+  }, { ...UI_CALLER, defaultSessionId: null, executionRunTargetMachineId: 'm1' });
+  expect(result).toMatchObject({ ok: true, result: { options: [{ value: 'repository-reader' }] } });
 });
 
 it('admits a scalar review engine and qualified Team selection through canonical target identity', async () => {

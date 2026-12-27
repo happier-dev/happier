@@ -1381,6 +1381,7 @@ export const bundledContentFr = {
         "Review with the selected steps": "Relire avec les étapes choisies",
         "Review the repository": "Relire le dépôt",
         "Read the Task": "Lire la tâche",
+        "Read the deployment Environment": "Lire l’environnement de déploiement",
         "Start a work Session": "Démarrer une session de travail",
         "Claim the Task": "Prendre la tâche",
         "Work the claimed Task": "Traiter la tâche prise",

@@ -16,6 +16,8 @@ import { InternalTaskTransitionInputSchema } from '../../actions/internalTaskAct
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../../actions/workflowTriggerActionIds.js';
 import { WorkflowTriggerAddRequestV1Schema } from '../triggers/workflowTriggerActionsV1.js';
 import { result as resultReference } from './definitionParts.js';
+import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } from '../../inputs/inputTypes.js';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 
 function listBlocks(blocks: readonly WorkflowBlock[]): WorkflowBlock[] {
   return blocks.flatMap((block) => {
@@ -258,6 +260,21 @@ describe('built-in workflow catalog', () => {
     expect(example.definition.finalOutput).toMatchObject({ producer: { blockId: 'work' }, path: ['open-pr', 'pullRequest', 'url'] });
   });
 
+  it('uses the selected Environment and its Project Source for the incident handoff', () => {
+    const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === 'fix-an-incident');
+    if (!example) throw new Error('missing_incident_repair');
+    expect(example.definition.inputs).toContainEqual(expect.objectContaining({
+      name: 'environment', valueType: 'json', required: true,
+      optionsSourceId: DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1,
+    }));
+    expect(example.definition.inputs.map(field => field.name)).not.toContain('projectSourceId');
+    expect(example.definition.blocks.find(block => block.id === 'read-environment')).toMatchObject({
+      actionId: DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+      input: { serverId: { kind: 'input', name: 'environment', path: ['serverId'] },
+        environmentId: { kind: 'input', name: 'environment', path: ['environmentId'] } },
+    });
+  });
+
   it('arms one CI follow-up for the incident pull request in the chosen Session', () => {
     const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === 'fix-an-incident');
     if (!example) throw new Error('missing_incident_repair');
@@ -317,6 +334,7 @@ describe('built-in workflow catalog', () => {
         when: { kind: 'all', conditions: [
           { kind: 'exists', value: resultReference('take-task', ['todo', 'version']) },
           { kind: 'exists', value: resultReference('acquire-work-session') },
+          ...(key === 'fix-an-incident' ? [{ kind: 'exists', value: resultReference('read-environment', ['environment', 'projectSourceId']) }] : []),
         ] }, then: [{
         kind: 'if', when: { kind: 'exists', value: resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 1 }) },
         then: [{ id: 'finish-task', execution: { conversation: {
@@ -343,7 +361,8 @@ describe('built-in workflow catalog', () => {
       const pr = resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 2 });
       const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
       expect(finish.input.claim.input).toEqual(incident ? [pr, { kind: 'input', name: 'sentryIssueId' },
-        { kind: 'input', name: 'environmentId' }, { kind: 'input', name: 'projectSourceId' }] : [pr]);
+        { kind: 'input', name: 'environment', path: ['environmentId'] },
+        resultReference('read-environment', ['environment', 'projectSourceId'], { kind: 'outer', levels: 2 })] : [pr]);
       const rendered = renderWorkflowActionTextV1(finish.input.claim.document, readWorkflowActionFieldTextEncodingV1(schema, 'claim'),
         index => [url, issueId, deployTo.environmentId, deployTo.projectSourceId][index]);
       expect(rendered).toEqual({ ok: true, value: { kind: 'result', finish: {

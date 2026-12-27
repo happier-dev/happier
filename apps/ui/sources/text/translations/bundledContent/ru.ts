@@ -1381,6 +1381,7 @@ export const bundledContentRu = {
         "Review with the selected steps": "Проверить выбранными шагами",
         "Review the repository": "Проверить репозиторий",
         "Read the Task": "Прочитать задачу",
+        "Read the deployment Environment": "Прочитать данные среды развёртывания",
         "Start a work Session": "Начать рабочую сессию",
         "Claim the Task": "Взять задачу",
         "Work the claimed Task": "Выполнить взятую задачу",

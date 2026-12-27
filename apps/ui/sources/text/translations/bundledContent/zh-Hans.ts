@@ -1381,6 +1381,7 @@ export const bundledContentZhHans = {
         "Review with the selected steps": "用所选步骤审查",
         "Review the repository": "审查仓库",
         "Read the Task": "读取任务",
+        "Read the deployment Environment": "读取部署环境",
         "Start a work Session": "启动工作会话",
         "Claim the Task": "认领任务",
         "Work the claimed Task": "处理已认领的任务",

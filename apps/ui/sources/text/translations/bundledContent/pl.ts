@@ -1381,6 +1381,7 @@ export const bundledContentPl = {
         "Review with the selected steps": "Przejrzyj wybranymi krokami",
         "Review the repository": "Przejrzyj repozytorium",
         "Read the Task": "Odczytaj zadanie",
+        "Read the deployment Environment": "Odczytaj środowisko wdrożeniowe",
         "Start a work Session": "Rozpocznij sesję roboczą",
         "Claim the Task": "Przejmij zadanie",
         "Work the claimed Task": "Wykonaj przejęte zadanie",

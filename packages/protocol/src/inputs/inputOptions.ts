@@ -37,7 +37,7 @@ import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolde
 import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '../artifacts/artifactActionsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
-import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID, UNTITLED_SESSION_OPTION_LABEL } from './inputTypes.js';
+import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1, SESSION_ID_INPUT_OPTIONS_SOURCE_ID, UNTITLED_SESSION_OPTION_LABEL } from './inputTypes.js';
 import { resolveInputTypeOptions, narrowInputFieldOptions, type InputTypeOptionsQueryV1 } from './inputTypeRuntime.js';
 import type { InputOption, InputFieldHint, InputOptionsEmptyAction } from './inputFields.js';
 import type { InputOptionsConsumerV1 } from './inputOptionsConsumer.js';
@@ -407,6 +407,7 @@ export async function resolveTypedInputFieldOptions(params: Omit<Parameters<type
 /** Choices that name what Happier or this Session offers. Every other source names the Account's own things, such as its accounts, Machines, Sessions or people. */
 const anyonesOptionSources: ReadonlySet<string> = new Set([EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, 'agents.backends.enabled',
   'agents.session_modes.available', 'agents.config_options.available', 'session.modes.available', 'review.engines.available',
+  REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1,
   SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, 'workflows.builtins.available',
   'machines.setup.software.available', 'machines.setup.recipes.available', 'usage.query.period', 'usage.query.breakdown',
   'browser.profiles.available', 'desktop.displays.list']);
@@ -948,7 +949,8 @@ export async function resolveInputOptions(params: Readonly<{
     };
   }
 
-  if (optionsSourceId === 'review.engines.available') {
+  const needsRepositoryTranscript = optionsSourceId === REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1;
+  if (optionsSourceId === 'review.engines.available' || needsRepositoryTranscript) {
     if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:review.engines.list' };
     // A saved-review import is never a Session's: it names the Machine whose engines can decode the document.
     const importing = actionId === REVIEW_IMPORT_ACTION_ID_V1;
@@ -964,17 +966,19 @@ export async function resolveInputOptions(params: Readonly<{
     const result = await deps.reviewEnginesList({
       ...target.target,
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : {}),
-      ...(importing ? SAVED_REVIEW_DECODER_INVENTORY_OPTIONS : { scope: params.reviewScope(input) }),
+      ...(importing ? SAVED_REVIEW_DECODER_INVENTORY_OPTIONS
+        : { scope: needsRepositoryTranscript ? 'repository' : params.reviewScope(input) }),
     });
     const failure = params.readFailure(result);
     if (failure) return failure;
     const options = normalizeResolvedOptions(result);
-    if (importing) {
-      const decoders = new Set(readReviewNarratorOptions(result)
-        .filter(engine => engine.capabilities.savedReviewImport === true)
+    if (importing || needsRepositoryTranscript) {
+      const compatibleEngines = new Set(readReviewNarratorOptions(result)
+        .filter(engine => importing ? engine.capabilities.savedReviewImport === true
+          : engine.disabled !== true && engine.capabilities.sessionTranscript === true)
         .map(engine => engine.value));
       return { ok: true, result: options.filter(option =>
-        decoders.has(tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value)) };
+        compatibleEngines.has(tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value)) };
     }
     if (input.fieldPath === 'narrator.engineId') {
       const engines = readReviewNarratorOptions(result);

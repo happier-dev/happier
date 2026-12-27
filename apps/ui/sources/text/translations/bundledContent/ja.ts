@@ -1381,6 +1381,7 @@ export const bundledContentJa = {
         "Review with the selected steps": "選んだ手順でレビュー",
         "Review the repository": "リポジトリをレビュー",
         "Read the Task": "タスクを読む",
+        "Read the deployment Environment": "デプロイ環境を読み取る",
         "Start a work Session": "作業セッションを開始",
         "Claim the Task": "タスクを引き受ける",
         "Work the claimed Task": "引き受けたタスクを進める",

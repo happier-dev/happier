@@ -1381,6 +1381,7 @@ export const bundledContentCa = {
         "Review with the selected steps": "Revisa amb els passos triats",
         "Review the repository": "Revisa el repositori",
         "Read the Task": "Llegeix la tasca",
+        "Read the deployment Environment": "Llegeix l’entorn de desplegament",
         "Start a work Session": "Inicia una sessió de treball",
         "Claim the Task": "Assumeix la tasca",
         "Work the claimed Task": "Treballa en la tasca assumida",
