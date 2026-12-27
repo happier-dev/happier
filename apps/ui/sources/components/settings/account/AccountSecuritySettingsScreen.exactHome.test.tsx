@@ -169,7 +169,7 @@ it('offers Home recovery without running a Security read when the notice Home ha
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-security-signed-out')).not.toBeNull());
     expect(homes.requestsFor('/v1/account/security')).toHaveLength(0);
     await screen.pressByTestIdAsync('settings-account-security-signed-out-action');
-    expect(navigation.push).toHaveBeenCalledWith('/?step=home');
+    expect(navigation.push).toHaveBeenCalledWith('/?step=home&server=https%3A%2F%2Fsecurity-a.example.test');
 });
 
 // A failed device write is the real failure behind the handoff's boolean result.

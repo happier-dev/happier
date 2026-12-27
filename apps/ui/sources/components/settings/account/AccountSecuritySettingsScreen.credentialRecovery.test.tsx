@@ -36,7 +36,7 @@ it('settles an absent credential through the real scope resolver and exposes Hom
     // settles absence. The shared presenter opens the Home step of setup.
     expect(harness.requestsFor('/v1/account/security')).toHaveLength(0);
     await screen.pressByTestIdAsync('settings-account-security-signed-out-action');
-    expect(routerPush).toHaveBeenCalledWith('/?step=home');
+    expect(routerPush).toHaveBeenCalledWith('/?step=home&server=https%3A%2F%2Fsecurity-recovery.example.test');
 });
 
 it('keeps unreadable device credentials distinct from sign-out and retries through the scope owner', async () => {
