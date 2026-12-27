@@ -1256,7 +1256,7 @@ export async function claudeUnifiedTerminalLauncher(
       onPendingDeliveryDelayed: () => {
         session.client.sendSessionEvent({
           type: 'message',
-          message: 'A pending message is holding the queue while Happier waits for Claude to confirm delivery. Check the Claude terminal before retrying.',
+          message: "Happier is still waiting for Claude's terminal to finish handling a message. Pending delivery may be delayed. Check the terminal before retrying.",
         });
       },
       onTerminalInjectionFailure: surfaceGenerationTerminalRuntimeIssue,

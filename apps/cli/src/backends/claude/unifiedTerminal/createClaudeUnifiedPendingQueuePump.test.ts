@@ -133,6 +133,7 @@ describe('createClaudeUnifiedPendingQueuePump', () => {
     const arbiter = createClaudeUnifiedInputArbiter({
       quietPeriodMs: 0,
       injectPrompt: injector.injectPrompt,
+      onPendingDeliveryDelayed: () => { events.push('notice:delayed delivery'); },
       resolvePromptDeliveryState: (batch) => batch.message === dismissed && reconciledDismissal ? 'retired' : 'pending',
     });
     arbiter.observeLifecycle({ type: 'output' });
@@ -173,12 +174,16 @@ describe('createClaudeUnifiedPendingQueuePump', () => {
       eligibility.dispatchEvent(new Event('update'));
       await vi.advanceTimersByTimeAsync(1_000);
       expect(events).toEqual([`claim:${dismissed}`, `paste:${dismissed}`, 'reconcile:dismissal']);
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(events).toEqual([
+        `claim:${dismissed}`, `paste:${dismissed}`, 'reconcile:dismissal', 'notice:delayed delivery',
+      ]);
 
       suspended = false;
       composer = buffered;
       await vi.advanceTimersByTimeAsync(1_000);
       expect(events).toEqual([
-        `claim:${dismissed}`, `paste:${dismissed}`, 'reconcile:dismissal',
+        `claim:${dismissed}`, `paste:${dismissed}`, 'reconcile:dismissal', 'notice:delayed delivery',
         `claim:${next}`, `clear:${dismissed}`, `paste:${next}`, `submit:${next}`,
       ]);
     } finally {

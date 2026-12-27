@@ -997,7 +997,12 @@ export function createClaudeUnifiedInputArbiter<Mode = unknown>(opts: Readonly<{
         pendingDeliveryNoticeTimer = setTimeout(() => {
           if (queue[0] !== next || providerAcceptanceObservedDuringInjection === injectionAcceptance) return;
           if (injectingProviderAcceptance !== injectionAcceptance && pendingProviderAcceptance !== injectionAcceptance) return;
-          if (readPromptDeliveryState(next) === 'pending') opts.onPendingDeliveryDelayed?.(next);
+          const deliveryState = readPromptDeliveryState(next);
+          // The physical paste can still hold the queue after the Pending row is dismissed.
+          if (deliveryState === 'pending'
+            || (deliveryState === 'retired' && injectingProviderAcceptance === injectionAcceptance)) {
+            opts.onPendingDeliveryDelayed?.(next);
+          }
         }, PENDING_DELIVERY_NOTICE_MS);
         pendingDeliveryNoticeTimer.unref?.();
       }
