@@ -2,6 +2,7 @@ import type { AgentBackend, McpServerConfig } from '@/agent/core/AgentBackend';
 import { applyAcpModelSelection, type AcpModelSelectableBackend } from '@/agent/acp/applyAcpModelSelection';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { AgentPromptPayload } from '@/agent/core/AgentPromptPayload';
+import type { SessionEventMessage } from '@/api/session/sessionMessageTypes';
 import type { AgentId } from '@happier-dev/agents';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1 } from '@happier-dev/protocol';
 
@@ -278,6 +279,7 @@ export function createExecutionRunBackend(opts: Readonly<{
    */
   connectedServicesCleanup?: (() => Promise<void>) | null;
   interactivePermissionHandler?: AcpPermissionHandler;
+  sendSessionEvent?: (event: SessionEventMessage) => void;
 }>): AgentBackend {
   const connectedServicesCleanup = opts.connectedServicesCleanup ?? null;
   const mcpMaterialCleanups: Array<() => void> = [];
@@ -398,6 +400,7 @@ export function createExecutionRunBackend(opts: Readonly<{
       accountSettings,
       resolveMcpServers,
       permissionHandler,
+      ...(opts.sendSessionEvent ? { sendSessionEvent: opts.sendSessionEvent } : {}),
       start: opts.start ?? null,
       ...(bundle ? { isolation: { env: bundle.env, settingsPath: bundle.settingsPath } } : {}),
     });

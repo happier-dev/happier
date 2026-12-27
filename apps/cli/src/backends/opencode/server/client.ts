@@ -17,6 +17,7 @@ import {
   resolveOpenCodeServerAuthHeadersFromEnv,
   type OpenCodeServerAuthCredential,
 } from './openCodeServerAuth';
+import { readOpenCodeV2SessionModel } from './openCodeModelParsing';
 import { subscribeSseJson } from './openCodeSse';
 import type { OpenCodeGlobalEvent, OpenCodeModelRef, OpenCodeSession } from './types';
 import { waitForOpenCodeServerHealth } from './waitForOpenCodeServerHealth';
@@ -330,6 +331,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
   sessionList: () => Promise<unknown[]>;
   sessionCreate: (opts?: { permission?: unknown[] }) => Promise<OpenCodeSession>;
   sessionGet: (opts: { sessionId: string }) => Promise<OpenCodeSession>;
+  sessionDelete: (opts: { sessionId: string }) => Promise<void>;
   sessionUpdate: (opts: { sessionId: string; permission?: unknown[]; title?: string; time?: { archived?: number } }) => Promise<OpenCodeSession>;
   /** V2 durably selects the native session model; V1 selection remains frontend-local. */
   sessionSetModel: (opts: { sessionId: string; model?: OpenCodeModelRef; variant?: string }) => Promise<void>;
@@ -1158,6 +1160,14 @@ async function createOpenCodeServerRuntimeClientUnderLock(
       });
       return api.kind === 'v2' ? normalizeOpenCodeV2Session(readWrappedOpenCodeV2Data(raw)) : raw as OpenCodeSession;
     },
+    sessionDelete: async ({ sessionId }) => {
+      const api = await ensureApiGeneration();
+      if (api.kind !== 'v2') return;
+      await fetchJson<void>({
+        url: buildUrl(baseUrl, `/api/session/${encodeURIComponent(sessionId)}`),
+        method: 'DELETE', headers, timeoutMs: httpTimeoutMs,
+      });
+    },
     sessionUpdate: async ({ sessionId, permission, title, time }) => {
       const initialApi = await ensureApiGeneration();
       if (initialApi.kind === 'v2') {
@@ -1437,25 +1447,9 @@ async function createOpenCodeServerRuntimeClientUnderLock(
     sessionSetModel: async ({ sessionId, model, variant }) => {
       const api = await ensureApiGeneration();
       if (api.kind !== 'v2') return;
-      let selectedModel = model;
+      const selectedModel = model ?? readOpenCodeV2SessionModel(await client.sessionGet({ sessionId }));
       if (!selectedModel) {
-        // An effort-only control refines the native session's own current model, not a global
-        // default that could replace a user's resumed selection.
-        const raw = await fetchJson<unknown>({
-          url: buildUrl(baseUrl, `/api/session/${encodeURIComponent(sessionId)}`),
-          method: 'GET', headers, timeoutMs: httpTimeoutMs,
-        });
-        const session = readWrappedOpenCodeV2Data(raw);
-        const record = session && typeof session === 'object' && !Array.isArray(session)
-          ? session as Record<string, unknown> : null;
-        const nativeModel = record?.model && typeof record.model === 'object' && !Array.isArray(record.model)
-          ? record.model as Record<string, unknown> : null;
-        if (typeof nativeModel?.id === 'string' && typeof nativeModel.providerID === 'string') {
-          selectedModel = { modelID: nativeModel.id, providerID: nativeModel.providerID };
-        }
-        if (!selectedModel) {
-          throw new Error('OpenCode session model is unavailable for reasoning selection');
-        }
+        throw new Error('OpenCode session model is unavailable for reasoning selection');
       }
       const normalizedVariant = typeof variant === 'string' ? variant.trim() : '';
       await fetchJson<void>({

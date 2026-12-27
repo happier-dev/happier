@@ -1,6 +1,13 @@
 import { asRecord, normalizeString } from '../server/openCodeParsing';
 import type { Metadata } from '@/api/types';
 
+export const openCodeThinkingOptionId = 'reasoning_effort';
+
+export function readExplicitOpenCodeModelId(modelId: string | undefined): string | undefined {
+  const value = modelId?.trim();
+  return value && value !== 'default' ? value : undefined;
+}
+
 type SessionModelOptions = NonNullable<
   NonNullable<NonNullable<Metadata['sessionModelsV1']>['availableModels']>[number]['modelOptions']
 >;
@@ -69,7 +76,7 @@ export function buildOpenCodeThinkingModelOptionsFromVariants(
 
   return [{
     // Keep the id consistent across providers; OpenCode maps this to its provider-native `variant`.
-    id: 'reasoning_effort',
+    id: openCodeThinkingOptionId,
     name: 'Thinking',
     type: 'select',
     currentValue,

@@ -4,6 +4,8 @@ import {
 } from '@happier-dev/protocol';
 import { AGENT_IDS, type AgentId } from '@happier-dev/agents';
 
+import { AGENTS } from '@/backends/catalog';
+
 import type { Credentials } from '@/persistence';
 import {
   probeAgentModelsBestEffort,
@@ -238,6 +240,13 @@ export function createCliActionOptionProviderRegistry(
 
     agentsConfigOptionsList: async (args) => {
       const context = buildProbeContext(args);
+      const shouldOffer = AGENTS[context.agentId]?.shouldOfferActionConfigOption;
+      const isOffered = (option: ConfigOptionItem) => shouldOffer?.({
+        optionId: option.id,
+        modelId: args.modelId,
+        backendTarget: context.backendTarget,
+        accountSettings: context.accountSettings,
+      }) ?? true;
       const probed = await probeConfigOptions({
         agentId: context.agentId,
         ...(context.backendTarget ? { backendTarget: context.backendTarget } : {}),
@@ -279,7 +288,7 @@ export function createCliActionOptionProviderRegistry(
           return {
             agentId: context.agentId,
             ...(context.backendTargetKey ? { backendTargetKey: context.backendTargetKey } : {}),
-            items: withLimit(modelScopedItems, args.limit),
+            items: withLimit(modelScopedItems.filter(isOffered), args.limit),
             source: modelProbe.source,
           };
         }
@@ -287,7 +296,7 @@ export function createCliActionOptionProviderRegistry(
       return {
         agentId: context.agentId,
         ...(context.backendTargetKey ? { backendTargetKey: context.backendTargetKey } : {}),
-        items: withLimit(items, args.limit),
+        items: withLimit(items.filter(isOffered), args.limit),
         source: probed.source,
       };
     },

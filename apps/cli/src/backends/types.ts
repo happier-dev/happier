@@ -559,6 +559,13 @@ export type AgentCatalogEntry = Readonly<{
    * Keep provider-specific implementations in the backend folder and expose them via this catalog hook.
    */
   getPreflightSessionControlsProbeAdapter?: () => Promise<PreflightSessionControlsProbeAdapter | null>;
+  /** Whether an option can be offered with the current action draft. */
+  shouldOfferActionConfigOption?: (params: Readonly<{
+    optionId: string;
+    modelId?: string;
+    backendTarget?: BackendTargetRefV1;
+    accountSettings?: Readonly<Record<string, unknown>> | null;
+  }>) => boolean;
   /**
    * Optional capability checklist contributions for agent-specific UX.
    *
