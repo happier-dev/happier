@@ -436,6 +436,30 @@ describe('SessionListFilterV1', () => {
         expect(canSessionListFilterIncludeRunsV1({ ...filter, statuses: { include: [], exclude: [] }, projects: { include: [], exclude: [] } })).toBe(true);
     });
 
+    it('keeps mixed sources for an empty Started by choice while Follow rules still match nothing', () => {
+        const filter = normalizeSessionListFilterV1({
+            show: MY_WORK_LIST_KINDS_V1, scope: 'my_work', homeServerIds: ['home'], startedBy: [],
+        });
+        const run = { kind: 'run' as const, serverId: 'home', startedBy: 'you' as const, scopeMatches: { my_work: true } };
+        const mixedRows = [
+            { kind: 'discussion' as const, serverId: 'home' },
+            { kind: 'review' as const, serverId: 'home' },
+        ];
+        expect(matchSessionListFilterV1(filter, run)).toBe('match');
+        expect(matchSessionListFilterV1(filter, run, 'daemonRule')).toBe('miss');
+        for (const row of mixedRows) {
+            expect(matchSessionListFilterV1(filter, row)).toBe('match');
+            expect(matchSessionListFilterV1(filter, row, 'daemonRule')).toBe('miss');
+        }
+        expect(filter.show.filter(kind => canSessionListFilterIncludeKindV1(filter, kind))).toEqual(MY_WORK_LIST_KINDS_V1);
+        expect(filter.show.filter(kind => canSessionListFilterIncludeKindV1(filter, kind, 'daemonRule'))).toEqual(['sessions', 'runs']);
+
+        const selected = normalizeSessionListFilterV1({ ...filter, startedBy: ['you'] });
+        expect(selected.show.filter(kind => canSessionListFilterIncludeKindV1(selected, kind))).toEqual(['sessions', 'runs']);
+        expect(matchSessionListFilterV1(selected, run, 'daemonRule')).toBe('match');
+        for (const row of mixedRows) expect(matchSessionListFilterV1(selected, row)).toBe('miss');
+    });
+
     it('admits mixed sources for held attention and Home facts and removes kinds that cannot match Project', () => {
         const filter = normalizeSessionListFilterV1({ show: MY_WORK_LIST_KINDS_V1, homeServerIds: ['home'], attention: 'needs_my_attention' });
         const discussion = { kind: 'discussion' as const, serverId: 'home', attentionRequired: true };

@@ -41,7 +41,8 @@ export async function previewSessionFollowRule(input: Readonly<{
     const candidates: FollowRulePreviewCandidateV1[] = [];
     let coverage: 'complete' | 'partial' | 'unavailable' = readable ? 'complete' : 'unavailable';
     const filter = input.request.filter;
-    if (readable && !input.sourceSession && ((canSessionListFilterIncludeRunsV1(filter) && filter.underSessionId === undefined)
+    const includesRuns = readable && !input.sourceSession && canSessionListFilterIncludeRunsV1(filter, 'daemonRule');
+    if (readable && !input.sourceSession && ((includesRuns && filter.underSessionId === undefined)
         || filter.homeServerIds.some(serverId => !areServerProfileIdentifiersEquivalent(serverId, input.serverId)))) coverage = 'partial';
     if (readable) {
         const admitted = new Map<string, () => boolean>();
@@ -113,7 +114,7 @@ export async function previewSessionFollowRule(input: Readonly<{
             if (!row) { coverage = 'partial'; continue; }
             add(row);
         }
-        if (!input.sourceSession && canSessionListFilterIncludeRunsV1(filter) && filter.underSessionId !== undefined) {
+        if (includesRuns && filter.underSessionId !== undefined) {
             try {
                 const runs = await listAllWorkflowRuns({ filter: { underSessionId: filter.underSessionId }, signal: input.signal });
                 input.assertCurrent();
@@ -123,7 +124,7 @@ export async function previewSessionFollowRule(input: Readonly<{
                 input.assertCurrent();
                 coverage = 'partial';
             }
-        } else if (!input.sourceSession && canSessionListFilterIncludeRunsV1(filter)) {
+        } else if (includesRuns) {
             for (const [key, row] of Object.entries(state.workflowRunsById)) {
                 if (key !== workflowRunStoreKey(row.id, scope) || !row.summary) continue;
                 candidates.push({ source: { kind: 'workflow_run', runId: row.id }, facts: buildWorkflowRunFilterFacts(row.summary, input.serverId, input.accountId) });

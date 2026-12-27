@@ -86,16 +86,19 @@ export type SessionListFilterV1 = Readonly<{
 export type SessionListFilterDefaultsInputV1 = Partial<SessionListFilterV1>;
 
 /** Source demand and row matching share the applicability of each registered field. */
-export function canSessionListFilterIncludeKindV1(filter: SessionListFilterV1, kind: SessionListKindV1): boolean {
+export function canSessionListFilterIncludeKindV1(
+    filter: SessionListFilterV1, kind: SessionListKindV1, evaluator: EntityFilterEvaluatorV1 = 'list',
+): boolean {
     const facts = { serverId: '', kind: SESSION_LIST_FACT_KINDS[kind] };
     return filter.show.includes(kind) && !sessionWorkFilterFields.some(field => field.appliesTo
-        && !field.appliesTo(facts, filter) && field.isActive(filter));
+        && !field.appliesTo(facts, filter) && field.compile(filter, evaluator) !== undefined);
 }
 
 export function canSessionListFilterIncludeRunsV1(
     filter: Pick<SessionListFilterV1, 'show' | 'bot' | 'coordinator' | 'projects' | 'statuses'> & Partial<SessionListFilterV1>,
+    evaluator: EntityFilterEvaluatorV1 = 'list',
 ): boolean {
-    return canSessionListFilterIncludeKindV1(normalizeSessionListFilterV1(filter), 'runs');
+    return canSessionListFilterIncludeKindV1(normalizeSessionListFilterV1(filter), 'runs', evaluator);
 }
 
 export type SessionListFilterMatchV1 = 'match' | 'miss' | 'unavailable';
