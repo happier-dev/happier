@@ -85,6 +85,12 @@ test('API startup excludes both generated viewers and public profiles render on 
     assets => assets.readPublicShareViewerAsset(assets.publicShareViewerEntryId));
   assert.ok(script.length > 1000);
   assert.ok(script.includes('public-share-viewer'));
+  const shareAssets = await shareOwner.loadPublicShareViewerAssets();
+  const scriptBytes = shareAssets.publicShareViewerAssetIds
+    .reduce((sum, id) => sum + Buffer.byteLength(shareAssets.readPublicShareViewerAsset(id)), 0);
+  const embeddedBytes = Object.entries(result.metafile.inputs).find(([path]) => path.endsWith(generated[0]))[1].bytes;
+  t.diagnostic(JSON.stringify({ scriptBytes, embeddedBytes }));
+  assert.ok(embeddedBytes < scriptBytes / 2, 'the server program must carry the viewer scripts compressed');
   const html = await measure('renderPublicProfileHtml', profileOwner.loadPublicProfileHtml,
     module => module.renderPublicProfileHtml({ kind: 'unavailable' }), false);
   assert.match(html, /^<!doctype html>/);
