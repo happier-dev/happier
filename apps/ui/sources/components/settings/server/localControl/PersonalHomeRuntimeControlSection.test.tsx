@@ -283,11 +283,11 @@ function createScriptedRunnerHarness() {
             },
         });
     }
-    function emitRelocationPrompt(taskId: string, kind: string, data: Record<string, unknown>): void {
+    function emitRelocationPrompt(taskId: string, kind: string, data: Record<string, unknown>, tsMs = startedTaskIds.length * 10): void {
         listeners.get(taskId)?.onEvent({
             protocolVersion: 1,
             taskId,
-            tsMs: startedTaskIds.length * 10,
+            tsMs,
             type: 'prompt',
             stepId: 'personal_home.relocation',
             message: 'Publish relocation destination.',
@@ -1853,7 +1853,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
             harness.emitRelocationPrompt(taskId, 'personal_home.publish_relocation_descriptor.v1', {
                 operationId: 'relocation-unmount',
                 homeServerIdentityId: 'home-identity-1',
-            });
+            }, 1_000);
             await new Promise((resolve) => setTimeout(resolve, 0));
         });
 
@@ -1864,11 +1864,12 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await renderer.act(async () => {});
         expect(remounted.findByTestId('settings.personalHomeRuntime.operationSummary')).toBeTruthy();
 
+        // The same event arrives again, with the time it was asked.
         await renderer.act(async () => {
             harness.emitRelocationPrompt(taskId, 'personal_home.publish_relocation_descriptor.v1', {
                 operationId: 'relocation-unmount',
                 homeServerIdentityId: 'home-identity-1',
-            });
+            }, 1_000);
             await new Promise((resolve) => setTimeout(resolve, 0));
         });
 
