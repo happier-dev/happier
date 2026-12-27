@@ -1958,7 +1958,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[aria-label="Add reaction :celebrate:, 1"] img')?.getAttribute('alt')).toBe(':celebrate:');
     });
 
-    it('reads guest comments on the Work’s preview link when Comments opens, replies as the owner and moderates through the link Actions', async () => {
+    it.each([null, 'review'])('reads the first guest comment and allows owner replies and moderation with initial review ID %s', async (initialDiscussionId) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -1977,6 +1977,7 @@ describe('hosted Design editor mounted observation', () => {
         const otherGuest = { ...guest, id: 'c2', createdAt: 2, content: { ...guest.content,
             publicReview: { ...guest.content.publicReview, name: 'Another guest' } } };
         let comments: unknown[] = [];
+        let reviewDiscussionId = initialDiscussionId;
         let listChanged: (() => void) | undefined;
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
         const refused = new PluginError({ code: 'plugin_operation_aborted', message: 'Not posted.' });
@@ -1993,7 +1994,7 @@ describe('hosted Design editor mounted observation', () => {
                 publicShares: (input as { artifactId: string }).artifactId === 'preview-1' ? [share] : [],
                 unsplashPhotoDelivery: 'embedded',
             };
-            if (id === 'artifact.public_link.comments.list') return { discussionId: comments.length ? 'review' : null, nextBeforeSeq: null,
+            if (id === 'artifact.public_link.comments.list') return { discussionId: reviewDiscussionId, nextBeforeSeq: null,
                 comments: (input as { messageSeq?: number }).messageSeq === 1
                     ? [{ ...guest, reactions: guest.reactions.slice(0, 1) }]
                     : comments };
@@ -2035,6 +2036,7 @@ describe('hosted Design editor mounted observation', () => {
             watchDiscussions: async (_artifactId, listener) => { listChanged = listener; return { dispose() {} }; },
             watchDiscussion: async (discussionId, listener) => {
                 expect(discussionId).toBe('review');
+                if (!comments.length) throw new PluginError({ code: 'plugin_resource_not_found' });
                 pushReviewChange = listener;
                 return { dispose() {} };
             },
@@ -2053,6 +2055,7 @@ describe('hosted Design editor mounted observation', () => {
         ]);
         expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Jules Roche');
         expect(pushReviewChange).toBeUndefined();
+        reviewDiscussionId = 'review';
         comments = [guest];
         await act(async () => listChanged?.());
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Jules Roche');
@@ -2180,6 +2183,15 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction.mock.calls.slice(callsBeforeApproval)).toEqual([
             ['artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1' }, expect.anything()],
         ]);
+
+        const previousWatch = pushReviewChange;
+        comments = [];
+        await act(async () => previousWatch?.());
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Another guest');
+        comments = [otherGuest];
+        await act(async () => listChanged?.());
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Another guest');
+        expect(pushReviewChange).not.toBe(previousWatch);
     });
 
     it('shows Home and Cloud guest reviews and addresses replies and moderation to the same Cloud publication', async () => {

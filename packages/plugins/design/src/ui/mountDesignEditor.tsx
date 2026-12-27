@@ -590,7 +590,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (readingChanges) { changedAgain = true; return; }
     readingChanges = true;
     try {
-      // A plain link's Discussion does not exist until the first guest posts.
+      // An empty review cannot be watched by ID, even when publishing reserved one.
       if (linkReviewReading) linkReviewInvalidated = true;
       await Promise.all(linkReview.filter(({ link, discussionId }) => !link.cloudDestination && !discussionId)
         .map(({ link }) => refreshLinkReviewComments(link, undefined, undefined, observationSignal)));
@@ -819,7 +819,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (page.nextBeforeSeq === null || (beforeSeq !== undefined && page.nextBeforeSeq >= beforeSeq)) break;
       beforeSeq = page.nextBeforeSeq;
     }
-    return { comments, discussionId };
+    const observedDiscussionId = !link.cloudDestination && comments.length ? discussionId : undefined;
+    return { comments, discussionId, observedDiscussionId };
   }
 
   async function readLinkReview() {
@@ -840,8 +841,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (signal.aborted) return { kind: 'ok', entries: [] };
         const entries = await Promise.all(publicShares.map(async (share) => {
           const link: DesignLinkReviewLink = { ...publication, shareId: share.id };
-          const { comments, discussionId } = await readLinkReviewComments(link, signal);
-          const observedDiscussionId = publication.cloudDestination ? undefined : discussionId;
+          const { comments, observedDiscussionId } = await readLinkReviewComments(link, signal);
           return { link, comments, observedDiscussionId };
         }));
         return { kind: 'ok', entries };
@@ -870,12 +870,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function watchLinkReviews(active: ReadonlyMap<string, DesignLinkReviewLink>) {
     for (const [discussionId, entry] of linkReviewWatches) {
-      if (active.get(discussionId)?.shareId !== entry.shareId) {
-        entry.lifetime.abort();
-        linkReviewWatches.delete(discussionId);
-      }
+      if (active.get(discussionId)?.shareId !== entry.shareId) unwatchLinkReview(discussionId);
     }
     for (const [discussionId, link] of active) watchLinkReview(discussionId, link);
+  }
+
+  function unwatchLinkReview(discussionId: string) {
+    linkReviewWatches.get(discussionId)?.lifetime.abort();
+    linkReviewWatches.delete(discussionId);
   }
 
   function watchLinkReview(discussionId: string, link: DesignLinkReviewLink) {
@@ -910,8 +912,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         // A whole-Discussion invalidation can remove a message, so replace this link's retained comments.
         const review = await readLinkReviewComments(link, signal);
         if (discussionId !== undefined && review.discussionId !== discussionId) return;
-        if (!link.cloudDestination && !review.discussionId) return;
-        if (!link.cloudDestination) observedDiscussionId = review.discussionId;
+        if (discussionId === undefined && !link.cloudDestination && !review.observedDiscussionId) return;
+        observedDiscussionId = review.observedDiscussionId;
         comments = review.comments;
       } else {
         const pages = await Promise.all([...new Set(sequences)].map(async messageSeq => PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
@@ -928,6 +930,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const next = { link, discussionId: observedDiscussionId, comments };
       linkReview = currentIndex < 0 ? [...linkReview, next]
         : linkReview.map((review, index) => index === currentIndex ? next : review);
+      if (discussionId && !observedDiscussionId) unwatchLinkReview(discussionId);
       if (observedDiscussionId && !discussionId) {
         previousLinkReviewActiveIds = new Set([...previousLinkReviewActiveIds, observedDiscussionId]);
         watchLinkReview(observedDiscussionId, link);
