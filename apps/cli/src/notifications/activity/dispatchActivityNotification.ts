@@ -38,10 +38,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { resolveSessionActivityNotificationAdmission, type SessionNotificationContextReader } from './sessionActivityNotificationEligibility';
 import type { FollowEventV1, FollowPolicyV1, ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { buildLiveActivityRemoteUpdateRequest } from './liveActivity/buildLiveActivityRemoteUpdateRequest';
-import {
-  sendLiveActivityRemoteUpdate,
-  type LiveActivityRemoteUpdateSender,
-} from './liveActivity/sendLiveActivityRemoteUpdate';
+import type { LiveActivityRemoteUpdateSender } from './liveActivity/sendLiveActivityRemoteUpdate';
 import {
   sendExpoPushActivityNotificationAsync,
   type ExpoPushActivityNotificationSender,
@@ -615,25 +612,26 @@ async function dispatchActivityNotification(params: Readonly<{
       })
     : null;
 
-  if (clearingLiveActivity) {
-    if (liveActivityRequest && params.liveActivityRemoteSender) {
-      await assertCurrent();
-      outcome.attemptedChannels += 1;
-      preparationSignal = undefined;
-      try {
-        await sendLiveActivityRemoteUpdate({
-          request: liveActivityRequest,
-          sender: params.liveActivityRemoteSender,
-          encryptedContentOnly: policy.privacy.encryptedContentOnly === true,
-          allowBackgroundWakeFallback: policy.liveActivityRemoteUpdates.allowBackgroundWakeFallback,
-        });
-        outcome.deliveredChannels += 1;
-        recordChannel('live_activity', 'live_activity');
-      } catch (error) {
-        recordChannel('live_activity', 'live_activity', notificationFailureCause(error));
-        logger.debug('[activityNotifications] Failed to dispatch Live Activity remote update', serializeAxiosErrorForLog(error));
-      }
+  const runLiveActivity = async (): Promise<void> => {
+    if (!liveActivityRequest || !params.liveActivityRemoteSender) return;
+    await assertCurrent();
+    outcome.attemptedChannels += 1;
+    preparationSignal = undefined;
+    try {
+      const settlement = await params.liveActivityRemoteSender.sendLiveActivityRemoteUpdateAsync(liveActivityRequest, {
+        encryptedContentOnly: policy.privacy.encryptedContentOnly === true,
+        allowBackgroundWakeFallback: policy.liveActivityRemoteUpdates.allowBackgroundWakeFallback,
+      });
+      if (settlement === true) outcome.deliveredChannels += 1;
+      recordChannel('live_activity', 'live_activity', settlement === true ? undefined : settlement);
+    } catch (error) {
+      recordChannel('live_activity', 'live_activity', notificationFailureCause(error));
+      logger.debug('[activityNotifications] Failed to dispatch Live Activity remote update', serializeAxiosErrorForLog(error));
     }
+  };
+
+  if (clearingLiveActivity) {
+    await runLiveActivity();
     return;
   }
 
@@ -709,26 +707,6 @@ async function dispatchActivityNotification(params: Readonly<{
       } catch (error) {
         failChannel(error);
       }
-    }
-  };
-
-  const runLiveActivity = async (): Promise<void> => {
-    if (!liveActivityRequest || !params.liveActivityRemoteSender) return;
-    await assertCurrent();
-    outcome.attemptedChannels += 1;
-    preparationSignal = undefined;
-    try {
-      await sendLiveActivityRemoteUpdate({
-        request: liveActivityRequest,
-        sender: params.liveActivityRemoteSender,
-        encryptedContentOnly: policy.privacy.encryptedContentOnly === true,
-        allowBackgroundWakeFallback: policy.liveActivityRemoteUpdates.allowBackgroundWakeFallback,
-      });
-      outcome.deliveredChannels += 1;
-      recordChannel('live_activity', 'live_activity');
-    } catch (error) {
-      recordChannel('live_activity', 'live_activity', notificationFailureCause(error));
-      logger.debug('[activityNotifications] Failed to dispatch Live Activity remote update', serializeAxiosErrorForLog(error));
     }
   };
 

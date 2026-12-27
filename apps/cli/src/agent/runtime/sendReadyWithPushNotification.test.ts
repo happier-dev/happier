@@ -203,7 +203,7 @@ describe('sendReadyWithPushNotification', () => {
 
   it('forwards ready notifications to the Live Activity remote sender', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; })
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {})
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const)
     const session = createSessionStub('session-live-ready')
 
     setActiveAccountSettingsSnapshot({
@@ -255,7 +255,7 @@ describe('sendReadyWithPushNotification', () => {
   })
 
   it('keeps the owner on the Home leg when the runtime has no rich alert sender', async () => {
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {})
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const)
     const session = createSessionStub('session-live-only')
 
     setActiveAccountSettingsSnapshot({

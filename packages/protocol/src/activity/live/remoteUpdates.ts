@@ -544,6 +544,7 @@ export type LiveActivityInterruptiveAlertV1 =
 const LiveActivityRemoteUpdateRequestUpdateV1Schema =
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(LiveActivityRemoteUpdateRequestBaseV1Schema, {
     event: z.literal('update'),
+    requestCleared: z.optional(z.literal(true)),
     contentState: HappierFocusLiveActivityContentStateV1Schema,
     interruptiveAlert: z.optional(LiveActivityInterruptiveAlertV1Schema),
     /** The full state, sealed for the app's wake handler while `contentState` stays status-only. */
@@ -556,6 +557,18 @@ const LiveActivityRemoteUpdateRequestEndV1Schema =
     contentState: z.optional(HappierFocusLiveActivityContentStateV1Schema),
     dismissalAt: z.optional(TimestampMsSchema),
   })));
+
+export const LiveActivityRemoteUpdateResponseV1Schema = lazyZodSchema(() => z.object({
+  success: z.literal(true),
+  deliveries: z.array(z.looseObject({
+    targetId: z.string(),
+    status: z.enum(['sent', 'sent_best_effort', 'coalesced', 'throttled', 'failed']),
+    code: z.optional(z.string()),
+    reason: z.optional(z.string()),
+    classification: z.optional(z.object({ action: z.string(), reason: z.optional(z.string()) })),
+  })),
+}));
+export type LiveActivityRemoteUpdateResponseV1 = z.infer<typeof LiveActivityRemoteUpdateResponseV1Schema>;
 
 export const LiveActivityRemoteUpdateRequestV1Schema = lazyZodSchema(() => z
   .discriminatedUnion('event', [

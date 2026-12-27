@@ -149,7 +149,9 @@ The duplicate cache is process-local. If you run multiple relay replicas, use st
 4. The server verifies the session belongs to the account.
 5. The server stores the target, encrypting ActivityKit update tokens when present.
 6. The CLI or runtime uses the advertised mode to send update or end requests to `POST /v1/live-activity-remote-updates`.
-7. The server sends to matching targets through its selected mode.
+7. The server sends to matching targets through its selected mode. A response with no deliveries means no target was reached. The CLI counts a delivery when a target accepts the update or the server combines it with an earlier delivery.
+
+Background wake is best effort. A request clearance can wake the app inside the usual interval, and duplicate clearances are still combined.
 
 When the ActivityKit token rotates or the mode changes, Happier marks the old target ended and registers the new one.
 

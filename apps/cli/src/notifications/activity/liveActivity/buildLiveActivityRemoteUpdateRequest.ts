@@ -198,6 +198,7 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
       activityName: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME,
     },
     event: 'update',
+    ...(cleared ? { requestCleared: true } : {}),
     snapshotFingerprint: buildSnapshotFingerprint(contentState),
     contentState,
     ...(interruptiveAlert ? { interruptiveAlert } : {}),

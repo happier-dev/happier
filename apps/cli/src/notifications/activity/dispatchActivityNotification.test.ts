@@ -1487,7 +1487,7 @@ describe('dispatchActivityNotificationAsync', () => {
 
   it('applies current Session candidacy before Expo, Live Activity and webhook delivery', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {});
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
     const allowed = await fetchSessionNotificationContext('session-candidacy');
     const settings = accountSettingsParse({
       attentionDeliveryPolicyV1: { v: 1, liveActivityRemoteUpdates: { enabled: true, preferredMode: 'direct_apns' } },
@@ -1598,7 +1598,7 @@ describe('dispatchActivityNotificationAsync', () => {
 
   it.each([undefined, 'session-reset'])('delivers automatic reset receipts without inventing a session (%s)', async (sessionId) => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {});
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
     const event = {
       topic: 'connected_service_quota_recovered' as const,
       recoveryReason: 'automatic_quota_reset' as const,
@@ -2433,9 +2433,10 @@ describe('dispatchActivityNotificationAsync', () => {
     );
   });
 
-  it('sends a Live Activity remote update as its own delivery channel', async () => {
+  it.each([true, false])('records the Live Activity channel independently of Expo when accepted is %s', async (accepted) => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {});
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => accepted ? true as const : { errorCode: 'not_accepted', retryable: false });
+    const onChannelNotReached = vi.fn();
     const settings = accountSettingsParse({
       attentionDeliveryPolicyV1: {
         v: 1,
@@ -2449,6 +2450,7 @@ describe('dispatchActivityNotificationAsync', () => {
 
     const result = await dispatchActivityNotificationAsync({ fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
       settings,
+      onChannelNotReached,
       webhookNetwork,
       expoPushSender: { sendToAllDevicesAsync },
       liveActivityRemoteSender: {
@@ -2465,7 +2467,8 @@ describe('dispatchActivityNotificationAsync', () => {
       },
     });
 
-    expect(result).toEqual({ attemptedChannels: 2, deliveredChannels: 2 });
+    expect(result).toEqual({ attemptedChannels: 2, deliveredChannels: accepted ? 2 : 1 });
+    expect(onChannelNotReached.mock.calls).toEqual(accepted ? [] : [['live_activity', 'not_accepted']]);
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
       'Session',
       'Session is waiting for your command',
@@ -2500,7 +2503,7 @@ describe('dispatchActivityNotificationAsync', () => {
   });
 
   it('omits Live Activity preview text when policy allows title only', async () => {
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {});
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
     const settings = accountSettingsParse({
       attentionDeliveryPolicyV1: {
         v: 1,
@@ -2545,7 +2548,7 @@ describe('dispatchActivityNotificationAsync', () => {
   });
 
   it('filters title-only permission details from Live Activity state and alert intent', async () => {
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {});
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
     const settings = accountSettingsParse({
       attentionDeliveryPolicyV1: {
         v: 1,
@@ -2596,7 +2599,7 @@ describe('dispatchActivityNotificationAsync', () => {
 
   it('keeps quiet Live Activity freshness updates non-interruptive', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {});
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
     const settings = accountSettingsParse({
       attentionDeliveryPolicyV1: {
         v: 1,

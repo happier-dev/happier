@@ -117,7 +117,7 @@ describe('sendPermissionRequestPushNotificationAsync', () => {
 
   it('forwards permission requests to the Live Activity remote sender', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {});
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
     const settings = accountSettingsParse({
       attentionDeliveryPolicyV1: {
         v: 1,

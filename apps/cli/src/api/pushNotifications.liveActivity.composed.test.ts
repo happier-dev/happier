@@ -13,6 +13,10 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '../../../serv
 import { resolveLiveActivityRemoteRegistrationPlan } from '../../../ui/sources/activity/adapters/ios/runtime/liveActivityRemoteTargetRuntime';
 import { fetchServerFeaturesSnapshot } from '../features/serverFeaturesClient';
 import { createSessionHostHomeFeatures, projectSessionHostHomeFeatures } from '../features/sessionHostHomeFeatures';
+import { dispatchActivityNotificationAsync } from '../notifications/activity/dispatchActivityNotification';
+import { notificationSettingsFixture } from '../notifications/activity/activityNotification.testkit';
+import { createSessionNotificationContextFixture } from '../testkit/backends/sessionFixtures';
+import { logger } from '../ui/logger';
 import { PushNotificationClient } from './pushNotifications';
 
 const expo = vi.hoisted(() => vi.fn(async (_messages: unknown[]) => [{ status: 'ok' }]));
@@ -46,6 +50,9 @@ it.each([
     { name: 'encrypted-only with APNs', homeMode: direct, encrypted: true, enroll: true, expected: 'local_only' },
     { name: 'local Home with usable APNs', homeMode: 'local_only', encrypted: false, enroll: true, expected: 'local_only' },
     { name: 'direct Home with usable APNs', homeMode: direct, encrypted: false, enroll: true, expected: direct },
+    { name: 'clear an approval inside the wake interval', homeMode: wake, encrypted: false, enroll: true, expected: wake },
+    { name: 'Live Activity only approval with failed APNs', homeMode: direct, encrypted: false, enroll: true, expected: direct },
+    { name: 'wake with no targets', homeMode: wake, encrypted: false, enroll: false, expected: wake },
 ] as const)('$name', async ({ name, homeMode, encrypted, enroll, expected }) => {
     expo.mockClear();
     apns.mockClear();
@@ -121,7 +128,59 @@ it.each([
         const client = new PushNotificationClient(token, { encryption: {
             type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(5), recoveryLocator: new Uint8Array(32),
         } }, url, serverId);
-        await host.run(serverId, url, () => client.sendLiveActivityRemoteUpdateAsync({
+        if (name === 'clear an approval inside the wake interval' || name === 'Live Activity only approval with failed APNs') {
+            const onChannelNotReached = vi.fn();
+            const receipt = vi.spyOn(logger, 'infoFile');
+            const event = {
+                topic: 'permission_request', sessionId: session.id, sessionTitle: privateTitle,
+                requestId: 'permission-1', toolName: 'Bash', toolInput: { command: 'echo approval' },
+            } as const;
+            const dispatch = (dispatchEvent: Parameters<typeof dispatchActivityNotificationAsync>[0]['event']) => host.run(serverId, url,
+                () => dispatchActivityNotificationAsync({
+                    settings: notificationSettingsFixture({ attentionDeliveryPolicyV1: {
+                        v: 1, liveActivityRemoteUpdates: { enabled: true, preferredMode: expected },
+                    } }),
+                    event: dispatchEvent,
+                    nowMs: () => now,
+                    dedupeWindowMs: 0,
+                    pluginNotifications: null,
+                    notificationChannelCatalog: { status: 'ready', revision: 1, channels: [], diagnostics: [] },
+                    readAccountSessionDeliveryMutedScopes: async () => [],
+                    fetchSessionNotificationContext: async () => createSessionNotificationContextFixture(session.id),
+                    liveActivityRemoteSender: {
+                        serverId, sendLiveActivityRemoteUpdateAsync: client.sendLiveActivityRemoteUpdateAsync.bind(client),
+                    },
+                    onChannelNotReached,
+                }));
+            try {
+                expect(enrollment?.statusCode).toBe(200);
+                if (name === 'Live Activity only approval with failed APNs') {
+                    apns.mockResolvedValueOnce({ status: 503, apnsId: 'failed-update', reason: 'ServiceUnavailable' });
+                    expect(await dispatch(event)).toEqual({ attemptedChannels: 1, deliveredChannels: 0 });
+                    expect(apns).toHaveBeenCalledTimes(1);
+                    expect.soft(onChannelNotReached).toHaveBeenCalledWith('live_activity', 'ServiceUnavailable');
+                    expect.soft(receipt).toHaveBeenCalledWith('[activityNotifications] Dispatch outcome', expect.objectContaining({
+                        channels: [expect.objectContaining({ status: 'failed', cause: { errorCode: 'ServiceUnavailable', retryable: true } })],
+                    }));
+                } else {
+                    expect(await dispatch(event)).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+                    const changed = { ...event, topic: 'ready', waitingForCommandLabel: 'Agent' } as const;
+                    expect(await dispatch(changed)).toEqual({ attemptedChannels: 1, deliveredChannels: 0 });
+                    const cleared = { ...event, liveActivityRequest: { cleared: true, turnStartedAtMs: now - 500 } };
+                    expect.soft(await dispatch(cleared)).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+                    expect.soft(await dispatch(cleared)).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+                    expect.soft(expo).toHaveBeenCalledTimes(2);
+                    expect.soft(submitted.map((request) => request.contentState?.attentionState)).toEqual([
+                        'permission_required', 'unread', 'thinking', 'thinking',
+                    ]);
+                }
+                expect(featureReads).toBe(1);
+                return;
+            } finally {
+                receipt.mockRestore();
+            }
+        }
+        const accepted = await host.run(serverId, url, () => client.sendLiveActivityRemoteUpdateAsync({
             v: 1, requestId: 'test-update', event: 'update', createdAt: now, transportMode: direct,
             activityKey: { serverId, sessionId: session.id, activityName },
             snapshotFingerprint: 'test-update', contentState,
@@ -134,6 +193,7 @@ it.each([
         expect.soft(plan.mode).toBe(expected);
         if (enroll && expected !== 'local_only') expect.soft(enrollment?.statusCode).toBe(200);
         expect.soft(submitted.map((request) => request.transportMode)).toEqual(expected === 'local_only' ? [] : [expected]);
+        expect.soft(accepted).toEqual(enroll && expected !== 'local_only' ? true : { errorCode: 'not_accepted', retryable: false });
         expect.soft(expo).toHaveBeenCalledTimes(enroll && expected === wake ? 1 : 0);
         expect.soft(apns).toHaveBeenCalledTimes(expected === direct ? 1 : 0);
         if (encrypted && expected === wake) {

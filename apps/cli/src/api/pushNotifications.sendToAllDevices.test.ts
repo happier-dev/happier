@@ -674,7 +674,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     } } });
     const client = new PushNotificationClient('t', {}, 'https://api.example.test', 'server-a',
       undefined, () => ({ status: 'ready', features }));
-    await client.sendLiveActivityRemoteUpdateAsync(request);
+    await expect(client.sendLiveActivityRemoteUpdateAsync(request)).resolves.toEqual({ errorCode: 'not_accepted', retryable: false });
 
     expect(vi.mocked(axios.post)).toHaveBeenCalledWith(
       'https://api.example.test/v1/live-activity-remote-updates',

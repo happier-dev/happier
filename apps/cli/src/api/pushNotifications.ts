@@ -29,7 +29,8 @@ import {
     DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS,
     resolveLiveActivityRemoteUpdateMode,
 } from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
-import type { LiveActivityRemoteUpdateOptions } from '@/notifications/activity/liveActivity/sendLiveActivityRemoteUpdate';
+import { LiveActivityRemoteUpdateResponseV1Schema } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import type { LiveActivityRemoteUpdateOptions, LiveActivityRemoteUpdateSettlement } from '@/notifications/activity/liveActivity/sendLiveActivityRemoteUpdate';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -597,7 +598,7 @@ export class PushNotificationClient {
     async sendLiveActivityRemoteUpdateAsync(
         request: LiveActivityRemoteUpdateRequestV1,
         options?: LiveActivityRemoteUpdateOptions,
-    ): Promise<void> {
+    ): Promise<LiveActivityRemoteUpdateSettlement> {
         const observation = readSessionHostHomeFeatures(this.baseUrl) ?? this.readHomeFeatures?.();
         const { mode } = resolveLiveActivityRemoteUpdateMode({
             preferredMode: request.transportMode,
@@ -607,7 +608,7 @@ export class PushNotificationClient {
             allowFallback: options?.allowBackgroundWakeFallback === true,
             encryptedContentOnly: options?.encryptedContentOnly,
         });
-        if (mode === 'local_only' || mode === 'disabled') return;
+        if (mode === 'local_only' || mode === 'disabled') return { errorCode: 'not_accepted', retryable: false };
 
         try {
             const shown = await protectLiveActivityRequest({
@@ -615,7 +616,7 @@ export class PushNotificationClient {
                 encryptedContentOnly: options?.encryptedContentOnly === true,
                 keys: this.contentKeys,
             });
-            const response = await axios.post(
+            const response = await axios.post<unknown>(
                 `${this.baseUrl}/v1/live-activity-remote-updates`,
                 shown,
                 {
@@ -630,6 +631,15 @@ export class PushNotificationClient {
             if (response.status < 200 || response.status >= 300) {
                 throw new Error(`Server returned status ${response.status}`)
             }
+            const { deliveries } = LiveActivityRemoteUpdateResponseV1Schema.parse(response.data);
+            if (deliveries.some(({ status }) => status === 'sent' || status === 'sent_best_effort' || status === 'coalesced')) return true;
+
+            const canRetry = (result: typeof deliveries[number]) => result.classification?.action === 'transient_retry'
+                || result.status === 'throttled' || result.reason === 'expo_background_wake_transport_error';
+            const failure = deliveries.find(canRetry) ?? deliveries[0];
+            return failure
+                ? { errorCode: failure.code ?? failure.classification?.reason ?? failure.reason ?? 'not_accepted', retryable: canRetry(failure) }
+                : { errorCode: 'not_accepted', retryable: false };
         } catch (error) {
             logger.debug('[PUSH] Failed to send Live Activity remote update:', serializeAxiosErrorForLog(error))
             throw error

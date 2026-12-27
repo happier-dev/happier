@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { LiveActivityRemoteUpdateRequestV1Schema, projectLiveActivityRemoteUpdateForPreview } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { LiveActivityRemoteUpdateRequestV1Schema, projectLiveActivityRemoteUpdateForPreview, type LiveActivityRemoteUpdateResponseV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { AttentionPreviewBehaviorSchema } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 
 import { resolveLiveActivityRemoteTransportConfig } from "@/app/activity/liveActivities/resolveLiveActivityRemoteTransport";
@@ -230,7 +230,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                 ...(mode !== "background_wake_best_effort" ? { rawTokenEncrypted: true } : {}),
             },
         });
-        const deliveriesByIndex: Array<unknown> = new Array(targets.length);
+        const deliveriesByIndex: Array<LiveActivityRemoteUpdateResponseV1["deliveries"][number] | undefined> = new Array(targets.length);
         const dedupeWindowMs = resolveRemoteUpdateDedupeWindowMs(requestHomeEnv);
         const backgroundWakeMinIntervalMs = resolveBackgroundWakeMinIntervalMs(requestHomeEnv);
         const updatesByCeiling = new Map<string, typeof sourceRequest>();
@@ -302,7 +302,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                     deliveriesByIndex[index] = buildCoalescedDelivery(target);
                     continue;
                 }
-                if (shouldThrottleBackgroundWake({
+                if (!(updateRequest.event === "update" && updateRequest.requestCleared) && shouldThrottleBackgroundWake({
                     target,
                     now,
                     minIntervalMs: backgroundWakeMinIntervalMs,
@@ -376,6 +376,6 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
         }
 
         const deliveries = deliveriesByIndex.filter((delivery) => delivery !== undefined);
-        return reply.send({ success: true, deliveries });
+        return reply.send({ success: true, deliveries } satisfies LiveActivityRemoteUpdateResponseV1);
     });
 }
