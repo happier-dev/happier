@@ -466,7 +466,7 @@ export function registerSessionClientRuntimeHandlers(
             return context;
         },
     } satisfies Pick<AccountSettingsSnapshotResolver,
-        'readOperationContext' | 'admittedAccountScopeKey' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>));
+        'savedSecretSources' | 'readOperationContext' | 'admittedAccountScopeKey' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>));
     const resolveOwnerAccountSettings = async (demand?: Parameters<AccountSettingsSnapshotResolver>[0]): Promise<AccountSettings | null> => {
         return (await resolveOwnerAccountSettingsSnapshot(demand))?.settings ?? null;
     };

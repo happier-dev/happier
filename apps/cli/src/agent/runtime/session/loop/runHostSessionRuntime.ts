@@ -3244,7 +3244,7 @@ async function runHostedSessionRuntime(
       isolationEnabled: config.machineMetadata.agentIsolation?.enabled === true };
     },
   } satisfies Pick<AccountSettingsSnapshotResolver,
-    'readOperationContext' | 'admittedAccountScopeKey' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>);
+    'savedSecretSources' | 'readOperationContext' | 'admittedAccountScopeKey' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>);
   let runnerSkills: RunnerSkillsResult | null = null;
   const recordAppliedSkills = (result: RunnerSkillsResult) => {
     runnerSkills = result;
