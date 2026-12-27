@@ -5884,6 +5884,7 @@ async function dispatchThreadResume(input: Readonly<{
   return settleTerminalRefusalCustody({ context, obligation: terminal });
 }
 type SessionInputReplyRelation = Readonly<{
+  localId: string;
   row: StateRow;
   value: IngressObligationRecord;
   replyContext: ConversationDeliveryReplyContextV1;
@@ -5928,7 +5929,7 @@ export async function readConversationSessionInputReplyRelations(input: Readonly
         if (prior !== undefined && !pluginJsonValuesEqual(prior.replyContext, replyContext)) {
           throw pluginError('channels_session_reply_input_conflict', 'An accepted Session input has contradictory external message relations.');
         }
-        byLocalId.set(localId, { ...obligation, replyContext });
+        byLocalId.set(localId, { ...obligation, localId, replyContext });
       }
     }
     // Admission keys each ordinary or /new Session input by its sole

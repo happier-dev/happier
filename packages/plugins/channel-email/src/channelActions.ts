@@ -28,7 +28,7 @@ import { EMAIL_CONFIG_SCHEMA, EMAIL_SETUP_INPUT_SCHEMA, EMAIL_STORED_CONFIG_SCHE
 import { normalizeEmailAddress } from './email/address.js';
 import { emailThreadKey, emptyParsedEmail, isEmailMessageParseError, parseEmail, type ParsedEmail } from './email/parse.js';
 import { classifyEmailActor, evaluateEmailTrust } from './email/trust.js';
-import { composeEmail, emailDeliveryMessageId } from './email/compose.js';
+import { composeEmail, emailDeliveryMessageId, isEmailDeliveryMessageId } from './email/compose.js';
 import { readEmailTransport, type EmailTransportContribution } from './transportInvocation.js';
 import { projectEmailObservation } from './email/observation.js';
 import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID } from './constants.js';
@@ -67,9 +67,11 @@ export async function fetchMail(ref: string, config: EmailConfig, request: Conve
 export function inboundEmailContentOptions(config: EmailConfig, bindings: ConversationPollInputV1['bindings']): Parameters<typeof parseEmail>[1] {
   return {
     ...config,
-    knownThread: identity => bindings?.some(binding => binding.endpoint.kind === 'thread'
-      && binding.endpoint.id === emailThreadKey(identity) && binding.endpoint.parentId === config.mailbox
-      && (identity.messageId === null || !binding.excludedMessageIds?.includes(identity.messageId))) ?? false,
+    knownThread: identity => bindings?.some(binding => (
+      (binding.endpoint.kind === 'thread' && binding.endpoint.id === emailThreadKey(identity)
+        && binding.endpoint.parentId === config.mailbox)
+      || (binding.endpoint.kind === 'direct' && binding.endpoint.id === config.mailbox && isEmailDeliveryMessageId(identity.inReplyTo, config.mailbox))
+    ) && (identity.messageId === null || !binding.excludedMessageIds?.includes(identity.messageId))) ?? false,
   };
 }
 

@@ -1,4 +1,4 @@
-import { matchesConversationBindingEndpoint } from './bindingEndpoints.js';
+import { matchesConversationBindingEndpoint, resolveConversationReplyEndpoint } from './bindingEndpoints.js';
 import { classifySupervisorFailure, type SupervisorFailureClassification } from './supervisorFailure.js';
 import type {
   ConversationDeliveryLinkPreviewPolicyV1,
@@ -3071,6 +3071,7 @@ function renderConversationPendingPermissionRequest(
 async function createConversationPermissionWaitOutwardDeliveryObligation(input: Readonly<{
   current: CurrentConversationPermissionWaitMediationSource;
   request: ConversationPendingPermissionRequest;
+  replyContext?: ConversationDeliveryReplyContextV1;
 }>): Promise<ConversationOutwardDeliveryObligation | null> {
   const { request } = input;
   const provisional: ConversationOutwardDeliveryObligation = {
@@ -3083,8 +3084,9 @@ async function createConversationPermissionWaitOutwardDeliveryObligation(input: 
       turnId: request.turnId,
       requestId: request.requestId,
     },
-    endpoint: input.current.endpoint,
+    endpoint: resolveConversationReplyEndpoint(input.current.endpoint, input.replyContext),
     content: { text: renderConversationPendingPermissionRequest(request) },
+    ...(input.replyContext === undefined ? {} : { replyContext: input.replyContext }),
     // The existing custody HMAC is length-prefixed over the exact source
     // tuple. Reusing it makes the provider key bounded, opaque, and immune to
     // delimiter collisions in provider-native request identifiers.
@@ -3118,6 +3120,7 @@ export async function acceptConversationPermissionWaitOutwardDelivery(input: Rea
   store: ConversationOutwardDeliveryStore;
   source: ConversationPermissionWaitMediationSource;
   request: ConversationPendingPermissionRequest;
+  replyContext?: ConversationDeliveryReplyContextV1;
   signal: AbortSignal;
 }>): Promise<ConversationPermissionWaitOutwardDeliveryAcceptance> {
   const current = await readCurrentConversationPermissionWaitMediationSource({
@@ -3135,6 +3138,7 @@ export async function acceptConversationPermissionWaitOutwardDelivery(input: Rea
   const obligation = await createConversationPermissionWaitOutwardDeliveryObligation({
     current,
     request: input.request,
+    ...(input.replyContext === undefined ? {} : { replyContext: input.replyContext }),
   });
   if (obligation === null) return { kind: 'unavailable', reason: 'stateCorrupt' };
   return await admitConversationOutwardDeliveryReady({

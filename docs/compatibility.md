@@ -1,5 +1,15 @@
 # Compatibility and version skew
 
+## Email replies to native permission prompts (unreleased 0.3)
+
+The Session owner includes an optional `startingInputId` in the binding-scoped
+`session.permission.remote.pending.list` result when the host recorded the
+turn’s accepted input. Channels resolves it against its existing ingress
+receipt. Missing correlation leaves the prompt available in Happier. Run
+matching 0.3 Session hosts and Channels runtimes: an earlier strict reader
+rejects the added field and then shows no prompts in any channel until its
+computer restarts with the matching version. The prompts stay in Happier.
+
 ## Stopping listeners that close a terminal (unreleased 0.3)
 
 Local service inventory can name the closing terminal on a live listener. Use

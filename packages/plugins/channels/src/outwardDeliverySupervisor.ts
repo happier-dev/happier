@@ -37,6 +37,7 @@ import {
 } from './outwardDeliveryProviderActions.js';
 import { finalizeConversationConnectionDeletesForInvocation } from './management.js';
 import { finishStartedConversationBinding } from './conversationStart.js';
+import { ConversationProviderContributionNotCurrentError, readCurrentProviderContributionForPersistedSelection } from './providerContributions.js';
 import { continueConversationAfterEmptyReply, readConversationSessionInputReplyRelations, markConversationSessionInputRepliesProjected } from './ingress.js';
 import { hasPendingConversationThreadBinding, isConversationDeliveryAutomaticTerminal, type ConversationDeliveryCustody } from './deliveryCustody.js';
 import {
@@ -836,13 +837,33 @@ export async function runConversationOutwardDeliveryCycle(
       }));
     }
     if (!context.signal.aborted && eligibleRequests.length > 0) {
+      const provider = source.connection.providerAction;
+      const contribution = await readCurrentProviderContributionForPersistedSelection({
+        context: { targetedContributions: context.services.targetedContributions, signal: context.signal },
+        providerPluginId: provider.providerPluginId,
+        providerContributionSelection: provider.providerContributionSelection,
+      }).catch((error: unknown) => {
+        if (error instanceof ConversationProviderContributionNotCurrentError) return null;
+        throw error;
+      });
+      const answersOnly = contribution?.descriptor?.answersOnly === true;
+      const relations = answersOnly ? await readConversationSessionInputReplyRelations({
+        stateCollection, bindingId, connectionId: source.source.connectionId, sessionId: source.source.sessionId,
+        consumedLocalIds: eligibleRequests.flatMap(request => request.startingInputId === undefined ? [] : [request.startingInputId]),
+        signal: context.signal,
+      }) : [];
+      const replyContexts = new Map(relations.map(relation => [relation.localId, relation.replyContext]));
       await Promise.all(eligibleRequests.map(async (request) => {
-        if (context.signal.aborted) return;
+        if (context.signal.aborted || contribution === null) return;
+        const replyContext = request.startingInputId === undefined ? undefined : replyContexts.get(request.startingInputId);
+        // Wait for ingress to retain the accepted input before admitting email custody.
+        if (answersOnly && replyContext === undefined) return;
         const accepted = await acceptConversationPermissionWaitOutwardDelivery({
           stateCollection,
           store: deliveryStore,
           source: source.source,
           request,
+          ...(replyContext === undefined ? {} : { replyContext }),
           signal: context.signal,
         });
         if ((accepted.kind === 'unavailable' || accepted.kind === 'invalid')

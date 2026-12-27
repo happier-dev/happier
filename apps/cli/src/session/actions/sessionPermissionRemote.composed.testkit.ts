@@ -14,6 +14,7 @@ import { SessionPermissionRemotePendingListOutputV1Schema, SessionPermissionRemo
     SessionUserActionRemoteAnswerOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionPermissionMediationRecordStoredSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { SessionPermissionRemoteSettlementRecordV1Schema } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { db } from '../../../../server/sources/storage/db';
@@ -25,10 +26,11 @@ import { evaluateAccountStoredContentSocketCompatibility } from '../../../../ser
 import { resolveCurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeferred } from '@/testkit/async/deferred';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
-import { createSeparateProcessChannelsIngress } from './sessionPermissionRemote.channels.testkit';
+import { createSeparateProcessChannelsIngress, createSeparateProcessEmailIngress } from './sessionPermissionRemote.channels.testkit';
 import { readConversationPendingPermissions } from '../../../../../packages/plugins/channels/src/permissionMediation';
 
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -44,6 +46,13 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
     let child: ChildProcess | undefined;
     let exited: Promise<void> | undefined;
     let command: Awaited<ReturnType<typeof createSeparateProcessChannelsIngress>> | undefined;
+    let emailCommand: Awaited<ReturnType<typeof createSeparateProcessEmailIngress>> | undefined;
+    const holdCall = (method: string) => {
+        const arrived = createDeferred<void>();
+        const release = createDeferred<void>();
+        return { method, arrived, release };
+    };
+    let paused: ReturnType<typeof holdCall> | undefined;
     const lifetime = new AbortController();
     try {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -83,8 +92,16 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
                 socket.disconnect(true); return;
             }
             socket.data = { userId: authenticatedAccountId, clientType: publisher ? 'session-scoped' : 'user-scoped', sessionId: row.id,
-                authAuthority: 'account_automation', authTokenAuthenticationEvidence: [], accountStoredContentCompatibility: compatibility,
+                authAuthority: publisher || socket.handshake.auth.authorityCeiling === 'account_automation' ? 'account_automation' : 'present_user',
+                authTokenAuthenticationEvidence: [], accountStoredContentCompatibility: compatibility,
                 ...(publisher ? { sessionScopedBinding: binding.binding } : {}) };
+            // Park one real answer at the transport before it reaches the live request owner.
+            socket.use(([event, packet], next) => {
+                const hold = paused;
+                if (event !== SOCKET_RPC_EVENTS.CALL || !hold || packet?.method !== hold.method) { next(); return; }
+                hold.arrived.resolve();
+                void hold.release.promise.then(() => next());
+            });
             registerSocketRpcHandlers({ userId: authenticatedAccountId, socket, io: server });
         });
         await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
@@ -114,7 +131,7 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
         assert.deepEqual(await readConversationPendingPermissions({ actions, source, signal: lifetime.signal }),
             { requests: [], truncated: true });
         const ready = createDeferred<ChildMessage>();
-        const completions = new Map(['allow-request', 'deny-request', 'question-request'].map(id => [id, createDeferred<ChildMessage>()]));
+        const completions = new Map(['allow-request', 'deny-request', 'question-request', 'email-first', 'app-first'].map(id => [id, createDeferred<ChildMessage>()]));
         for (const pending of completions.values()) void pending.promise.catch(() => {});
         let stderr = '';
         child = spawn(process.execPath, ['--conditions=happier-source', '--import', sourceRuntime, childPath, url, row.id, account.id], {
@@ -138,19 +155,21 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
         assert.notEqual(initial.pid, process.pid);
         const readPending = (result: unknown) => SessionPermissionRemotePendingListOutputV1Schema.parse(result);
         const ids = (projection: unknown) => SessionPermissionRemotePendingListOutputV1Schema.parse(projection).requests.map(request => request.requestId).sort();
-        assert.deepEqual(ids(initial.projection), ['allow-request', 'deny-request', 'question-request']);
+        assert.deepEqual(ids(initial.projection), ['allow-request', 'app-first', 'deny-request', 'email-first', 'question-request']);
         assert.equal(resolveCurrentSessionCapabilityBinding(row.id), null);
         // The same executor/source now reaches the newly available child,
         // without a binding edit or synthetic title/transcript event.
         const pending = readPending(await actions.execute('session.permission.remote.pending.list', source));
         assert.deepEqual(ids(pending), ids(initial.projection));
+        assert.deepEqual(pending.requests.flatMap(request => request.startingInputId === undefined
+            ? [] : [[request.requestId, request.startingInputId]]), [['allow-request', 'accepted-email-input']]);
         assert.equal(pending.truncated, false);
         const occurrence = { requestId: 'allow-request', turnId: 'turn-allow-request' };
         assert.deepEqual(ids(await actions.execute('session.permission.remote.pending.list', { ...source, occurrence })), [occurrence.requestId]);
         assert.deepEqual(ids(await actions.execute('session.permission.remote.pending.list', {
             ...source, occurrence: { ...occurrence, turnId: 'stale-turn' },
         })), []);
-        assert.equal((await readConversationPendingPermissions({ actions, source, signal: lifetime.signal })).requests.length, 3);
+        assert.equal((await readConversationPendingPermissions({ actions, source, signal: lifetime.signal })).requests.length, 5);
         const foreign = { token: collaborator.id, encryption: null };
         const foreignExecutor = createActionExecutor(createCliActionDeps({ token: foreign.token, credentials: foreign,
             sessionId: 'other-account-daemon', mode: 'plain', ctx: null, serverHttpBaseUrl: url }));
@@ -195,9 +214,40 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
         const answeredAgain = SessionUserActionRemoteAnswerOutputV1Schema.parse(await actions.execute('session.user_action.remote.answer',
             { ...answer, answers: [{ questionIndex: 0, values: ['main'] }] }));
         assert.equal(answeredAgain.status, 'rejected');
+        emailCommand = await createSeparateProcessEmailIngress({ sessionId: row.id, actions });
+        const fromApp = (requestId: string) => runWithServerHttpBaseUrl(url, () => executor.execute('session.permission.respond', {
+            sessionId: row.id, turnId: `turn-${requestId}`, requestId, decision: 'deny',
+        }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, defaultSessionId: row.id,
+            signal: lifetime.signal }));
+
+        // A verified, unconfigured sender cannot claim either answer.
+        assert.notEqual(await emailCommand('email-first', 'stranger@example.com'), 'approvalConsumed');
+        const appPaused = paused = holdCall(`${row.id}:session.permission.respond`);
+        const appLoser = fromApp('email-first');
+        await Promise.race([appPaused.arrived.promise, appLoser.then(() => { throw new Error('App answer did not reach Session RPC'); })]);
+        assert.equal(await emailCommand('email-first'), 'approvalConsumed');
+        paused = undefined;
+        appPaused.release.resolve();
+        assert.equal((await appLoser).ok, false);
+        const emailWon = await completions.get('email-first')!.promise;
+        assert.deepEqual(emailWon.result, { decision: 'approved' });
+        assert.equal(emailWon.records?.filter(value => SessionPermissionMediationRecordStoredSchema.parse(value).requestId === 'email-first').length, 1);
+
+        const emailPaused = paused = holdCall(`${row.id}:session.permission.remote.respond`);
+        const emailLoser = emailCommand('app-first');
+        await Promise.race([emailPaused.arrived.promise, emailLoser.then(() => { throw new Error('Email answer did not reach Session RPC'); })]);
+        assert.equal((await fromApp('app-first')).ok, true);
+        paused = undefined;
+        emailPaused.release.resolve();
+        assert.equal(await emailLoser, 'rejected');
+        const appWon = await completions.get('app-first')!.promise;
+        assert.deepEqual(appWon.result, { decision: 'denied', personRefused: true });
+        assert.equal(appWon.records?.filter(value => SessionPermissionMediationRecordStoredSchema.parse(value).requestId === 'app-first').length, 0);
         assert.deepEqual(readPending(await actions.execute('session.permission.remote.pending.list', source)).requests, []);
     } finally {
+        paused?.release.resolve();
         lifetime.abort();
+        await emailCommand?.dispose();
         await command?.dispose();
         if (child?.connected) child.send('close');
         if (exited) await exited;

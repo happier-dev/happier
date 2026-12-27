@@ -22,6 +22,7 @@ import {
   type PluginMachineExecutionRoutingV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { isConversationDeliveryAutomaticTerminal } from './deliveryCustody.js';
+import { resolveConversationReplyEndpoint } from './bindingEndpoints.js';
 import { classifySupervisorFailure, type SupervisorFailureClassification } from './supervisorFailure.js';
 import { encodeUnpaddedBase64Url } from './privateRowIdentity.js';
 import { ConversationProviderContributionNotCurrentError, readCurrentProviderContributionForPersistedSelection } from './providerContributions.js';
@@ -543,9 +544,7 @@ export async function deliverConversationSessionProjectionOutwardDelivery(input:
     bindingId: input.binding.bindingId,
     routeAuthority: { bindingAuthorityEpoch: binding.authorityEpoch },
     source: input.source,
-    endpoint: input.replyContext !== undefined && 'threadId' in input.replyContext && binding.endpoint.kind !== 'thread'
-      ? { kind: 'thread', audience: binding.endpoint.audience, id: input.replyContext.threadId, parentId: binding.endpoint.id }
-      : binding.endpoint,
+    endpoint: resolveConversationReplyEndpoint(binding.endpoint, input.replyContext),
     content: { text: input.content },
     ...(input.replyContext === undefined ? {} : { replyContext: input.replyContext }),
     // The persistent identity deliberately excludes this derived public key.

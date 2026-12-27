@@ -41,6 +41,14 @@ describe('parseEmail content at the raw MIME boundary', () => {
     expect((await parseEmail(raw, { quotedHistory: 'always' })).text).not.toContain('HISTORY');
   });
 
+  it.each([
+    '/answer choice-1 [{"questionIndex":0,"values":["main"]}]',
+    '/allow toolu_01Ab_c',
+  ])('keeps a command from an HTML reply as it was written (%s)', async (command) => {
+    const raw = message(`<div>${command}</div><div class="gmail_quote">PROMPT</div>`, 'Content-Type: text/html; charset=utf-8');
+    expect((await parseEmail(raw, { knownThread: true })).text).toBe(command);
+  });
+
   it('lets the binding owner determine known history from metadata without another MIME parse', async () => {
     const raw = message('<p>NEW</p><div class="gmail_quote">HISTORY</div>', 'References: <root@example.test>\r\nContent-Type: text/html; charset=utf-8');
     const known = await parseEmail(raw, { knownThread: (identity) => emailThreadKey(identity) === '<root@example.test>' });

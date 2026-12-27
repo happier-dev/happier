@@ -125,6 +125,8 @@ interface TurndownTableElement {
 
 function markdownFromHtml(html: string) {
   const converter = new TurndownService({ headingStyle: 'atx', bulletListMarker: '-', codeBlockStyle: 'fenced' });
+  // An answer such as `/answer id [{…}]` must arrive as it was written.
+  converter.escape = text => text;
   // Turndown's core handles links/lists; this consumed rule retains mail tables.
   converter.addRule('emailTables', {
     filter: 'table',

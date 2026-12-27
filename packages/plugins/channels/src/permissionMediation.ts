@@ -7,9 +7,9 @@ import type {
 
 type PendingPermissionList = PluginActionResultById['session.permission.remote.pending.list'];
 
-type CurrentConversationPendingPermissionRequest = PendingPermissionList['requests'][number];
-
-export type ConversationPendingPermissionRequest = CurrentConversationPendingPermissionRequest;
+export type ConversationPendingPermissionRequest = PendingPermissionList['requests'][number] & Readonly<{
+  startingInputId?: string;
+}>;
 
 /** The exact binding-scoped source authority the canonical projection is keyed by. */
 export type ConversationPendingPermissionSource = Readonly<{

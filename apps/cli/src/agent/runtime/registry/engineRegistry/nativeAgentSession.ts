@@ -2938,6 +2938,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             if (!currentSessionHandle) {
                 throw new Error('native_agent_current_session_unavailable');
             }
+            let operations: ReturnType<typeof createNativeAgentSessionOperations>;
             registerCurrentSessionUiBinding({
                 sessionId,
                 service: currentSessionUi,
@@ -2946,6 +2947,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 capabilities: {
                     ...(livePermissionHandler ? { permissionHandler: livePermissionHandler } : {}),
                     readPermissionMode: hostRuntimeParams.getPermissionMode,
+                    readTurnStartingInputId: (turnId) => operations?.readTurnStartingInputId(turnId) ?? null,
                     applyPermissionModeIntent,
                     ...(mediaAdapter ? {
                         createMediaService: (authorizeSourceRoot) => (
@@ -3181,7 +3183,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ReturnType<typeof beginSessionLaunchSecretRedaction>
                 | null = null;
             let session: AgentSessionRuntime;
-            let operations: ReturnType<typeof createNativeAgentSessionOperations>;
             const fetchCommittedTranscriptLocalIdBaseline = hostRuntimeParams.session.fetchCommittedTranscriptLocalIdBaseline;
             let terminalNotice: string | null = null;
             const terminalTranscriptFollowService = followProviderSession

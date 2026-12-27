@@ -239,9 +239,16 @@ export function createCliPermissionActionDeps(
         if (args.signal?.aborted) {
           return rejectUnavailable('canceled');
         }
-        return bindingIsStillCurrent()
-          ? result
-          : rejectUnavailable('ownerMachineUnavailable');
+        if (!bindingIsStillCurrent()) return rejectUnavailable('ownerMachineUnavailable');
+        const readStartingInput = binding.readTurnStartingInputId;
+        if (readStartingInput === undefined) return result;
+        return {
+          ...result,
+          requests: result.requests.map(request => {
+            const startingInputId = readStartingInput(request.turnId);
+            return startingInputId === null ? request : { ...request, startingInputId };
+          }),
+        };
       }
 
       if (args.actionId === 'session.permission.remote.respond') {

@@ -28,7 +28,7 @@ let agentState: AgentState = { requests: {}, completedRequests: {} };
 const published = Promise.withResolvers<void>();
 const updateAgentState = (update: (previous: AgentState) => AgentState) => {
     agentState = update(agentState);
-    if (Object.keys(agentState.requests ?? {}).length === 3) published.resolve();
+    if (Object.keys(agentState.requests ?? {}).length === 5) published.resolve();
 };
 // This is the Session persistence boundary. The permission owner, mediation
 // store codec, request coordinator, Action executor and socket transport are real.
@@ -61,7 +61,8 @@ const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[pe
 const lifetime = new AbortController();
 const dispose = registerCurrentSessionUiBinding({ sessionId, service: {} as never,
     signal: lifetime.signal, isCurrent: () => true,
-    capabilities: { permissionHandler: handler, readPermissionMode: () => 'default' } });
+    capabilities: { permissionHandler: handler, readPermissionMode: () => 'default',
+        readTurnStartingInputId: turnId => turnId === 'turn-allow-request' ? 'accepted-email-input' : null } });
 const socket = io(url, { path: '/v1/updates/', autoConnect: false, reconnection: false, query: { publisher: '1' } });
 socket.on(SOCKET_RPC_EVENTS.REQUEST, (request: RpcRequest, acknowledge: (result: unknown) => void) => {
     void session.rpcHandlerManager.handleRequest(request).then(acknowledge);
@@ -91,7 +92,7 @@ process.on('message', message => { if (message === 'close') void close(); });
 process.on('disconnect', () => { void close(); });
 const sourceAuthority = { kind: 'mediatedExternal', mediatorPluginId: 'happier.channels', sourceRef: 'channels:binding:binding-1',
     sourceRevisionOrEpoch: '1:1', admittedPermissionCeiling: 'default', remoteApprovalMaxScope: 'request' } as const;
-for (const requestId of ['allow-request', 'deny-request', 'question-request']) {
+for (const requestId of ['allow-request', 'deny-request', 'question-request', 'email-first', 'app-first']) {
     const question = requestId === 'question-request';
     const pending = handler.handleToolCall(requestId, question ? 'AskUserQuestion' : 'Edit',
         question ? { questions: [{ question: 'Which branch?', options: [{ label: 'main' }, { label: 'release' }] }] }
