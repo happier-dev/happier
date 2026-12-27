@@ -14,19 +14,29 @@ import { WorkspaceBrowserPresentation } from './WorkspaceBrowserPresentation';
 
 const slot = createWidgetSnapshotCaptureSlot();
 let commits = 0;
-let refusalCommit: number | null = null;
+let refused = false;
 let refusalSample: { before: number; after: number } | null = null;
+
+function sampleTwoFrames(done: (sample: { before: number; after: number }) => void): void {
+    const before = commits;
+    requestAnimationFrame(() => requestAnimationFrame(() => { done({ before, after: commits }); }));
+}
+
+/** The refusal's line may make the popover fit itself again; the sample starts once that has settled. */
+function sampleOnceSettled(): void {
+    sampleTwoFrames(settling => {
+        if (settling.after !== settling.before) { sampleOnceSettled(); return; }
+        sampleTwoFrames(sample => { refusalSample = sample; });
+    });
+}
 
 function recordCommit(): void {
     commits++;
-    if (refusalCommit !== null) return;
+    if (refused) return;
     const note = document.querySelector('[data-testid="snapshot-browser.note"]');
     if (note?.textContent !== t('widgetDefinition.snapshotFailed')) return;
-    const before = commits;
-    refusalCommit = before;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-        refusalSample = { before, after: commits };
-    }));
+    refused = true;
+    sampleOnceSettled();
 }
 const snapshotDocument = PluginDeclarativeDocumentV1Schema.parse({ version: 1, root: {
     kind: 'text', text: 'Private installed Resource revision 5',
