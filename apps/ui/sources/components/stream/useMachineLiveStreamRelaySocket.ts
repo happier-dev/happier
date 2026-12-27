@@ -30,6 +30,7 @@ export function useMachineLiveStreamRelaySocket(input: Readonly<{
     const tag = input.disconnectTag;
     const accountLifetime = input.accountLifetime;
     const resolveSocket = input.resolveSocket ?? resolveServerScopedMachineLiveStreamRelaySocket;
+    const [certificateRevision, reacquire] = React.useReducer((revision: number) => revision + 1, 0);
     const [socket, setSocket] = React.useState<ServerScopedMachineLiveStreamRelaySocket | null>(null);
     const previousDisconnect = React.useRef<Readonly<{
         accountLifetime: typeof accountLifetime;
@@ -54,7 +55,10 @@ export function useMachineLiveStreamRelaySocket(input: Readonly<{
         const acquire = async () => {
             if (closing && closing.accountLifetime === accountLifetime) await closing.completion;
             if (disposed) return null;
-            return await resolveSocket({ machineId, serverId: serverId || null, accountLifetime, ...(sessionId ? { sessionId } : {}) });
+            return await resolveSocket({
+                machineId, serverId: serverId || null, accountLifetime, ...(sessionId ? { sessionId } : {}),
+                onCertificateRetired: () => { if (!disposed) reacquire(); },
+            });
         };
         void acquire()
             .then((next) => {
@@ -74,7 +78,7 @@ export function useMachineLiveStreamRelaySocket(input: Readonly<{
             if (resolved) disconnect(resolved);
             setSocket(null);
         };
-    }, [accountLifetime, enabled, machineId, resolveSocket, serverId, sessionId, tag]);
+    }, [accountLifetime, certificateRevision, enabled, machineId, resolveSocket, serverId, sessionId, tag]);
 
     const subscribe = React.useCallback((listener: () => void) => socket ? socket.onSocketIdChange(listener) : () => {}, [socket]);
     const readSocketId = React.useCallback(() => socket?.socketId ?? '', [socket]);

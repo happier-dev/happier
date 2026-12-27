@@ -60,6 +60,7 @@ export function createServerScopedRelaySocket<TPayload>(params: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     timeoutMs?: number;
     signal?: AbortSignal;
+    onCertificateRetired?: () => void;
     missingScopeUserProfileErrorMessage?: string;
     createActiveTransport: ScopedTransportConfig<TPayload>;
     createScopedTransport: (socket: {
@@ -90,6 +91,7 @@ export function createServerScopedRelaySocket<TPayload>(params: Readonly<{
         accountLifetime: params.accountLifetime,
         timeoutMs: params.timeoutMs,
         signal: params.signal,
+        onCertificateRetired: params.onCertificateRetired,
         missingScopeUserProfileErrorMessage: params.missingScopeUserProfileErrorMessage,
         activeTransport: params.createActiveTransport,
         scopedTransport: (socket, context) => params.createScopedTransport(socket, context),
@@ -106,6 +108,7 @@ export async function resolveServerScopedRelaySocket<TPayload>(params: Readonly<
     accountLifetime?: ServerAccountScopeLifetime | null;
     timeoutMs?: number;
     signal?: AbortSignal;
+    onCertificateRetired?: () => void;
     missingScopeUserProfileErrorMessage?: string;
     activeTransport: ScopedTransportConfig<TPayload>;
     scopedTransport: ScopedTransportConfig<TPayload> & {
@@ -163,6 +166,7 @@ export async function resolveServerScopedRelaySocket<TPayload>(params: Readonly<
                 return context.release;
             }),
             signal: params.signal,
+            onCertificateRetired: params.onCertificateRetired,
             ...(params.sessionId ? { sessionId: params.sessionId } : {}),
         });
         if (!carrierCustodyTransferred) {

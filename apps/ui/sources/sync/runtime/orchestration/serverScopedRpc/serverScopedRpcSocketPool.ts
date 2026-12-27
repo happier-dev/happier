@@ -9,8 +9,8 @@ import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
-import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
-import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { canonicalizeServerUrl, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { subscribeHomeClientCertificateEndpointRecovery, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { drainRetainedHomeCarrierReleases } from '@/sync/runtime/homeCarrierPolicy';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -95,6 +95,7 @@ type PoolEntry = {
     sessionId: string | null;
     sessionConsumption: { controller: AbortController; result: Promise<void>; admitted: boolean } | null;
     connectedListeners: Set<() => void>;
+    certificateRetirementListeners: Set<() => void>;
     cancelLiveRecovery: (() => void) | null;
     inUseCount: number;
     connectInFlight: { result: Promise<void>; controller: AbortController; waiters: number; progress: { phase: ScopedRpcSocketConnectionPhase } } | null;
@@ -359,6 +360,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             sessionId,
             sessionConsumption: null,
             connectedListeners: new Set(),
+            certificateRetirementListeners: new Set(),
             cancelLiveRecovery: null,
             inUseCount: 0,
             connectInFlight: null,
@@ -593,6 +595,8 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         // Reserve this entry before anything below can await: an idle teardown that
         // ran in between would otherwise remove the entry this client is acquiring.
         retainEntryUse(entry);
+        const onCertificateRetired = params.onCertificateRetired;
+        if (entry.carrier === 'https' && onCertificateRetired) entry.certificateRetirementListeners.add(onCertificateRetired);
         syncPerformanceTelemetry.recordScopedRpcSetup('acquire', entry.socket, entry.serverUrl);
         if (redundantCarrierRelease) {
             // Settled before this call returns, so no carrier release outlives the
@@ -617,6 +621,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             if (released) return;
             released = true;
             params.signal?.removeEventListener('abort', releaseOnce);
+            if (onCertificateRetired) entry.certificateRetirementListeners.delete(onCertificateRetired);
             connectedListeners?.forEach((_callback, listener) => removeConnectedListener(listener));
             releaseEntryUse(entry);
         };
@@ -697,7 +702,22 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         ]);
     };
 
+    const detachCertificateRecovery = subscribeHomeClientCertificateEndpointRecovery(change => {
+        for (const entry of entriesByKey.values()) {
+            if (entry.carrier !== 'https' || entry.teardownRequested) continue;
+            const endpoint = entry.certificateEndpoint;
+            const affected = change.kind === 'endpoint_lost'
+                ? endpoint?.endpoint.leaseId === change.leaseId
+                : (endpoint?.origin ?? resolveHomeClientCertificateOrigin(entry.reachabilityServerUrl)) === change.origin;
+            if (!affected) continue;
+            fireAndForget(stopEntrySocket(entry, true), { tag: 'scoped-rpc-certificate-retired' });
+            for (const listener of entry.certificateRetirementListeners) listener();
+            entry.certificateRetirementListeners.clear();
+        }
+    });
+
     const resetForTests = () => {
+        detachCertificateRecovery();
         detachNetworkAllowedListener?.();
         detachNetworkAllowedListener = null;
         for (const entry of entriesByKey.values()) {

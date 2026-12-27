@@ -18,9 +18,32 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 // connection through the production pool, shared relay owner and mounted hook.
 const boundary = await installSessionOpsNetworkBoundary();
 const physicalClients: Socket[] = [];
+const protectedAddress = 'https://protected-viewer.example.test';
+const certificate = vi.hoisted(() => ({ bindingId: 'original' }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        prepareBinding: async (origin: string) => origin === protectedAddress
+            ? { status: 'ready', bindingId: certificate.bindingId }
+            : { status: 'unbound' },
+        startEndpoint: async (_origin: string, bindingId: string) => ({ handle: bindingId, capability: bindingId, port: 0, direct: true }),
+        stopEndpoint: async () => {},
+        isEndpointListening: async () => true,
+        commitTrial: async () => {
+            const previousBindingId = certificate.bindingId;
+            certificate.bindingId = 'replacement';
+            return { status: 'committed', previousBindingId };
+        },
+    },
+}));
+const protectedDials: string[] = [];
 const { io: dialSocket } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
 installSocketIoClientFactoryBoundary((...args) => {
-    const socket = dialSocket(...args);
+    const isProtected = typeof args[0] === 'string' && new URL(args[0]).origin === protectedAddress;
+    if (isProtected) {
+        const headers = args[1]?.extraHeaders as Record<string, string> | undefined;
+        protectedDials.push(headers?.['x-happier-home-client-certificate-admission'] ?? '');
+    }
+    const socket = isProtected ? dialSocket(home.serverUrl, args[1]) : dialSocket(...args);
     physicalClients.push(socket);
     return socket;
 });
@@ -69,8 +92,8 @@ afterAll(async () => {
     await new Promise<void>(resolve => io.close(() => resolve()));
 });
 
-function useViewer() {
-    const socket = useMachineLiveStreamRelaySocket({ machineId: 'machine-1', serverId: home.id,
+function useViewer(target = home) {
+    const socket = useMachineLiveStreamRelaySocket({ machineId: 'machine-1', serverId: target.id,
         disconnectTag: 'stream-reconnect-test' });
     const transport = React.useMemo(() => socket ? {
         send: (_event: typeof MACHINE_LIVE_STREAM_SOCKET_EVENT, envelope: Parameters<typeof socket.sendEnvelope>[0]) => socket.sendEnvelope(envelope),
@@ -78,7 +101,7 @@ function useViewer() {
     } : null, [socket]);
     const streamId = useMachineLiveStreamId(socket?.socketId ? `stream:${socket.socketId}` : '');
     const ingestion = useSimulatorRelayIngestion({ enabled: Boolean(streamId), transport,
-        serverId: home.id, sourceMachineId: 'machine-1', targetMachineId: 'machine-1',
+        serverId: target.id, sourceMachineId: 'machine-1', targetMachineId: 'machine-1',
         viewerSocketId: socket?.socketId, simulatorId: 'fixture', streamId, streamFamily: 'screen',
         caps: {}, sourceCodecs: ['image.mjpeg'],
         // Grant issuance and capture RPC are external services. Keep relayClient,
@@ -86,7 +109,7 @@ function useViewer() {
         startProduction: async input => {
             const startRequest = MachineLiveStreamStartRequestV1Schema.parse({
                 v: 1, ...input, authorization: {
-                    payload: { v: 1, grantId: 'fixture-grant', accountId: home.accountId,
+                    payload: { v: 1, grantId: 'fixture-grant', accountId: target.accountId,
                         sourceMachineId: input.sourceMachineId, targetMachineId: input.targetMachineId,
                         viewerSocketId: input.viewerSocketId, flowKind: 'live_stream', routeKind: 'server_relay',
                         streamId: input.streamId, streamFamily: input.streamFamily,
@@ -197,4 +220,62 @@ describe('mounted shared live-stream socket (real reconnect)', () => {
             } finally { await replacement.unmount(); }
         } finally { await other.unmount(); }
     });
+});
+
+it('resumes frames on a held secondary Home after certificate replacement and keeps an unrelated stream', async () => {
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { commitVerifiedHomeClientCertificate } = await import('@/sync/runtime/homeClientCertificates/runtime');
+    const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
+    const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    const secondary = await boundary.addHome(protectedAddress, 'account-protected');
+    const focused = await boundary.addHome('https://focused-viewer.example.test', 'account-focused');
+    await setActiveServerId(focused.id);
+    boundary.setHttpResponder(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== protectedAddress) return null;
+        if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+        if (new Headers(init?.headers).get('x-happier-home-client-certificate-admission') !== certificate.bindingId) {
+            return new Response('No required SSL certificate was sent', { status: 400 });
+        }
+        if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
+        if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (url.pathname === '/v1/machines/machine-1') {
+            return Response.json({ machine: createPlainMachineRowFixture({ id: 'machine-1', accountId: secondary.accountId }) });
+        }
+        return null;
+    });
+    const viewer = await renderHook(() => useViewer(secondary));
+    const other = await renderHook(() => useViewer(home));
+    try {
+        await vi.waitFor(async () => { await flushHookEffects(); expect(admissions).toHaveLength(2); });
+        const before = viewer.getCurrent();
+        const unchanged = other.getCurrent();
+        await frame(before.streamId);
+        await frame(unchanged.streamId);
+        expect(protectedDials).toEqual(['original']);
+        await act(async () => {
+            await expect(commitVerifiedHomeClientCertificate(protectedAddress,
+                createHomeCertificateAttempt(protectedAddress, 'trial'))).resolves.toBeNull();
+        });
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(protectedDials).toEqual(['original', 'replacement']);
+            expect(live.get(viewer.getCurrent().streamId)).toBe(viewer.getCurrent().socketId);
+        });
+        const after = viewer.getCurrent();
+        expect(after.socketId).not.toBe(before.socketId);
+        expect(live.has(before.streamId)).toBe(false);
+        await frame(after.streamId);
+        expect(viewer.getCurrent().player?.phase).toBe('playing');
+        expect(other.getCurrent().socketId).toBe(unchanged.socketId);
+        expect(other.getCurrent().streamId).toBe(unchanged.streamId);
+        expect(admissions).toHaveLength(3);
+        await frame(unchanged.streamId);
+    } finally {
+        await viewer.unmount();
+        await other.unmount();
+    }
 });

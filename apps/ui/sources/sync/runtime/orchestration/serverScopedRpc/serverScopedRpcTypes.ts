@@ -189,6 +189,8 @@ export type ScopedSocketConnectParams = Readonly<{
     /** Caller-owned one-shot transport; does not resume foreground networking. */
     networkMode?: 'background-task';
     signal?: AbortSignal;
+    /** A mounted consumer can reopen after its pooled HTTPS carrier is retired. */
+    onCertificateRetired?: () => void;
 }>;
 
 export type ScopedSocketClient = Readonly<{
