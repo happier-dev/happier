@@ -1,4 +1,3 @@
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
   createManagedCpuOptionsFixture,
   createMachineProvisionerEditorManifestFixture,
@@ -11,14 +10,11 @@ import {
 } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import tweetnacl from 'tweetnacl';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import {
-  ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionExecutionAuthorizationRequestV1Schema,
-  ExternalActionRequestEnvelopeSchema,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { readFileSync } from 'node:fs';
@@ -67,7 +63,7 @@ import { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetUpdateInpu
 import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 
 const route = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), params: {} as Record<string, string | string[] | undefined> }));
 const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -1417,7 +1413,7 @@ describe('reachable preset detail', () => {
         preset: { ...preset, owner: { kind: 'team', teamId: 'team-1' }, controllerDisplayName: undefined,
           launch: { ...preset.launch, provider: lima.contribution, choices } },
         descriptor: lima.descriptor, custodianAccountId: 'other-account',
-        installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey, 'base64url'),
+        installationPublicKey: encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url'),
       });
       await publishMachineInventoryForTest({ serverId: scopeId, accountId: 'owner' }, []);
       harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: saved } });
@@ -1427,28 +1423,14 @@ describe('reachable preset detail', () => {
       const { bindHomeDomainActionHttpRequestV1 } = await import('@happier-dev/protocol/actions/homeDomainActionFamily');
       const teamRequest = bindHomeDomainActionHttpRequestV1('teams.get', { v: 1, teamId: 'team-1' });
       harness.answer(serverId, teamRequest.path, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageSettings: false }) }) });
-      harness.answer(serverId, '/v1/actions/machines.managed.acquire/execution-authorization', {
-        select: value => {
-          const issued = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
-          const envelope = ExternalActionRequestEnvelopeSchema.parse(issued.envelope);
-          return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-saved-lima', installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)), preset.controller.installationId), binding: {
-            serverIdentityId: preset.homeId, accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
-            machineId: preset.controller.machineId, installationId: preset.controller.installationId, custodianAccountId: 'other-account',
-            accountEncryptionMode: 'plain', actionId: 'machines.managed.acquire', requestId: envelope.requestId,
-            target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-          } }) };
-        },
-      });
       let acquireRequestId: string | undefined;
-      harness.answer(serverId, '/v1/actions/machines.managed.acquire', {
-        select: value => {
-          if (!value || typeof value !== 'object' || !('envelope' in value)) throw new Error('Expected signed preset use');
-          const envelope = ExternalActionRequestEnvelopeSchema.parse(value.envelope);
-          acquireRequestId = envelope.requestId;
-          return { body: { v: 1, actionId: 'machines.managed.acquire', requestId: envelope.requestId,
-            execution: { ok: false, errorCode: 'provider_unavailable', error: 'Native option unavailable',
-              details: { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx', code: 'not_found' } } } } };
-        },
+      await answerExternalActionAccountForHome(harness, serverId, {
+        actionId: 'machines.managed.acquire', ...preset.controller, tokenEpoch: 0,
+        custodian: { accountId: 'other-account', displayName: 'Lima controller' },
+        managedAcquireDelegation: true, requesterInvocation: 'optional',
+        execute: (_input, { requestId }) => { acquireRequestId = requestId; },
+        failure: () => ({ errorCode: 'provider_unavailable', error: 'Native option unavailable',
+          details: { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx', code: 'not_found' } } }),
       });
       const screen = await renderSettingsView(<ManagedMachineConfigurationView serverId={scopeId}
         provisioner={buildQualifiedPluginContributionKey(lima.contribution)} presetId={preset.id} />,
@@ -1519,7 +1501,7 @@ describe('reachable preset detail', () => {
         },
         custodianAccountId: 'company',
         installationPublicKey: encodeBase64(
-          tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey,
+          decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'),
           'base64url',
         ),
       });
@@ -1543,50 +1525,12 @@ describe('reachable preset detail', () => {
           capabilities: teamCapabilitiesFixture({ manageSettings: false }),
         }),
       });
-      harness.answer(
-        serverId,
-        '/v1/actions/machines.managed.acquire/execution-authorization',
-        {
-          select: (value) => {
-            const issued =
-              ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
-            const envelope = ExternalActionRequestEnvelopeSchema.parse(
-              issued.envelope,
-            );
-            return {
-              body: ExternalActionExecutionAuthorizationV1Schema.parse({
-                v: 1,
-                token: 'home-signed-delegated-root',
-                installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)), preset.controller.installationId),
-                binding: {
-                  serverIdentityId: preset.homeId,
-                  accountId: 'owner',
-                  authentication: { kind: 'account', tokenEpoch: 0 },
-                  machineId: preset.controller.machineId,
-                  installationId: preset.controller.installationId,
-                  custodianAccountId: 'company',
-                  accountEncryptionMode: 'plain',
-                  actionId: 'machines.managed.acquire',
-                  requestId: envelope.requestId,
-                  target: envelope.target,
-                  requestEnvelopeDigest:
-                    computeExternalActionRequestEnvelopeDigestV1(envelope),
-                },
-              }),
-            };
-          },
-        },
-      );
-      harness.answer(serverId, '/v1/actions/machines.managed.acquire', {
-        select: (value) => {
-          if (!value || typeof value !== 'object' || !('envelope' in value))
-            throw new Error('Expected signed delegated Action');
-          const envelope = ExternalActionRequestEnvelopeSchema.parse(
-            value.envelope,
-          );
-          if (envelope.v !== 1)
-            throw new Error('Expected the fixture plain Account envelope');
-          expect(envelope.input).toMatchObject({
+      await answerExternalActionAccountForHome(harness, serverId, {
+        actionId: 'machines.managed.acquire', ...preset.controller, tokenEpoch: 0,
+        custodian: { accountId: 'company', displayName: 'Company builder' },
+        managedAcquireDelegation: true, requesterInvocation: 'optional',
+        execute: input => {
+          expect(input).toMatchObject({
             selection: {
               kind: 'preset',
               homeId: preset.homeId,
@@ -1597,17 +1541,7 @@ describe('reachable preset detail', () => {
             wakeOnAcceptedMessage: false,
             presetContentOverride: expect.any(Object),
           });
-          return {
-            body: {
-              v: 1,
-              actionId: 'machines.managed.acquire',
-              requestId: envelope.requestId,
-              execution: {
-                ok: true,
-                result: { managedId: 'delegated-created' },
-              },
-            },
-          };
+          return { managedId: 'delegated-created' };
         },
       });
       const onUse = vi.fn();
