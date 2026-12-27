@@ -5,6 +5,7 @@ import {
 } from '@/sync/domains/session/listing/sessionListLookupState';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
+    resolveMachineControlTargetForSessionFromState,
     resolveMachineTargetForSessionFromState,
     type SessionMachineTargetIdentity,
     type SessionMachineTargetState,
@@ -21,6 +22,7 @@ export type WorkspaceTargetForSessionState = SessionMachineTargetState & Session
 
 export type ResolveWorkspaceTargetForSessionFromStateOptions = Readonly<{
     fallbackServerId?: string | null;
+    includeOffline?: boolean;
 }>;
 
 export function resolveWorkspaceTargetForSessionFromState(
@@ -30,7 +32,10 @@ export function resolveWorkspaceTargetForSessionFromState(
 ): WorkspaceTargetForSession | null {
     const sessionId = typeof session === 'string' ? session : session.sessionId;
     const exactServerId = typeof session === 'string' ? null : session.serverId;
-    const machineTarget = resolveMachineTargetForSessionFromState(state, session);
+    const resolveMachineTarget = options?.includeOffline
+        ? resolveMachineControlTargetForSessionFromState
+        : resolveMachineTargetForSessionFromState;
+    const machineTarget = resolveMachineTarget(state, session);
     if (!machineTarget) return null;
 
     const machineId = String(machineTarget.machineId ?? '').trim();

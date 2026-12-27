@@ -13,6 +13,9 @@ import { sortSessionListRenderableSessionsNewestUpdatedFirstIfNeeded } from '@/s
 import type { StorageState } from '@/sync/store/types';
 import { createSessionsDomain } from './sessions';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { resolveMachineTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { snapshotToScmStatus } from '@/scm/scmRepositoryService';
@@ -298,6 +301,23 @@ describe('sessions domain: unchanged writes', () => {
         expect(getSetCalls()).toBe(notifications + 2);
     });
 
+
+    it('keeps the selected Session file when its Machine goes offline', () => {
+        const serverId = getActiveServerSnapshot().serverId;
+        const machine = createAnsweredMachineFixture({ id: 'm1', activeAt: Date.now() });
+        const { domain, get } = createHarness({ machines: { [machine.id]: machine } });
+        const session = currentSession({ id: 's1', active: true,
+            metadata: { directoryKind: 'native', machineId: machine.id, path: '/repo' },
+        });
+        applyOrdinarySnapshot(domain, [session]);
+        const scope = { serverId, machineId: machine.id, rootPath: '/repo' };
+        domain.markSessionProjectScmCommitSelectionPaths(session.id, ['selected.txt'], serverId);
+        expect(domain.getWorkspaceScmCommitSelectionPaths(scope)).toEqual(['selected.txt']);
+
+        publishMachineActivityForTest([machine], { active: false, activeAt: machine.activeAt + 1 });
+        expect(resolveMachineTargetForSessionFromState(get(), { serverId, sessionId: session.id })).toBeNull();
+        expect(domain.getSessionProjectScmCommitSelectionPaths(session.id, serverId)).toEqual(['selected.txt']);
+    });
 
     it('publishes only real workspace SCM selection and operation changes', () => {
         const { domain, get } = createHarness();

@@ -16,14 +16,14 @@ type SessionProjectState = Readonly<{
     sessionListRowsByServerId: SessionListRowStateByServerId;
 }>;
 
-/** The store and mounted SCM subscribers resolve exactly the same workspace owner. */
+/** The store and mounted SCM subscribers keep the same workspace cache when the Machine goes offline. */
 export function resolveSessionScmScopeFromState(
     state: WorkspaceTargetForSessionState & SessionProjectState,
     sessionId: string,
     serverId?: string | null,
 ): WorkspaceScopeBase | null {
     return resolveManagedSessionScmScope(state, sessionId, serverId)
-        ?? resolveWorkspaceTargetForSessionFromState(state, serverId != null ? { sessionId, serverId } : sessionId);
+        ?? resolveWorkspaceTargetForSessionFromState(state, serverId != null ? { sessionId, serverId } : sessionId, { includeOffline: true });
 }
 
 /** A shared-only list projection cannot hide a matching hydrated owner view. */
