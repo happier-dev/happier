@@ -11,6 +11,7 @@ import { afterTx, inReadSnapshot, inTx, transactionResult } from "@/storage/inTx
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { afterAccountChangePublication, markAccountChanged, markAccountProjectionChanges, markAccountsChanged, markSessionAccountsChanged, type MarkAccountChangedParams } from "./markAccountChanged";
+import { assertAccountSelfChangeCatchUp } from './accountSelfChangeCatchUp.testkit';
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import { markDiscussionPrivateReaderChangedInTx } from '@/app/discussions/changes';
 import { logger } from '@/utils/logging/log';
@@ -38,12 +39,21 @@ describe("terminal AccountChange publication on SQLite", () => {
                 }
             },
             initAuth: false,
-            initEncrypt: false,
+            initEncrypt: true,
             initFiles: false,
         });
     });
     afterEach(() => { eventRouter.clearIo(); accountSql = undefined; accountChangeSql = undefined; });
     afterAll(async () => { await harness?.close(); });
+
+    it('catches up a name edit across repeated settings saves', async () => {
+        const account = await db.account.create({ data: {
+            encryptionMode: 'plain', settingsVersion: 1, settings: JSON.stringify({ t: 'plain', v: {} }),
+        } });
+        const statements: string[] = [];
+        accountChangeSql = statements;
+        await assertAccountSelfChangeCatchUp(account.id, () => statements.length);
+    });
 
     it.each([1, 5, 25])("publishes recipient-specific Session hints with a bounded SQL budget (%i recipients)", async count => {
         const accounts = await db.account.createManyAndReturn({ data: Array.from({ length: count }, (_, index) =>
@@ -623,13 +633,22 @@ describe("terminal AccountChange publication on SQLite", () => {
                 hint: { settingsVersion: 7 } });
         });
         expect(await readChanges()).toEqual([
-            firstChange, secondChange, { kind: 'account', entityId: 'self', hint: { settingsVersion: 7 } },
+            firstChange, secondChange, { kind: 'account', entityId: 'self',
+                hint: { settingsVersion: 7, accountChangedAtCursor: 1 } },
         ]);
         await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
             hint: { username: true } }));
         expect((await readChanges()).at(-1)).toEqual({ kind: 'account', entityId: 'self', hint: { username: true } });
         await inTx(tx => markAccountsChanged(tx, { accountIds: [account.id], kind: 'account', entityId: 'self' }));
         expect((await readChanges()).at(-1)?.hint).toBeNull();
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
+            hint: { settingsVersion: 8 } }));
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self' }));
+        expect((await readChanges()).at(-1)?.hint).toBeNull();
+        const broadCursor = (await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq;
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
+            hint: { settingsVersion: 9 } }));
+        expect((await readChanges()).at(-1)?.hint).toEqual({ settingsVersion: 9, accountChangedAtCursor: broadCursor });
         await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: account.id }));
         expect(await readChanges()).toHaveLength(4);
         expect((await readChanges()).at(-1)).toEqual(broadChange);

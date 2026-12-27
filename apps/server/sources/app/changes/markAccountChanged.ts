@@ -13,6 +13,7 @@ import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/c
 import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { coalesceAccountSelfSettingsHint, coalesceAccountSelfSettingsHintSql } from './accountSelfChangeHint';
 import { keepMachineKeyStep, keepMachineKeyStepSql } from './machineKeyStepChangeHint';
 import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { coalesceSessionProjectionChangeHint, coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint, sessionChangeHint,
@@ -1297,6 +1298,7 @@ async function publishAccountChanged(
         ? pluginDomainHint.data
         : params.hint;
 
+    const settingsVersion = readAccountSettingsVersionChangeV1({ kind, entityId, hint });
     const wakeEntityIds = params.wakeEntityId ? [entityId, params.wakeEntityId] : [entityId];
     const now = new Date();
     const sessionId = kind === "session" || kind === "share" ? entityId : null;
@@ -1361,6 +1363,7 @@ async function publishAccountChanged(
                 "cursor" = EXCLUDED."cursor",
                 "changedAt" = EXCLUDED."changedAt",
                 "hint" = CASE
+                    ${settingsVersion === null ? '' : `WHEN TRUE THEN ${coalesceAccountSelfSettingsHintSql('postgres')}`}
                     WHEN EXCLUDED."kind" = 'session' THEN
                         ${sessionPointCoalescedHintSql(
                             '"AccountChange"."hint"',
@@ -1459,6 +1462,20 @@ async function publishAccountChanged(
         return {};
     })();
     const cursor = await allocateAccountCursors(tx, accountId, 1);
+    if (settingsVersion !== null && dialect === 'sqlite' && typeof tx.$queryRawUnsafe === 'function') {
+        const [stored] = await tx.$queryRawUnsafe<{ hint: string }[]>(
+            `INSERT INTO "AccountChange" ("accountId", "kind", "entityId", "cursor", "changedAt", "hint")
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT ("accountId", "kind", "entityId") DO UPDATE SET
+                 "cursor" = EXCLUDED."cursor", "changedAt" = EXCLUDED."changedAt",
+                 "hint" = ${coalesceAccountSelfSettingsHintSql('sqlite')}
+             RETURNING CAST("hint" AS TEXT) AS "hint"`,
+            accountId, kind, entityId, cursor, now, JSON.stringify({ settingsVersion }),
+        );
+        scheduleAccountChangeWake(tx, accountId, cursor, kind, wakeEntityIds, hint, params.currentViewSessionId);
+        recordAccountChangeRows(tx, accountId, [{ cursor, kind, entityId, changedAt: now, hint: JSON.parse(stored!.hint) }]);
+        return cursor;
+    }
 
     // Cursor allocation uses the shared per-Account writer fence for the
     // Prisma providers. Use the actual predecessor covered by that fence.
@@ -1466,7 +1483,7 @@ async function publishAccountChanged(
         ? pluginDomainHint.data : undefined;
     const organizationRow = isSessionOrganizationRowChangeEntity(kind, entityId);
     const hintedMachine = kind === 'machine' && hint !== undefined;
-    const current = (collectionHint && !('full' in collectionHint)) || organizationRow || hintedMachine
+    const current = (collectionHint && !('full' in collectionHint)) || organizationRow || hintedMachine || settingsVersion !== null
         ? await tx.accountChange.findUnique({
             where: {
                 accountId_kind_entityId: {
@@ -1491,36 +1508,26 @@ async function publishAccountChanged(
         : kind === 'kv' ? await coalesceAccountKvChangeHintInTx(tx, accountId, entityId, hint)
         : organizationRow ? stampSessionOrganizationRowHint(hint, current?.cursor)
         : hintedMachine ? keepMachineKeyStep(current?.hint, hint)
+        : settingsVersion !== null ? coalesceAccountSelfSettingsHint(current, settingsVersion)
         : preciseCollectionHint ?? hint;
 
-    const stored = await tx.accountChange.upsert({
-        where: {
-            accountId_kind_entityId: {
-                accountId,
-                kind,
-                entityId,
-            },
-        },
-        select: { hint: true },
-        create: {
-            accountId,
-            kind,
-            entityId,
-            ...fk,
-            cursor,
-            changedAt: now,
-            hint: persistedHint,
-        },
-        update: {
-            ...fk,
-            cursor,
-            changedAt: now,
-            // Unclassified writes clear scope inherited from an earlier coalesced row.
-            hint: persistedHint === undefined && (kind === 'automation'
-                || (kind === 'account' && entityId.startsWith('workflow-run:')))
-                ? getActivePrismaRuntime().DbNull : persistedHint,
-        },
-    });
+    const where = { accountId_kind_entityId: { accountId, kind, entityId } };
+    const select = { hint: true } as const;
+    const create = { accountId, kind, entityId, ...fk, cursor, changedAt: now, hint: persistedHint };
+    const update = {
+        ...fk,
+        cursor,
+        changedAt: now,
+        // Unclassified writes clear scope inherited from an earlier coalesced row.
+        hint: persistedHint === undefined && (kind === 'automation'
+            || (kind === 'account' && (entityId === 'self' || entityId.startsWith('workflow-run:'))))
+            ? getActivePrismaRuntime().DbNull : persistedHint,
+    };
+    // MySQL's Prisma upsert would read the row again after the fold already found it.
+    const stored = dialect === 'mysql' && settingsVersion !== null
+        ? current ? await tx.accountChange.update({ where, select, data: update })
+            : await tx.accountChange.create({ select, data: create })
+        : await tx.accountChange.upsert({ where, select, create, update });
 
     if (params.accountEncryptionTransitionActivation) {
         const updated = await tx.accountEncryptionTransition.updateMany({

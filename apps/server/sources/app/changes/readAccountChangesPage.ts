@@ -8,6 +8,7 @@ import { readAuthoritativeSessionDeletionChangeV1, type ChangesResponse } from '
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { ExecutionRunIdSchema, SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isPairedProviderAccountUsageChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
+import { projectAccountSelfChangeHint } from './accountSelfChangeHint';
 import { projectAccountKvChangeHint } from './accountKvChangeHint';
 import { isSessionOrganizationRowChangeEntity, projectSessionOrganizationRowChangeHint } from './sessionOrganizationChangeHint';
 import { PluginDomainDataCollectionChangeHintSchema } from '@happier-dev/protocol/changes/pluginDomain';
@@ -247,6 +248,8 @@ export function projectAccountChangesPage(input: Readonly<{
             hint = projectCollectionChangeHint(row.hint, input.after) ?? null;
         } else if (kind === 'kv') {
             hint = projectAccountKvChangeHint(row.hint, input.after) ?? null;
+        } else if (kind === 'account' && row.entityId === 'self') {
+            hint = projectAccountSelfChangeHint(row.hint, input.after) ?? null;
         } else if (isSessionOrganizationRowChangeEntity(kind, row.entityId)) {
             hint = projectSessionOrganizationRowChangeHint(row.hint, input.after) ?? null;
         } else {
