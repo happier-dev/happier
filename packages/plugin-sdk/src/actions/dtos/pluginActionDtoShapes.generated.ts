@@ -978,6 +978,20 @@ export type ActionDtoShape_03adbc89526bd212 = [
         task?: 'automatic-speech-recognition' | 'background-removal' | 'feature-extraction' | 'text-to-speech' | undefined;
     }
 ][0];
+export type ActionDtoShape_03af7a41657db3da = [
+    {
+        source: ActionDtoShape_989331eff3708ac8;
+        sourceAudienceAccountIds: string[];
+        sourceContentReady: boolean;
+        discussionAudienceAccountIds: string[];
+        missingDiscussionSourceAccountIds: string[];
+        discussionDisclosure: ActionDtoShape_9689f20288f575e8;
+        canGrantSource: boolean;
+        reviewers: ActionDtoShape_9798a6d80fdb9b24[];
+        additionalDiscussionAccountIds?: string[] | undefined;
+        publisher?: ActionDtoShape_63cf1a6803442872;
+    }
+][0];
 export type ActionDtoShape_03b0170b15acabf4 = [
     (ActionDtoShape_5a5070113bb2facf) | (ActionDtoShape_bc33f12ab291651e)
 ][0];
@@ -19023,19 +19037,6 @@ export type ActionDtoShape_4bf080e99287a740 = [
 ][0];
 export type ActionDtoShape_4bf0b24c852f4fe6 = [
     undefined | ActionDtoShape_5ec58c50347d8bfa | ActionDtoShape_5e00b9d93089f9ce | ActionDtoShape_d791486ad012e3b2 | ActionDtoShape_f7961537ab4e89ee | ActionDtoShape_73b5422d476eb061 | ActionDtoShape_9cdfdeb3c50094c0 | ActionDtoShape_64acfd252831667e | ActionDtoShape_0bc753b4d05db092 | ActionDtoShape_651adf8b34aa7b82
-][0];
-export type ActionDtoShape_4bf8ea6b2f3a07b6 = [
-    {
-        source: ActionDtoShape_989331eff3708ac8;
-        sourceAudienceAccountIds: string[];
-        sourceContentReady: boolean;
-        discussionAudienceAccountIds: string[];
-        missingDiscussionSourceAccountIds: string[];
-        discussionDisclosure: ActionDtoShape_9689f20288f575e8;
-        canGrantSource: boolean;
-        reviewers: ActionDtoShape_9798a6d80fdb9b24[];
-        publisher?: ActionDtoShape_63cf1a6803442872;
-    }
 ][0];
 export type ActionDtoShape_4bfbd2f1984f040d = [
     undefined | ActionDtoShape_76130af85fa91ea8 | ActionDtoShape_763d9cf20e12f12b | ActionDtoShape_bfd578407d0d04c2 | ActionDtoShape_38ba47291ac33090
