@@ -96,21 +96,24 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         progress?.controller.abort();
         progress = null;
     }
-    function scheduleInstallProgress() {
+    const onVisibilityChange = () => scheduleInstallProgress();
+    function scheduleInstallProgress(openedInventory = false) {
         const demand = [...progressDemands].find(item => item.includeIdlePacks) ?? progressDemands.values().next().value;
         if (!demand?.includeIdlePacks || visibility?.visibilityState === 'hidden') finiteInventory = false;
-        if (!demand || visibility?.visibilityState === 'hidden' || snapshot.errorCode || !targetIsCurrent()) {
+        if (!demand || visibility?.visibilityState === 'hidden' || !targetIsCurrent()) {
             clearInventory();
             clearInstallProgress();
             return;
         }
         if (demand.includeIdlePacks && demand.client.followModelInventory && !finiteInventory) {
             clearInstallProgress();
-            if (!inventory) startInventory(demand.client, demand.client.followModelInventory);
+            if (!inventory && (!snapshot.errorCode || openedInventory)) {
+                startInventory(demand.client, demand.client.followModelInventory);
+            }
             return;
         }
         clearInventory();
-        if (pending) {
+        if (pending || snapshot.errorCode) {
             clearInstallProgress();
             return;
         }
@@ -168,7 +171,8 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         const retirement = account.onRetire(() => controller.abort());
         const current = () => inventory === request && !controller.signal.aborted && targetIsCurrent();
         controller.signal.addEventListener('abort', () => settleInitial(null), { once: true });
-        publish({ ...snapshot, loading: snapshot.statuses.length === 0 });
+        // Keep the settled refusal and its unavailable rows visible until the Machine answers.
+        if (!snapshot.errorCode) publish({ ...snapshot, loading: snapshot.statuses.length === 0 });
         const scope = target.machineId ? { machineId: target.machineId } : undefined;
         void follow.call(client, scope, controller.signal, update => {
             if (!current()) return;
@@ -189,6 +193,7 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             publishFullInventory(statuses);
         }).catch((error: unknown) => {
             if (!current()) return;
+            clearInventory();
             publish({ ...snapshot, ...readDaemonVoiceModelCatalogFailure(error), loading: false });
         }).finally(() => {
             settleInitial(null);
@@ -300,15 +305,16 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         },
         watchInstallProgress: (input: InstallProgressDemand) => {
             const demand = { ...input };
+            const openedInventory = demand.includeIdlePacks && ![...progressDemands].some(item => item.includeIdlePacks);
             if (progressDemands.size === 0) {
-                visibility?.addEventListener('visibilitychange', scheduleInstallProgress);
+                visibility?.addEventListener('visibilitychange', onVisibilityChange);
             }
             progressDemands.add(demand);
-            scheduleInstallProgress();
+            scheduleInstallProgress(openedInventory);
             return () => {
                 progressDemands.delete(demand);
                 if (progressDemands.size === 0) {
-                    visibility?.removeEventListener('visibilitychange', scheduleInstallProgress);
+                    visibility?.removeEventListener('visibilitychange', onVisibilityChange);
                 }
                 scheduleInstallProgress();
             };

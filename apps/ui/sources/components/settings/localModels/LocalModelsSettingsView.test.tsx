@@ -609,6 +609,61 @@ describe('LocalModelsSettingsView', () => {
         ]);
     });
 
+    it('reads the Machine inventory once per visible demand after access was denied', async () => {
+        const { serverId } = await restore({ online: true }, false);
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const access = createDeferred<typeof withdrawnModelAccess>();
+        respond = async (_request, context) => {
+            await context.continueRpc?.({ kind: 'snapshot', models: [status(packId)] });
+            return await access.promise;
+        };
+
+        const first = await mount();
+        expect(byTestId(first, `local-model-${packId}-download`).length).toBeGreaterThan(0);
+        await act(async () => { access.resolve(withdrawnModelAccess); });
+        await settle();
+        const expectDenied = (tree: ReactTestRenderer) => {
+            expect(byTestId(tree, 'local-models-read-failure')[0]?.props.title).toBe(t('errors.permissionDenied'));
+            expect(byTestId(tree, 'local-models-retry')).toHaveLength(0);
+            expect(byTestId(tree, `local-model-${packId}-download`)).toHaveLength(0);
+        };
+        expectDenied(first);
+        expect(catalogReads()).toHaveLength(1);
+        await act(async () => { first.unmount(); });
+        respond = async () => withdrawnModelAccess;
+        await settle();
+        expect(catalogReads()).toHaveLength(1);
+
+        const reopened = await mount();
+        expectDenied(reopened);
+        expect(catalogReads()).toHaveLength(2);
+        const concurrent = await mount();
+        expectDenied(concurrent);
+        expect(catalogReads()).toHaveLength(2);
+        await act(async () => { reopened.unmount(); concurrent.unmount(); });
+
+        const recovered = createDeferred<void>();
+        respond = async (_request, context) => {
+            await recovered.promise;
+            await context.continueRpc?.({ kind: 'snapshot', models: [status(packId)] });
+            await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+            return { ok: false, errorCode: 'cancelled' };
+        };
+        const online = await mount();
+        expectDenied(online);
+        expect(catalogReads()).toHaveLength(3);
+        await act(async () => { recovered.resolve(); });
+        await settle();
+        expect(byTestId(online, 'local-models-read-failure')).toHaveLength(0);
+        expect(byTestId(online, `local-model-${packId}-download`).length).toBeGreaterThan(0);
+        expect(catalogReads().map(request => request.method)).toEqual([
+            'machine-b:daemon.inference.models.status',
+            'machine-b:daemon.inference.models.status',
+            'machine-b:daemon.inference.models.status',
+        ]);
+    });
+
     it('offers target recovery when a Machine is already offline on first open', async () => {
         const { serverId } = await restore({ online: false });
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
