@@ -386,7 +386,8 @@ install_seat_checkout() {
 
   local -a install_flags=(--filter '@happier-dev/stack...')
   if [[ $mode != app ]]; then install_flags+=(--filter '@happier-dev/server...' --ignore-scripts); fi
-  if [[ $mode != home ]]; then install_flags+=(--filter '@happier-dev/app...'); fi
+  # The Home builds public renderers from the App workspace even without an App service.
+  install_flags+=(--filter '@happier-dev/app...')
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
   if systemd-run --user --slice="$seat_slice" --unit="app-seat-$label-install" --wait --pipe --collect \
       -p "WorkingDirectory=$checkout" --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv=CI=1 \

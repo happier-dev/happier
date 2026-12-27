@@ -884,6 +884,7 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
     if (process.argv[3] === 'env') writeFileSync(process.env.TEST_STACK_ENV_ARGS, JSON.stringify(process.argv.slice(6)));
   `;
   const fixture = seatWorkerFixture(t, {
+    '.gitignore': 'node_modules/\n',
     'apps/stack/scripts/stack/port_reservation.mjs': `export * from ${JSON.stringify(reservations)};`,
     'apps/stack/scripts/repo_local.mjs': stackConfiguration,
     'apps/stack/bin/hstack.mjs': stackConfiguration,
@@ -898,7 +899,23 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
   fixture.mock({
     systemctl: 'case "$2" in show) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";; esac',
     pnpm: 'printf "12.14.0\n"',
-    'systemd-run': 'case "$*" in *--wait*) ;; *) printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
+    'systemd-run': String.raw`
+case "$*" in
+  *--wait*)
+    for arg; do
+      if [ "$arg" = '@happier-dev/app...' ]; then
+        mkdir -p apps/ui/node_modules/fixture-renderer-icons
+        touch apps/ui/node_modules/fixture-renderer-icons/index.js
+      fi
+    done ;;
+  *)
+    case "$*" in
+      *--no-ui*)
+        node -e "require.resolve('fixture-renderer-icons', { paths: ['./apps/ui'] })" 2>/dev/null ||
+          { echo 'Home public renderer cannot resolve its App dependency' >&2; exit 42; };;
+    esac
+    printf '%s\n' "$@" > "$TEST_SERVICE_ARGS";;
+esac`,
     ss: 'case "$*" in *"( sport"*) ;; *) echo "pid=$TEST_LISTENER_PID";; esac',
     sudo: 'case "$*" in *"status --json") echo "{}";; esac',
     curl: 'echo packager-status:running',
@@ -913,6 +930,7 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
     const [ingress, , , pairedAppIngress, , pairedPublicHome] = result.stdout.split('\n');
     assert.equal(ingress, 'https://worker.test:9480');
     const serviceArgs = readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8').trimEnd().split('\n');
+    assert.equal(serviceArgs.includes('--no-ui'), mode === 'home');
     assert.equal(serviceArgs.some(arg => /Memory(?:High|Max)=/.test(arg)), false);
     const envPairs = JSON.parse(readFileSync(fixture.env.TEST_STACK_ENV_ARGS, 'utf8'));
     const expectedHomeOrigin = mode === 'app' ? [] : [publicOrigin || ingress];
