@@ -225,6 +225,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
         const provenance = readDesignBlockProvenance(frame.layerTree.nodes[nodeId]);
         if (!provenance) invalid('Select a placed Design block.');
         let operations: DesignLayerEditV1[];
+        let edits: ReturnType<typeof projectDesignPlacementParameters> = [];
         let source: SystemBasis | undefined;
         if (mode === 'detach') {
             operations = [detachDesignBlockInstance(nodeId)];
@@ -238,15 +239,17 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             const block = readBlock(source, mode === 'swap' && blockId ? blockId : provenance.blockId);
             if (mode !== 'reset' && systemRef.artifactId === provenance.systemId
                 && block.id === provenance.blockId && block.revision === provenance.revision) continue;
-            const editedVisibility = new Map(mode === 'reset' ? [] : projectDesignPlacementParameters(work, frameId, nodeId)
-                .flatMap(({ parameter, value, edited }) => edited && parameter.kind === 'boolean' && typeof value === 'boolean'
+            edits = mode === 'reset' ? [] : projectDesignPlacementParameters(work, frameId, nodeId).filter(field => field.edited);
+            const editedVisibility = new Map(edits.flatMap(({ parameter, value }) =>
+                parameter.kind === 'boolean' && typeof value === 'boolean'
                     ? [[parameter.key, { label: parameter.label, visible: value }] as const] : []));
             const refreshed = refreshDesignBlockInstance(frame.layerTree, nodeId, block, systemRef.artifactId, {
                 preserveParameters: mode !== 'reset', editedVisibility,
             });
             const { operations: refreshOperations, parameters: placementParameters, localChangesKept: kept, ...metadata } = refreshed;
             localChangesKept += kept;
-            for (const name of metadata.droppedSlots) droppedSlots.add(name);
+            const labels = new Map(edits.map(({ parameter }) => [parameter.key, parameter.label]));
+            for (const name of metadata.droppedSlots) droppedSlots.add(labels.get(name) ?? name);
             detail = metadata;
             operations = refreshOperations;
             const parameters = reconcilePlacementParameters(work, frameId, nodeId, placementParameters);
@@ -254,6 +257,13 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
         }
         const edited = editDesignWorkLayers(work, frameId, operations, writeRevision);
         work = edited.work;
+        // Colors, numbers and choices live on their layer: name an edited one that the new version no longer carries.
+        const fields = new Map(edits.length ? projectDesignPlacementParameters(work, frameId, nodeId).map(field => [field.parameter.key, field]) : []);
+        for (const { parameter, value } of edits) {
+            if (parameter.kind !== 'color' && parameter.kind !== 'range' && parameter.kind !== 'enum') continue;
+            const field = fields.get(parameter.key);
+            if (!field?.edited && field?.value !== value) droppedSlots.add(parameter.label);
+        }
         if (source) ({ work, media } = prepareEditedWork(media, source, work, operations));
         inverses.push({ frameId, inverse: edited.inverse });
     }

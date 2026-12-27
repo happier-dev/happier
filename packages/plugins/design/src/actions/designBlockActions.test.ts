@@ -766,6 +766,39 @@ it('reports edited visibility that a library update drops, without reporting unt
     expect(updated.nodes[root.children[1]!]).toMatchObject({ tag: 'section', styles: { display: 'none' } });
 });
 
+it('names an edited color or number whose layer a library update removes', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit } = await import('../artifacts/designParameters.js');
+    const block = { id: 'hero', title: 'Hero', revision: 1, parameters: [
+        { kind: 'color' as const, label: 'Accent', key: 'accent' },
+        { kind: 'range' as const, label: 'Rounding', key: 'rounding', min: 0, max: 40, step: 1, unit: 'px', defaultValue: 4 },
+        { kind: 'color' as const, label: 'Ink', key: 'ink' },
+    ], layerTree: importDesignHtml('<article><b data-design-param="accent">A</b><i data-design-param="rounding">R</i><u data-design-param="ink">I</u></article>') };
+    seed('system', { ...system, blocks: [block] } as typeof system);
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    let before = readWork('target');
+    const placed = before.frames.frame!.layerTree.roots.at(-1)!;
+    for (const [index, value] of ['#ff0000', 12, '#0000ff'].entries()) {
+        const { operations } = planDesignPlacementParameterEdit(before, 'frame', placed, before.parameters![index]!.key, value);
+        await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            mutationId: `edit-field-${index}`, edits: [{ frameId: 'frame', operations }] }, context);
+        before = readWork('target');
+    }
+    const layerTree = structuredClone(block.layerTree);
+    const article = layerTree.nodes[layerTree.roots[0]!];
+    if (article?.kind !== 'element') throw new Error('Expected the block root');
+    for (const removed of article.children.splice(0, 2)) {
+        const layer = layerTree.nodes[removed];
+        if (layer?.kind === 'element') for (const child of layer.children) delete layerTree.nodes[child];
+        delete layerTree.nodes[removed];
+    }
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, parameters: [block.parameters[2]!], layerTree }] } as typeof system);
+    await expect(invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId: placed, systemRef: ref('system') }] }))
+        .resolves.toMatchObject({ droppedSlots: ['Accent', 'Rounding'] });
+});
+
 it('inserts a template by copying its frames, images, tokens, size and fields into the open Work', async () => {
     const { rows, seed, readWork, context } = setup();
     const source = makeWork('<h1 data-design-param="headline" style="color:var(--sc-brand)">Before</h1><button>Open</button><img alt="Hero">', image.assetId);
