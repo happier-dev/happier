@@ -722,12 +722,6 @@ export function registerSessionControlHandlers(
         sessionId: request.sessionId,
       });
     }
-    if (typeof request.issueFingerprint !== 'string') {
-      return buildUsageLimitRecoveryOperationError({
-        errorCode: 'usage_limit_recovery_attempt_identity_required',
-        status: 'unsupported',
-      });
-    }
     if (typeof opts.sessionRuntimeControls?.enableUsageLimitWaitResume !== 'function') {
       return normalizeUsageLimitRecoveryOperationResult(
         unsupported(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE),

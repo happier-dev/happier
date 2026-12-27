@@ -48,7 +48,8 @@ describe('native usage-limit recovery composition', () => {
         recoveryWrites.push(metadata.sessionUsageLimitRecoveryV1?.status);
       },
       readContext: async () => ({ credentials, rawSession, metadata, mode: 'plain', ctx: null }),
-      runRequest: async operation => await operation(), getAccountSettings: () => null,
+      runRequest: async operation => await operation(),
+      getAccountSettings: () => accountSettingsParse({ usageLimitRecoverySettingsV1: { v: 1, resumePromptMode: 'off' } }),
       ...(knownTiming ? {} : { readNativeReadiness: async () => ({ status: 'waiting', retryAfterMs: 59_000 }) }),
     });
     const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
@@ -56,7 +57,8 @@ describe('native usage-limit recovery composition', () => {
       sessionRuntimeControls: recovery.controls, isUsageLimitRecoveryEnabled: () => true });
     try {
       await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, {
-        sessionId, issueFingerprint, resumePromptMode: 'off',
+        sessionId,
+        ...(timing === 'stored wait after clock refresh' ? { issueFingerprint } : {}),
       })).resolves.toMatchObject({ ok: true, status: 'waiting' });
       const armed = metadata.sessionUsageLimitRecoveryV1;
       expect(armed).toMatchObject({ status: 'waiting', issueFingerprint, resetAtMs: 60_000, nextCheckAtMs: 60_000 });
@@ -69,6 +71,10 @@ describe('native usage-limit recovery composition', () => {
       })).resolves.toMatchObject({ ok: true, status: 'waiting' });
       expect(metadata.sessionUsageLimitRecoveryV1).toEqual(armed);
       expect(recoveryWrites).toEqual(['checking', 'waiting']);
+      await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, {
+        sessionId,
+      })).resolves.toMatchObject({ ok: false, errorCode: 'usage_limit_recovery_attempt_identity_required' });
+      expect(metadata.sessionUsageLimitRecoveryV1).toEqual(armed);
       await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, {
         sessionId, issueFingerprint, armedAtMs: armed?.armedAtMs,
       })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
