@@ -193,7 +193,8 @@ export function browserAutomationInteractionPayloadSchema(actionKind: BrowserAut
 
 export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
-    automationRequestId: IdSchema,
+    automationRequestId: IdSchema.check(z.describe(
+      'Make up a new ID for every new step, also when it repeats an earlier one. The same ID with the same input returns the earlier result.')),
     browserSessionId: IdSchema,
     viewId: IdSchema,
     navigationGeneration: NonNegativeIntSchema,

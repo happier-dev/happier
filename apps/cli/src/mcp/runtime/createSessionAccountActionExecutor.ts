@@ -4,6 +4,8 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
 import { isHostExternalSessionActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
@@ -248,11 +250,20 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         ? SessionCreationKeyV1Schema.safeParse(input && typeof input === 'object' && 'creationKey' in input
           ? input.creationKey : undefined)
         : null;
-      const requestId = creationKey?.success
-        ? createHash('sha256').update(JSON.stringify(['session.spawn_new', params.client.sessionId, creationKey.data])).digest('hex')
-        : context?.actionRequestId ?? randomUUID();
       const toolCallId = context?.approvalOrigin?.kind === 'transcript_tool_call'
         ? context.approvalOrigin.toolCallId : undefined;
+      const browserRequest = !toolCallId && ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === actionId)
+        ? BrowserAutomationActionRequestV1Schema.safeParse(input)
+        : null;
+      // The Agent's Browser request can be repeated across MCP connections and
+      // turns. The admitted Session and Run occurrence own that request.
+      const requestId = creationKey?.success
+        ? createHash('sha256').update(JSON.stringify(['session.spawn_new', params.client.sessionId, creationKey.data])).digest('hex')
+        : browserRequest?.success
+          ? createHash('sha256').update(JSON.stringify([actionId, params.client.sessionId,
+            executionRun?.runId, executionRun?.occurrenceId, browserRequest.data.automationRequestId,
+            computeActionInputApprovalDigestV1(actionId, browserRequest.data)])).digest('hex')
+          : context?.actionRequestId ?? randomUUID();
       try {
         const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
           authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,

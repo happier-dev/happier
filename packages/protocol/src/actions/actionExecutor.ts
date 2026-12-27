@@ -5,7 +5,7 @@ import { materializeStoreItemCopyV1, replaceStoreItemCopyV1, StoreAdoptInputV1Sc
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { findCommunityIndexRegistrySourceV1, resolveLegacyRegistrySourceRefV1 } from '../registries/registrySourcesV1.js';
-import { COMMUNITY_INDEX_ACTION_IDS_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, COMMUNITY_INDEX_ACTION_IDS_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
@@ -176,7 +176,7 @@ import { approvalReadFailure as approvalContextUnavailable } from './executor/ap
 import { readApprovalReplayResult } from './executor/approvalResults.js';
 import { isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
-import { readPluginPublicationApprovalSubject } from '../approvals/creation.js';
+import { isDeferredSessionBrowserApproval, readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
 import { deriveActionChildRequestIdV1, deriveWorkflowDiscussionReplyLocalIdV1, deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
 import { captureWorkflowDefinitionV1 } from './executor/workflowDefinitionCapture.js';
@@ -1146,6 +1146,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   async function createActionApprovalRequest(args: Readonly<{
     actionId: ActionId; input: unknown; actionArgs: unknown; preview: unknown; context: ActionExecutorContext;
     approval: NonNullable<ApprovalRequestV2['approval']>; sharedRequesterRequest: boolean;
+    prepareBrowserReview?: () => Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteResult | null>;
     approvalProfileSource?: NonNullable<ApprovalRequestV2['executionOriginV1']>['approvalProfileSource'];
     retainedInvocation?: boolean;
     discussionDraftReview?: true;
@@ -1244,12 +1245,26 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     };
     // Existing approvals own their selection and Run receipts. Prepare a check
     // only after the Artifact owner has ruled out rejoining that approval.
-    const prepareNewRequest = automaticChecks && !automaticChecks.humanApprovalRequired
+    const admitsAutomaticChecks = automaticChecks && !automaticChecks.humanApprovalRequired;
+    const prepareNewRequest = args.prepareBrowserReview || admitsAutomaticChecks
       ? async (artifactId: string) => {
-          const admitted = await automaticApproval.admit(artifactId, proposedRequest, ctx);
-          if ('ok' in admitted) throw createActionExecuteFailureError(admitted);
+          let next = proposedRequest;
+          if (args.prepareBrowserReview) {
+            const review = await args.prepareBrowserReview();
+            if (!review || 'ok' in review) {
+              if (review && !review.ok) throw createActionExecuteFailureError(review);
+              throw createActionExecuteFailureError(ctx.signal?.aborted
+                ? { ok: false, errorCode: 'cancelled', error: 'cancelled' } : approvalContextUnavailable());
+            }
+            next = { ...next, ...review, summary: buildApprovalSummary(getActionSpec(actionId), input, review.preview) };
+          }
+          if (admitsAutomaticChecks) {
+            const admitted = await automaticApproval.admit(artifactId, next, ctx);
+            if ('ok' in admitted) throw createActionExecuteFailureError(admitted);
+            next = admitted;
+          }
           args.onEffectDispatch?.();
-          return admitted;
+          return next;
         }
       : undefined;
     if (!prepareNewRequest) args.onEffectDispatch?.();
@@ -6193,7 +6208,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             admittedProjectActionPlacement: { actionId, machineId: target.machineId },
           };
         }
-        const preparedApproval = await prepareCurrentApproval();
+        // The Artifact owner rejoins an earlier Browser Ask before taking another page snapshot.
+        const prepareBrowserReview = approvalRouting.flow === 'deferred' && !retainHostOperationApproval
+          && ctx.actionCaller?.kind === 'session' && resolveHostStampedAuthority(ctx) === 'account_automation'
+          && !sharedRequesterRequest && !ctx.externalActionCredential && !ctx.externalActionExecutionAuthorization
+          && ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === actionId);
+        const preparedApproval = prepareBrowserReview
+          ? { actionArgs: admittedInput, preview: null } : await prepareCurrentApproval();
         if (!preparedApproval) {
           const errorCode = ctx.signal?.aborted ? 'cancelled' : 'approval_context_unavailable';
           return classifyExecutionRunStartPreDispatchFailure(actionId, {
@@ -6205,6 +6226,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if ('ok' in preparedApproval) return preparedApproval;
         const created = await createActionApprovalRequest({ actionId, input: admittedInput,
           actionArgs: preparedApproval.actionArgs, preview: preparedApproval.preview, context: ctx, hostChild: hostInternal,
+          ...(prepareBrowserReview ? { prepareBrowserReview: prepareCurrentApproval } : {}),
           onEffectDispatch: options?.onEffectDispatch,
           deciderRequirement: approvalRouting.deciderRequirement,
           ...(baseApprovalRouting.approvalProfileSource ? { approvalProfileSource: baseApprovalRouting.approvalProfileSource } : {}),
@@ -6288,6 +6310,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...retainedSigned,
           }).finally(() => tokenExecution?.dispose());
           return executed.ok ? projectApprovalInvocationResult(actionId, executed.exec, ctx, admittedInput) : executed;
+        }
+        if (isDeferredSessionBrowserApproval(request)) {
+          const recorded = buildActionExecuteResultFromRecordedApprovalExecution(request);
+          if (recorded) return recorded;
+          if (request.status === 'rejected') return { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' };
+          if (request.status === 'canceled') return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
         }
         const accountErasure = AccountErasureReviewV1Schema.safeParse(readRecord(preparedApproval.preview).accountErasure);
         return {

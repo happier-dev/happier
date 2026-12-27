@@ -5,7 +5,16 @@ import type { BrowserAutomationActionKindV1 } from '@happier-dev/protocol/browse
 
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createApprovalRequestArtifact } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { Client } from '@modelcontextprotocol/client';
+import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
+import { InMemoryTransport, McpServer } from '@/mcp/sdk/server';
+import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 
 import { createActionExecutorBoundaryFixture } from '../../../../../../../packages/tests/src/testkit/actionExecutorBoundary';
 import { createBrowserAutomationRoutes } from '../routes';
@@ -63,6 +72,162 @@ function emptyDraft() {
 }
 
 describe('reviewed submit on a managed page', () => {
+  it.each(['session', 'run'])('reuses the recorded approval for a repeated %s MCP order', async caller => {
+    const orders: string[] = [];
+    const { page, execute, inspect } = await draftPage(() => {
+      const receipt = `Order ${orders.length + 1} received`;
+      orders.push(receipt);
+      document.querySelector('[role=status]')!.textContent = receipt;
+    });
+    document.body.insertAdjacentHTML('beforeend', '<p role="status"></p>');
+    await execute('setValue', { locator: '#to', value: 'nora@example.test' });
+    const review = await inspect();
+    const records = new Map<string, { header: ReturnType<typeof buildApprovalRequestArtifactHeaderV1>; body: string; access: 'owner' }>();
+    const read = async (id: string) => records.get(id) ?? null;
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'browser.automation.click': { approvalRequiredSurfaces: ['agent'] },
+    } });
+    const sessionId = page.browserSessionId;
+    const actionId = 'browser.automation.click';
+    const run = caller === 'run' ? { runId: 'order-run', occurrenceId: 'order-occurrence', sidechainId: 'order-sidechain' } : undefined;
+    const witness = { turnId: 'order-turn', inputId: 'order-input', sourceInputId: 'order-input', userMessageSeq: 1, userMessageSeqs: [1],
+      agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
+
+    const open = async () => {
+      const service = createBrowserAutomationDaemonService({ adapter: page.adapter });
+      const routes = createBrowserAutomationRoutes({ service });
+      const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        runtimeActionExecute: args => routes.dispatch(args.actionId, args.input, args.context),
+        readActionsSettings: () => settings,
+        isApprovalExecutionOriginCurrent: async () => true,
+        approvalsCreate: ({ request, serverId, prepareNewRequest }) => createApprovalRequestArtifact({
+          request, serverId, accountId: 'requester', read, prepareNewRequest,
+          newId: () => { throw new Error('Expected captured request identity'); },
+          create: async (id, header, body) => {
+            const incumbent = records.get(id);
+            if (incumbent) return incumbent;
+            const artifact = { header, body, access: 'owner' as const };
+            records.set(id, artifact);
+            return artifact;
+          },
+        }),
+        approvalsGet: async ({ artifactId }) => {
+          const artifact = await read(artifactId);
+          const opened = artifact && approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body);
+          return opened?.family === 'built_in' ? opened.request : null;
+        },
+        approvalsUpdate: async ({ artifactId, request }) => {
+          records.set(artifactId, { header: buildApprovalRequestArtifactHeaderV1(request, { legacyServerId: 'home' }),
+            body: JSON.stringify(request), access: 'owner' });
+          return { ok: true };
+        },
+      }));
+      const daemon = await createSessionDaemonAuthorityFixture({ sessionId, execute: (operation, signal) =>
+        executor.execute(operation.actionId, operation.input, {
+          surface: operation.surface, authority: 'account_automation', serverId: 'home', runtimeAccountId: 'requester',
+          defaultSessionId: sessionId, defaultSessionMachineId: 'machine', actionCaller: witness.agentStartCaller,
+          actionRequestId: operation.requestId, signal,
+          sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: operation.witness.turnId,
+            ...readTurnSourceInput(operation.witness), via: 'action' },
+          ...(operation.executionRun ? { runtimeRunId: operation.executionRun.runId,
+            runtimeRunOccurrenceId: operation.executionRun.occurrenceId } : {}),
+        }) });
+      const sessionExecutor = createSessionAccountActionExecutor({ base: { execute: async () => {
+        throw new Error('Expected the Browser action to reach the daemon');
+      } }, client: { sessionId, getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://identity.test' }),
+        rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
+        getActiveTurnAdmissionWitness: () => witness,
+        ...(run ? { getSessionActionConfirmationBinding: () => ({ run, turnId: witness.turnId, isCurrent: () => true,
+          lifetimeSignal: new AbortController().signal }) } : {}),
+      } });
+      const bridge = createActionToolExecutorBridge({ surface: 'agent', executor: sessionExecutor });
+      const mcp = new McpServer({ name: 'reviewed-order', version: '1' });
+      registerHappierMcpBuiltInTools(mcp, {
+        surface: 'agent', sessionId, sessionMachineId: 'machine', actionsSettings: settings,
+        deps: { ...bridge, changeTitle: async () => ({ success: true }),
+          resolveActionOptions: args => bridge.resolveActionOptions(args, sessionId) },
+      });
+      const client = new Client({ name: 'reviewed-order', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      return {
+        client,
+        decide: (artifactId: string, decision: 'approve' | 'reject') => executor.execute('approval.request.decide',
+          { artifactId, decision }, { authority: 'present_user', surface: 'ui', serverId: 'home', runtimeAccountId: 'requester' }),
+        close: async () => { await client.close(); await mcp.close(); await daemon.close(); service.dispose(); },
+      };
+    };
+    const input = {
+      v: 1, browserSessionId: sessionId, viewId: page.viewId, automationRequestId: 'place-order',
+      navigationGeneration: page.readGeneration(), requestedBy: 'agent', actionKind: 'click',
+      requesterRef: { kind: 'account', id: 'requester' }, timeoutMs: 2000,
+      payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } },
+    };
+    let connection = await open();
+    const ask = async (browserInput = input) => {
+      const result = await connection.client.callTool({ name: 'action_execute', arguments: { actionId, input: browserInput } });
+      const block = 'content' in result && Array.isArray(result.content) ? result.content[0] : null;
+      if (block?.type !== 'text') throw new Error('Expected the Action result');
+      const value: unknown = JSON.parse(block.text);
+      return { isError: result.isError, value };
+    };
+    const readCard = ({ value }: Awaited<ReturnType<typeof ask>>): string => {
+      if (value && typeof value === 'object' && 'artifactId' in value && typeof value.artifactId === 'string') {
+        return value.artifactId;
+      }
+      throw new Error('Expected the persisted Approval card');
+    };
+    const pending = { isError: false, value: { kind: 'approval_request_created', artifactId: expect.any(String), actionId } };
+    try {
+      const [first, repeat] = await Promise.all([ask(), ask()]);
+      expect(first).toMatchObject(pending);
+      expect(repeat).toMatchObject(pending);
+      const openCards = [readCard(first), readCard(repeat)];
+      const artifact = records.get(openCards[0])!;
+      expect(approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body)).toMatchObject({ request: {
+        status: 'open', actionArgs: { automationRequestId: input.automationRequestId,
+          payload: { reviewedClick: { locator: '#send', ...review } } },
+      } });
+      // Follow each receipt as a person would. Before the fix each Yes submitted an order.
+      for (const artifactId of new Set(openCards)) {
+        await expect(connection.decide(artifactId, 'approve')).resolves.toMatchObject({ ok: true });
+      }
+      expect(orders).toEqual(['Order 1 received']);
+      expect(openCards[1]).toBe(openCards[0]);
+      const settled = records.get(openCards[0])!;
+      const original = approvalArtifactBodyMatchesHeaderV1(settled.header, settled.body);
+      if (original?.family !== 'built_in' || !original.request.execution?.ok) throw new Error('Expected the recorded order result');
+      const outcome = { isError: false, value: original.request.execution.result };
+      expect(await ask()).toEqual(outcome);
+      if (caller === 'session') {
+        const form = document.querySelector('form')!;
+        form.remove();
+        await connection.close();
+        witness.turnId = 'retry-after-restart';
+        witness.inputId = 'retry-after-restart-input';
+        witness.sourceInputId = witness.inputId;
+        connection = await open();
+        expect(await ask()).toEqual(outcome);
+        document.body.prepend(form);
+      }
+
+      const next = { ...input, automationRequestId: 'cancel-order' };
+      const rejected = await ask(next);
+      expect(rejected).toMatchObject(pending);
+      const rejectedCard = readCard(rejected);
+      expect(rejectedCard).not.toBe(openCards[0]);
+      await expect(connection.decide(rejectedCard, 'reject')).resolves.toMatchObject({ ok: true });
+      expect(await ask(next)).toMatchObject({ isError: true, value: { errorCode: 'approval_rejected' } });
+
+      const changed = await ask({ ...next, timeoutMs: 3000 });
+      expect(changed).toMatchObject(pending);
+      expect(readCard(changed)).not.toBe(rejectedCard);
+      expect(records.size).toBe(3);
+      expect(orders).toEqual(['Order 1 received']);
+    } finally { await connection.close(); }
+  });
+
   it.each(['edited', 'held', 'unchanged'] as const)('uses the ordinary Agent approval when the draft is %s', async mode => {
     const sent: string[] = [];
     const { page, execute } = await draftPage(() => {

@@ -1,5 +1,6 @@
 import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
 import type { ApprovalRequestConflictFieldV1 } from '../actions/actionExecutionResult.js';
+import { ACTION_ID_FAMILIES_V1 } from '../actions/actionIds.js';
 import { deriveAccountScopedArtifactIdV1, derivePrivateArtifactSourceIdV1, resolveAccountScopedArtifactIdV1, type ArtifactIdScopeV1 } from '../artifacts/idScope.js';
 import { encodeExternalActionResolvedTargetV1 } from '../actions/externalActionExecutionAuthorization.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -183,8 +184,20 @@ function originSubject(executionOrigin: ApprovalRequestV2['executionOriginV1']) 
     ...(externalActionExecutionAuthorization ? { authorization: externalActionExecutionAuthorization.binding } : {}) };
 }
 
-function creationOriginSubject(request: ApprovalRequestV2) {
+export function isDeferredSessionBrowserApproval(request: StoredApprovalRequestV2): boolean {
+  const origin = request.executionOriginV1;
+  return request.approval?.flow === 'deferred' && origin.authority === 'account_automation'
+    && origin.caller.kind === 'session' && !origin.externalActionExecutionAuthorization
+    && !origin.credentialId && !request.requesterConfirmation && request.requestInputDigest !== undefined
+    && ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === request.actionId);
+}
+
+function creationOriginSubject(request: ApprovalRequestV2, repeatedBrowserRequest: boolean) {
   const origin = originSubject(request.executionOriginV1);
+  if (repeatedBrowserRequest && origin.sessionInputSource && !origin.sessionInputSource.discussionAddressing) {
+    const { sourceTurnId: _turn, sourceInputId: _input, ...sessionInputSource } = origin.sessionInputSource;
+    return { ...origin, sessionInputSource };
+  }
   const publication = readPluginPublicationApprovalSubject(request);
   if (!publication || origin.caller.kind !== 'plugin') return origin;
   const { sourceCustody: _sourceCustody, ...caller } = origin.caller;
@@ -207,9 +220,11 @@ export function assertApprovalRequestCreationBinding(request: ApprovalRequestV2,
   if (request.requestInputDigest !== expectedDigest) mismatches.push('requestInputDigest');
   if (request.deciderRequirement !== proposed.deciderRequirement) mismatches.push('deciderRequirement');
   const sameArgs = (args: unknown) => sameStrictJsonValue(request.actionArgs, args, { omitUndefinedObjectMembers: true });
-  if (!sameArgs(subject.actionArgs) && (pending || !sameArgs(proposed.actionArgs)))
+  // The admitted input digest identifies the Browser request. Its first Ask owns the captured page review.
+  const repeatedBrowserRequest = isDeferredSessionBrowserApproval(request) && isDeferredSessionBrowserApproval(proposed);
+  if (!repeatedBrowserRequest && !sameArgs(subject.actionArgs) && (pending || !sameArgs(proposed.actionArgs)))
     mismatches.push('actionArgs');
-  if (!sameStrictJsonValue(creationOriginSubject(request), creationOriginSubject(subject)))
+  if (!sameStrictJsonValue(creationOriginSubject(request, repeatedBrowserRequest), creationOriginSubject(subject, repeatedBrowserRequest)))
     mismatches.push('executionOriginV1');
   if (!sameStrictJsonValue(request.requesterConfirmation ?? null, proposed.requesterConfirmation ?? null))
     mismatches.push('requesterConfirmation');
