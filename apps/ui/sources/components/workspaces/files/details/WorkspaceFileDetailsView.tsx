@@ -412,6 +412,7 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
 function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     scope: WorkspaceScopeBase | null;
     filePath: string;
+    fileRootPath?: string;
     sessionId?: string | null;
     workspaceRefId?: string | null;
     host: WorkspaceFileOpenableContentViewerHost | undefined;
@@ -497,9 +498,9 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     const scope = props.scope;
     const textContent = stat?.status === 'ready' && stat.contentClass === 'text';
     const sizeBytes = stat?.status === 'ready' ? stat.sizeBytes : null;
-    const { requestEdit, onRevealInFilesTree, filePath } = props;
+    const { requestEdit, onRevealInFilesTree, filePath, fileRootPath } = props;
     const header = React.useCallback((context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>) => (scope ? (
-        <FilePagePluginViewerHeader scope={scope} filePath={filePath} sizeBytes={sizeBytes}
+        <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath} sizeBytes={sizeBytes}
             sessionId={props.sessionId} workspaceRefId={props.workspaceRefId} targetKind={host?.targetKind}
             onRevealInFilesTree={onRevealInFilesTree}
             onEdit={textContent && requestEdit && originalBuiltinTab && originalBuiltinTabState ? () => {
@@ -507,7 +508,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
                 context.details.callbacks.replaceTab?.(context.details.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });
             } : undefined} />
-    ) : null), [scope, filePath, sizeBytes, textContent, requestEdit, onRevealInFilesTree, originalBuiltinTab, originalBuiltinTabState,
+    ) : null), [scope, filePath, fileRootPath, sizeBytes, textContent, requestEdit, onRevealInFilesTree, originalBuiltinTab, originalBuiltinTabState,
         props.sessionId, props.workspaceRefId, host?.targetKind]);
 
     const selectCandidate = React.useCallback(async (
@@ -1952,6 +1953,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         sessionId={sessionId} workspaceRefId={props.workspaceRefId}
                         scope={scope}
                         filePath={filePath}
+                        fileRootPath={props.initialView?.rootPath}
                         host={props.openableContentViewer}
                         builtinViewer={builtinViewer}
                         isBinaryContent={fileContent?.isBinary ?? fileEntry?.stats.isBinary}

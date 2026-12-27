@@ -27,6 +27,7 @@ export function FilePagePluginViewerHeader(
   props: Readonly<{
     scope: WorkspaceScopeBase;
     filePath: string;
+    fileRootPath?: string;
     sizeBytes?: number | null;
     sessionId?: string | null;
     workspaceRefId?: string | null;
@@ -61,6 +62,7 @@ export function FilePagePluginViewerHeader(
   const share = useFilePageSharing({
     scope: props.scope,
     filePath: props.filePath,
+    fileRootPath: props.fileRootPath,
     accountScope,
     sessionId: props.sessionId,
     workspaceRefId: props.workspaceRefId,

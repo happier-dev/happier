@@ -128,6 +128,52 @@ describe('Artifact surface pending approvals', () => {
         expect(artifacts.readPlainBody(artifactId)).toBe(update.body);
     });
 
+    it.each(['built-in', 'plugin'] as const)('saves the bytes at the repository root shown by the %s Session File page', async viewer => {
+        const { useFilePageSharing } = await import('@/components/workspaces/files/file/useFilePageSharing');
+        const { serverId, artifacts } = await serveArtifactAccount('https://file-copy-repository-root.test');
+        const machine = createMachineFixture({ id: 'source-machine' });
+        const session = createSessionFixture({ id: 'source-session', serverId,
+            metadata: { ...createSessionFixture().metadata!, path: '/repo/subdir', machineId: machine.id } });
+        storage.setState({ sessions: { [session.id]: session }, machineListByServerId: { [serverId]: [machine] } });
+        const shownBytes = 'Repository notes';
+        transport.download.mockImplementation(async (request: {
+            rootPath: string;
+            destination: { writeBytes(bytes: Uint8Array): Promise<void> };
+        }) => {
+            const bytes = new TextEncoder().encode(request.rootPath === '/repo' ? shownBytes : 'Subdirectory notes');
+            await request.destination.writeBytes(bytes);
+            return { ok: true, name: 'note.txt', sizeBytes: bytes.length };
+        });
+        function FilePageShare() {
+            const share = useFilePageSharing({
+                scope: { serverId, machineId: machine.id, rootPath: '/repo' },
+                accountScope: { serverId, accountId: 'owner-1' },
+                filePath: 'note.txt', fileRootPath: '/repo', sessionId: session.id, targetKind: 'session',
+                machineReachable: true, unavailableReason: '', sourceFacts: '',
+            });
+            return React.createElement('button', { testID: 'file-page-save', onPress: share.saveAsArtifact });
+        }
+        const { FilePagePluginViewerHeader } = await import('@/components/workspaces/files/file/FilePagePluginViewerHeader');
+        const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
+        const page = viewer === 'plugin' ? React.createElement(FilePagePluginViewerHeader, {
+            scope: { serverId, machineId: machine.id, rootPath: '/repo' },
+            filePath: 'note.txt', fileRootPath: '/repo', sessionId: session.id, targetKind: 'session',
+        }) : React.createElement(FilePageShare);
+        const screen = await renderScreen(React.createElement(ModalProvider, null, page));
+        try {
+            if (viewer === 'plugin') {
+                const save = screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === 'saveAsArtifact');
+                await act(async () => { await save.onSelect(); });
+            } else {
+                await screen.pressByTestIdAsync('file-page-save');
+            }
+            await vi.waitFor(() => expect(screen.findByTestId('save-as-artifact-save')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('save-as-artifact-save');
+            await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
+            expect(artifacts.readPlainBody(artifacts.list()[0]!.id)).toBe(shownBytes);
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['session', 'workspace', 'workspace-with-session'] as const)('prefills a private %s file copy and publishes the edited title and path through the real UI composition', async sourceKind => {
         const { serverId, artifacts } = await serveArtifactAccount(`https://file-copy-dialog-${sourceKind}.test`);
         const session = createSessionFixture({ id: 'source-session', serverId,

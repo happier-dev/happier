@@ -27,7 +27,7 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
             if (!sourceScope || !areServerAccountScopesEqual(sourceScope, getActiveServerAccountScope())) return;
             openSaveFileAsArtifactDialog({
                 source: { scope: sourceScope, sourceSessionId: context.sourceSessionId,
-                    sourceWorkspace: context.sourceSessionId ? null : publicationWorkspace,
+                    sourceWorkspace: context.sourceSessionId && !input.fileRootPath ? null : publicationWorkspace,
                     sourceProject: context.sourceProject, filePath: input.filePath },
                 sourceFacts: input.sourceFacts,
                 onOpenArtifact: (artifactId: string) => {
