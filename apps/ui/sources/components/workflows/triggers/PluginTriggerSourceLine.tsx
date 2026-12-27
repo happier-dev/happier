@@ -7,7 +7,6 @@ import { useMachinePreset } from '@/components/settings/machines/managed/useMach
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { hasOpenedManagedMachinePresetCreationV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 type LineProps = Pick<React.ComponentProps<typeof SurfaceFreshnessLine>, 'testID' | 'reason' | 'action' | 'busy' | 'tone'>;
 
@@ -24,5 +23,5 @@ export function PluginTriggersNeedComputerLine(props: Readonly<{ testID: string;
         serverId: props.serverId, presetId: preset.id, provisioner: buildQualifiedPluginContributionKey(preset.launch.provider) }) : null;
     return <PluginTriggerSourceLine testID={props.testID} reason={t('workflows.triggers.card.pluginTriggersNeedComputer')}
         {...(create ? { action: { label: t('managedMachines.creation.create'),
-            onPress: () => { runGuardedNavigation(() => router.push(create as never)); } } } : {})} />;
+            onPress: () => router.push(create as never) } } : {})} />;
 }

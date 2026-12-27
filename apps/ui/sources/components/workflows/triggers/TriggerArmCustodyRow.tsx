@@ -35,7 +35,6 @@ import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/stor
 import { getSavedSecretCatalogSnapshot, subscribeSavedSecretCatalogSnapshots } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { joinList } from '@/utils/text/joinList';
 
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
@@ -345,7 +344,7 @@ export function useTriggerPresetCustody(props: Readonly<{
   // The preset's own page holds the permission; nothing here gives it again.
   if (cloudRunsEnded && scope) return { value: t('machinePresets.cloudRunsEnded'), description: t('machinePresets.cloudRunsEndedByEncryption'), cannotStart: true,
     action: { id: 'preset', title: t('machinePresets.openPreset'), loading: false,
-      onPress: () => { runGuardedNavigation(() => router.push(machinePresetCollectionHref({ serverId: scope.serverId, presetId }) as never)); } } };
+      onPress: () => router.push(machinePresetCollectionHref({ serverId: scope.serverId, presetId }) as never) } };
   if (refusal === null) {
     // A schedule on another person's computer runs the copy it was saved with; the disclosure says what stays there.
     const failingSteps = props.off ? [] : props.kept?.context?.armedWorkflow?.failingSteps ?? [];
