@@ -502,13 +502,14 @@ async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycl
     try {
         await runHostedLifecycleNativeEffect({ row, effect: 'start', signal: input.signal, fetch: input.fetch });
     } catch (error) {
-        // A refused wake releases the hold and stays stopped. Without an answer the computer may be on:
-        // the hold stays, and the next look finishes this Start or the person's Stop with it.
+        // A refusal only rules out this wake. A hold from a previous attempt stays until Stop confirms the computer is off.
         if (error instanceof ManagedMachineNativeRefusal) {
             await inTx(async tx => {
-                await settleHostedSandboxLeaseInTx(tx, {
-                    leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now(), status: 'failed',
-                });
+                if (held.status !== 'reserved') {
+                    await settleHostedSandboxLeaseInTx(tx, {
+                        leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now(), status: 'failed',
+                    });
+                }
                 await recordHomeProviderRefusalInTx(tx, { provider: held.provider, code: error.code, at: input.now() });
             }).catch(input.onError);
             // Why this Home's own provider account refuses is for its operator, unless the computer itself is gone.
@@ -1965,25 +1966,27 @@ export function startHostedPresetWorker(options: Readonly<{
         homeId: string;
         managedId: string;
         enrolledMachineId: string;
-    }>): Promise<void> {
-        if (options.stopHostedMachine) {
-            await options.stopHostedMachine({
-                homeId: input.homeId,
-                managedId: input.managedId,
-                enrolledMachineId: input.enrolledMachineId,
-                signal: controller.signal,
-            }).catch(onError);
-            return;
-        }
-        const rows = await readHostedLifecyclePage(input.homeId, undefined, [input.enrolledMachineId]).catch(() => []);
-        const stopRow = rows.find(candidateRow => candidateRow.id === input.managedId);
-        if (stopRow) {
-            await runHostedLifecycleNativeEffect({
+    }>): Promise<boolean> {
+        const { signal } = controller;
+        if (signal.aborted) return false;
+        try {
+            if (options.stopHostedMachine) {
+                await options.stopHostedMachine({ ...input, signal });
+                return !signal.aborted;
+            }
+            const rows = await readHostedLifecyclePage(input.homeId, undefined, [input.enrolledMachineId]);
+            const stopRow = rows.find(candidateRow => candidateRow.id === input.managedId);
+            if (!stopRow || signal.aborted) return false;
+            const result = await runHostedLifecycleNativeEffect({
                 row: stopRow,
                 effect: 'stop',
-                signal: controller.signal,
+                signal,
                 fetch: options.fetch ?? fetch,
-            }).catch(onError);
+            });
+            return result === 'stopped' && !signal.aborted;
+        } catch (error) {
+            onError(error);
+            return false;
         }
     }
 
@@ -2115,10 +2118,19 @@ export function startHostedPresetWorker(options: Readonly<{
             }
             if (reusableCandidate) {
                 if (reusableCandidate.fundingSource === 'home_provider') {
-                    // Together: a hold on a computer that is to be off means a Start whose answer got lost.
-                    const { lease, reused } = await inTx(async tx => {
+                    // A held wake on a computer that is to be off belongs to the sweep until it can confirm Stop.
+                    const reuse = await inTx(async tx => {
                         const held = await reopenHomeComputerInTx(tx, { accountId: job.requesterAccountId,
-                            managedMachineId: reusableCandidate.managedId, now: clockNow() });
+                            managedMachineId: reusableCandidate.managedId, now: clockNow() }).catch(async (error: unknown) => {
+                            if (error instanceof SandboxCreditError) {
+                                const lease = await tx.hostedSandboxLease.findUnique({
+                                    where: { managedMachineId: reusableCandidate.managedId }, select: { status: true },
+                                });
+                                if (lease?.status === 'reserved') return null;
+                            }
+                            throw error;
+                        });
+                        if (!held) return null;
                         const claim = await findAndClaimStoppedHostedPresetMachineInTx(tx, {
                             homeId,
                             requesterAccountId: candidate.requesterAccountId,
@@ -2133,9 +2145,15 @@ export function startHostedPresetWorker(options: Readonly<{
                         });
                         return { lease: held, reused: claim };
                     }, sandboxReserveTx);
+                    if (!reuse) {
+                        if (providerRefusals.has(reusableCandidate.managedId)) throw new ManagedMachineNativeRefusal('provider_unavailable');
+                        retryPending = true;
+                        scheduleRecovery();
+                        return;
+                    }
+                    const { lease, reused } = reuse;
                     if (reused) {
                         managedId = reused.managedId;
-                        let leaseBegun = false;
                         try {
                             await wakeStoppedHostedMachine({
                                 homeId,
@@ -2144,7 +2162,7 @@ export function startHostedPresetWorker(options: Readonly<{
                                 signal,
                             });
                             // Attempt billing even if the signal aborted mid-wake. If the lease has expired,
-                            // the failed-start path stops the resource and releases the hold.
+                            // the failed-start path asks the provider to stop the computer before releasing the hold.
                             const startedAt = clockNow();
                             await inTx(async tx => {
                                 const currentLease = await tx.hostedSandboxLease.findUnique({ where: { id: lease.id } });
@@ -2160,36 +2178,34 @@ export function startHostedPresetWorker(options: Readonly<{
                                 });
                                 await commitRestoredHostedMachineInTx(tx, { managedId: reused.managedId, startedAt });
                             });
-                            leaseBegun = true;
                         } catch (wakeError) {
-                            if (!leaseBegun) {
-                                // Only a refusal says that it is still off; after a lost answer it may be on.
-                                if (!(wakeError instanceof ManagedMachineNativeRefusal)) {
-                                    await stopWokenHostedMachineBestEffort({
-                                        homeId,
-                                        managedId: reused.managedId,
-                                        enrolledMachineId: reused.enrolledMachineId,
-                                    });
-                                }
-                                await inTx(async tx => {
+                            const stopped = wakeError instanceof ManagedMachineNativeRefusal || await stopWokenHostedMachineBestEffort({
+                                homeId,
+                                managedId: reused.managedId,
+                                enrolledMachineId: reused.enrolledMachineId,
+                            });
+                            await inTx(async tx => {
+                                if (stopped) {
                                     const currentLease = await tx.hostedSandboxLease.findUnique({ where: { id: lease.id } });
                                     if (currentLease && currentLease.status === 'reserved' && currentLease.fenceToken === lease.fenceToken) {
                                         await settleHostedSandboxLeaseInTx(tx, {
                                             leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clockNow(), status: 'failed',
                                         });
                                     }
-                                    // Revert desired back to 'stop' while preserving intact hostedLifecycle.
-                                    await tx.managedMachine.updateMany({
-                                        where: { id: reused.managedId, admittedActionRequestId: candidate.runId, archivedAt: null },
-                                        data: {
-                                            desired: 'stop',
-                                            desiredWhen: 'now',
-                                            admittedActionRequestId: reused.previousAdmittedActionRequestId,
-                                            intentRevision: { increment: 1 },
-                                        },
-                                    });
-                                }).catch(() => undefined);
-                            }
+                                }
+                                // Keep replay and settlement on the existing Stop path when the wake outcome is unknown.
+                                await tx.managedMachine.updateMany({
+                                    where: { id: reused.managedId, admittedActionRequestId: candidate.runId, archivedAt: null, desired: { not: 'delete' } },
+                                    data: {
+                                        desired: 'stop',
+                                        desiredWhen: 'now',
+                                        admittedActionRequestId: reused.previousAdmittedActionRequestId,
+                                        intentRevision: { increment: 1 },
+                                    },
+                                });
+                            }).then(() => {
+                                if (!stopped) wake({ kind: 'machine', machineId: reused.enrolledMachineId });
+                            }).catch(onError);
                             throw wakeError;
                         }
                         if (signal.aborted) return;

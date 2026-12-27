@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import {
     HOSTED_SANDBOX_DELETE_AFTER_MS,
 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -14,6 +15,7 @@ import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionSe
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { findAndClaimStoppedHostedPresetMachineInTx } from '@/app/machines/managed/hostedPresetController';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
+import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { readAccountPlanEntitlementInTx, readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import { reopenHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
@@ -1046,6 +1048,184 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             await worker.stop();
         }
     }, 90_000);
+
+    it.each(['stop fails', 'Home shuts down', 'wake refused', 'stop confirmed', 'Delete pressed', 'key rejected'] as const)(
+        'settles a reused computer’s wake hold only when the computer is known stopped (%s)', async failure => {
+            let clockMs = Date.now();
+            const now = () => new Date(clockMs);
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+                key: `grant:${account.id}`, accountId: account.id, kind: 'purchased', credits: 5_000,
+            }));
+            const presetId = randomUUID();
+            await createHomePreset({ accountId: account.id, presetId });
+            const { run: firstRun } = await admitRunForPreset(account.id, presetId);
+            const web = createE2bWeb(homeId);
+            const onError = vi.fn();
+            const wakeReached = Promise.withResolvers<void>();
+            const respondToWake = Promise.withResolvers<void>();
+            let loseWake = false;
+            let refuseWake = false;
+            let failStop = false;
+            let keyRejected = false;
+            const pauseWake = failure === 'Home shuts down' || failure === 'Delete pressed' || failure === 'key rejected';
+            const open = () => startHostedPresetWorker({ redisEnabled: false, now, onError, fetch: async (url, init) => {
+                const { origin, pathname: path } = new URL(String(url));
+                if (keyRejected && origin === 'https://api.e2b.app') return new Response(null, { status: 401 });
+                if (refuseWake && ((init?.method === 'GET' && /^\/sandboxes\/sandbox-\d+$/.test(path)) || path.endsWith('/connect'))) {
+                    return new Response(null, { status: 401 });
+                }
+                if (path.endsWith('/connect') && loseWake) {
+                    await web.request(url, init);
+                    if (pauseWake) {
+                        wakeReached.resolve();
+                        await respondToWake.promise;
+                    }
+                    throw new TypeError('wake response lost');
+                }
+                if (path.endsWith('/pause') && failStop) return new Response(null, { status: 500 });
+                return await web.request(url, init);
+            } });
+            let worker = open();
+            try {
+                await worker.settled();
+                const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+                const readLease = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+                const readMachine = () => db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+                const debits = () => db.sandboxCreditEntry.findMany({ where: { accountId: account.id, kind: 'adjustment' }, select: { credits: true } });
+                expect(await readLease()).toMatchObject({ status: 'running' });
+                await db.automationRun.update({ where: { id: firstRun.id }, data: { state: 'succeeded', finishedAt: now() } });
+                clockMs += failure === 'Delete pressed' ? 1000 : 600_000;
+                await db.managedMachine.update({ where: { id: managed.id }, data: { desired: 'stop', desiredWhen: 'now' } });
+                worker.wake();
+                await worker.settled();
+                const before = await readLease();
+                const beforeWakeDebits = await debits();
+                expect(beforeWakeDebits).toHaveLength(1);
+                const readRun = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, select: { state: true, errorCode: true } });
+                if (failure === 'Delete pressed' || failure === 'key rejected') {
+                    expect(before.status).toBe('hibernated');
+                    loseWake = true;
+                    failStop = true;
+                    const { run } = await admitRunForPreset(account.id, presetId);
+                    worker.wake();
+                    await wakeReached.promise;
+                    if (failure === 'Delete pressed') {
+                        const starting = await readMachine();
+                        await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                            action: MANAGED_DELETE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: managed.id,
+                                intent: 'delete', when: 'now', expectedRevision: starting.intentRevision, reviewedDependencies: true },
+                        } });
+                    } else keyRejected = true;
+                    respondToWake.resolve();
+                    await worker.settled();
+                    loseWake = false;
+                    if (failure === 'Delete pressed') {
+                        expect(await readMachine()).toMatchObject({ desired: 'delete' });
+                        failStop = false;
+                        clockMs += 61_000;
+                        await vi.waitFor(async () => {
+                            emitHostedPresetWake({ kind: 'machine', machineId: managed.enrolledMachineId! });
+                            await worker.settled();
+                            expect(web.sandboxes.size).toBe(0);
+                            expect(await readLease()).toMatchObject({ id: before.id, status: 'settled' });
+                            expect(await readRun(run.id)).toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+                        }, { timeout: 20_000 });
+                    } else {
+                        const { run: otherRun } = await admitRunForPreset(account.id, presetId);
+                        worker.wake();
+                        await vi.waitFor(async () => {
+                            for (const id of [run.id, otherRun.id]) {
+                                expect(await readRun(id)).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
+                            }
+                        }, { timeout: 20_000 });
+                        expect(await readLease()).toMatchObject({ id: before.id, status: 'reserved' });
+                        expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['running']);
+                        keyRejected = false;
+                        failStop = false;
+                        await vi.waitFor(async () => {
+                            emitHostedPresetWake({ kind: 'machine', machineId: managed.enrolledMachineId! });
+                            await worker.settled();
+                            expect(await readLease()).toMatchObject({ id: before.id, status: 'hibernated' });
+                            expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused']);
+                        }, { timeout: 20_000 });
+                    }
+                    expect(await debits()).toEqual(beforeWakeDebits);
+                    return;
+                }
+                expect(before).toMatchObject({ status: 'hibernated', accountId: account.id, teamId: null, settledCredits: 84 });
+                expect(await debits()).toEqual([{ credits: -84 }]);
+
+                loseWake = failure !== 'wake refused';
+                refuseWake = failure === 'wake refused';
+                const retained = failure === 'stop fails' || failure === 'Home shuts down';
+                failStop = retained;
+                const { run } = await admitRunForPreset(account.id, presetId);
+                worker.wake();
+                if (failure === 'Home shuts down') {
+                    await wakeReached.promise;
+                    const stopped = worker.stop();
+                    respondToWake.resolve();
+                    await stopped;
+                } else await worker.settled();
+
+                const held = await readLease();
+                expect(held).toMatchObject({ id: before.id, status: retained ? 'reserved' : 'hibernated',
+                    accountId: before.accountId, teamId: before.teamId, settledCredits: before.settledCredits, startedAt: null });
+                expect(held.fenceToken).not.toBe(before.fenceToken);
+                expect(await readMachine()).toMatchObject({ desired: 'stop', desiredWhen: 'now' });
+                expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual([retained ? 'running' : 'paused']);
+                expect(await debits()).toEqual([{ credits: -84 }]);
+                if (!retained) return;
+
+                if (failure === 'stop fails') {
+                    refuseWake = true;
+                    const awaitingStop = await readMachine();
+                    await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                        action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: managed.id,
+                            intent: 'start', when: 'now', expectedRevision: awaitingStop.intentRevision },
+                    } });
+                    await worker.settled();
+                    expect(await readMachine()).toMatchObject({ desired: 'stop', desiredWhen: 'now' });
+                    expect(await readLease()).toMatchObject({ status: 'reserved', fenceToken: held.fenceToken });
+                    refuseWake = false;
+                }
+
+                const { run: otherRun } = await admitRunForPreset(account.id, presetId);
+                // A restart finds this same hold even past its reservation deadline.
+                await worker.stop();
+                clockMs = held.expiresAt.getTime() + 1;
+                worker = open();
+                await worker.settled();
+                expect(await readLease()).toMatchObject({ status: 'reserved', fenceToken: held.fenceToken });
+                const waitingRuns = await db.automationRun.findMany({ where: { id: { in: [run.id, otherRun.id] } }, select: { state: true } });
+                expect(waitingRuns).toEqual([{ state: 'queued' }, { state: 'queued' }]);
+                expect(web.state.created).toBe(1);
+
+                failStop = false;
+                emitHostedPresetWake({ kind: 'machine', machineId: managed.enrolledMachineId! });
+                await worker.settled();
+                expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused']);
+                expect(await readLease()).toMatchObject({ id: held.id, fenceToken: held.fenceToken, accountId: held.accountId,
+                    teamId: held.teamId, status: 'hibernated', settledCredits: 84 });
+                expect(await debits()).toEqual([{ credits: -84 }]);
+                expect(await db.hostedSandboxLease.count({ where: { accountId: account.id } })).toBe(1);
+
+                loseWake = false;
+                emitHostedPresetWake({ kind: 'run', runId: run.id });
+                await worker.settled();
+                const retry = await readLease();
+                expect(retry).toMatchObject({ id: held.id, accountId: held.accountId, teamId: held.teamId, status: 'running' });
+                expect(retry.fenceToken).not.toBe(held.fenceToken);
+                expect(await readMachine()).toMatchObject({ admittedActionRequestId: run.id });
+                expect(web.state.created).toBe(1);
+                expect(await debits()).toEqual([{ credits: -84 }]);
+            } finally {
+                respondToWake.resolve();
+                await worker.stop();
+            }
+        }, 90_000,
+    );
 
     describe('a quiet computer whose Happier is older than the Home\'s', () => {
         const oldFolder = `/root/.happier/cli-dev/versions/local-${'b'.repeat(64)}`, homeFolder = `/root/.happier/cli-dev/versions/local-${'a'.repeat(64)}`;
