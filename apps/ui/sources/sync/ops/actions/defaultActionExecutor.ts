@@ -2004,6 +2004,7 @@ function deferActionPort<T>(create: () => T): () => T {
         const resumed = await resumeAccountSession({ account, session, machineTarget, signal, context });
         if (!resumed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         return resumed.type === 'error' ? { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage,
+          ...(resumed.effectAttempted === undefined ? {} : { effectAttempted: resumed.effectAttempted }),
           ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) } : null;
       } });
   };

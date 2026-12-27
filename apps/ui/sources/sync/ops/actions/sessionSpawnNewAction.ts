@@ -3,7 +3,7 @@ import { deriveScopedStartSessionIdV1, deriveSessionCreationTagV1 } from '@happi
 import { SessionLookupByTagsResponseV2Schema, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1,
+import { isSessionStartOutcomeUnknownV1, SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1,
     SessionSpawnNewHomeActionSuccessV1Schema, type SessionSpawnNewHomeActionSuccessV1,
     type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isSessionSpawnNewHomeActionInputV2, projectSessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -688,7 +688,7 @@ export async function executeManualSessionSpawnNewAction(
             const code = readRpcErrorCode(error)
                 ?? (error && typeof error === 'object' && 'code' in error ? error.code : undefined);
             if (context.signal?.aborted || typeof code !== 'string'
-                || !(code === MACHINE_RPC_TIMEOUT_ERROR_CODE || isActionOutcomeUnknownErrorCodeV1(code)
+                || !(isSessionStartOutcomeUnknownV1(code)
                     // An older CLI that lacks the Action method refuses before any spawn request: the typed update guidance and launch custody read this code.
                     || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE)) throw error;
             action = { ok: false, errorCode: code, error: code,
@@ -697,7 +697,7 @@ export async function executeManualSessionSpawnNewAction(
     }
     action = qualifySessionSpawnNewActionResult(action, input.executionTarget);
     if (!action.ok && action.effectAttempted !== false
-        && (action.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE || isActionOutcomeUnknownErrorCodeV1(action.errorCode))) {
+        && isSessionStartOutcomeUnknownV1(action.errorCode)) {
         // An absent acknowledgement does not retire this creation identity.
         // Reuse the pending presentation if the existing lookup cannot confirm it.
         action = { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } };

@@ -1,5 +1,6 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { isSessionStartOutcomeUnknownV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
@@ -73,7 +74,7 @@ async function projectMovedSessionStart(input: Readonly<{
 
 /**
  * Moves a Session by recap to or from another person's computer. The Session stops once nothing on this device refuses
- * the start. If the destination then refuses because its Agent is missing, resume the Session where it ran before.
+ * the start. After a confirmed refusal, the Session can resume where it ran before. A missing Agent triggers that resume immediately.
  * With `copy` nothing stops: a new Session starts beside this one, where it runs, and goes on from its messages.
  */
 export async function moveSessionByRecap(input: Readonly<{
@@ -167,17 +168,19 @@ export async function moveSessionByRecap(input: Readonly<{
         const refusal = await input.checkAgent(targetMachineId, moved.start.agentTarget);
         if (refusal) return refusal;
     }
-    const resumeSource = async (refusal: ActionExecuteFailure, restorePlacement?: () => Promise<void>): Promise<ActionExecuteFailure> => {
-        if (refusal.errorCode !== SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) return refusal;
+    const recoverRefusedMove = async (refusal: ActionExecuteFailure, restorePlacement?: () => Promise<void>): Promise<ActionExecuteFailure> => {
+        if (refusal.effectAttempted !== false && (isSessionStartOutcomeUnknownV1(refusal.errorCode)
+            || refusal.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED)) return refusal;
         try {
-            if (restorePlacement) {
-                await restorePlacement();
-                ({ session } = await input.readSession());
+            await restorePlacement?.();
+            if (stoppedSource && refusal.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) {
+                const sourceSession = restorePlacement ? (await input.readSession()).session : session;
+                if (!await input.resumeHere(sourceSession, { machineId: sourceMachineId, basePath: metadata.path })) return refusal;
             }
-            if (!stoppedSource || !await input.resumeHere(session, { machineId: sourceMachineId, basePath: metadata.path })) return refusal;
         } catch {
             // The original refusal is still the result of the move.
         }
+        if (!stoppedSource) return refusal;
         const details = typeof refusal.details === 'object' && refusal.details !== null ? refusal.details : {};
         return { ...refusal, details: { ...details, handoffRecovery: { kind: 'session_handoff_source_stopped' } } };
     };
@@ -195,7 +198,7 @@ export async function moveSessionByRecap(input: Readonly<{
                 moveRecapV1: { v: 1, machineId: sourceMachineId, path: current.path, seenSeq: session.seq } } : current);
             return null;
         } } });
-        if (!started.ok) return await resumeSource(started);
+        if (!started.ok) return await recoverRefusedMove(started);
         await input.updateMetadata(place, sentSecrets ?? null);
     } else {
         const sentSecrets = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.sentSecrets ?? null;
@@ -209,7 +212,7 @@ export async function moveSessionByRecap(input: Readonly<{
         }, null);
         ({ session } = await input.readSession());
         const notStarted = await input.resumeHere(session, { machineId: targetMachineId, basePath: readSessionOwnerMetadataView(session)?.path ?? '' });
-        if (notStarted) return await resumeSource(notStarted, () => input.updateMetadata(current => ({
+        if (notStarted) return await recoverRefusedMove(notStarted, () => input.updateMetadata(current => ({
             ...current, machineId: sourceMachineId, path: metadata.path, host: metadata.host, homeDir: metadata.homeDir,
             moveRecapV1: metadata.moveRecapV1,
         }), sentSecrets));

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -129,11 +130,41 @@ describe('moveSessionByRecap', () => {
         expect(world.metadata()).toMatchObject({ machineId: BENS, host: 'ben', homeDir: '/home/ben' });
     });
 
-    it('leaves the Session on its own computer when the other one refuses it', async () => {
+    it('offers source recovery after a destination refuses the launch after the source stops', async () => {
         const world = sessionWorld();
-        const refused = { ok: false as const, errorCode: 'context_unavailable', error: 'Try again.' };
-        expect(await world.move(BENS, { startThere: async (_moved, from) => { if ('movesSession' in from) await from.movesSession.leave(); return refused; } })).toEqual(refused);
+        const refused = { ok: false as const, errorCode: 'spawn_failed', error: 'Launch failed', details: { errorDetail: 'runner_launch_failed' } };
+        expect(await world.move(BENS, { startThere: async (_moved, from) => { if ('movesSession' in from) await from.movesSession.leave(); return refused; } })).toEqual({
+            ...refused,
+            details: { ...refused.details, handoffRecovery: { kind: 'session_handoff_source_stopped' } },
+        });
         expect(world.metadata()).toMatchObject({ machineId: OWN, path: '/home/ada/app', moveRecapV1: { machineId: OWN, seenSeq: 7 } });
+    });
+
+    it.each([
+        { ok: false as const, errorCode: 'spawn_failed', error: 'Launch failed' },
+        { ok: false as const, errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, error: 'Cancelled before launch', effectAttempted: false },
+    ])('restores the original placement when its own computer definitively refuses the launch ($errorCode)', async refused => {
+        const world = sessionWorld({ machineId: BENS, path: '/home/ben/app' });
+        expect(await world.move(OWN, { targetPath: '/target', resumeHere: async () => refused })).toEqual({
+            ...refused,
+            details: { handoffRecovery: { kind: 'session_handoff_source_stopped' } },
+        });
+        expect(world.metadata()).toMatchObject({ machineId: BENS, path: '/home/ben/app' });
+    });
+
+    it.each([
+        SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+        MACHINE_RPC_TIMEOUT_ERROR_CODE,
+        SPAWN_SESSION_ERROR_CODES.CANCELLED,
+    ])('keeps target placement when the resumed Session reports %s without a definite refusal', async errorCode => {
+        const world = sessionWorld({ machineId: BENS, path: '/home/ben/app' });
+        const unsettled = { ok: false as const, errorCode, error: 'Launch was not confirmed' };
+        expect(await world.move(OWN, { targetPath: '/target', resumeHere: async (_session, target) => {
+            expect(target).toEqual({ machineId: OWN, basePath: '/target' });
+            return unsettled;
+        } })).toEqual(unsettled);
+        expect(world.metadata()).toMatchObject({ machineId: OWN, path: '/target' });
+        expect(world.steps).toEqual(['stop', 'write']);
     });
 
     it.each([[OWN, BENS], [BENS, OWN]])('keeps the original Session running when the destination %s → %s has no Agent', async (source, target) => {

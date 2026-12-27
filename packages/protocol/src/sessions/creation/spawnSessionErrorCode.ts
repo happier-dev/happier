@@ -75,3 +75,8 @@ export const SpawnSessionErrorCodeSchema = lazyZodSchema(() => z.enum([
 ]));
 
 export type SpawnSessionErrorCode = (typeof SPAWN_SESSION_ERROR_CODES)[keyof typeof SPAWN_SESSION_ERROR_CODES];
+
+/** The daemon did not confirm runtime readiness before its webhook deadline. */
+export function isSpawnSessionWebhookTimeout(code: unknown): code is typeof SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT {
+  return code === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT;
+}

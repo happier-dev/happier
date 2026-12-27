@@ -27,6 +27,7 @@ import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/req
 import { buildPendingSessionWakeBindingV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
+import { isSpawnSessionWebhookTimeout } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { SessionGuardStateV1StoredSchema } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { readSessionAutoResumeRefusalV1, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -487,7 +488,7 @@ type PendingActivationSpawnOutcome =
 /** What a launch for a waiting message means for that message: it runs, it keeps waiting, or its person is told why not. */
 export function classifyPendingActivationSpawnResult(result: SpawnSessionResult, sessionId: string): PendingActivationSpawnOutcome {
   if (
-    (result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT)
+    (result.type === 'error' && isSpawnSessionWebhookTimeout(result.errorCode))
     || (result.type === 'success' && result.sessionId !== sessionId)
   ) {
     return { status: 'not-needed', reason: 'spawn-ambiguous' };

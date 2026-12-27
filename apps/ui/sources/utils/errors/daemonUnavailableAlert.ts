@@ -1,4 +1,5 @@
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { isSpawnSessionWebhookTimeout } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { isRpcMethodNotAvailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
@@ -275,7 +276,7 @@ export function classifyLaunchRetryFailure(params: Readonly<{
 
     if (
         params.phase === 'spawn'
-        && normalizedCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+        && isSpawnSessionWebhookTimeout(normalizedCode)
     ) {
         return {
             kind: 'retryable',
