@@ -266,6 +266,14 @@ describe('Document sharing kind owner', () => {
       expect(getArtifactUseTargetV1({ ...resource, body })).toMatchObject({ canShare: false, publicLinkAllowed: false });
     }
   });
+  it("keeps a Board private while its shared inputs hold a person's own connection", () => {
+    const board = createWorkBoardV1({ id: 'board', name: 'Launch' });
+    const target = (context: unknown) => getArtifactUseTargetV1({ artifactId: 'board', header: buildWorkBoardArtifactHeaderV1(board),
+      body: JSON.stringify({ ...board, context }) });
+    expect(target({ region: { kind: 'value', value: 'Europe' } })).toMatchObject({ canShare: true, publicLinkAllowed: true });
+    expect(target({ account: { kind: 'value', value: { service: { pluginId: 'com.acme.test', localId: 'cloud' }, accountId: 'private' } } }))
+      .toMatchObject({ canShare: false, publicLinkAllowed: false });
+  });
   it('restores the saved widget revision summary from its body instead of the current definition', () => {
     const definition = { v: 1, id: 'visual', name: 'Before',
       sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },

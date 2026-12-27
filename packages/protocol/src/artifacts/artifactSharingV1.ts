@@ -28,7 +28,7 @@ import { botTemplateArtifactSharingAdapterV1 } from '../bots/templates/botTempla
 import { BotTemplateArtifactHeaderV1StoredSchema, projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1, projectPortableBotTemplateStartsAsV1 } from '../bots/templates/botTemplateV1.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { freezeWorkBoardForStoreV1, readWorkBoardArtifactV1, WORK_BOARD_ARTIFACT_KIND_V1 } from '../boards/workBoardArtifactV1.js';
-import { getWidgetSharedInputIssuesV1 } from '../widgets/widgetSharedInputAdmissionV1.js';
+import { containsPrivateConnectedAccountSelection, getWidgetSharedInputIssuesV1 } from '../widgets/widgetSharedInputAdmissionV1.js';
 import { buildWidgetDefinitionArtifactHeaderV1, readWidgetDefinitionArtifactV1, WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '../widgets/widgetDefinitionArtifactV1.js';
 import { projectWidgetDefinitionForSharedPublicationV1, WidgetDefinitionV1StoredSchema } from '../widgets/widgetDefinitionV1.js';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '../prompts/library/promptDocV2.js';
@@ -232,7 +232,9 @@ export const workBoardArtifactSharingAdapterV1 = {
     try {
       const board = readWorkBoardArtifactV1({ artifactId: resource.artifactId, header: resource.header,
         body: resource.body ?? null });
-      return board !== null && !storedWidgetContentHasPrivateInputs(readBody(resource), 'widgets');
+      const body = readBody(resource);
+      return board !== null && !storedWidgetContentHasPrivateInputs(body, 'widgets')
+        && !(body && typeof body === 'object' && 'context' in body && containsPrivateConnectedAccountSelection(body.context));
     } catch { return false; }
   },
 } as const satisfies ArtifactSharingKindAdapterV1;
