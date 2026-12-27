@@ -954,6 +954,16 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
     expect(unavailableRestore).toContain('projects.deployments.settingsSections.migrationReviewRestoreUnavailable');
     expect(unavailableRestore).not.toContain('projects.deployments.settingsSections.migrationReviewRestoreWarning');
 
+    // A rollback never runs the migration again, so its question doesn't announce one.
+    const rollback = await readBeforeStartNote({
+      ...baseReview, rollbackData: 'restoreBackup',
+      ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, migration, backupBeforeMigration: true, migrationFailurePolicy: 'ask' },
+      preMigrationBackup: { status: 'available', service: 'db', adapter: 'postgres-v1' },
+    });
+    expect(rollback).toContain('projects.deployments.review.rollbackDataRestored');
+    expect(rollback).not.toContain('projects.deployments.review.beforeStart');
+    expect(rollback).not.toContain('Backs up db before migrating.');
+
     // Deliberately disabled backup: shows that choice with the bound owner.
     const disabled = await readBeforeStartNote({
       ...baseReview,

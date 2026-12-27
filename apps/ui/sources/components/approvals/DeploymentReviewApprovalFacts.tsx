@@ -509,7 +509,8 @@ function describeReviewFields(
       ...field('rollout', t('projects.deployments.review.rollout'), replaces === null ? null
         : t(`projects.deployments.review.rollouts.${ownServer.rollout}`)),
       // The migration leads; its P45 backup owner/availability and failure handling finish it beneath (P41 §3.2b).
-      ...field('beforeStart', t('projects.deployments.review.beforeStart'), ownServer.migration
+      // A rollback never runs it again.
+      ...field('beforeStart', t('projects.deployments.review.beforeStart'), ownServer.migration && !rollbackData
         ? t('projects.deployments.review.migrationRuns', { service: ownServer.migration.service, command: ownServer.migration.argv.join(' ') })
         : null, { note: ownServer.migration
         ? describePreMigrationBackupNote(ownServer, 'preMigrationBackup' in review ? review.preMigrationBackup : undefined)
