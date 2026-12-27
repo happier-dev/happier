@@ -157,9 +157,11 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         }
         const current = new Set<string>();
         async function reconcileRow(machine: ManagedMachineV1) {
-            // Home recorded somebody's Delete and nobody has started it: their sign-in ended, or the computer that ran it did.
+            const continuationRequestId = retentionContinuations.get(machine.id);
+            // An admitted retention driver keeps its own Delete while it is here.
+            // After a restart, the managing computer resumes the same request as cleanup.
             const unstartedDelete = doesManagingComputerFinishDeleteV1(machine) && isManagedMachineDeleteUnstartedV1(machine)
-                && !retentionContinuations.has(machine.id);
+                && (continuationRequestId === undefined || active.get(machine.id)?.retentionRequestId !== continuationRequestId);
             const canceledCleanup = isManagedCreationCleanupV1(machine) || unstartedDelete
                 // Started here, it stays this driver's until it has ended.
                 || machine.creationState === 'active' && machine.desired === 'delete'
@@ -231,7 +233,6 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 void runningDelete.then(() => notifyChanged({ managedIds: [machine.id] }));
                 return;
             }
-            const continuationRequestId = retentionContinuations.get(machine.id);
             const canPrepareRetention = canPrepareManagedRetentionPolicy(machine, continuationRequestId);
             // Home publishes an admitted retention Delete before native submission.
             // Preserve that request's incumbent while a replacement still withdraws it.

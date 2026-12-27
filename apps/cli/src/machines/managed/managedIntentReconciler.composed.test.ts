@@ -2838,6 +2838,124 @@ describe('unused Stop through guest drain and controller operation custody', () 
             expect(test.post.mock.calls.filter(([url]) => String(url).endsWith('/admit-policy'))).toHaveLength(1);
         } finally { await runtime.stop(); }
     });
+    it('waits for the guest to become idle before resuming an admitted unused Delete', async () => {
+        const test = setup({ kind: 'busy', reasons: ['finite'] });
+        test.setMachine({ intentRevision: 2, retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+            cleanup: { disposition: 'pending', reason: 'delete_requested' } });
+        const changed = createDeferred<void>();
+        test.waitForChange.mockImplementationOnce(() => changed.promise);
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: async () => ({ machines: [test.readMachine()], targets: [],
+                retentionContinuations: [{ managedId: test.readMachine().id, requestId: 'control' }] }),
+            executePolicy: async request => {
+                const work = test.driver.executePolicy(request.machine, request.purpose, { ...test.options,
+                    requestId: 'restarted-controller', signal: request.signal,
+                    retentionContinuationRequestId: request.retentionContinuationRequestId });
+                return { ok: true, result: await work };
+            },
+        });
+        try {
+            await runtime.notifyChanged();
+            await vi.waitFor(() => expect(test.effects.length + test.waitForChange.mock.calls.length).toBeGreaterThan(0));
+            expect(test.effects).toEqual([]);
+            const idle = async () => ({ kind: 'idle' as const, since: 0, evidence: signedIdle(test.readMachine(), 0, Date.now()) });
+            test.readActivity.mockImplementation(idle);
+            test.confirmIdle.mockImplementation(idle);
+            changed.resolve();
+            await vi.waitFor(() => expect(test.effects).toEqual(['destroy']));
+        } finally {
+            changed.resolve();
+            await runtime.stop();
+        }
+    });
+    it.each(['incumbent', 'resumed'] as const)('records Stop at Home for a waiting %s retention Delete', async mode => {
+        const test = setup();
+        const resumed = mode === 'resumed';
+        test.setMachine({ desired: resumed ? 'delete' : 'start', intentRevision: resumed ? 2 : 1,
+            retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+            ...(resumed ? { cleanup: { disposition: 'pending', reason: 'delete_requested' } } : {}) });
+        const busy = { kind: 'busy', reasons: ['finite'] } satisfies ManagedActivityBridgeResultV1;
+        if (resumed) test.readActivity.mockResolvedValue(busy);
+        else {
+            const post = test.post.getMockImplementation()!;
+            test.post.mockImplementation(async (url, body, config) => {
+                const response = await post(url, body, config);
+                // New guest work arrived after Home accepted the retention Delete.
+                if (String(url).endsWith('/admit-policy')) test.readActivity.mockResolvedValue(busy);
+                return response;
+            });
+        }
+        const fixtureExit = new AbortController();
+        const waitForChange = test.waitForChange.getMockImplementation()!;
+        test.waitForChange.mockImplementation(async signal =>
+            await waitForChange(signal ? AbortSignal.any([signal, fixtureExit.signal]) : fixtureExit.signal));
+        const operationId = `unused-delete-${mode}`;
+        const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'owner',
+            generateOperationId: () => operationId });
+        const machine = test.readMachine();
+        let finished: { code?: unknown } | undefined;
+        let work: ReturnType<typeof test.driver.executePolicy> | undefined;
+        const observed = operations.observeExecution({ actionId: 'machines.managed.delete', input: {}, actionRequestId: 'policy',
+            execute: async context => {
+                work = test.driver.executePolicy(machine, { kind: resumed ? 'creation-cleanup' : 'retention' }, {
+                    requestId: 'policy', ...(resumed ? { retentionContinuationRequestId: 'control' } : {}), signal: context.signal, context,
+                }).then(result => { finished = {}; return result; }, error => { finished = { code: error?.code }; throw error; });
+                return { ok: true, result: await work };
+            },
+        }).catch(error => error);
+        try {
+            await vi.waitFor(() => expect(test.waitForChange.mock.calls.length > 0 || finished !== undefined).toBe(true));
+            expect(test.waitForChange).toHaveBeenCalled();
+            expect(test.effects).toEqual([]);
+            await operations.handlers.cancel({ operationId });
+            await vi.waitFor(() => expect(finished).toEqual({ code: 'cancelled' }));
+            expect(test.reports).toEqual([expect.objectContaining({ requestId: 'control', result: { kind: 'refused', code: 'cancelled' } })]);
+            expect(test.effects).toEqual([]);
+        } finally {
+            fixtureExit.abort();
+            await observed;
+            await work?.catch(() => undefined);
+        }
+    });
+    it.each([false, true])('resumes admitted retention Delete after controller restart (already submitted=%s)', async submitted => {
+        const test = setup();
+        const admittedRequestId = 'control';
+        test.setMachine({ intentRevision: 2, retention: { kind: 'deadline', at: 1, effect: 'delete' },
+            cleanup: { disposition: 'pending', reason: 'delete_requested' },
+            ...(submitted ? { submittedNativeEffect: { intent: 'delete', requestId: admittedRequestId, intentRevision: 2,
+                controller: test.readMachine().controller } } : {}) });
+        const original = test.readMachine();
+        const runs: Promise<unknown>[] = [];
+        const failures: unknown[] = [];
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: async () => ({ machines: [test.readMachine()], targets: [],
+                retentionContinuations: [{ managedId: original.id, requestId: admittedRequestId }] }),
+            executePolicy: async request => {
+                const work = test.driver.executePolicy(request.machine, request.purpose, {
+                    ...test.options, requestId: 'restarted-controller', signal: request.signal,
+                    retentionContinuationRequestId: request.retentionContinuationRequestId,
+                });
+                runs.push(work);
+                return { ok: true, result: await work };
+            },
+            onUnavailable: error => { failures.push(error); },
+        });
+        try {
+            await runtime.notifyChanged();
+            await Promise.all(runs);
+            await runtime.notifyChanged();
+            await Promise.all(runs);
+            expect(failures).toEqual([]);
+            expect(test.effects.filter(effect => effect === 'destroy')).toEqual(submitted ? [] : ['destroy']);
+            if (submitted) {
+                expect(test.readMachine().submittedNativeEffect).toEqual(original.submittedNativeEffect);
+            } else {
+                expect(test.readMachine().allocation).toBe('confirmed-absent');
+                const submissions = test.post.mock.calls.filter(([url]) => String(url).endsWith('/submit-intent'));
+                expect(submissions.map(([, body]) => ManagedControllerCurrentnessV1Schema.parse(body).requestId)).toEqual([admittedRequestId]);
+            }
+        } finally { await runtime.stop(); }
+    });
     it('does not recreate unused Stop operations after observed settlement and resumes the policy after observed Start', async () => {
         const test = setup(undefined, undefined, 'stop', {
             observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained',

@@ -405,7 +405,11 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
         // Asking takes a resource or a handle. Without either, one that is submitted was never asked for.
         if (machine.submittedNativeEffect && (machine.resource || machine.nativeOperationRef || machine.submittedNativeEffect.intent !== 'delete')) return;
         try {
-            if (!machine.submittedNativeEffect) machine = (await client.submitIntent(machine)).machine;
+            if (!machine.submittedNativeEffect) {
+                const submission = await client.submitIntent(machine);
+                if (!submission.submitted) return;
+                machine = submission.machine;
+            }
             if (machine.submittedNativeEffect) await reportIntent({ ...buildSubmittedManagedIntentCorrelation(machine, machine.submittedNativeEffect), result: { kind: 'refused', code } });
         } catch (error) {
             logger.warn('[MANAGED MACHINE] Home did not record that a Delete ended', projectActionFailureCauseV1(error, params.action));
@@ -538,10 +542,11 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
             || !native().contribution.definition.actions.rebuild)) {
             throw new ManagedMachineControllerError('admission_unavailable');
         }
-        const unusedPolicy = options.policyPurpose?.kind === 'retention' && machine.retention.kind === 'unused';
-        const needsIdle = machine.desiredWhen === 'after-idle' || unusedPolicy && !hasEndedBoundSessionDeletion(machine);
-        const idleDuration = unusedPolicy && machine.retention.kind === 'unused'
-            ? machine.retention.afterMs : machine.desiredAfterMs ?? 0;
+        const retentionPolicy = options.policyPurpose?.kind === 'retention' || (options.policyPurpose?.kind === 'creation-cleanup'
+            && options.retentionContinuationRequestId === options.requestId);
+        const unusedPolicy = retentionPolicy && machine.retention.kind === 'unused' ? machine.retention : undefined;
+        const needsIdle = machine.desiredWhen === 'after-idle' || (unusedPolicy !== undefined && !hasEndedBoundSessionDeletion(machine));
+        const idleDuration = unusedPolicy?.afterMs ?? machine.desiredAfterMs ?? 0;
         for (;;) {
             if (needsIdle && !machine.submittedNativeEffect) {
                 if (!machine.enrolledMachineId || !['stop', 'suspend', 'delete'].includes(machine.desired)) {
@@ -551,8 +556,9 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
                     phase: 'managed.intent.waiting-idle', label: 'Waiting for unused machine',
                 } });
                 bridge ??= createManagedGuestActivityTransport(params.input, options, machine);
-                await waitForIdle({ machine, bridge, duration: idleDuration, signal: options.signal,
-                    isCurrent: async () => await client.readCurrent(machine) !== null,
+                const idleSignal = options.deleteStop?.waitSignal ?? options.signal;
+                await waitForIdle({ machine, bridge, duration: idleDuration, signal: idleSignal,
+                    isCurrent: async () => await client.readCurrent(machine, undefined, idleSignal) !== null,
                     onActivity: kind => publishActivity(options, machine, kind) });
             }
             let waitingForGuestWork = false;

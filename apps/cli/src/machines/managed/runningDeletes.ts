@@ -19,6 +19,8 @@ export function readRunningManagedDelete(homeId: string, managedId: string): Pro
 }
 
 export type ManagedDeleteStop = Readonly<{
+    /** A Stop ends preparation waits while the Home settlement can still run. */
+    waitSignal: AbortSignal;
     /** Somebody stopped this Delete, and the Home doesn't know it yet. */
     pending(): boolean;
     /** The Home has answered the submit. From here a Stop reaches the work at once. */
@@ -42,5 +44,5 @@ export function holdManagedDeleteStop<T extends Readonly<{ signal?: AbortSignal;
     if (signal.aborted) onAbort();
     else signal.addEventListener('abort', onAbort, { once: true });
     return { ...options, signal: held.signal, context: { ...context, signal: held.signal },
-        deleteStop: { pending: () => stopped && signal.aborted && !submitted, submitted: () => { submitted = true; pass(); } } };
+        deleteStop: { waitSignal: signal, pending: () => stopped && signal.aborted && !submitted, submitted: () => { submitted = true; pass(); } } };
 }

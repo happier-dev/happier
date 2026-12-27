@@ -608,10 +608,10 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
         if (options.policyPurpose) policyMachine = machine;
         return machine;
     }
-    async function readCurrent(machine: ManagedMachineFullV1, nativeRole?: 'inspect'): Promise<ManagedMachineFullV1 | null> {
-        if (options.signal?.aborted) return null;
+    async function readCurrent(machine: ManagedMachineFullV1, nativeRole?: 'inspect', signal = options.signal): Promise<ManagedMachineFullV1 | null> {
+        if (signal?.aborted) return null;
         try {
-            const current = await row('current', { ...correlation(machine), ...(nativeRole ? { nativeRole } : {}) });
+            const current = await row('current', { ...correlation(machine), ...(nativeRole ? { nativeRole } : {}) }, signal);
             if (!await isOriginCurrent()) return null;
             const verified = current.id === machine.id && current.homeId === input.homeId
                 && current.intentRevision === machine.intentRevision
@@ -628,7 +628,7 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
                     && current.controller.installationId === input.controller.installationId);
             return verified ? current : null;
         } catch (error) {
-            if (options.signal?.aborted) return null;
+            if (signal?.aborted) return null;
             // An unreadable authority is not evidence that the admitted row changed.
             // Preserve safe Home refusals, never transport diagnostics or request data.
             throw error instanceof ManagedMachineControllerError ? error
@@ -1402,12 +1402,15 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     // checks its reviewed revision, purpose and controller instead.
                     const admissionCarrier = await admissionClient.post(
                         '/v1/machines/managed/controller/admit-policy', policyInput, ManagedPolicyAdmissionOutputV1Schema);
-                    const admitted = await normalizeManagedPresetCarrier(admissionCarrier, hydrator, options.signal);
-                    const approvedContext = { ...(context ?? options.context!), ...(options.signal ? { signal: options.signal } : {}) };
+                    const row = admissionCarrier.machine;
+                    const reconcileOptions = purpose.kind === 'retention' && row.creationState === 'active'
+                        && row.desired === 'delete' && row.desiredWhen === 'now' ? holdManagedDeleteStop(options) : options;
+                    const admitted = await normalizeManagedPresetCarrier(admissionCarrier, hydrator, reconcileOptions.signal);
+                    const approvedContext = { ...(context ?? reconcileOptions.context!), signal: reconcileOptions.signal };
                     const policyAction = options.runPolicyAction;
                     let initialApprovalPending = true;
-                    const currentOptions: ManagedMachineExecutionOptions = { ...admissionOptions, requestId: admitted.requestId,
-                        policyMachine: admitted.machine, context: approvedContext,
+                    const currentOptions: ManagedMachineExecutionOptions = { ...reconcileOptions, policyPurpose: prepared.purpose,
+                        requestId: admitted.requestId, policyMachine: admitted.machine, context: approvedContext,
                         runPolicyAction: policyAction ? (currentMachine, runEffect) => {
                             // Admission already belongs to this approval. Reuse
                             // it once; new guest work requires the same owner
@@ -1416,7 +1419,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                                 initialApprovalPending = false;
                                 return runEffect(approvedContext);
                             }
-                            return policyAction(currentMachine, runEffect, reviewRead(hydrator.structural(currentMachine),
+                            return policyAction(currentMachine, context => runEffect(context.signal === callerOptions.signal
+                                ? { ...context, signal: reconcileOptions.signal } : context), reviewRead(hydrator.structural(currentMachine),
                                 'presetContent' in admissionCarrier ? admissionCarrier.presetContent : undefined));
                         } : undefined };
                     const action = admitted.machine.desired === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set';

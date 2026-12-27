@@ -604,6 +604,26 @@ describe('creation scope retention at the real archive owner', () => {
             cleanup: { disposition: 'pending', reason: 'delete_requested' },
         });
 
+        const reopenedId = randomUUID();
+        const reopenedRow = await db.managedMachine.create({ data: { homeId, custodianAccountId: custodian.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
+            admittedActionRequestId: randomUUID(),
+            admittedInput: { enrollmentAccountId: custodian.id, acquisitionMode: 'resource-bound',
+                creationScopeRetention: { effect: 'delete', source: { kind: 'session', sessionId: reopenedId } } },
+            launch, resource, allocation: 'bound', creationState: 'active', desired: 'start',
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        await db.session.create({ data: { id: reopenedId, accountId: custodian.id, tag: reopenedId,
+            metadata: '{}', encryptionMode: 'plain', managedCreationId: reopenedRow.id } });
+        await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: reopenedId, wasArchived: false, archivedAt: new Date() }));
+        const read = () => db.managedMachine.findUniqueOrThrow({ where: { id: reopenedRow.id } });
+        await admitManagedPolicy({ custodianAccountId: custodian.id, input: { homeId, managedId: reopenedRow.id,
+            expectedIntentRevision: (await read()).intentRevision, requestId: randomUUID(), controller: controllerRef, purpose: { kind: 'retention' } } });
+        const resume = async () => admitManagedPolicy({ custodianAccountId: custodian.id, input: { homeId, managedId: reopenedRow.id,
+            expectedIntentRevision: (await read()).intentRevision, requestId: randomUUID(), controller: controllerRef, purpose: { kind: 'creation-cleanup' } } });
+        await expect(resume()).resolves.toMatchObject({ replayed: true });
+        await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: reopenedId, wasArchived: true, archivedAt: null }));
+        await expect(resume()).rejects.toMatchObject({ code: 'resource_mismatch' });
+
         const untilDeleteBoundInput = {
             homeId,
             managedId: untilDeleteBoundRow.id,

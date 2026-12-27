@@ -339,12 +339,15 @@ export function readManagedCurrentRequestId(row: Pick<StoredManagedMachine, "adm
     return readManagedAdmissionState(row.admittedInput).currentAdmission?.request.requestId ?? row.admittedActionRequestId;
 }
 
-/** The current request is somebody's accepted immediate Delete. Its managing computer finishes it, also when their own sign-in has ended. */
-export function isAcceptedManagedDelete(row: Pick<StoredManagedMachine, 'admittedInput' | 'controllerMachineId' | 'creationState' | 'archivedAt' | 'desired' | 'desiredWhen'>): boolean {
+/** The managing computer finishes an immediate Delete already admitted by Home. */
+export function isAcceptedManagedDelete(row: Pick<StoredManagedMachine,
+    'admittedInput' | 'controllerMachineId' | 'creationState' | 'archivedAt' | 'desired' | 'desiredWhen' | 'intentRevision'>): boolean {
     const current = readManagedAdmissionState(row.admittedInput).currentAdmission;
     return row.controllerMachineId !== null && row.creationState === 'active' && row.archivedAt === null
         && row.desired === 'delete' && row.desiredWhen === 'now'
-        && current?.kind === 'control' && current.request.action === 'machines.managed.delete' && current.request.input.when === 'now';
+        && ((current?.kind === 'control' && current.request.action === 'machines.managed.delete' && current.request.input.when === 'now')
+            || (current?.kind === 'policy' && current.request.purpose.kind === 'retention'
+                && row.intentRevision === current.request.expectedIntentRevision + 1));
 }
 
 /** Observing native truth can retire custody before the same admitted command reports. */

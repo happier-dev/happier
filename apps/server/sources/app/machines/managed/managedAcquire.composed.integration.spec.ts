@@ -2215,6 +2215,58 @@ describe("managed acquisition durable authority", () => {
                 submittedNativeEffect: { intent: 'delete' } } });
     });
 
+    it('replays an admitted retention Delete through signed cleanup and submits it once', async () => {
+        const { homeId, account, controller, controllerKeys, input, request } = await createManagedComputeFixture('resume-retention-delete');
+        const created = await admitManagedAcquire({ ...request, input: { ...request.input, input: { ...input,
+            selection: { ...input.selection, retention: { kind: 'deadline', at: 1, effect: 'delete' } } } } });
+        const original = { homeId, controller, managedId: created.machine.id, expectedIntentRevision: 0, requestId: request.input.requestId };
+        const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { id: 'retained-resource' } };
+        await submitManagedAcquire(original);
+        await reportManagedAcquire({ ...original, result: { kind: 'bound', resource } });
+
+        const app = fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (incoming: FastifyRequest) => {
+            Object.assign(incoming, createAuthenticatedRouteRequest({ userId: account.id }), { headers: incoming.headers });
+        });
+        registerManagedMachineRoutes(app);
+        onTestFinished(() => app.close());
+        const post = (route: string, correlation: typeof original, purpose: { kind: 'retention' | 'creation-cleanup' },
+            result?: { kind: 'refused'; code: 'cancelled' }) => {
+            const path = `/v1/machines/managed/controller/${route}`;
+            const body = { ...correlation, ...(route === 'admit-policy' ? { purpose } : {}), ...(result ? { result } : {}) };
+            return app.inject({ method: 'POST', url: path, payload: body, headers: { [MANAGED_POLICY_PROOF_HEADER]:
+                encodeManagedPolicyProofV1(createManagedPolicyProofV1({ correlation, purpose, resource,
+                    custodianAccountId: account.id, path, body, privateKey: controllerKeys.secretKey })) } });
+        };
+        const admittedRequestId = 'admitted-retention-delete';
+        const admitted = await post('admit-policy', { ...original, requestId: admittedRequestId }, { kind: 'retention' });
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        expect(admitted.json()).toMatchObject({ requestId: admittedRequestId, machine: { intentRevision: 1, desired: 'delete' } });
+
+        const current = { ...original, expectedIntentRevision: 1, requestId: admittedRequestId };
+        const cleanup = { kind: 'creation-cleanup' } as const;
+        for (const requestId of ['first-recovery', 'second-recovery']) {
+            const replay = await post('admit-policy', { ...current, requestId }, cleanup);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toMatchObject({ requestId: admittedRequestId, replayed: true, machine: { intentRevision: 1 } });
+        }
+        for (const submitted of [true, false]) {
+            const response = await post('submit-intent', current, cleanup);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ submitted, machine: {
+                submittedNativeEffect: { requestId: admittedRequestId, intent: 'delete', intentRevision: 1 },
+            } });
+        }
+
+        const stopped = await post('report-intent', current, cleanup, { kind: 'refused', code: 'cancelled' });
+        expect(stopped.statusCode, stopped.body).toBe(200);
+        expect(stopped.json()).toMatchObject({ machine: { allocation: 'bound', cleanup: { disposition: 'unavailable', reason: 'cancelled' } } });
+        expect(stopped.json().machine.submittedNativeEffect).toBeUndefined();
+        const afterStop = await post('admit-policy', { ...current, requestId: 'after-stop' }, cleanup);
+        expect(afterStop.statusCode, afterStop.body).toBe(409);
+    });
+
     it('authenticates policy follow-ups after guest retirement without accepting a user Action request', async () => {
         const { homeId, account, controller, controllerKeys, input } = await createManagedComputeFixture('admitted-policy');
         const guestKeys = tweetnacl.sign.keyPair();
