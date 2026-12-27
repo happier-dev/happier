@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { prepareCrewUpdateV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
+import { prepareCrewUpdateV1, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 import type { SessionCrewRosterV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
@@ -30,7 +30,7 @@ export type SessionCrewUpdateInput = Readonly<{
     /** Saved. `acknowledged` is false when the Crew was saved but this session could not clear those edits. */
     onUpdated: (name: string, acknowledged: boolean) => void;
     /** Save as a new crew: the Crew page as a draft with these changes in it. */
-    onCopy: () => void;
+    onCopy: (crew: CrewArtifactV1) => void;
 }>;
 
 type UpdateState = 'idle' | 'saving' | CrewActionFailure;
@@ -65,7 +65,11 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
         props.onUpdated(name, saved.value.sessionEditAcknowledged !== false);
         props.onClose();
     };
-    const copy = () => { props.onCopy(); props.onClose(); };
+    const copy = () => {
+        if (!reviewed) return;
+        props.onCopy(reviewed.crew);
+        props.onClose();
+    };
     if (result === null) return <SurfaceStateCard kind="loading" title={t('common.loading')} testID="session-crew-update-loading" />;
     if (!result.ok) return (
         <SurfaceStateCard kind="error" title={presentActionExecutionFailure(result, t('crews.loadFailed')).reason}

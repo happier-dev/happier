@@ -194,6 +194,26 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(openedDraft()?.members).toEqual([builder, scout]);
     });
 
+    it('opens a copy with the latest Crew and the Session edits reviewed in the sheet', async () => {
+        const { store, serverId } = await serveCrew();
+        const panel = await renderPanel(serverId, startedRoles(scout));
+        await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')?.props.disabled).toBeFalsy());
+        const partner: CrewRowV1 = { ...builder, rowId: 'partner', label: 'Release partner' };
+        const updatedCrew = { ...crew, members: [builder, partner] };
+        store.replaceStoredRow({
+            ...store.list()[0]!,
+            header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(updatedCrew)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(updatedCrew) }),
+            headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2,
+        });
+        await panel.screen.pressByTestIdAsync('session-crew-update-open');
+        const { component: Sheet, props } = modal.show.mock.calls[0]![0];
+        const sheet = await renderScreen(<Sheet {...props} onClose={() => {}} />);
+        await vi.waitFor(() => expect(sheet.findByTestId('session-crew-update-changed')).not.toBeNull());
+        await sheet.pressByTestIdAsync('session-crew-update-copy');
+        expect(openedDraft()?.members).toEqual([builder, partner, scout]);
+    });
+
     it('offers the same copy from the session rows when the Crew is gone', async () => {
         const { serverId } = await serveCrew('gone');
         const panel = await renderPanel(serverId, startedRoles(scout));

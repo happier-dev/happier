@@ -79,7 +79,7 @@ export function useSessionCrewOffer(input: Readonly<{
     const review = useEventCallback(() => {
         if (!scope || !roster || !source) return;
         Modal.show({ component: SessionCrewUpdateSheet, props: {
-            sessionId, scope, roster, source, onCopy: saveAsNew,
+            sessionId, scope, roster, source, onCopy: crew => openDraft(crew, scope),
             onUpdated: (name: string, acknowledged: boolean) =>
                 setUpdated({ crewId: source.crewId, name, roster: JSON.stringify(roster), acknowledged }),
         } });
