@@ -1,3 +1,4 @@
+import { createBrowserRecordingStreamFrameCaptureAdapter } from '../../recording/stream';
 import { RecordingSaveError } from '../../recording/service';
 import { createSnapshotCaptureTestRoutes, snapshotReadBoundaryFixture } from '../context/cdp/snapshotMasking.testkit';
 import { describe, expect, it, vi } from 'vitest';
@@ -305,6 +306,82 @@ describe('browser live capture', () => {
             }
         } finally {
             await stop?.(); await stopObserver?.(); registration.dispose(); await producer.dispose(); automation.dispose(); adapter.dispose(); await interactions.dispose();
+        }
+    });
+
+    it('records the first Browser picture and subsequent changes over loopback', async () => {
+        const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+        let now = Date.now();
+        const pictures = ['first-picture', 'second-picture', 'third-picture'];
+        const publishPicture = () => {
+            const picture = pictures.shift();
+            if (!picture) throw new Error('No fixture picture available');
+            now += 1000;
+            for (const listener of listeners) listener({ method: 'Page.screencastFrame', sessionId: 'cdp-page',
+                params: { sessionId: now, data: Buffer.from(picture).toString('base64') } });
+        };
+        const transport = {
+            openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
+            dispatchPageCommand: async ({ method }: { method: string }) => {
+                if (method === 'Page.startScreencast') publishPicture();
+                return {};
+            },
+            dispatchBrowserCommand: async () => ({ success: true }),
+            subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => {
+                listeners.add(listener); return () => { listeners.delete(listener); };
+            },
+        };
+        const view = { browserSessionId: 'browser', viewId: 'view' };
+        const sourceId = browserViewKey(view);
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser', sidecarId: 'sidecar', transport });
+        const contextCapture = { transport, resolvePageHandle: adapter.resolvePageHandle, subscribeCdpEvents: transport.subscribeCdpEvents,
+            subscribeViewLifecycle: adapter.subscribeViewLifecycle };
+        const registry = createMachineLiveStreamCaptureRegistry();
+        const producer = createBrowserCdpScreencastProducer({ contextCapture, nowMs: () => now });
+        const registration = registerBrowserLiveCapture({ registry, contextCapture, producer, automation: () => null });
+        const encoded: string[] = [];
+        const recording = createBrowserRecordingDaemonService({
+            now: () => now,
+            mediaWriter: {
+                persistRecording: async ({ artifact }) => ({ refKind: 'sessionMedia', mediaId: 'fixture-media',
+                    mediaKind: 'video', mimeType: artifact.mimeType, sizeBytes: artifact.byteSize }),
+                discardRecording: async () => {},
+            },
+            captureAdapters: [createBrowserRecordingStreamFrameCaptureAdapter({
+                captureRegistry: registry,
+                nowMs: () => now,
+                encoderFactory: async () => ({
+                    appendFrame: frame => { encoded.push(frame.payload.toString()); },
+                    finish: async () => ({ byteSize: 64, source: { kind: 'local-file', path: '/synthetic/recording.mp4' } }),
+                    discard: async () => {},
+                }),
+            })],
+        });
+        try {
+            await adapter.dispatchCommand({ kind: 'openView', commandId: 'open', focus: true, ...view, platform: 'web',
+                target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } });
+            const started = await recording.startRecording({ ...view,
+                browserRecordingEnabled: true,
+                recordingCapabilities: { enabled: true, attachmentsEnabled: true, available: true, supportedCaptureKinds: ['streamFrameCapture'],
+                    supportedMimeTypes: ['video/mp4'], supportedAdapterKinds: ['streamedBrowserSurface'], maxFps: 12, audioSupported: false,
+                    cursorOverlaySupported: true, actionTimelineChaptersSupported: true, supportedRetentionClasses: ['preSend'],
+                    disabledReasons: [], policyDeniedReasons: [] },
+                profileId: 'profile', targetKind: 'streamedBrowser', adapterKind: 'streamedBrowserSurface', renderEngineKind: 'streamedSurface',
+                captureKind: 'streamFrameCapture', fidelity: 'streamFrame', navigationGeneration: 0, mimeType: 'video/mp4',
+                retentionClass: 'preSend', recordingId: 'loopback-recording',
+                captureSource: { kind: 'machineLiveStream', streamFamily: 'browser.streamed', sourceId },
+            });
+            expect(started).toMatchObject({ status: 'started' });
+            await new Promise<void>(ready => setImmediate(ready));
+            publishPicture();
+            await new Promise<void>(ready => setImmediate(ready));
+            publishPicture();
+            const stopped = await recording.stopRecording({ recordingId: 'loopback-recording', navigationGenerationEnd: 0 });
+            expect(stopped).toMatchObject({ status: 'finalized', recording: { frameCount: 3 } });
+            expect(encoded).toEqual(['first-picture', 'second-picture', 'third-picture']);
+        } finally {
+            await recording.cancelRecording({ recordingId: 'loopback-recording', reason: 'user_canceled' });
+            registration.dispose(); await producer.dispose(); adapter.dispose();
         }
     });
 

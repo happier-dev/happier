@@ -242,7 +242,7 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
         },
       });
 
-      const capture = await resolved.source.adapter.start({
+      const captureStarted = resolved.source.adapter.start({
         streamId: input.recording.recordingId,
         streamFamily: captureSource.streamFamily,
         sourceMachineId: startRequest.sourceMachineId,
@@ -252,7 +252,22 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
         startedAtMs: input.recording.startedAtMs,
         expiresAtMs: Number.POSITIVE_INFINITY,
         nowMs,
-        offerFrame: pump.offerFrame,
+        offerFrame(frame) {
+          const offered = pump.offerFrame(frame);
+          if (offered.ok && !fatalError && !sourceEnded) {
+            const { streamId, sequence } = frame;
+            // An initial frame can arrive before start returns its capture session.
+            // Acknowledge after the offer so the source can emit its next frame.
+            queueMicrotask(() => {
+              void captureStarted.then((capture) => {
+                if (capture?.ok && !fatalError && !sourceEnded) {
+                  capture.session.applyControl?.({ v: 1, kind: 'ack', streamId, nextSequence: sequence + 1 });
+                }
+              }).catch(fail);
+            });
+          }
+          return offered;
+        },
         applyControl: pump.applyControl,
         emitReceipt: (receipt) => {
           options.emitReceipt?.(receipt);
@@ -264,6 +279,7 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
         await encoder.discard({ recording: input.recording, reason: 'capture_failed' }).catch(() => undefined);
         return null;
       });
+      const capture = await captureStarted;
       if (!capture) {
         return {
           status: 'unavailable',
