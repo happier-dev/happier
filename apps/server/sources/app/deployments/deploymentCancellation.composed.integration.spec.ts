@@ -9,7 +9,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDiges
     type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+    DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { db } from '@/storage/db';
@@ -36,7 +37,8 @@ describe('storage-only cancellation through the sole receipt transition route', 
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it.each(['platform', 'platform-retained-builder', 'platform-disconnect', 'platform-disconnect superseded', 'own-server-disconnect', 'own-server-disconnect then fails', 'own-server-disconnect superseded', 'own-server', 'own-server-alias', 'late platform Stop', 'superseded platform Stop', 'provider Cancel', 'provider already live'] as const)(
+    it.each(['platform', 'platform-retained-builder', 'platform-disconnect', 'platform-disconnect superseded',
+        'platform-disconnect rollback', 'platform-disconnect rollback superseded', 'platform-disconnect promote', 'own-server-disconnect', 'own-server-disconnect then fails', 'own-server-disconnect superseded', 'own-server', 'own-server-alias', 'late platform Stop', 'superseded platform Stop', 'provider Cancel', 'provider already live'] as const)(
         'captures and settles %s from persisted target custody through signed HTTP', async target => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const keys = nacl.sign.keyPair();
@@ -71,16 +73,20 @@ describe('storage-only cancellation through the sole receipt transition route', 
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } }) : null;
+        const operation = target.startsWith('platform-disconnect rollback') ? 'rollback'
+            : target === 'platform-disconnect promote' ? 'promote' : 'deploy';
+        const environmentContent = await artifact('deployment-environment.v1');
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
             createdByAccountId: owner.id, controllerMachineId: machineId, buildMachineId: staleBuilder?.id,
-            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-            ...await artifact('deployment-environment.v1') } });
+            protection: operation === 'promote' ? 'production' : 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            ...environmentContent } });
         const native = target.startsWith('own-server');
         const linkContent = await artifact('deployment-target-link.v1');
+        const platformTarget = { targetId: 'platform-test', source: { kind: 'plugin' as const,
+            contribution: { pluginId: 'example.deploy', localId: 'runtime' } }, targetKind: 'platform' };
         const linked = await inTx(tx => linkDeploymentTargetInTx(tx, owner.id, { serverId,
             environmentId: environment.id, expectedRevision: environment.revision, requestKey: crypto.randomUUID(), role: 'runtime',
-            ...(native ? { targetId: target.startsWith('own-server-disconnect') ? 'own-server' : target } : { targetId: 'platform-test', source: { kind: 'plugin' as const,
-                contribution: { pluginId: 'example.deploy', localId: 'runtime' } }, targetKind: 'platform' }),
+            ...(native ? { targetId: target.startsWith('own-server-disconnect') ? 'own-server' : target } : platformTarget),
             machines: native ? [{ machineId, installationId }, ...(member ? [{ machineId: member.id, installationId: member.installationId! }] : [])] : [], ...linkContent }));
         if (staleBuilder) {
             // A revoked retained builder is current placement: linking is new work, so it is
@@ -94,12 +100,37 @@ describe('storage-only cancellation through the sole receipt transition route', 
         const input = { serverId, environmentId: environment.id, expectedRevision: linked.revision,
             targetLinkId: linked.targetLinkId, expectedTargetLinkRevision: linked.targetLinkRevision,
             requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), ...await artifact('deployment-receipt.v1') };
+        let historyEnvironmentId = environment.id;
+        let historyLinkId = linked.targetLinkId;
+        if (operation === 'promote') {
+            const staging = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
+                createdByAccountId: owner.id, controllerMachineId: machineId, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', ...await artifact('deployment-environment.v1') } });
+            const stagingLink = await inTx(tx => linkDeploymentTargetInTx(tx, owner.id, { serverId,
+                environmentId: staging.id, expectedRevision: staging.revision, requestKey: crypto.randomUUID(), role: 'runtime',
+                ...platformTarget, machines: [], ...linkContent }));
+            if (!stagingLink.ok) throw new Error(stagingLink.error);
+            historyEnvironmentId = staging.id;
+            historyLinkId = stagingLink.targetLinkId;
+        }
+        const history = operation === 'deploy' ? undefined : await db.deployment.create({ data: {
+            environmentId: historyEnvironmentId, targetLinkId: historyLinkId, requestedByAccountId: owner.id,
+            operation: 'deploy', state: 'succeeded', startedAt: new Date(), settledAt: new Date(),
+            actionOperationId: crypto.randomUUID(), requestKey: crypto.randomUUID(), ...await artifact('deployment-receipt.v1'),
+        } });
         await withAuthenticatedTestApp(app => { registerExternalActionRoutes(app); registerDeploymentRoutes(app); }, async app => {
-            const path = `/v1/deployments/environments/${environment.id}/deploy`;
-            const { actionOperationId: _actionOperationId, ...actionInput } = input;
-            const reserve = async () => app.inject({ method: 'POST', url: path, payload: input,
+            const deployPath = `/v1/deployments/environments/${environment.id}/deploy`;
+            const path = `/v1/deployments/environments/${environment.id}/${operation}`;
+            const payload = history && operation === 'rollback' ? { ...input, deploymentId: history.id }
+                : history && operation === 'promote' ? { ...input, sourceEnvironmentId: history.environmentId,
+                    sourceDeploymentId: history.id, artifact: 'image', destinationContent: environmentContent }
+                : input;
+            const actionId = operation === 'rollback' ? DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+                : operation === 'promote' ? DEPLOYMENT_PROMOTE_ACTION_ID_V1 : DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+            const { actionOperationId: _actionOperationId, ...actionInput } = payload;
+            const reserve = async () => app.inject({ method: 'POST', url: path, payload,
                 headers: await createSignedExternalActionPostHeadersForTests(app, { accountId: owner.id, machineId, installationId,
-                    privateKey: keys.secretKey, actionId: 'deployments.deploy', actionInput, path, body: input }) });
+                    privateKey: keys.secretKey, actionId, actionInput, path, body: payload }) });
             if (native) {
                 expect((await reserve()).statusCode).toBe(403);
                 expect(await db.deployment.count({ where: { environmentId: environment.id } })).toBe(0);
@@ -108,6 +139,7 @@ describe('storage-only cancellation through the sole receipt transition route', 
             const admitted = await reserve();
             expect(admitted.statusCode, admitted.body).toBe(200);
             const receipt = await db.deployment.findUniqueOrThrow({ where: { id: admitted.json().deploymentId } });
+            expect(receipt.operation).toBe(operation);
             expect(readDeploymentAcceptedExecution(receipt)).toEqual({ v: 1,
                 controller: { machineId, installationId }, ...(native ? { builder: { machineId, installationId } } : {}) });
             const seq = (await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq;
@@ -134,21 +166,26 @@ describe('storage-only cancellation through the sole receipt transition route', 
                 const next = { ...input, expectedRevision: environmentRevision, expectedTargetLinkRevision: (await readLink()).revision,
                     requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), ...await artifact('deployment-receipt.v1') };
                 const { actionOperationId: _nextOperation, ...nextAction } = next;
-                return app.inject({ method: 'POST', url: path, payload: next,
+                return app.inject({ method: 'POST', url: deployPath, payload: next,
                     headers: await createSignedExternalActionPostHeadersForTests(app, { accountId: owner.id, machineId, installationId,
-                        privateKey: keys.secretKey, actionId: 'deployments.deploy', actionInput: nextAction, path, body: next }) });
+                        privateKey: keys.secretKey, actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, actionInput: nextAction, path: deployPath, body: next }) });
             };
             if (target.startsWith('platform-disconnect')) {
                 await recordMachineDisconnect({ accountId: owner.id, machineId }, async () => true, async () => {});
                 const unknown = await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } });
                 expect(unknown).toMatchObject({ state: 'outcome_unknown', revision: running.json().deploymentRevision + 1 });
-                const superseded = target === 'platform-disconnect superseded';
+                const settled = { ...stage, expectedRevision: unknown.revision, kind: 'settle' as const, state: 'succeeded' as const,
+                    expectedTargetLinkRevision: linked.targetLinkRevision };
+                if (target === 'platform-disconnect rollback') {
+                    expect((await transition({ ...settled, expectedRevision: running.json().deploymentRevision })).statusCode).toBe(409);
+                    expect((await transition({ ...settled, expectedTargetLinkRevision: linked.targetLinkRevision + 1 })).statusCode).toBe(409);
+                }
+                const superseded = target.endsWith(' superseded');
                 if (superseded) {
                     const newer = await reserveNext(running.json().revision);
                     expect(newer.statusCode, newer.body).toBe(200);
                 }
-                const confirmed = await transition({ ...stage, expectedRevision: unknown.revision, kind: 'settle', state: 'succeeded',
-                    expectedTargetLinkRevision: linked.targetLinkRevision });
+                const confirmed = await transition(settled);
                 expect(confirmed.statusCode, confirmed.body).toBe(superseded ? 409 : 200);
                 expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } }))
                     .toMatchObject({ state: superseded ? 'outcome_unknown' : 'succeeded' });

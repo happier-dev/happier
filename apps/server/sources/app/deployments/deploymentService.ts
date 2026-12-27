@@ -761,10 +761,10 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         && executionBinding.deploymentStopReceipt?.deploymentId === row.id
         || Boolean(hosted))
         && row.cancelRequestedAt !== null;
-    const reportingStartedDeploy = isController && row.operation === 'deploy' && row.startedAt !== null
+    const reportingStartedRollout = isController && row.operation !== 'teardown' && row.startedAt !== null
         && row.cancelRequestedAt === null;
     // Confirm provider history without reacquiring the effect slot or superseding a newer target receipt.
-    const observedSettlement = (observing || stopping || reportingStartedDeploy) && link.sourceKind === 'plugin' && row.state === 'outcome_unknown'
+    const observedSettlement = (observing || stopping || reportingStartedRollout) && link.sourceKind === 'plugin' && row.state === 'outcome_unknown'
         && input.kind === 'settle' && (input.state === 'succeeded' || input.state === 'running_unverified');
     // A controller that was out of reach and is still carrying out this receipt takes it up again, like a teardown.
     const resumed = !observing && (nativeUnknown || row.operation === 'teardown' && (row.state === 'failed' || row.state === 'outcome_unknown'))
