@@ -1,5 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AxiosError } from 'axios';
 
 import { sendSessionMessage } from './sendSessionMessage';
@@ -17,7 +17,9 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createSocketTransportAdapter, markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -29,8 +31,11 @@ import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { openExternalActionRequesterAccountContextV1, projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import tweetnacl from 'tweetnacl';
 import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import * as installationStore from '@/daemon/identity/store';
@@ -40,6 +45,11 @@ beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSee
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const sockets = vi.hoisted(() => ({ connect: vi.fn(), refuseMachineRpc: false }));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(),
+    async url => (await http.get(url)).data);
+});
 // HTTP and Machine RPC are external boundaries; admission and resume logic stay real.
 vi.mock('axios', async importOriginal => {
   const actual = await importOriginal<typeof import('axios')>();
@@ -148,6 +158,103 @@ describe('a message send after Stop', () => {
     return hold.stop;
   };
   const transport = () => vi.fn(async (_method: string, _request: unknown) => ({ type: 'success', sessionId }));
+
+  it.each(['person', 'disabled', 'foreign'] as const)('preserves %s Voice authority across the signed Account relay', async origin => {
+    const stop = heldStop();
+    if (origin === 'foreign') receiverMetadata.sessionExplicitStopV1 = { ...stop, managerSessionId: 'manager-session' };
+    const currentnessChannel = await createRequesterCurrentnessSocketHarness({ preserveScopedRpcOrigin: true });
+    onTestFinished(() => currentnessChannel.close());
+    const accountId = 'speaker';
+    const custodianAccountId = origin === 'foreign' ? 'manager' : accountId;
+    const tokenBody = Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url');
+    const credentials = { token: `header.${tokenBody}.signature`, credentialProvenance: 'stored_session' as const, encryption: null };
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const { machineId, installationId, serverId, serverIdentityId, serverHttpBaseUrl } = {
+      machineId: 'machine-1', installationId: 'installation-1', serverId: 'profile',
+      serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
+    };
+    const fetchFeatures = vi.spyOn(globalThis, 'fetch').mockImplementation(async request => {
+      const url = String(request);
+      if (!url.endsWith('/v1/features') && !url.endsWith('/v1/features/authenticated')) {
+        throw new Error(`Unexpected fetch request: ${url}`);
+      }
+      return Response.json({ features: { workflows: { enabled: false } }, capabilities: { serverIdentity: { serverIdentityId } } });
+    });
+    onTestFinished(() => { fetchFeatures.mockRestore(); });
+    const target = { kind: 'machine' as const, machineId };
+    const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    const envelope = { v: 1 as const, requestId: 'spoken-send', target,
+      input: { sessionId, message: 'Pick this back up', localId: 'spoken-send', reply: 'none' } };
+    const authentication = { kind: 'account' as const, tokenEpoch: 0 };
+    const authority = resolveInvocationAuthority({ credential: 'account', surface: 'voice',
+      voiceCanApproveRequests: origin !== 'disabled' });
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId, authentication, target,
+      account: { accountId, serverId: serverIdentityId }, context: { actionCaller: { kind: 'host' }, surface: 'voice', authority },
+      requesterPolicy: { requestId: envelope.requestId, input: envelope.input, settings: ActionsSettingsV1Schema.parse({ v: 1 }), settingsVersion: 1 },
+    });
+    if (!invocation || 'ok' in invocation) throw new Error('Voice invocation was refused before relay');
+    const authorization = sealExternalActionRequesterAccountContextV1({
+      authorization: { v: 1, token: 'home-proof', binding: { accountId, custodianAccountId, authentication,
+        accountEncryptionMode: 'plain', serverIdentityId, machineId, installationId, actionId, requestId: envelope.requestId,
+        target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
+      credentials: { token: credentials.token }, invocation,
+      purpose: { kind: 'external_action' }, ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes,
+    });
+    const readSession = http.get.getMockImplementation();
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine: {
+        id: machineId, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
+        access: { custodian: { accountId: custodianAccountId, displayName: 'Manager' },
+          role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+      } } };
+      return readSession?.(url);
+    });
+    const resume = transport();
+    const acceptPending = vi.fn(async (request: { localId: string }) => ({
+      status: 'accepted' as const, localId: request.localId,
+    }));
+    const post = http.post.getMockImplementation();
+    http.post.mockImplementation(async (url: string, body: unknown) => {
+      if (url.endsWith(`/v1/actions/${actionId}/execution-authorization/verify`)) return { status: 200, data: { ok: true } };
+      return post?.(url, body);
+    });
+    const result = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization, surface: 'api',
+      principal: { accountId, authority: 'present_user', authentication }, currentMachineId: machineId,
+      currentAccountId: custodianAccountId, currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
+      currentInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
+      verifyExecutionAuthorization: async () => true,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+      executor: createCliActionExecutorFromCredentials({ credentials }),
+      prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({
+        authorization: request.authorization, purpose: { kind: 'external_action' }, machineId, installationId,
+        installationPrivateKey: installation.secretKey, serverId, serverIdentityId, serverHttpBaseUrl,
+        ...(origin === 'foreign' ? {} : { ownCredentials: credentials, resolveAuthenticatedOwnAccountId: async () => accountId }),
+        isCurrent: async () => true,
+        createExecutor: admitted => createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
+          serverId, serverIdentityId, serverApiUrl: serverHttpBaseUrl, machineId,
+          externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: installationId,
+          machineActionDirectTargetTransport: { machineId, invoke: resume }, machineAdmissionTransport: acceptPending,
+        }),
+      }),
+    });
+    const observed = JSON.stringify(result.kind === 'response' ? result.response : result);
+    if (origin === 'person') {
+      expect(result, observed).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: { status: 'accepted' } } } });
+      expect(resume).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        executionAuthorization: { provenance: 'user_request', requestId: 'spoken-send' },
+      }), expect.anything());
+    } else {
+      expect(result, observed).toMatchObject({ kind: 'response', response: { execution: { ok: true,
+        result: { status: 'held', localId: 'spoken-send', failureCause: { errorCode: origin === 'foreign' ? 'held_by_manager' : 'held_by_person' } } } } });
+      expect(acceptPending).toHaveBeenCalledWith(expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' } }), expect.anything());
+      expect(resume).not.toHaveBeenCalled();
+    }
+  });
 
   it('refuses a Send before writing Pending when a foreign host requires a separate Resume', async () => {
     heldStop();

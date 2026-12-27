@@ -65,7 +65,7 @@ import { actionInputValidationFailure } from '@happier-dev/protocol/actions/exec
 import { prepareRunStartPresetV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { ExecutionRunStartInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>[0]
@@ -665,7 +665,12 @@ export function createCliActionHost(params: CliActionExecutorParams):
     // Ordinary Account host ingress retains its human cause only at its exact
     // credential-backed receiver, after the incumbent Home verifier checks
     // the installed destination's signed request. A raw origin cannot confer it.
-    const privatelyReconciledSession = Boolean(admittedPrivateUiCustody && authorization
+    // Voice Send reaches this receiver with the Session resolved from its signed Machine route.
+    const admittedReconciledSession = Boolean(authorization
+      && (admittedPrivateUiCustody || surface === 'voice'
+        && invocation?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+        && authorization.binding.actionId === invocation.actionId
+        && readRetainedVerifiedExternalActionRequester(authorization))
       && authorization.binding.target.kind === 'machine'
       && authorization.binding.target.machineId === authorization.binding.machineId
       && context?.externalActionTarget?.kind === 'session'
@@ -681,7 +686,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && params.externalActionMachineInstallationId === authorization.binding.installationId
       && context.actionRequestId === authorization.binding.requestId
       && context.defaultSessionMachineId === authorization.binding.machineId
-      && (sameStrictJsonValue(context.externalActionTarget, authorization.binding.target) || privatelyReconciledSession)
+      && (sameStrictJsonValue(context.externalActionTarget, authorization.binding.target) || admittedReconciledSession)
       ? authorization.binding : null;
     // A managed controller keeps its own Account custody. The verified Home
     // root plus exact installed codec preserves the requester's direct click;

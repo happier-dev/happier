@@ -98,7 +98,7 @@ const coldEncryptedSend = 'sends by name to a cold encrypted Session';
 const coldEncryptedSendKey = createSessionDataKeyFixture();
 
 async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol/actions/actionIds').ActionId,
-  input: unknown, actionRequestId: string) {
+  input: unknown, actionRequestId: string, turnOrigin: 'person' | 'synthetic' = 'person') {
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const actionAccount = await captureLazyActionAccountContext(homeA);
   const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
@@ -107,7 +107,7 @@ async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol
     client: new DaemonVoiceAgentClient(actionAccount.accountLifetime.scope), voiceAgentId: 'refused-action-run', backend: 'daemon',
     rpcSessionId: 'voice-refusal-carrier', agentBackendId: 'codex',
     actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
-    toolTurnContext: { current: { turnOrigin: 'person' } },
+    toolTurnContext: { current: { turnOrigin } },
   };
   try {
     const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
@@ -1356,6 +1356,57 @@ describe('voice tool handlers', () => {
     expect(JSON.parse(result), result).toMatchObject({ ok: true, status: 'accepted' });
     expectVoicePendingInput('s1', 'hi');
 
+  });
+
+  it.each(['Local', 'Hosted'] as const)('carries the person’s Voice authority and the stopped Send outcome (%s)', async route => {
+    const { createDefaultRealtimeToolBarrier } = await import('./defaultRealtimeToolBarrier');
+    const { resolveVoiceToolResultHumanSummary } = await import('@/voice/context/resolveVoiceToolResultHumanSummary');
+    const { t } = await import('@/text');
+    const previous = account.request.getMockImplementation();
+    if (!previous) throw new Error('Voice Home boundary is missing');
+    const authorities: string[] = [];
+    const held = SessionMessageSendResultV1Schema.parse({ status: 'held', localId: 'stopped-send',
+      code: 'session_input_target_unavailable',
+      failureCause: projectActionFailureCauseV1({ code: 'held_by_person' }, 'session.message.send', { allowUnknownErrorCode: true }),
+    });
+    const boundary = await createExternalActionAccountHttpBoundary({
+      serverUrl: homeUrlA, serverIdentityId: 'srv_voice_tools_a', accountId: 'account-a', machineId: 'm1',
+      actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, tokenEpoch: 0,
+      execute: (_input, { invocation }) => {
+        authorities.push(invocation.authority);
+        return held;
+      },
+    });
+    account.request.mockImplementation(async (request, init) =>
+      await boundary.handle(new URL(String(request)), init) ?? previous(request, init));
+    const input = { sessionId: 's1', message: 'Pick this back up', localId: 'stopped-send', reply: 'none' };
+    const prefs = { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false };
+    const barrier = createDefaultRealtimeToolBarrier({ resolveSessionId: () => 's1', currentServerId: homeA,
+      readRedactionPrefs: () => prefs, submitResults: async () => {}, continueResponse: async () => {} });
+    try {
+      const run = async (turnOrigin: 'person' | 'synthetic', requestId: string) => {
+        if (route === 'Local') {
+          const { execution } = await executeReverseVoiceAction(SESSION_MESSAGE_SEND_ACTION_ID_V1, input, requestId, turnOrigin);
+          return { errorCode: !execution.ok ? execution.errorCode : undefined,
+            summary: resolveVoiceToolResultHumanSummary({ ...prefs, toolName: 'action_execute',
+              toolInput: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input }, toolResult: execution }) };
+        }
+        const { results } = await barrier.run({ responseId: requestId, turnOrigin,
+          calls: [{ v: 1, responseId: requestId, callId: requestId, order: 0, toolName: 'sendSessionMessage', arguments: input }] });
+        return results[0];
+      };
+      account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
+      await run('person', 'voice-person-send');
+      expect(authorities).toEqual(['present_user']);
+      expect(await run('synthetic', 'voice-self-report')).toMatchObject({ errorCode: 'voice_tool_requires_user_input' });
+      expect(authorities).toEqual(['present_user']);
+      account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: false });
+      expect(await run('person', 'voice-switch-off-send')).toMatchObject({ summary: t('errors.sessionHeldByPerson') });
+      expect(authorities).toEqual(['present_user', 'account_automation']);
+    } finally {
+      barrier.dispose();
+      account.request.mockImplementation(previous);
+    }
   });
 
   it.each(['named', 'generic'] as const)('sends a message only for the person, and otherwise has Voice ask first (%s)', async route => {
