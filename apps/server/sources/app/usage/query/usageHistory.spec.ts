@@ -7,6 +7,7 @@ import type { UsageAnalyticsSnapshot } from '../usageQueryService';
 import type { UsageAnalyticsPopulation } from './projectUsageAnalyticsPopulation';
 import type { ScopedUsageContribution } from './resolveScopedUsageContributions';
 import { toScopedUsageEventRow } from './scopedUsageEventRow';
+import { projectScopedUsageContribution } from './buildUsageResultProjection';
 import { UsageHistory } from './usageHistory';
 
 type Row = UsageAnalyticsSnapshot['rows'][number];
@@ -60,6 +61,32 @@ describe('the history of a period', () => {
             .toEqual([[7, 1, 5], [8, 3, 15], [15, 2, 10], [24, 3, 15]]
                 .map(([at, count, tokens]) => [noon + at! * minute, count, tokens]));
         expect(held).toBe(1);
+    });
+
+    it.each([false, true])('preserves connected-account attribution in quarter summaries (paged: %s)', paged => {
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: noon, endMs: noon + 60 * minute } });
+        const history = new UsageHistory([{ query, timeZoneOffsetsMinutes: [0], single: paged, paged, modelOrder: false }]);
+        const connectedAccount = { service: { pluginId: 'acme.accounts', localId: 'native' }, accountId: 'account-a' };
+        history.add(['a', 'b'].map((id, index) => {
+            const row = reply(id, noon + index * minute);
+            return toScopedUsageEventRow({ ...row, metadata: { ...row.metadata as Record<string, unknown>,
+                usageAttribution: { v: 1, turnId: row.turnId, source: { kind: 'native', connectedAccount } },
+            } });
+        }));
+        const steps = history.project(undefined, () => false);
+        let next = steps.next();
+        while (!next.done) next = steps.next();
+        const { detail, totalContributions } = next.value[0]!;
+        if (paged) {
+            expect(detail?.length).toBe(2);
+            expect([0, 1].map(index => projectScopedUsageContribution(detail!.read(index).row))).toMatchObject([
+                { turnId: 'turn-a', connectedAccount }, { turnId: 'turn-b', connectedAccount },
+            ]);
+        }
+        expect(totalContributions.map(projectScopedUsageContribution)).toMatchObject([
+            { connectedAccount, providerSource: 'native', providerAttribution: 'known', turnId: null,
+                eventCount: 2, tokens: { total: 10 }, cost: { estimatedUsd: 0.2 } },
+        ]);
     });
 
     it('releases captured rows after replaying every conversation, before publishing any population', () => {

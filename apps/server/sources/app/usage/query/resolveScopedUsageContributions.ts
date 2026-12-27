@@ -4,6 +4,7 @@ import {
     UsageNativeAccountingSubjectSchema,
     type UsageAccountingCoverageReason,
     type UsageAccountingMetadata,
+    type UsageAnalyticsContribution,
     type UsageAnalyticsQueryRequest,
     type UsageAnalyticsSourceContext,
     type UsageAnalyticsTokens,
@@ -138,6 +139,9 @@ export interface ScopedUsageEventRow {
     contributingEventIds?: readonly string[];
 }
 
+export type UsageContributionProviderAttribution = Pick<UsageAnalyticsContribution,
+    'providerId' | 'providerConnectionId' | 'providerAttribution' | 'providerSource' | 'connectedAccount'>;
+
 export interface ScopedUsageContribution extends ScopedUsageEventRow {
     tokens: UsageAnalyticsTokens;
     contributingEventIds: readonly string[];
@@ -146,7 +150,9 @@ export interface ScopedUsageContribution extends ScopedUsageEventRow {
     coverageReasons?: readonly UsageAccountingCoverageReason[];
     /** The recorded activity of a joined row, whose own events are not listed. */
     eventCount?: number;
-    [joinedUsageContributions]?: JoinedUsageContributions;
+    [joinedUsageContributions]?: JoinedUsageContributions & Readonly<{
+        attribution: UsageContributionProviderAttribution;
+    }>;
 }
 
 /** Recorded activity. A total that repeats counted messages is evidence for them, not more work. */

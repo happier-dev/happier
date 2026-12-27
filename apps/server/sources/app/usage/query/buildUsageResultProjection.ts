@@ -4,17 +4,15 @@ import { projectUsageContributionTokenCategories } from '@happier-dev/protocol/u
 import { readUsageRequestAttribution } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import { isScopedUsageTurnDelta, readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { resolveUsageContributionDimensionKey } from "@happier-dev/protocol/usage/usageCost";
-import { joinedUsageContributions, readJoinedUsageContributions, usageContextOrder, type UsageContextOrder } from '@happier-dev/protocol/usage/usageJoinedContributions';
+import { joinedUsageContributions, usageContextOrder, type UsageContextOrder } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import { hasWholeUsageTokenCategories, resolveObservedUsageTokenCategories } from "@happier-dev/protocol/usage/usageTokenCategories";
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from "@happier-dev/protocol/providers/ids";
 
-import { usageContributionEventCount, type ScopedUsageContribution } from "./resolveScopedUsageContributions";
+import { usageContributionEventCount, type ScopedUsageContribution, type UsageContributionProviderAttribution } from "./resolveScopedUsageContributions";
 import { resolveUsageContributionSourceContext } from "./resolveScopedUsageContributions";
 import { projectUsageCoverageEvidence, type UsageCoverageEvidence } from './projectUsageCoverageEvidence';
 
 type RankedCoverage = UsageAnalyticsCoverage["ranked"][number];
-type UsageContributionProviderAttribution = Pick<UsageAnalyticsContribution,
-    'providerId' | 'providerConnectionId' | 'providerAttribution' | 'providerSource' | 'connectedAccount'>;
 
 /** Resolve the response's witnessed source without treating current runtime dimensions as attribution. */
 export function resolveUsageContributionProviderAttribution(row: ScopedUsageContribution): UsageContributionProviderAttribution {
@@ -57,13 +55,13 @@ export function projectScopedUsageContribution(row: ScopedUsageContribution): Us
 
 function projectScopedUsageContributionWithCategories(row: ScopedUsageContribution,
     categories: UsageObservationTokens | null): UsageAnalyticsContribution {
-    const joined = readJoinedUsageContributions(row);
+    const joined = row[joinedUsageContributions];
     const contextOrder = (row as UsageContextOrder)[usageContextOrder];
     return {
         id: row.id, eventCount: usageContributionEventCount(row), context: { usedTokens: row.contextUsedTokens, windowTokens: row.contextWindowTokens },
         observedAtMs: row.observedAt.getTime(), sessionId: row.sessionId, turnId: row.turnId,
         agentId: row.agentId, modelId: row.modelId, backendMode: row.backendMode, machineId: row.machineId ?? null, projectKey: row.projectKey,
-        ...resolveUsageContributionProviderAttribution(row),
+        ...(joined?.attribution ?? resolveUsageContributionProviderAttribution(row)),
         workspaceId: row.workspaceId, source: row.source, sourceContext: resolveUsageContributionSourceContext(row), tokens: row.tokens, cost: row.cost,
         ...(categories ? { tokenCategories: categories } : {}),
         ...(joined ? { [joinedUsageContributions]: joined } : {}),
