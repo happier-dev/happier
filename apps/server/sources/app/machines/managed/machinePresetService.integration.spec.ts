@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -30,6 +31,8 @@ import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
+import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { registerSessionDeleteRoute } from '@/app/api/routes/session/registerSessionDeleteRoute';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inTx, type Tx } from "@/storage/inTx";
 import { createQualifiedConnectedAccountIdentityDigest } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
@@ -1836,6 +1839,73 @@ describe("Machine preset relational owner", () => {
         expect(await admitBirth()).not.toBe(false);
         const other = await admitManagedAcquire({ ...request(`other-member-local-${end}`), requesterAccountId: otherMember.id });
         expect(other.machine.id).not.toBe(first.machine.id);
+    });
+
+    it('finds the kept sandbox after its owner deletes its only Session', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const controller = await seedCurrentProvisioner(accountId, homeId);
+        await db.machine.update({ where: { id: controller.machineId },
+            data: { installationPublicKey: tweetnacl.sign.keyPair().publicKey } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: { id: poolId, accountId, name: storedPlainPrivateLabel('Kept sandbox pool'),
+            members: { create: { machineId: controller.machineId, priorityTier: 0 } } } });
+        const id = 'preset-kept-after-owner-delete';
+        const definition = taggedPlainPreset({ id, homeId, owner: { kind: 'account', accountId }, name: 'Kept sandbox',
+            privateFields: { launch }, controllerPoolId: poolId, simultaneousLimit: { maximum: 1 },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const saved = await requestPreset(accountId, 'create', definition);
+        expect(saved.statusCode, saved.body).toBe(200);
+        const start = (requestId: string) => admitManagedAcquire({
+            custodianAccountId: accountId, requesterAccountId: accountId, requestEnvelopeDigest: requestId,
+            input: { requestId, continuationPresent: false, acquisitionMode: 'resource-bound', reuseIdle: true,
+                input: { selection: { kind: 'preset', homeId, id, revision: 0 }, controller } },
+        });
+        const first = await start('owner-kept-first');
+        const managedId = first.machine.id;
+        const correlation = { homeId, managedId, controller, requestId: 'owner-kept-first', expectedIntentRevision: 0 };
+        await submitManagedAcquire(correlation);
+        await reportManagedAcquire({ ...correlation, result: { kind: 'bound' }, presetContent: definition.content,
+            resourceIdentityCommitment: 'A'.repeat(43) });
+
+        const app = createAuthenticatedTestApp();
+        const repositoryPresence = vi.fn(async () => ({ ok: true as const, result: { status: 'present' } }));
+        app.decorate('forwardRpcForUser', repositoryPresence);
+        registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => [{
+            data: { clientType: 'machine-scoped', userId: accountId, machineId: controller.machineId },
+        }] }) } });
+        registerSessionCreateOrLoadRoute(app);
+        registerSessionDeleteRoute(app);
+        const headers = { 'x-test-user-id': accountId, 'x-happier-account-stored-content-protocol': '4' };
+        const resolveLocality = async () => {
+            const response = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve', headers,
+                payload: { poolId, requestKey: 'kept-owner-locality', purpose: 'managed-preset',
+                    preset: { homeId, id, revision: 0 },
+                    repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier/example' } } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        try {
+            expect(await resolveLocality()).toMatchObject({ kind: 'resolved', repositoryLocality: 'not_found' });
+            await expect(start('owner-kept-before-birth')).rejects.toMatchObject({ code: 'preset_limit_reached' });
+            expect((await start('owner-kept-first')).machine.id).toBe(managedId);
+
+            const born = await app.inject({ method: 'POST', url: '/v1/sessions', headers,
+                payload: { tag: 'owner-kept-session', metadataLayoutVersion: 1, encryptionMode: 'plain',
+                    sharedMetadata: { ciphertext: '{"v":1}' }, ownerMetadata: { t: 'plain', v: { v: 1 } },
+                    managedCreation: { homeId, managedId, controller } } });
+            expect(born.statusCode, born.body).toBe(200);
+            const sessionId = born.json().session.id;
+            const deleted = await app.inject({ method: 'DELETE', url: `/v1/sessions/${sessionId}`, headers });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect(await db.session.count({ where: { managedCreationId: managedId } })).toBe(0);
+
+            expect.soft(await resolveLocality()).toMatchObject({ kind: 'resolved', repositoryLocality: 'matched' });
+            expect.soft(repositoryPresence).toHaveBeenCalledWith(expect.objectContaining({
+                params: expect.objectContaining({ managedId, requesterAccountId: accountId }),
+            }));
+            await expect(start('owner-kept-next')).resolves.toMatchObject({ machine: { id: managedId } });
+        } finally { await app.close(); }
     });
 
     it('reuses only an unoccupied kept local resource from the same custodian and preset configuration', async () => {
