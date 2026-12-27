@@ -10,7 +10,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { buildCatalogAppTemplateBindings } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { createDeploymentDumpBackupSourceIdV1, createDeploymentVolumeBackupSourceIdV1,
-    prepareDeploymentTemplateInstantiationV1, type DeploymentTemplateInstantiationPreparationInputV1 } from '@happier-dev/deployments';
+    prepareDeploymentTemplateInstantiationV1, readDeploymentDatabaseRuntimeNameV1, type DeploymentTemplateInstantiationPreparationInputV1 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { createOwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { StoredCredentials } from '@/persistence';
@@ -95,10 +95,9 @@ export function readPreviewTemplateNativeDataForHost(content: Readonly<{
     readonly Readonly<{ service: string; database: string }>[] {
     return (content.template?.data ?? []).map(declaration => {
         if (declaration.logicalBackup?.adapter !== 'postgres-v1') return refuse('unsupported_action');
-        const database = content.bindings.find(binding => binding.purpose === 'variable'
-            && binding.name === declaration.variables?.database)?.source;
-        if (database?.kind !== 'value') return refuse('unsupported_action');
-        return { service: declaration.service, database: database.value };
+        const database = readDeploymentDatabaseRuntimeNameV1(declaration, content.bindings);
+        if (database === null) return refuse('unsupported_action');
+        return { service: declaration.service, database };
     });
 }
 
