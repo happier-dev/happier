@@ -709,13 +709,13 @@ export type WorkflowsActionInputById = {
             maxActiveRuns?: null | number | undefined;
         };
         automationId: string;
-        expectedRevision: number;
         armingIssuer?: 'private_provision_broker' | undefined;
         armingCustody?: 'device' | 'hosted' | undefined;
         termsAcceptance?: undefined | {
             version: '2026-12-06';
         };
         triggerId?: string | undefined;
+        expectedRevision?: number | undefined;
         confirmLegacyConversion?: true | undefined;
         privateGscEnrollment?: undefined | ActionDtoShape_0508fadf1274c7d6;
     };

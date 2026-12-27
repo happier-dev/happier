@@ -339,7 +339,9 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.alerts.removeDestination'
     | 'machineServices.healthSetup.alerts.saved'
     | 'machineServices.healthSetup.alerts.selectionUnavailable'
+    | 'machineServices.healthSetup.alerts.setInPlugins'
     | 'machineServices.healthSetup.alerts.test'
+    | 'machineServices.healthSetup.alerts.testNotSetUp'
     | 'machineServices.healthSetup.alerts.testOff'
     | 'machineServices.healthSetup.alerts.testPaused'
     | 'machineServices.healthSetup.alerts.testSent'
@@ -12086,7 +12088,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.alerts.removeDestination",
   "machineServices.healthSetup.alerts.saved",
   "machineServices.healthSetup.alerts.selectionUnavailable",
+  "machineServices.healthSetup.alerts.setInPlugins",
   "machineServices.healthSetup.alerts.test",
+  "machineServices.healthSetup.alerts.testNotSetUp",
   "machineServices.healthSetup.alerts.testOff",
   "machineServices.healthSetup.alerts.testPaused",
   "machineServices.healthSetup.alerts.testSent",
