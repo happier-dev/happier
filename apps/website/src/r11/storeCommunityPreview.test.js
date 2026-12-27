@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
+import { freezeWave2StoreArtifactContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { freezeRegistryWorkflowV1 } from '@happier-dev/protocol/registries';
 import { freezePublishedDesignSystemV1, freezePublishedDesignTemplateV1 } from '../../../../packages/plugins/design/src/artifacts/publishedDesignContentV1';
@@ -53,6 +54,55 @@ describe('renderCommunityListingMarkdown', () => {
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 
 describe('mountCommunityPayloadPreview', () => {
+  it.each([
+    { scenario: 'with frontmatter', frontmatter: '---\nname: garden-notes\ndescription: Organize garden notes\n---\n\n' },
+    { scenario: 'without frontmatter', frontmatter: '' },
+  ])('discloses a published Skill $scenario as readable text with every bundled file named', async ({ frontmatter }) => {
+    const encodeText = (text) => encodeBase64(new TextEncoder().encode(text));
+    const skillMd = frontmatter + 'Use the label meadow for new garden notes.';
+    const notes = 'Group notes by season.\nKeep the original dates.';
+    const image = Uint8Array.of(0xff, 0x00, 0xfe, 0x01);
+    const imageBytes = encodeBase64(image);
+    const header = { v: 1, kind: 'prompt_bundle.v2', title: 'Garden notes', bundleSchemaId: 'skills.skill_md_v1' };
+    const frozen = freezeWave2StoreArtifactContentV1('promptBundle', {
+      header,
+      body: JSON.stringify({
+        v: 1,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        entries: [
+          { path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeText(skillMd) },
+          { path: 'references/notes.md', contentKind: 'utf8', contentBase64: encodeText(notes) },
+          { path: 'assets/garden.png', contentKind: 'binary', contentBase64: imageBytes },
+        ],
+      }),
+    });
+    expect(frozen).not.toBeNull();
+
+    const host = document.createElement('div');
+    const dispose = await mountCommunityPayloadPreview({
+      container: host,
+      item: { slug: 'item-community-garden-notes', title: 'Garden notes', version: '1', kind: 'promptBundle' },
+      readPayload: async () => ({
+        payload: { kind: 'promptBundle', version: '1', artifactKind: header.kind, ...frozen },
+      }),
+    });
+    try {
+      const disclosure = host.querySelector('details');
+      disclosure.open = true;
+      const text = disclosure.querySelector('pre').textContent;
+      expect(text).toContain(skillMd);
+      expect(text).toContain(notes);
+      expect(text).toContain('references/notes.md');
+      expect(text).toContain('assets/garden.png');
+      expect(text).not.toContain(imageBytes);
+      expect(text).not.toContain(new TextDecoder().decode(image));
+      expect(text).not.toContain('contentBase64');
+    } finally {
+      dispose();
+    }
+  });
+
   it('mounts the shared Workflow viewer from a live Community version payload', async () => {
     const payload = freezeRegistryWorkflowV1({
       version: '3',
