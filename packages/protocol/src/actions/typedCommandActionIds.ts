@@ -36,7 +36,7 @@ const LETS_OTHERS_IN: readonly ActionId[] = [
 /** The Home takes these only from the App's sign-in. Without a request the command could only be refused. */
 const TAKEN_FROM_APP_ONLY: readonly ActionId[] = [
   MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, MACHINE_ACCESS_LEAVE_ACTION_ID_V1, 'machines.replacement.set', 'machines.replacement.clear',
-  'account.password.enroll', 'account.password.change', 'account.email.change.request',
+  'account.password.enroll', 'account.password.change',
   'account.apiTokens.approvalProfile.retry',
 ];
 

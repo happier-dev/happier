@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { reloadConfiguration } from '@/configuration';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -230,10 +231,13 @@ describe('trusted interactive CLI Account Security vertical', () => {
     },
   );
 
-  it('refuses Account security mutations for API-token callers with present_user_required and no effects', async () => {
+  it.each([
+    { args: ['password', 'change'], path: '/v1/account/password/change' },
+    { args: ['email', 'change-request', '--email', 'replacement@example.test'], path: '/v1/account/email/change/request' },
+  ])('refuses $args with an API token before contacting Home', async ({ args, path }) => {
     const app = fastify();
     let hits = 0;
-    app.post('/v1/account/password/change', async () => {
+    app.post(path, async () => {
       hits += 1;
       return { v: 1, status: 'updated' };
     });
@@ -243,16 +247,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       await writeCredentialsTokenOnly({ token: 'interactive' });
       const tokenId = '12345678-1234-4234-8234-123456789abc';
       env.patch({ HAPPIER_TOKEN: `hap_v1_${tokenId}_${'A'.repeat(43)}` });
-      await handleAuthCommand([
-        'password',
-        'change',
-        '--current-password',
-        'fifteen characters here',
-        '--new-password',
-        'sixteen characters here!',
-        '--yes',
-        '--json',
-      ]);
+      await handleAuthCommand([...args, '--json']);
       const envelope = JSON.parse(output.text());
       expect(envelope.ok).toBe(false);
       expect(envelope.error.code).toBe('present_user_required');
@@ -342,7 +337,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
         v: 2, kind: 'terminal', authority: 'account_automation',
         evidence: [{ kind: 'home_method', methodId: 'email_password' }],
       }) });
-      await handleAuthCommand([...args, ...(args[1] === 'change-complete' ? [] : ['--yes']), '--json']);
+      await handleAuthCommand([...args, '--json']);
       expect(JSON.parse(output.text())).toMatchObject({
         ok: false,
         error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) },
@@ -380,6 +375,65 @@ describe('trusted interactive CLI Account Security vertical', () => {
       readStdin.mockRestore();
       output.restore();
       restore();
+      await app.close();
+    }
+  });
+
+  it.each([
+    { setting: 'default', override: {} },
+    { setting: 'Ask first', override: { approvalRequiredSurfaces: ['cli'] } },
+    { setting: 'Off', override: { enabled: false } },
+  ])('handles a typed email change with $setting', async ({ setting, override }) => {
+    const actionId = 'account.email.change.request';
+    const email = 'replacement@example.test';
+    const token = 'interactive';
+    const app = fastify();
+    const features = registerAccountHomeHttp(app, {
+      accountId: 'account-1',
+      serverId: 'srv_home',
+      settings: { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: override } }) },
+    });
+    const artifacts = registerAccountArtifactRoutes(app, 'account-1', { encryptionMode: 'plain' });
+    const requests: unknown[] = [];
+    app.get('/v1/features', async () => features);
+    app.get('/v1/features/authenticated', async () => features);
+    app.post('/v1/account/email/change/request', async request => {
+      expect(request.headers.authorization).toBe('Bearer ' + token);
+      requests.push(request.body);
+      return { v: 1, status: 'verification_sent' };
+    });
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    vi.unstubAllGlobals();
+    env.patch({ HAPPIER_SERVER_URL: origin, HAPPIER_PUBLIC_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin,
+      HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' });
+    reloadConfiguration();
+    const output = captureConsoleText();
+    try {
+      await writeCredentialsTokenOnly({ token });
+      await handleAuthCommand(['email', 'change-request', '--email', email, '--json']);
+      const result = JSON.parse(output.text());
+      if (setting === 'default') {
+        expect(result).toMatchObject({ ok: true, data: { status: 'verification_sent' } });
+        expect(requests).toEqual([{ v: 1, email }]);
+      } else {
+        expect(requests).toEqual([]);
+        if (setting === 'Off') {
+          expect(result).toMatchObject({ ok: false, error: { code: 'action_disabled' } });
+        } else {
+          expect(result).toMatchObject({ ok: true, data: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+          const stored = artifacts.read(result.data.artifactId);
+          if (!stored) throw new Error('Missing approval request');
+          const body = decodePlainArtifactStoredContent(stored.body);
+          if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') {
+            throw new Error('Missing approval request body');
+          }
+          expect(ApprovalRequestV2Schema.parse(JSON.parse(body.body))).toMatchObject({
+            actionId, status: 'open', actionArgs: { v: 1, email },
+          });
+        }
+      }
+    } finally {
+      output.restore();
       await app.close();
     }
   });

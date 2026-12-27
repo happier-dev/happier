@@ -151,10 +151,15 @@ email and effective security state. An ordinary API token and an installed
 built-in or external plugin can use that read when its Action surface is enabled;
 neither gets a privileged plugin-only path.
 
-Password enrollment, change, removal, and sign-in-email replacement stay on
-Happier's interactive UI and CLI hosts. They collect secrets locally and require
-present-user authority, so they are not published through the generic API, MCP,
-agent, or plugin Action catalogs.
+Password changes require present-user authority. An agent can request the
+password Action, and the password form opens in your signed-in App.
+
+To change your sign-in email from a trusted interactive CLI sign-in, run
+`happier auth email change-request --email <new-email>`. The command sends the
+verification link without a terminal question. If you set this Action to
+**Ask first** for the CLI, approve the request before the link is sent.
+**Off** prevents the request. Open the verification link at the new address
+in the App.
 
 ## Recover access
 
