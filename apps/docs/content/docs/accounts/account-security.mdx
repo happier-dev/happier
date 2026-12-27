@@ -154,12 +154,9 @@ neither gets a privileged plugin-only path.
 Password changes require present-user authority. An agent can request the
 password Action, and the password form opens in your signed-in App.
 
-To change your sign-in email from a trusted interactive CLI sign-in, run
-`happier auth email change-request --email <new-email>`. The command sends the
-verification link without a terminal question. If you set this Action to
-**Ask first** for the CLI, approve the request before the link is sent.
-**Off** prevents the request. Open the verification link at the new address
-in the App.
+Change your sign-in email in the App, under Account Security, then open the
+verification link at the new address. A computer signed in with the CLI can't
+change it: `happier auth email change-request` points you to the App.
 
 ## Recover access
 
