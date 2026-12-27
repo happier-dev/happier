@@ -1013,6 +1013,29 @@ it('opens a kind a Community Index gained after it was added, without adding the
     expect(screen.findByTestId('store.listing.failed')).toBeNull();
 });
 
+it('revalidates the Community list on return to the Store', async () => {
+    const { serve, sourceId } = await setup('warm-community-list', 'workflow',
+        async () => Response.json({ v: 1, kind: 'happier-catalog', items: [] }));
+    const listing = (itemId: string, title: string) => ({
+        summary: { sourceId, kind: 'workflow', itemId, title, version: '1' },
+    });
+    let items = [listing('old', 'Old checklist'), listing('kept', 'Kept checklist')];
+    serve(async path => path === '/v1/community-index/catalog.json'
+        ? Response.json({ v: 1, kind: 'happier-catalog', items }) : null);
+    const { StoreKindPage } = await import('./StoreKindPage');
+    const open = () => renderStoreRoute({ view: 'kind', kind: 'workflow' }, <StoreKindPage kind="workflow" presented />);
+
+    const first = await open();
+    await waitForHomeGovernance(() => expect(first.screen.getTextContent()).toContain('Old checklist'));
+    await first.screen.unmount();
+
+    items = [listing('new', 'New checklist'), listing('kept', 'Kept checklist')];
+    const returned = await open();
+    await waitForHomeGovernance(() => expect(returned.screen.getTextContent()).toContain('New checklist'));
+    expect(returned.screen.getTextContent()).toContain('Kept checklist');
+    expect(returned.screen.getTextContent()).not.toContain('Old checklist');
+});
+
 it('lists a kind a Community Index gained after it was added', async () => {
     // The built-in Community Index answers too; it holds nothing here.
     const { answer, sourceId } = await setup('asset-listed-later', 'workflow',

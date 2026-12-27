@@ -45,6 +45,10 @@ import { BotTemplatePreviewResultV1Schema } from '@happier-dev/protocol/bots/tem
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogSnapshots } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 
+function isCommunityRegistrySource(source: RegistrySourceDescriptorV1): boolean {
+    return source.format === 'happier-catalog' && 'url' in source && isCommunityIndexCatalogUrlV1(source.url);
+}
+
 function sourceSuppliers(source?: RegistrySourceDescriptorV1 | null) {
     return source?.origin.kind === 'plugin' ? source.origin.suppliers : undefined;
 }
@@ -488,11 +492,11 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 const revision = registrySourceRevision([source]);
                 const held = memo.values.get(key);
                 const cached = held?.revision === revision && 'pages' in held.value ? held.value : null;
-                // A settled unreachable source remains named and retryable. Reopening
-                // consumes that admitted result; explicit Retry refreshes it below.
+                // Community navigation revalidates through HTTP. Keep the prior page
+                // for failure recovery, and share any request already in flight.
                 const reusable = cached?.pages.every(page => page.status.state === 'ok' || page.status.state === 'unreachable' || page.status.state === 'rate_limited'
                     && (page.status.retryAt === undefined || page.status.retryAt > Date.now()));
-                if (cached && !args.refresh && reusable) return project(cached);
+                if (cached && !args.refresh && reusable && !isCommunityRegistrySource(source)) return project(cached);
                 if (options?.debounceRegistryQuery && source.format === 'open-vsx' && query?.trim() && !input.cursor && !args.refresh) {
                     await waitForRegistrySearch(context.signal);
                 }
@@ -533,8 +537,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         const sourceIds = 'sourceId' in admitted ? [admitted.sourceId] : 'sourceIds' in admitted ? admitted.sourceIds : undefined;
         const sources = memoCandidate ? await readSourcesWith(context.signal, args.refresh === true || options?.explicitRefresh === true) : [];
         // A Community exact read must revalidate before disclosing a potentially withdrawn item.
-        const cacheable = memoCandidate && !(read && sources.some(source => source.id === args.sourceId
-            && source.format === 'happier-catalog' && 'url' in source && isCommunityIndexCatalogUrlV1(source.url)));
+        const cacheable = memoCandidate && !(read && sources.some(source => source.id === args.sourceId && isCommunityRegistrySource(source)));
         const revision = cacheable ? registrySourceRevision(sources, sourceIds) : '';
         const machineId = appCheck ? carrierForSource()
             : context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined;
