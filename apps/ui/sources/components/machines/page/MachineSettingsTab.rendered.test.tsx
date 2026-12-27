@@ -238,6 +238,14 @@ it('Settings chooses the terminal in place (lab b5): a select that writes the ke
   expect(storage.getState().settings.sessionTerminalHostByMachineId['settings-machine']).toBe('zellij');
 });
 
+it('Settings offers no terminal host where Separate users is on, and says so', async () => {
+  const screen = await mountSettings({ metadata: { platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } });
+  const card = screen.findAllByType(SettingCard).find((node) => node.props.testID === 'machine-settings-terminal');
+  expect(card?.props.control).toBeUndefined();
+  expect(card?.props.value).toBe(t('machineDetailPage.settingsTab.directly'));
+  expect(screen.getTextContent()).toContain(t('machineDetailPage.settingsTab.directlySeparateUsers'));
+});
+
 it('Settings says why tmux cannot be chosen once the Terminal page has found it missing, and does not write it', async () => {
   const screen = await mountSettings();
   probe.rpc.mockResolvedValue({

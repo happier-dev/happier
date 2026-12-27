@@ -12092,6 +12092,7 @@ const machineDetailPageTranslations = { ca: translated({
                 upkeepDescription: "Com hi arriben els teus dispositius, i si el seu Happier està en bon estat.",
                 terminal: "On s’executen les seves ordres.",
                 directly: "Directament",
+                directlySeparateUsers: "Amb els usuaris separats, les sessions d’aquí sempre s’executen directament.",
                 agentsRunAsTitle: "Els agents s’executen com a",
                 agentsRunAs: "L’usuari de Linux amb què s’executen els agents.",
                 whereSessionsRun: "Directament o en un sandbox, segons el tipus de feina.",
@@ -21520,6 +21521,7 @@ const terminalWorkspaceTranslations = { ca: {
         agentTerminalHost: ({ agent, host }: { agent: string; host: string }) => `Terminal de ${agent} · ${host}`,
         agentTerminalHint: ({ agent }: { agent: string }) => `Mira què fa ${agent} i respon-li`,
         agentNotAttachable: "Aquesta sessió no s’executa en un terminal. Les sessions noves a tmux, zellij o herdr sí que en tenen.",
+        agentSeparateUsers: "No disponible amb els usuaris separats. Fes servir el xat o el Shell.",
         actionFailed: "No ha funcionat. Torna-ho a provar.",
         splitRefused: {
             noRoom: "No hi ha prou espai per dividir aquest terminal",

@@ -11,6 +11,16 @@ const ReleasedSessionTmuxMachineOverrideSchema = z.object({
 });
 
 describe('resolveTerminalSpawnOptions', () => {
+    it.each([
+        ['Separate users on', { platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } }, null],
+        ['one shared Agent user', { platform: 'linux', agentIsolation: { enabled: true } }, { mode: 'zellij' }],
+        ['Separate users off', { platform: 'linux', agentIsolation: { enabled: false } }, { mode: 'zellij' }],
+        ['facts not known', null, { mode: 'zellij' }],
+    ] as const)('starts in the chosen terminal host unless Separate users is on: %s', (_case, machineMetadata, expected) => {
+        const settings = { ...settingsDefaults, sessionTerminalHost: 'zellij' as const };
+        expect(resolveTerminalSpawnOptions({ settings, machineId: 'm1', machineMetadata })).toEqual(expected);
+    });
+
     it('returns null when tmux is disabled', () => {
         const settings: any = {
             ...settingsDefaults,

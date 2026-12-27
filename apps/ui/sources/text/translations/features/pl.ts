@@ -12127,6 +12127,7 @@ const machineDetailPageTranslations = { pl: translated({
                 upkeepDescription: "Jak twoje urządzenia się z nim łączą i czy jego Happier działa poprawnie.",
                 terminal: "Gdzie działają jego polecenia.",
                 directly: "Bezpośrednio",
+                directlySeparateUsers: "Przy oddzielnych użytkownikach sesje działają tu zawsze bezpośrednio.",
                 agentsRunAsTitle: "Agenci działają jako",
                 agentsRunAs: "Użytkownik Linuksa, jako który działają agenci.",
                 whereSessionsRun: "Bezpośrednio lub w piaskownicy, zależnie od rodzaju pracy.",
@@ -21535,6 +21536,7 @@ const terminalWorkspaceTranslations = { pl: {
         agentTerminalHost: ({ agent, host }: { agent: string; host: string }) => `Terminal: ${agent} · ${host}`,
         agentTerminalHint: ({ agent }: { agent: string }) => `Obserwuj i odpowiadaj: ${agent}`,
         agentNotAttachable: "Ta sesja nie działa w terminalu. Mają go nowe sesje w tmux, zellij lub herdr.",
+        agentSeparateUsers: "Niedostępne przy oddzielnych użytkownikach. Użyj czatu lub powłoki.",
         actionFailed: "Nie udało się. Spróbuj ponownie.",
         splitRefused: {
             noRoom: "Za mało miejsca, aby podzielić ten terminal",

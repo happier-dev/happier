@@ -6,11 +6,12 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
+  machineRunsSessionsWithoutTerminalHost,
   resolveTerminalHost,
   TERMINAL_HOST_DISPLAY_NAMES,
   type TerminalHost,
 } from '@/sync/domains/settings/terminalSettings';
-import { useSettingsSelector } from '@/sync/store/hooks';
+import { useMachineFields, useSettingsSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -27,11 +28,17 @@ export function machineTerminalHostLabel(host: TerminalHost): string {
     : TERMINAL_HOST_DISPLAY_NAMES[host];
 }
 
+const SEPARATE_USERS_FIELDS = [
+  { section: 'metadata', field: 'platform' },
+  { section: 'metadata', field: 'agentIsolation' },
+] as const;
+
 /**
  * Which terminal host new sessions on one machine open in: the account's host until this machine overrides it, and
  * the choice written through the keyed `machines.terminal.host` setting (the same Action an agent would use). The
  * one owner for every place that chooses it (Settings' Terminal select, the Terminal page). tmux the machine reported
- * missing stays listed with its reason and is refused before any write.
+ * missing stays listed with its reason and is refused before any write. With Separate users on there is nothing to
+ * choose: `fixedReason` says why sessions run directly, and the saved choice waits for when that is off again.
  */
 export function useMachineTerminalHostChoice(
   props: Readonly<{
@@ -60,6 +67,10 @@ export function useMachineTerminalHostChoice(
       'sessionTmuxByMachineId',
     ],
   );
+  const [platform, agentIsolation] = useMachineFields(machineId, SEPARATE_USERS_FIELDS, { serverId: props.serverId });
+  const fixedReason = machineRunsSessionsWithoutTerminalHost({ platform, agentIsolation })
+    ? t('machineDetailPage.settingsTab.directlySeparateUsers')
+    : null;
   const options = React.useMemo<readonly MachineTerminalHostOption[]>(
     () =>
       MACHINE_TERMINAL_HOSTS.map((id) => ({
@@ -111,5 +122,5 @@ export function useMachineTerminalHostChoice(
     },
     [accountHost, write],
   );
-  return { value, overridden, options, select, setOverridden };
+  return { value: fixedReason ? ('none' as const) : value, fixedReason, overridden, options, select, setOverridden };
 }

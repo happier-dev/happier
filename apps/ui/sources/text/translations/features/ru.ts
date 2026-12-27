@@ -12136,6 +12136,7 @@ const machineDetailPageTranslations = { ru: translated({
                 upkeepDescription: "Как ваши устройства до неё добираются и в порядке ли её Happier.",
                 terminal: "Где выполняются его команды.",
                 directly: "Напрямую",
+                directlySeparateUsers: "С отдельными пользователями сессии здесь всегда запускаются напрямую.",
                 agentsRunAsTitle: "Агенты работают от имени",
                 agentsRunAs: "Пользователь Linux, от имени которого работают агенты.",
                 whereSessionsRun: "Напрямую или в песочнице, в зависимости от вида работы.",
@@ -21546,6 +21547,7 @@ const terminalWorkspaceTranslations = { ru: {
         agentTerminalHost: ({ agent, host }: { agent: string; host: string }) => `Терминал ${agent} · ${host}`,
         agentTerminalHint: ({ agent }: { agent: string }) => `Следите за ${agent} и отвечайте`,
         agentNotAttachable: "Эта сессия работает не в терминале. Он есть у новых сессий в tmux, zellij или herdr.",
+        agentSeparateUsers: "Недоступно с отдельными пользователями. Используйте чат или оболочку.",
         actionFailed: "Не получилось. Попробуйте ещё раз.",
         splitRefused: {
             noRoom: "Не хватает места, чтобы разделить этот терминал",

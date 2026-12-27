@@ -24,7 +24,7 @@ import {
     resolveProfileAvailabilityForNewSession,
 } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
-import { resolveTerminalHost } from '@/sync/domains/settings/terminalSettings';
+import { machineRunsSessionsWithoutTerminalHost, resolveTerminalHost } from '@/sync/domains/settings/terminalSettings';
 import { resolveWindowsTerminalAvailable } from '@/capabilities/windowsTerminalAvailability';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -109,7 +109,8 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     const machineAgentsById = React.useMemo(() => Object.fromEntries(machineAgents.agents.map((agent) => [buildMachineAgentInventoryKey(agent), agent])), [machineAgents.agents]);
     const getBackendEntryMachineAgent = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
         findMachineAgentForBackendTargetKey(machineAgents.agents, entry.backendTargetKey), [machineAgents.agents]);
-    const tmuxRequested = resolveTerminalHost({ settings: params.settings, machineId: params.selectedMachineId }) === 'tmux';
+    const tmuxRequested = !machineRunsSessionsWithoutTerminalHost(params.selectedMachine?.metadata)
+        && resolveTerminalHost({ settings: params.settings, machineId: params.selectedMachineId }) === 'tmux';
     const availabilitySettingsKeys = React.useMemo(() => getAgentUiSettingsKeys({
         agentIds: behaviorAgentId ? [behaviorAgentId] : [],
         machineId: params.selectedMachineId,

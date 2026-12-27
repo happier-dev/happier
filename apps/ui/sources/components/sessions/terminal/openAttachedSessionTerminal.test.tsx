@@ -18,6 +18,7 @@ const cockpitState = vi.hoisted(() => ({
 const machineState = vi.hoisted(() => ({
     sessionAttachSupported: true as boolean | undefined,
     scopedSessionAttachSupported: false,
+    agentIsolation: undefined as undefined | Readonly<{ enabled: boolean; memberProvisioning?: 'linuxUsersV1' }>,
 }));
 const sessionState = vi.hoisted(() => ({
     scopedSession: null as Record<string, unknown> | null,
@@ -79,6 +80,8 @@ vi.mock('@/sync/domains/state/storage', async () => {
         useServerScopedMachine: (serverId?: string | null, _machineId?: string | null, select?: (machine: any) => unknown) => {
             const machine = {
                 metadata: {
+                    platform: 'linux',
+                    agentIsolation: machineState.agentIsolation,
                     daemonTerminalSessionAttachSupported: serverId
                         ? machineState.scopedSessionAttachSupported
                         : machineState.sessionAttachSupported,
@@ -108,6 +111,7 @@ describe('useOpenAttachedSessionTerminal', () => {
         sessionState.scopedSession = null;
         machineState.scopedSessionAttachSupported = false;
         machineState.sessionAttachSupported = true;
+        machineState.agentIsolation = undefined;
         sessionState.session = {
             id: 'session-1',
             active: true,
@@ -139,6 +143,22 @@ describe('useOpenAttachedSessionTerminal', () => {
         const { useOpenAttachedSessionTerminal } = await import('./openAttachedSessionTerminal');
         const hook = await renderHook(() => useOpenAttachedSessionTerminal('session-1', 'server-b', scopedSession));
         expect(hook.getCurrent().unavailableReason).toBe('cli_update_required');
+    });
+
+    it.each([
+        ['on', { enabled: true, memberProvisioning: 'linuxUsersV1' as const }, 'separate_users', 'terminalWorkspace.agentSeparateUsers'],
+        ['off', { enabled: false }, 'session_not_attachable', 'terminalWorkspace.agentNotAttachable'],
+    ])('says why a chat Session has no terminal of its own with Separate users %s', async (_case, agentIsolation, reason, key) => {
+        machineState.agentIsolation = agentIsolation;
+        sessionState.session = { id: 'session-1', active: true, metadata: { flavor: 'claude', terminal: { mode: 'plain' } }, agentState: null };
+        const { t } = await import('@/text');
+        const { resolveAttachedTerminalUnavailableMessage, useOpenAttachedSessionTerminal } = await import('./openAttachedSessionTerminal');
+        const hook = await renderHook(() => useOpenAttachedSessionTerminal('session-1'));
+        const { available, unavailableReason } = hook.getCurrent();
+        expect({ available, unavailableReason }).toEqual({ available: false, unavailableReason: reason });
+        expect(resolveAttachedTerminalUnavailableMessage(unavailableReason, { includeNotAttachable: true })).toBe(t(key as never));
+        // The chat card never offers this terminal, so it says nothing about it.
+        expect(resolveAttachedTerminalUnavailableMessage(unavailableReason)).toBeNull();
     });
 
     it('switches the matching cockpit session to its terminal surface', async () => {

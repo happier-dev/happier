@@ -2169,6 +2169,7 @@ export function useCreateNewSession(params: Readonly<{
             const terminal = resolveTerminalSpawnOptions({
                 settings,
                 machineId: selectedMachineId,
+                machineMetadata: current.selectedMachine?.metadata,
             });
 
             const machineCapsSnapshot = getMachineCapabilitiesSnapshot(selectedMachineId, resolvedTargetServerId);

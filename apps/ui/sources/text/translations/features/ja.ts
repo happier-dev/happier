@@ -12047,6 +12047,7 @@ const machineDetailPageTranslations = { ja: translated({
                 upkeepDescription: "デバイスからの接続方法と、その Happier が正常かどうか。",
                 terminal: "コマンドの実行場所。",
                 directly: "直接",
+                directlySeparateUsers: "ユーザーの分離がオンの場合、ここのセッションは常に直接実行されます。",
                 agentsRunAsTitle: "エージェントの実行ユーザー",
                 agentsRunAs: "エージェントが実行される Linux ユーザー。",
                 whereSessionsRun: "作業の種類ごとに、直接またはサンドボックスで。",
@@ -21443,6 +21444,7 @@ const terminalWorkspaceTranslations = { ja: {
         agentTerminalHost: ({ agent,host }: { agent: string; host: string }) => `${agent} のターミナル · ${host}`,
         agentTerminalHint: ({ agent }: { agent: string }) => `${agent} の動きを見て、返答します`,
         agentNotAttachable: "このセッションはターミナルで動いていません。tmux、zellij、herdr で始めた新しいセッションにはターミナルがあります。",
+        agentSeparateUsers: "ユーザーの分離がオンの場合は利用できません。チャットかシェルを使ってください。",
         actionFailed: "うまくいきませんでした。もう一度お試しください。",
         splitRefused: {
             noRoom: "このターミナルを分割するスペースがありません",

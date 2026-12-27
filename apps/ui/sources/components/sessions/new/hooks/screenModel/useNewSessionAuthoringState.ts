@@ -222,6 +222,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         terminal: resolveTerminalSpawnOptions({
             settings: params.settings,
             machineId: params.selectedMachineId,
+            machineMetadata: params.selectedMachine?.metadata,
         }) ?? null,
         windowsRemoteSessionLaunchMode: params.effectiveWindowsRemoteSessionLaunchMode ?? null,
         windowsRemoteSessionConsole: null,
@@ -259,6 +260,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.permissionMode,
         params.resumeSessionId,
         params.selectedMachineId,
+        params.selectedMachine?.metadata,
         launchDirectory,
         launchDirectoryKind,
         params.executionTarget,

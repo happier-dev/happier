@@ -29,12 +29,13 @@ export function MachineTerminalCard(
   return (
     <SettingCard
       testID="machine-settings-terminal"
-      controlIsField
+      controlIsField={!terminal.fixedReason}
       icon="terminal"
       title={t(MACHINE_SUB_PAGE_TITLE_KEYS.terminal)}
-      subtitle={t('machineDetailPage.settingsTab.terminal')}
+      subtitle={terminal.fixedReason ?? t('machineDetailPage.settingsTab.terminal')}
+      value={machineTerminalHostLabel(terminal.value)}
       showDivider={props.showDivider}
-      control={
+      control={terminal.fixedReason ? undefined : (
         <PolicyValueSelect
           testID="machine-settings-terminal-select"
           label={t(MACHINE_SUB_PAGE_TITLE_KEYS.terminal)}
@@ -51,7 +52,7 @@ export function MachineTerminalCard(
           }}
           fieldSpan="content"
         />
-      }
+      )}
       rows={
         terminal.value === 'tmux' ? (
           <SettingCardRow

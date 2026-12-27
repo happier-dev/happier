@@ -29,7 +29,8 @@ export const MachineTerminalSettingsSection = React.memo(function MachineTermina
     const { machineId, tmuxAvailable } = props;
     const stopExecution = useMountedActionExecution(props.serverId);
     const hostChoice = useMachineTerminalHostChoice({ serverId: props.serverId, machineId, tmuxAvailable });
-    const { overridden: tmuxOverrideEnabled, value: selectedMachineTerminalHost, setOverridden: setTmuxOverrideEnabled } = hostChoice;
+    const { value: selectedMachineTerminalHost, fixedReason, setOverridden: setTmuxOverrideEnabled } = hostChoice;
+    const tmuxOverrideEnabled = hostChoice.overridden && !fixedReason;
     const tmuxOverride = useSettingsSelector(settings => readMachineTerminalHostSetting(settings, machineId).tmux,
         ['sessionTerminalHost', 'sessionUseTmux', 'sessionTerminalHostByMachineId', 'sessionTmuxByMachineId']);
 
@@ -47,14 +48,14 @@ export const MachineTerminalSettingsSection = React.memo(function MachineTermina
     }, [machineId, stopExecution, tmuxOverride]);
 
     return (
-        <ItemGroup title={t('settingsSessionPages.runtime.terminalSection')} description={t('settingsSessionPages.runtime.pageDescription')}>
-            <Item
+        <ItemGroup title={t('settingsSessionPages.runtime.terminalSection')} description={fixedReason ?? t('settingsSessionPages.runtime.pageDescription')}>
+            {!fixedReason && <Item
                 title={t('machine.tmux.overrideTitle')}
                 subtitle={tmuxOverrideEnabled ? t('machine.tmux.overrideEnabledSubtitle') : t('machine.tmux.overrideDisabledSubtitle')}
                 rightElement={<Switch value={tmuxOverrideEnabled} onValueChange={setTmuxOverrideEnabled} />}
                 showChevron={false}
                 onPress={() => setTmuxOverrideEnabled(!tmuxOverrideEnabled)}
-            />
+            />}
 
             {!tmuxOverrideEnabled && (
                 <Item

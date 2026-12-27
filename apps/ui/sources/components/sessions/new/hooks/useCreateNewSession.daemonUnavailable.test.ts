@@ -2171,6 +2171,22 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
+  it.each([[true, null], [false, { mode: 'zellij' }]])('starts with the saved terminal host unless Separate users is on (%s)', async (enabled, terminal) => {
+    const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState } = await setupHarness();
+    sessionSpawnNewActionBoundarySpy.mockResolvedValue({ type: 'error', code: 'cancelled', retryable: false });
+    storageState.settings = { ...storageState.settings, sessionTerminalHost: 'zellij' };
+    const machine = createMachineFixture({ id: 'm1' });
+    const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
+      promptStore: createNewSessionPromptStore('Hello'),
+      selectedMachine: { ...machine, metadata: { ...machine.metadata!, platform: 'linux',
+        agentIsolation: { enabled, memberProvisioning: 'linuxUsersV1' } } },
+    })));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
+    expect(sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0].terminal ?? null).toEqual(terminal);
+    await hook.unmount();
+  });
+
   it('goes back to the draft without an error when the person cancels the start', async () => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, modalAlertSpy, storageState } = await setupHarness();
     sessionSpawnNewActionBoundarySpy.mockResolvedValue({ type: 'error', code: 'cancelled', retryable: false });

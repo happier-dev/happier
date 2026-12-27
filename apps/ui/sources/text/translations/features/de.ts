@@ -12101,6 +12101,7 @@ const machineDetailPageTranslations = { de: translated({
                 upkeepDescription: "Wie deine Geräte es erreichen und ob sein Happier gesund ist.",
                 terminal: "Wo seine Befehle laufen.",
                 directly: "Direkt",
+                directlySeparateUsers: "Mit getrennten Benutzern laufen Sessions hier immer direkt.",
                 agentsRunAsTitle: "Agenten laufen als",
                 agentsRunAs: "Der Linux-Benutzer, als der Agenten laufen.",
                 whereSessionsRun: "Direkt oder in einer Sandbox, je nach Art der Arbeit.",
@@ -21321,6 +21322,7 @@ const terminalWorkspaceTranslations = { de: {
             body: "Was darin läuft, wird gestoppt.",
         },
         agentNotAttachable: "Diese Session läuft nicht in einem Terminal. Neue Sessions in tmux, zellij oder herdr haben eines.",
+        agentSeparateUsers: "Mit getrennten Benutzern nicht verfügbar. Nutze den Chat oder die Shell.",
         actionFailed: "Das hat nicht geklappt. Versuche es erneut.",
         splitRefused: {
             noRoom: "Zu wenig Platz, um dieses Terminal zu teilen",

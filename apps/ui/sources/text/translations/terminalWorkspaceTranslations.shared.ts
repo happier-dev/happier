@@ -24,6 +24,7 @@ export const en = {
         agentTerminalHost: ({ agent, host }: { agent: string; host: string }) => `${agent}’s terminal · ${host}`,
         agentTerminalHint: ({ agent }: { agent: string }) => `Watch and answer ${agent}`,
         agentNotAttachable: 'This session doesn’t run in a terminal. New sessions in tmux, zellij or herdr have one.',
+        agentSeparateUsers: 'Not available with Separate users. Use chat or the Shell.',
         actionFailed: 'That didn’t work. Try again.',
         splitRefused: {
             noRoom: 'Not enough room to split this terminal',

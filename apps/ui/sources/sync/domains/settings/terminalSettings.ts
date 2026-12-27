@@ -4,6 +4,7 @@ import {
     resolveTerminalHost,
     type MachineTerminalHost,
 } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
+import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import type { Settings } from './settings';
 
 export type TerminalSpawnOptions = {
@@ -31,6 +32,17 @@ export type TerminalSpawnSettings = Pick<Settings,
 
 export { resolveTerminalHost };
 
+/**
+ * With Separate users on, Agents run as their own Linux user while tmux, Zellij and Herdr belong to the
+ * computer's owner, so a Session there never opens in one. False while the computer's setting isn't known.
+ */
+export function machineRunsSessionsWithoutTerminalHost(
+    machineMetadata: Readonly<{ platform?: string | null; agentIsolation?: unknown }> | null | undefined,
+): boolean {
+    return presentMachineAuthorityV1({ platform: machineMetadata?.platform, isolationPolicy: machineMetadata?.agentIsolation })
+        .separateUsers.placement === 'member';
+}
+
 export function buildMachineTerminalSettingsPatch(params: {
     settings: Settings;
     machineId: string;
@@ -54,8 +66,10 @@ function normalizeOptionalString(value: unknown): string | null {
 export function resolveTerminalSpawnOptions(params: {
     settings: TerminalSpawnSettings;
     machineId: string | null;
+    machineMetadata?: Parameters<typeof machineRunsSessionsWithoutTerminalHost>[0];
 }): TerminalSpawnOptions | null {
     const { settings, machineId } = params;
+    if (machineRunsSessionsWithoutTerminalHost(params.machineMetadata)) return null;
 
     const override = machineId ? readMachineTerminalHostOverride(settings, machineId).tmux : undefined;
 

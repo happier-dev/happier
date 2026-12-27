@@ -96,7 +96,7 @@ The OS administrator can inspect material delivered to the Machine even with sep
 
 ### Guest execution placement
 
-On Linux, when separate users are explicitly enabled on a Machine, each requester gets their own OS user, private home, and checkout. New dedicated managed Machines (cloud, Lima, and Lume) default to separate users; personal and adopted Machines default to off. Enabling Agent isolation alone does not enable separate users.
+On Linux, when separate users are explicitly enabled on a Machine, each requester gets their own OS user, private home, and checkout. New dedicated managed Machines (cloud, Lima, and Lume) default to separate users; personal and adopted Machines default to off. Enabling Agent isolation alone does not enable separate users. In 0.3 development, Sessions on a Machine with separate users don't open in tmux, Zellij, or Herdr. Use the chat or the Session's Shell.
 
 If separate users are enabled but Linux cannot set up the requester's user, Happier refuses the launch and shows a setup error.
 

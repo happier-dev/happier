@@ -11987,6 +11987,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 upkeepDescription: "你的设备如何访问它，以及它的 Happier 是否正常。",
                 terminal: "其命令在哪里运行。",
                 directly: "直接",
+                directlySeparateUsers: "开启独立用户后，此处的会话始终直接运行。",
                 agentsRunAsTitle: "代理运行身份",
                 agentsRunAs: "代理运行时使用的 Linux 用户。",
                 whereSessionsRun: "按工作类型，直接运行或在沙盒中运行。",
@@ -21383,6 +21384,7 @@ const terminalWorkspaceTranslations = { 'zh-Hans': {
         agentTerminalHost: ({ agent,host }: { agent: string; host: string }) => `${agent} 的终端 · ${host}`,
         agentTerminalHint: ({ agent }: { agent: string }) => `查看并回应 ${agent}`,
         agentNotAttachable: "此会话不在终端中运行。在 tmux、zellij 或 herdr 中新建的会话会有终端。",
+        agentSeparateUsers: "开启独立用户后不可用。请使用聊天或 Shell。",
         actionFailed: "操作未成功。请重试。",
         splitRefused: {
             noRoom: "空间不足，无法拆分此终端",

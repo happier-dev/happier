@@ -9,6 +9,7 @@ import { useStorage, useServerScopedMachine } from '@/sync/domains/state/storage
 import { openEmbeddedTerminalInDockLocation } from './embeddedTerminalDocking';
 import { setSessionTerminalMode } from './sessionTerminalMode';
 import { useSessionTerminalAvailability, type TerminalDisabledReason } from './useSessionTerminalAvailability';
+import { machineRunsSessionsWithoutTerminalHost } from '@/sync/domains/settings/terminalSettings';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -18,14 +19,15 @@ import { useDestinationPaneScopeId } from '@/components/appShell/workspace/Desti
 export type AttachedSessionTerminalUnavailableReason =
     | 'missing_session'
     | 'session_not_attachable'
+    | 'separate_users'
     | 'missing_machine'
     | TerminalDisabledReason
     | 'cli_update_required';
 
 /**
- * Why the agent's own terminal cannot be shown, in words. `session_not_attachable` names the host
- * requirement only where the caller offers the terminal itself (the pane's + menu); the chat card
- * stays silent for it because it never offers the terminal then.
+ * Why the agent's own terminal cannot be shown, in words. `session_not_attachable` and `separate_users`
+ * are said only where the caller offers the terminal itself (the pane's + menu); the chat card
+ * stays silent for them because it never offers the terminal then.
  */
 export function resolveAttachedTerminalUnavailableMessage(
     reason: AttachedSessionTerminalUnavailableReason | null,
@@ -44,6 +46,8 @@ export function resolveAttachedTerminalUnavailableMessage(
             return t('deps.ui.notAvailableUpdateCli');
         case 'session_not_attachable':
             return options?.includeNotAttachable ? t('terminalWorkspace.agentNotAttachable') : null;
+        case 'separate_users':
+            return options?.includeNotAttachable ? t('terminalWorkspace.agentSeparateUsers') : null;
         default:
             return null;
     }
@@ -54,6 +58,8 @@ const SELECT_NO_PANE_STATE = () => null;
 const selectDaemonTerminalSessionAttachSupported = (machine: Machine | null): boolean => (
     machine?.metadata?.daemonTerminalSessionAttachSupported === true
 );
+
+const selectMachineHasNoTerminalHost = (machine: Machine | null): boolean => machineRunsSessionsWithoutTerminalHost(machine?.metadata);
 
 export function useOpenAttachedSessionTerminal(sessionId: string | null, serverId?: string | null, suppliedSession?: Session | null): Readonly<{
     available: boolean;
@@ -87,9 +93,10 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
         machineTarget?.machineId ?? '',
         selectDaemonTerminalSessionAttachSupported,
     );
+    const machineHasNoTerminalHost = useServerScopedMachine(normalizedServerId, machineTarget?.machineId ?? '', selectMachineHasNoTerminalHost);
     const terminalAvailability = useSessionTerminalAvailability(normalizedServerId);
     const unavailableReason: AttachedSessionTerminalUnavailableReason | null = sessionAttachability !== null
-        ? sessionAttachability
+        ? sessionAttachability === 'session_not_attachable' && machineHasNoTerminalHost ? 'separate_users' : sessionAttachability
         : !machineTarget
             ? 'missing_machine'
             : terminalAvailability.terminalDisabledReason

@@ -136,6 +136,19 @@ describe('Machine detail navigation and terminal entry', () => {
         expect(screen.findAllByTestId('machine-terminal-effective-host').some(row => row.props.subtitle === 'Herdr')).toBe(true);
     });
 
+    it('offers no terminal host on the Terminal page where Separate users is on', async () => {
+        applySettings({ ...settingsDefaults, sessionTerminalHostByMachineId: { 'machine-1': 'herdr' } });
+        const machine = makeMachine();
+        await publishMachine({ ...machine, metadata: { ...machine.metadata!, platform: 'linux',
+            agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } }, metadataVersion: machine.metadataVersion + 1 });
+        boundary.params = { id: 'machine-1', page: 'terminal' };
+        const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+        const screen = await render(<MachineSubPageScreen />);
+        expect(screen.findAllByType(SegmentedChoiceItem)).toHaveLength(0);
+        expect(screen.findAllByTestId('machine-terminal-effective-host')[0]?.props.subtitle).toBe('machineDetailPage.settingsTab.directly');
+        expect(screen.getTextContent()).toContain('machineDetailPage.settingsTab.directlySeparateUsers');
+    });
+
     it('keeps the Windows launch override on the Terminal page of a Windows machine, and only there', async () => {
         const machine = makeMachine();
         await publishMachine({ ...machine, metadata: { ...machine.metadata!, platform: 'win32' }, metadataVersion: machine.metadataVersion + 1 });

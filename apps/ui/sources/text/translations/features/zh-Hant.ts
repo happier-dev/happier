@@ -12007,6 +12007,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 upkeepDescription: "你的裝置如何存取它，以及它的 Happier 是否正常。",
                 terminal: "其命令在哪裡執行。",
                 directly: "直接",
+                directlySeparateUsers: "開啟獨立使用者後，此處的工作階段一律直接執行。",
                 agentsRunAsTitle: "代理執行身分",
                 agentsRunAs: "代理執行時使用的 Linux 使用者。",
                 whereSessionsRun: "依工作類型，直接執行或在沙盒中執行。",
@@ -21403,6 +21404,7 @@ const terminalWorkspaceTranslations = { 'zh-Hant': {
         agentTerminalHost: ({ agent,host }: { agent: string; host: string }) => `${agent} 的終端機 · ${host}`,
         agentTerminalHint: ({ agent }: { agent: string }) => `查看並回應 ${agent}`,
         agentNotAttachable: "此工作階段不在終端機中執行。在 tmux、zellij 或 herdr 中新建的工作階段會有終端機。",
+        agentSeparateUsers: "開啟獨立使用者後無法使用。請使用聊天或 Shell。",
         actionFailed: "操作未成功。請再試一次。",
         splitRefused: {
             noRoom: "空間不足，無法分割此終端機",

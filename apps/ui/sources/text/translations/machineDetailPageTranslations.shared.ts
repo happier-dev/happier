@@ -386,6 +386,7 @@ export const english = {
             upkeepDescription: "How your devices reach it, and whether its Happier is healthy.",
             terminal: "Where its commands run.",
             directly: "Directly",
+            directlySeparateUsers: "With Separate users, sessions here always run directly.",
             agentsRunAsTitle: "Agents run as",
             agentsRunAs: "The Linux user agents run as.",
             whereSessionsRun: "Directly or in a sandbox, per kind of work.",

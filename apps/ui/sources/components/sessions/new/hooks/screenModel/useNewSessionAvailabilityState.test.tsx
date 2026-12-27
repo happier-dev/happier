@@ -606,4 +606,20 @@ describe('effective terminal host availability', () => {
         expect(hook.getCurrent().tmuxRequested).toBe(host === 'tmux');
         await hook.unmount();
     });
+
+    it('does not ask for tmux where Separate users is on', async () => {
+        const machine = createMachineFixture({ id: 'separate-users', metadata: { ...createMachineFixture().metadata!, platform: 'linux',
+            agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } });
+        const hook = await renderHook(() => useNewSessionAvailabilityState({
+            machineAgents,
+            selectedMachineId: machine.id, selectedMachine: machine, capabilityServerId: 'server-a',
+            externalSessionsFeatureEnabled: false,
+            settings: { ...settingsDefaults, sessionTerminalHost: 'tmux' },
+            staticAgentId: 'codex', resumeSessionId: null,
+            backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: [], selectedBackendEntry: null,
+            setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
+        }));
+        expect(hook.getCurrent().tmuxRequested).toBe(false);
+        await hook.unmount();
+    });
 });
