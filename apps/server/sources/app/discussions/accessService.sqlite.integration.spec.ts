@@ -606,6 +606,23 @@ describe("Discussion grant service (SQLite)", () => {
         });
         expect(await getDiscussion({ actorAccountId: owner.id, discussionId, authentication }))
             .toMatchObject({ ok: true, value: { discussion: { recipientKeyPreparationRequired: true } } });
+        const lateEnvelope = await sealEnrolledRecipientKey(lateMember.id, dataKey, 'discussion');
+        const commit = (actorAccountId: string, envelope: typeof lateEnvelope) =>
+            commitDiscussionRecipientKeyEnvelopes({ actorAccountId, discussionId, authentication,
+                request: { expectedDataEncryptionKey: ownerEnvelope, recipientKeyEnvelopes: [envelope] } });
+        expect(await commit(member.id, lateEnvelope)).toMatchObject({
+            ok: true, value: { appliedRecipientAccountIds: [lateMember.id], skippedRecipientAccountIds: [] },
+        });
+        const replacement = await sealEnrolledRecipientKey(lateMember.id, dataKey, 'discussion');
+        expect.soft(await commit(member.id, replacement)).toMatchObject({
+            ok: true, value: { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [lateMember.id] },
+        });
+        const unchanged = await getDiscussion({ actorAccountId: lateMember.id, discussionId, authentication });
+        expect.soft(unchanged.ok && unchanged.value.discussion.keyReadiness
+            && unchanged.value.discussion.dataEncryptionKey === lateEnvelope.encryptedDataKey).toBe(true);
+        expect(await commit(owner.id, replacement)).toMatchObject({
+            ok: true, value: { appliedRecipientAccountIds: [lateMember.id], skippedRecipientAccountIds: [] },
+        });
     });
 
     it("rejects a Session-scoped credential even when its Account owns the Discussion", async () => {

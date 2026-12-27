@@ -6,7 +6,7 @@ import { AutomationAccountCurrentnessWitnessV1Schema, projectAutomationAccountCu
 import { resolveWorkflowRunVisibleTeamV1, type WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
 import { ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
-import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { isResourceRecipientEnvelopeOwedV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { WorkflowRunRecipientCensusInputV1, WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1, WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { Tx } from "@/storage/inTx";
@@ -1176,12 +1176,23 @@ export async function commitWorkflowRunRecipientKeyEnvelopesInTx(tx: Tx, input: 
     if (!isDeepStrictEqual(privacyKit.decodeBase64(census.dataEncryptionKey), privacyKit.decodeBase64(input.expectedDataEncryptionKey))) throw new WorkflowRunAccessError("currentness_conflict");
     const row = await readRunFactsInTx(tx, input.runId);
     if (!row) throw new WorkflowRunAccessError("run_not_found");
-    // Preparation cannot replace the owner token; Account transitions own key replacement.
-    const envelopes = input.recipientKeyEnvelopes.filter(envelope => envelope.recipientAccountId !== row.accountId);
+    const censusByRecipient = new Map(census.recipients.map(recipient => [recipient.recipientAccountId, recipient]));
+    const envelopes: WorkflowRunRecipientKeyEnvelopeV1[] = [];
+    const skippedRecipientAccountIds: string[] = [];
+    for (const envelope of input.recipientKeyEnvelopes) {
+        const recipientAccountId = envelope.recipientAccountId;
+        const recipient = censusByRecipient.get(recipientAccountId);
+        // Account transitions own the owner token. A reader may prepare another recipient's owed copy.
+        if (recipientAccountId === row.accountId || (access.level !== "owner" && recipientAccountId !== input.actorAccountId
+            && (!recipient || !isResourceRecipientEnvelopeOwedV1(recipient)))) {
+            skippedRecipientAccountIds.push(recipientAccountId);
+        } else {
+            envelopes.push(envelope);
+        }
+    }
     const result = await applyPreparedEnvelopesInTx(tx, { row, runId: input.runId, recipientKeyEnvelopes: envelopes });
     await markAccountsChanged(tx, { accountIds: result.appliedRecipientAccountIds, kind: "account", entityId: `workflow-run:${input.runId}` });
-    return { ...result, skippedRecipientAccountIds: [...result.skippedRecipientAccountIds,
-        ...input.recipientKeyEnvelopes.filter(envelope => envelope.recipientAccountId === row.accountId).map(envelope => envelope.recipientAccountId)] };
+    return { ...result, skippedRecipientAccountIds: [...result.skippedRecipientAccountIds, ...skippedRecipientAccountIds] };
 }
 
 /** The existing Account transition atomically replaces keys beside re-sealed Run content. */

@@ -351,8 +351,10 @@ export async function commitTaskRecipientKeyEnvelopesInTx(tx: Tx, input: TaskAct
             }
         },
     };
-    return { ok: true, value: await applyResourceRecipientKeyEnvelopesInTx(tx, lockedAdapter,
-        { resourceId: context.row.id, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes, actorAccountId: input.actorAccountId }) };
+    return { ok: true, value: await applyResourceRecipientKeyEnvelopesInTx(tx, lockedAdapter, {
+        resourceId: context.row.id, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes, actorAccountId: input.actorAccountId,
+        readRecipientCensusInTx: async () => census.recipients,
+    }) };
 }
 
 const taskRecipientCensusRowSelect = () => ({ ...taskCredentialFactsSelect(), key: true, value: true } as const);

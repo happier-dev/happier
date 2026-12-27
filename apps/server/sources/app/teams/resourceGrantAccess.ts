@@ -4,7 +4,7 @@ import { hasResourceAccessLevelV1, ResourceContributedAccessLevelV1Schema, type 
     type ResourceRecipientCensusRowV1, type ResourceRecipientKeyEnvelopeCommitResponseV1, type ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG,
     readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { summarizeResourceRecipientReadinessV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { isResourceRecipientEnvelopeOwedV1, summarizeResourceRecipientReadinessV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentAccountResourceRecipientsInTx, type AccountResourceRecipientAdmission, type AccountResourceRecipientRefusal, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { isTeamPrincipalRoleV1, TEAM_PRINCIPAL_ROLES_V1, type TeamRoleV1 } from '@happier-dev/protocol/teams';
@@ -808,16 +808,26 @@ export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends Re
     input: Readonly<{ resourceId: string; recipientKeyEnvelopes: readonly Envelope[];
         /** Only the owner may replace their own wrap; every other caller leaves it out. */
         actorAccountId?: string;
-        ownerSelfRefreshAccountId?: string }>,
+        ownerSelfRefreshAccountId?: string;
+        /** Holder key repair uses the resource's current census of the admitted recipients. */
+        readRecipientCensusInTx?: (accountIds: readonly string[]) => Promise<readonly ResourceRecipientCensusRowV1[]> }>,
 ): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
     const facts = input.recipientKeyEnvelopes.length ? await adapter.readAccessFactsInTx(tx, input.resourceId) : null;
-    return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, {
-        ...input,
-        admittedRecipientAccountIds: new Set(input.recipientKeyEnvelopes.flatMap(({ recipientAccountId }) =>
-            facts?.encryptionMode === 'e2ee'
-                && (facts.ownerAccountId !== recipientAccountId || facts.ownerAccountId === input.actorAccountId)
-                && resolveResourceGrantAccessFromFacts(facts, recipientAccountId) !== null ? [recipientAccountId] : [])),
-    });
+    const admittedRecipientAccountIds = new Set(input.recipientKeyEnvelopes.flatMap(({ recipientAccountId }) =>
+        facts?.encryptionMode === 'e2ee'
+            && (facts.ownerAccountId !== recipientAccountId || facts.ownerAccountId === input.actorAccountId)
+            && resolveResourceGrantAccessFromFacts(facts, recipientAccountId) !== null ? [recipientAccountId] : []));
+    if (input.readRecipientCensusInTx && facts?.ownerAccountId !== input.actorAccountId) {
+        const otherAccountIds = [...admittedRecipientAccountIds].filter(accountId => accountId !== input.actorAccountId);
+        if (otherAccountIds.length) {
+            const census = await input.readRecipientCensusInTx(otherAccountIds);
+            const owed = new Set(census.filter(recipient => isResourceRecipientEnvelopeOwedV1(recipient)).map(recipient => recipient.recipientAccountId));
+            for (const accountId of otherAccountIds) {
+                if (!owed.has(accountId)) admittedRecipientAccountIds.delete(accountId);
+            }
+        }
+    }
+    return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, { ...input, admittedRecipientAccountIds });
 }
 
 /** Revalidate the exact current recipient binding for the resource owner's admitted audience. */

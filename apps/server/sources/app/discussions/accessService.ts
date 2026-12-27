@@ -30,8 +30,8 @@ import { resolveEffectiveSessionAccessForSessionsInTx } from "@/app/session/acce
 import { mayInjectResourceContextInTx, type ResourceContextInjectionDecision } from "@/app/session/access/sessionContextInjection";
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceCensusAccount, projectResourceRecipientCensus,
-    projectResourceGrantRecipientReadiness, validateResourceGrantAccountPrincipalsInTx, validateResourceGrantPrincipalInTx,
-    validateResourceRecipientEnvelopeCommit, type ResourceRecipientEnvelopeStorageAdapter } from "@/app/teams/resourceGrantAccess";
+    projectResourceGrantRecipientReadiness, projectResourceRecipientCensusRow, validateResourceGrantAccountPrincipalsInTx, validateResourceGrantPrincipalInTx,
+    validateResourceRecipientEnvelopeCommit, type ResourceRecipientEnvelopeStorageAdapter, type ResourceStoredRecipientEnvelope } from "@/app/teams/resourceGrantAccess";
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { acquireDiscussionMutationAccountsInTx, discussionContextStorageAdapter, discussionGrantStorageAdapter, isDiscussionAccountCredentialAdmittedInTx, resolveDiscussionAudienceInTx, resolveDiscussionAudiencesInTx,
@@ -702,10 +702,12 @@ const discussionRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelopeStorag
 
 async function readDiscussionRecipientFactsInTx(tx: Tx, discussionId: string, audience: readonly string[]) {
     const accounts: RecipientReadinessRow[] = [];
+    const envelopes: (ResourceStoredRecipientEnvelope & { recipientAccountId: string })[] = [];
     for (const ids of portableQueryChunks({ values: [...audience].sort(), bindingsPerValue: 1, fixedBindings: 2 })) {
         accounts.push(...await tx.account.findMany({ where: { id: { in: [...ids] } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: "asc" } }));
+        envelopes.push(...await tx.discussionKeyEnvelope.findMany({ where: { discussionId, recipientAccountId: { in: [...ids] } },
+            select: { recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true } }));
     }
-    const envelopes = await tx.discussionKeyEnvelope.findMany({ where: { discussionId } });
     const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, audience);
     return { projectedAccounts: accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id))), envelopes };
 }
@@ -745,7 +747,15 @@ export async function commitDiscussionRecipientKeyEnvelopesInTx(tx: Tx, input: D
             // The owner's copy lives on the Discussion itself.
             await tx.discussion.update({ where: { id: discussionId }, data: { updatedAt: row.updatedAt,
                 dataEncryptionKey: privacyKit.decodeBase64(envelope.encryptedDataKey) } });
-        } }, { resourceId: input.discussionId, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes, actorAccountId: input.actorAccountId }));
+        } }, {
+        resourceId: input.discussionId, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes, actorAccountId: input.actorAccountId,
+        async readRecipientCensusInTx(accountIds) {
+            const { projectedAccounts, envelopes } = await readDiscussionRecipientFactsInTx(tx, input.discussionId, accountIds);
+            const byAccount = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
+            return projectedAccounts.map(recipient => projectResourceRecipientCensusRow({ ...recipient, access: context.access,
+                ownerDataEncryptionKey: row.dataEncryptionKey, envelope: byAccount.get(recipient.account.id) }));
+        },
+    }));
 }
 
 async function readDiscussionGrantAudienceRowsForTeamsInTx(tx: Tx, teamIds: readonly string[]) {

@@ -167,16 +167,30 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
         // Real-change control: committing the owed recipient key for one task removes it from owed.
         const first = createdTasks[0]!;
         const laterEnvelope = await sealTaskKey(later.id, first.dataKey);
-        const committed = await inTx(tx => commitTaskRecipientKeyEnvelopesInTx(tx, {
-            actorAccountId: owner.id,
-            ownerAccountId: owner.id,
-            taskId: first.taskId,
-            request: {
-                expectedDataEncryptionKey: first.ownerEnvelopeB64,
-                recipientKeyEnvelopes: [laterEnvelope],
-            },
-        }));
-        expect(committed).toEqual({
+        const commit = (actorAccountId: string, envelope: typeof laterEnvelope) =>
+            inTx(tx => commitTaskRecipientKeyEnvelopesInTx(tx, {
+                actorAccountId,
+                ownerAccountId: owner.id,
+                taskId: first.taskId,
+                request: {
+                    expectedDataEncryptionKey: first.ownerEnvelopeB64,
+                    recipientKeyEnvelopes: [envelope],
+                },
+            }));
+        expect(await commit(early.id, laterEnvelope)).toEqual({
+            ok: true,
+            value: { appliedRecipientAccountIds: [later.id], skippedRecipientAccountIds: [] },
+        });
+        const replacement = await sealTaskKey(later.id, first.dataKey);
+        expect.soft(await commit(early.id, replacement)).toEqual({
+            ok: true,
+            value: { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [later.id] },
+        });
+        const stored = await db.taskKeyEnvelope.findUniqueOrThrow({ where: {
+            taskId_recipientAccountId: { taskId: first.rowId, recipientAccountId: later.id },
+        } });
+        expect.soft(privacyKit.encodeBase64(stored.encryptedDataKey) === laterEnvelope.encryptedDataKey).toBe(true);
+        expect(await commit(owner.id, replacement)).toEqual({
             ok: true,
             value: { appliedRecipientAccountIds: [later.id], skippedRecipientAccountIds: [] },
         });
