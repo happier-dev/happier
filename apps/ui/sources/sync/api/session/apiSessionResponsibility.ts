@@ -9,7 +9,8 @@ import { SessionAccessApprovalPendingError, createSessionAccessClient } from './
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { readSessionDetailAccessProjectionVersion } from './sessionDetailAccessProjection';
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
-import { readSessionAccessHttpFailureCode, SessionAccessApiError } from './sessionAccessHttpFailure';
+import { SessionAccessApiError } from './sessionAccessHttpFailure';
+import { readSessionDetailRefusal } from '@/sync/engine/sessions/sessionHttpCompat';
 
 /**
  * The typed outcomes the responsibility surface must distinguish.
@@ -72,25 +73,14 @@ export function provesSessionResponsibilityAuthorityLoss(
     return failure === 'forbidden' || failure === 'not-found';
 }
 
-function readFailure(status: number, payload: unknown): SessionResponsibilityMutationFailure {
-    const code = readSessionAccessHttpFailureCode(payload, status);
-    if (code === 'session_access_authentication_required'
-        || code === 'session_access_authentication_unavailable') {
-        return code;
+function readDetailFailure(status: number, payload: unknown): SessionResponsibilityMutationFailure {
+    switch (readSessionDetailRefusal(status, payload)?.errorCode) {
+        case 'team_authentication_required': return 'session_access_authentication_required';
+        case 'team_authentication_unavailable': return 'session_access_authentication_unavailable';
+        case 'not_found': return 'not-found';
+        case 'forbidden': return 'forbidden';
+        default: return 'unknown';
     }
-    if (status === 403) return 'forbidden';
-    if (status === 404) {
-        if (code === 'session_access_sharing_unavailable') return 'unsupported';
-        if (code === 'session_access_session_not_found') return 'not-found';
-        return 'unknown';
-    }
-    if (status === 409) {
-        const record = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {};
-        return record.error === SESSION_RESPONSIBILITY_ASSIGNEE_UNAVAILABLE_V1
-            ? 'assignee-unavailable'
-            : 'unknown';
-    }
-    return 'unknown';
 }
 
 export type SessionResponsibilityRequestOptions = Readonly<{
@@ -222,7 +212,7 @@ export async function readSessionResponsibleAccount(
             });
             check();
             const payload = response.body;
-            if (!response.ok) throw new SessionResponsibilityError(readFailure(response.status, payload));
+            if (!response.ok) throw new SessionResponsibilityError(readDetailFailure(response.status, payload));
             const record = V2SessionByIdResponseSchema.parse(payload).session;
             if (record.responsibleAccountId === undefined || record.responsibleAccount === undefined) {
                 throw new SessionResponsibilityError('unsupported');

@@ -38,8 +38,8 @@ import {
 } from './parsePlainSessionPayload';
 import { classifySessionTupleApplyCurrentness } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import {
-  looksLikeCurrentV2SessionNotFound404,
   parseCompatSessionByIdResponse,
+  readSessionDetailRefusal,
 } from './sessionHttpCompat';
 import { readStepSessionRunId } from '@/sync/domains/session/readStepSessionRunId';
 import type { SessionLayout1OwnerMetadataUnavailable } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
@@ -601,17 +601,10 @@ async function fetchAndApplySessionByIdWithHistory(
   if (!isCurrent()) return staleResult();
 
   if (!responseOk) {
-    const teamAuthenticationRefusal = isUnknownRecord(body) ? body.error : undefined;
-    if ((responseStatus === 403 || responseStatus === 503) && isSessionTeamAuthenticationRefusalCode(teamAuthenticationRefusal)) {
-      const signInTeamId = isUnknownRecord(body) && typeof body.signInTeamId === 'string' ? body.signInTeamId : undefined;
-      return { ok: false, session: null, errorCode: teamAuthenticationRefusal, httpStatus: responseStatus,
-        ...(signInTeamId ? { signInTeamId } : {}) };
-    }
     // Detail refusals concern this Session, including parts of a successful
     // Account read-batch. They do not invalidate the Account connection.
-    if (responseStatus === 403) {
-      return { ok: false, session: null, errorCode: 'forbidden', httpStatus: 403 };
-    }
+    const refusal = readSessionDetailRefusal(responseStatus, body);
+    if (refusal) return { ok: false, session: null, httpStatus: responseStatus, ...refusal };
     if (isAuthenticationResponseStatus(responseStatus)) {
       throw createNotAuthenticatedError(responseStatus);
     }
@@ -621,9 +614,6 @@ async function fetchAndApplySessionByIdWithHistory(
       return { ok: false, session: null, errorCode: 'http_error', httpStatus: responseStatus };
     }
     if (responseStatus === 404) {
-      if (looksLikeCurrentV2SessionNotFound404(body)) {
-        return { ok: false, session: null, errorCode: 'not_found', httpStatus: 404 };
-      }
       return { ok: false, session: null, errorCode: 'invalid_response', httpStatus: 404 };
     }
 

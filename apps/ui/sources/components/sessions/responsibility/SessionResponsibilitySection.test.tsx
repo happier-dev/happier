@@ -460,6 +460,29 @@ describe('useSessionResponsibilityController', () => {
         expect(controller().candidates.failed).toBe(true);
         expect(controller().availability).toBe('editable');
     });
+    it.each([
+        { status: 404, body: { error: 'Session not found' }, failure: 'not-found', availability: 'read_only', candidateCount: 0 },
+        { status: 403, body: { error: 'team_authentication_required', signInTeamId: 'team-1' },
+            failure: 'session_access_authentication_required', availability: 'editable', candidateCount: 0 },
+        { status: 503, body: { error: 'team_authentication_unavailable' },
+            failure: 'session_access_authentication_unavailable', availability: 'editable', candidateCount: 0 },
+        { status: 404, body: { error: 'Route not found' }, failure: 'unknown', availability: 'editable', candidateCount: 1 },
+    ])('applies the canonical Session read refusal after losing the assignment response ($failure)', async ({
+        status, body, failure, availability, candidateCount,
+    }) => {
+        editableSession();
+        candidateResponse.mockResolvedValue(candidatePage());
+        mutationResponse.mockResolvedValue({ dispatchThenFail: true });
+        harness.answer(scope.serverId, DETAIL_PATH, { status, body });
+        const { controller } = await renderController();
+        await act(async () => controller().loadCandidates());
+        expect(controller().candidates.candidates).toHaveLength(1);
+        await act(async () => { expect(await controller().setResponsibleAccount('account-bob')).toBe(false); });
+        expect(controller().failure).toBe(failure);
+        expect(controller().availability).toBe(availability);
+        expect(controller().candidates.candidates).toHaveLength(candidateCount);
+    });
+
     it('reconciles an unknown mutation outcome from the exact Home before retry', async () => {
         editableSession({ responsibleAccountId: 'account-alice', responsibleAccount: summary('account-alice', 'Alice', 'alice') });
         mutationResponse.mockResolvedValue({ dispatchThenFail: true });

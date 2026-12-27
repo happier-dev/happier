@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isSessionTeamAuthenticationRefusalCode } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import {
     buildHttpConditionalCacheKey,
@@ -286,6 +287,21 @@ function throwSessionListHttpError(status: number, routeLabel: string, body?: un
         kind: status >= 500 ? 'server' : 'network',
         ...(code ? { code } : {}),
     });
+}
+
+/**
+ * Classifies the scoped refusals emitted by Session detail reads. Other
+ * failures still belong to the caller's transport and compatibility handling.
+ */
+export function readSessionDetailRefusal(status: number, body: unknown) {
+    if ((status === 403 || status === 503) && isRecord(body)
+        && isSessionTeamAuthenticationRefusalCode(body.error)) {
+        const signInTeamId = typeof body.signInTeamId === 'string' ? body.signInTeamId : undefined;
+        return { errorCode: body.error, ...(signInTeamId ? { signInTeamId } : {}) };
+    }
+    if (status === 403) return { errorCode: 'forbidden' as const };
+    if (status === 404 && looksLikeCurrentV2SessionNotFound404(body)) return { errorCode: 'not_found' as const };
+    return null;
 }
 
 export function looksLikeCurrentV2SessionNotFound404(body: unknown): boolean {
