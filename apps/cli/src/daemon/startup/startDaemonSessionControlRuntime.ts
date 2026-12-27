@@ -14659,6 +14659,14 @@ export async function startDaemonSessionControlRuntime(
                   serviceability: probe.control,
                 });
               },
+            }).catch((error) => {
+              logger.debug(
+                '[DAEMON RUN] Failed to publish terminal control serviceability after session report',
+                {
+                  sessionId: normalizedSessionId,
+                  error: serializeAxiosErrorForLog(error),
+                },
+              );
             });
           }
           void rehydrateConnectedServiceRuntimeIdentityForSessionReport({

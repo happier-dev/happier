@@ -23874,6 +23874,74 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(fetchSessionByIdCompatMock).not.toHaveBeenCalled();
     });
 
+    it('continues Pool catch-up after terminal publication fails on an accepted startup report', async () => {
+        const sessionId = 'sess-terminal-pool-catch-up';
+        const trackingKey = legacyPidSessionTrackingKey(process.pid);
+        const tracked: TrackedSession = { trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon' };
+        const trackedSessionsByKey = new Map([[trackingKey, tracked]]);
+        const spawnAwaiterByKey = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const attachment = await writeTerminalHostAttachmentInfo({
+            happyHomeDir: configuration.happyHomeDir, sessionId,
+            handle: {
+                kind: 'tmux', sessionName: 'terminal-pool-catch-up', paneId: 'pane-1',
+                attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' },
+            },
+        });
+        onTestFinished(async () => { await removeTerminalHostAttachmentInfo({
+            happyHomeDir: configuration.happyHomeDir, sessionId, expectedAttachmentId: attachment.attachmentId,
+        }); });
+        const readHome = axios.get.bind(axios);
+        const readPoolProjection = vi.fn(async () => ({
+            status: 200, data: { id: 'terminal-pool-account', connectedServicesV2: [] },
+        }));
+        vi.spyOn(axios, 'get').mockImplementation(async (url, options) =>
+            new URL(url).pathname === '/v1/account/profile'
+                ? await readPoolProjection()
+                : await readHome(url, options));
+        updateSessionMetadataWithRetryMock.mockRejectedValueOnce(new Error('terminal metadata write unavailable'));
+        const { createOnHappySessionWebhook } = await import('../sessions/onHappySessionWebhook');
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
+            api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            connectedServiceRuntimeRegistry: registry, trackedSessionsByKey, spawnAwaiterByKey,
+            spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
+            beforeShutdown: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+            onHappySessionWebhook: createOnHappySessionWebhook({
+                trackedSessionsByKey, spawnAwaiterByKey, readCredentialsFn: async () => null,
+            }),
+        });
+        onTestFinished(async () => { await runtime.stopControlServer(); });
+        registry.registerTarget({
+            pid: process.pid, sessionId, agentId: 'codex',
+            connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+                [CODEX_QUALIFIED_SERVICE_KEY]: { source: 'connected', selection: 'group', groupId: 'fixture-pool' },
+            } },
+        });
+        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+        if (!controlServerInput) throw new Error('Expected daemon startup route wiring');
+        const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
+        const app = createDaemonControlApp({ ...controlServerInput, controlToken: 'terminal-pool-test' });
+        onTestFinished(async () => { await app.close(); });
+
+        const response = await app.inject({
+            method: 'POST', url: '/session-started',
+            headers: { 'x-happier-daemon-token': 'terminal-pool-test' },
+            payload: { sessionId, metadata: createTestMetadata({
+                hostPid: process.pid, startedBy: 'daemon', happyHomeDir: configuration.happyHomeDir,
+                terminal: { mode: 'tmux' },
+            }) },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        await vi.waitFor(() => expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledWith(
+            expect.objectContaining({ sessionId }),
+        ));
+        await vi.waitFor(() => expect(readPoolProjection).toHaveBeenCalledTimes(1));
+    });
+
     it('rehydrates exact connected-service runtime identity after a reported session reconnects', async () => {
         vi.mocked(callSessionRpc).mockResolvedValueOnce({
             ok: true,

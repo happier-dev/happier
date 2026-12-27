@@ -11541,6 +11541,10 @@ sequenceDiagram
 - `/stop` (shutdown daemon)
 - `/session-started` (session self-report)
 
+In 0.3 development, /session-started acknowledges canonical Session readiness.
+The daemon reports a failed terminal-control metadata write and continues Pool
+generation reconciliation for the reporting Session.
+
 The CLI talks to this server via `controlClient.ts`, using a port stored in `daemon.state.json`.
 
 In 0.3 development, ordinary CLI Action dispatch uses that local control path only
