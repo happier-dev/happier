@@ -7,6 +7,7 @@ vi.mock('@/packagedRuntime/installables/optionalRuntimes', () => ({
     ensureOptionalRuntime: vi.fn(async () => ({ runtimePath: '/opt/runtime' })),
 }));
 
+import { createVoiceInferenceError } from '../voiceInference/voiceInferenceWorker.shared';
 import { createLocalInferenceService } from './createLocalInferenceService';
 
 describe('createLocalInferenceService failure cause forwarding (DESIGN-R6)', () => {
@@ -119,6 +120,24 @@ describe('createLocalInferenceService failure cause forwarding (DESIGN-R6)', () 
             expect(caught.code).toBe('local_inference_failed');
             expect(caught.data.failureCause).toEqual(failureCause);
         }
+    });
+
+    it('preserves the typed timeout when the inference worker cannot finish warming', async () => {
+        const worker = makeWorker({
+            runBackgroundRemoval: async () => {
+                throw createVoiceInferenceError('runtime_timeout', 'voice_inference_worker_request_timeout');
+            },
+        });
+        const service = createLocalInferenceService(() => worker as never);
+
+        await expect(service.run({
+            task: 'background-removal',
+            input: { image: { mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]) } },
+        })).rejects.toMatchObject({
+            name: 'PluginError',
+            code: 'runtime_timeout',
+            data: { code: 'runtime_timeout' },
+        });
     });
 
     it('preserves plugin_operation_aborted on cancellation', async () => {
