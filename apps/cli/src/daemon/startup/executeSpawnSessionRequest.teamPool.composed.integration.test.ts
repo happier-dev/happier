@@ -712,7 +712,14 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             expect(saved.modelSelectionIntentV2?.ref ?? saved.modelSelectionIntentV1?.selection).toMatchObject(choice);
             expect(JSON.parse(environment.HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON ?? 'null'), 'the pool stays the Session\'s Account')
               .toEqual(ownPoolServices);
-            launchedOn.push(environment.RUN_PROVIDER_URL || startup.spawnOptions?.providerBindingMetadataV1 ? 'own account' : 'no gateway');
+            const directAdmission = startup.spawnOptions?.connectedAccountProviderAdmissionV1;
+            if (ownPool === 'gateway') {
+              expect(directAdmission).toBeUndefined();
+              launchedOn.push(environment.RUN_PROVIDER_URL || startup.spawnOptions?.providerBindingMetadataV1 ? 'gateway' : 'borrowed');
+            } else {
+              if (directAdmission) expect(directAdmission.accountAtAdmission).toEqual({ service, accountId: 'own-account' });
+              launchedOn.push(directAdmission ? 'own account' : 'borrowed');
+            }
           }
           if (ownPool && !acceptedTeamBinding?.resourceId) {
             const own = trackedForPid(os.pid);
@@ -1113,7 +1120,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             await makeActive('own');
             await launched();
             expect(await savedAccount()).toEqual([]);
-            expect(launchedOn).toEqual(['no gateway', 'no gateway', 'own account']);
+            expect(launchedOn).toEqual(['borrowed', 'borrowed', ownPool === 'gateway' ? 'gateway' : 'own account']);
 
             phase = 'own-pool:guest';
             // Another person's start runs under the pool owner's sign-in here. It decides nothing about the record.
