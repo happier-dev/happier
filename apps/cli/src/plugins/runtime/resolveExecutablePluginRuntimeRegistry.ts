@@ -3307,7 +3307,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (!resolved.ok) {
             throw new PluginError({
                 code: 'plugin_system_tool_unavailable',
-                message: 'System tool is unavailable',
+                message: `System tool is unavailable (${request.executableNames.join(', ')})`,
             });
         }
         return Object.freeze({
@@ -8295,15 +8295,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             );
         },
         addRuntimeDisposable: activatedRegistry.addRuntimeDisposable,
-        projectMcpServerItems(catalog, projectRefusals) {
+        async projectMcpServerItems(catalog, projectRefusals) {
             const declarations = authoritativeContributes.mcpServers ?? [];
             return projectPluginMcpServerItems({ catalog,
                 activePlugins: projectRefusals?.size ? declarations.filter(entry => !entry.pluginId || !projectRefusals.has(entry.pluginId)) : declarations,
-                resolveExecutable: async (ref, pluginId) => {
-                    const executable = await executableResolver(ref, pluginId);
-                    if (executable.release) activatedRegistry.addRuntimeDisposable(pluginId, { dispose: executable.release });
-                    return executable;
-                },
             });
         },
         async materializePluginMcpServers(input) {
@@ -8331,7 +8326,26 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 servers = await resolver.resolveForSession({ ...resolutionInput, directory: input.directory });
             }
             input.signal?.throwIfAborted();
-            return servers;
+            const materialized: ResolvedSessionMcpServer[] = [];
+            for (const server of servers) {
+                const ref = parseMcpPluginItemIdV1(server.id);
+                const entry = ref && authoritativeContributes.mcpServers?.find(candidate =>
+                    candidate.pluginId === ref.pluginId && candidate.definition.id === ref.localId);
+                const transport = entry?.definition.kind === 'static' ? entry.definition.transport : undefined;
+                if (!ref || transport?.kind !== 'stdio') {
+                    materialized.push(server);
+                    continue;
+                }
+                const executable = await executableResolver(transport.executable, ref.pluginId);
+                if (executable.release) input.addDisposable({ dispose: executable.release });
+                input.signal?.throwIfAborted();
+                materialized.push({ ...server, transport: {
+                    kind: 'stdio',
+                    config: { command: executable.command, args: [...(executable.args ?? []), ...(transport.args ?? [])] },
+                    env: executable.env,
+                } });
+            }
+            return materialized;
         },
         createPluginMcpSessionResolver(mcpParams) {
             const target = resolveExactActivationTarget(mcpParams.pluginId);

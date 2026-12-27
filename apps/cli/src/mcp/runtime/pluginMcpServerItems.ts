@@ -1,6 +1,5 @@
 import { McpServerCatalogEntryV1Schema, parseMcpPluginItemIdV1, projectMcpPluginItemMetadataV1, type McpPluginItemV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import type { ManagedExecutableRef } from '@happier-dev/protocol';
 import type { ResolvedMcpServerContribution } from '@/plugins/projection/registry/types';
 
 /** Dynamic URLs are replaced by the owning hosted attachment before materialization. */
@@ -21,28 +20,25 @@ export async function readPluginMcpServerMetadata(serverId?: string) {
   });
 }
 
-export async function projectPluginMcpServerItems(input: Readonly<{
+export function projectPluginMcpServerItems(input: Readonly<{
   activePlugins: readonly ResolvedMcpServerContribution[];
   catalog: Pick<McpServerCatalogV1, 'bindings' | 'pluginServers'>;
-  resolveExecutable(ref: ManagedExecutableRef, pluginId: string): Promise<Readonly<{
-    command: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; release?: () => void;
-  }>>;
-}>): Promise<McpPluginItemV1[]> {
-  return Promise.all(input.activePlugins.map(async contribution => {
+}>): McpPluginItemV1[] {
+  return input.activePlugins.map(contribution => {
     if (!contribution.pluginId) throw new Error('Plugin MCP declaration has no owning plugin');
     const { definition, pluginId } = contribution;
     const metadata = projectMcpPluginItemMetadataV1({ pluginId, pluginName: pluginId, server: definition });
     const { id: itemId, name, title, description, remote } = metadata;
     const transport = definition.kind === 'static' ? definition.transport : null;
-    const executable = transport?.kind === 'stdio' ? await input.resolveExecutable(transport.executable, pluginId) : null;
     const config = McpServerCatalogEntryV1Schema.parse({ id: itemId, name, title, description,
-      transport: executable ? 'stdio' : 'http',
-      ...(executable ? { stdio: { command: executable.command, args: [...(executable.args ?? []), ...(transport?.kind === 'stdio' ? transport.args ?? [] : [])] } }
+      transport: transport?.kind === 'stdio' ? 'stdio' : 'http',
+      // The declaration identifies the program. The selected attachment supplies its launch configuration.
+      ...(transport?.kind === 'stdio' ? { stdio: { command: transport.executable.id, args: transport.args ?? [] } }
         : { remote: { url: transport?.kind === 'http' ? transport.url : UNATTACHED_PLUGIN_MCP_URL, ...remote, headers: {} } }),
-      env: Object.fromEntries(Object.entries(executable?.env ?? {}).map(([key, v]) => [key, { t: 'literal', v }])),
+      env: {},
       ...input.catalog.pluginServers?.[itemId], createdAt: 0, updatedAt: 0,
     });
     return { itemId, name, ...(title ? { title } : {}), config,
       rules: input.catalog.bindings.filter(rule => rule.serverId === itemId) };
-  }));
+  });
 }

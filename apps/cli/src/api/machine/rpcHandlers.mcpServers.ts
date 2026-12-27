@@ -460,11 +460,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             await assertCurrent();
             const server = attached.find(server => server.id === item?.serverId);
             if (!server || !item) throw new Error('materialize_missing_config');
-            if (server.transport.kind === 'http' || server.transport.kind === 'sse') {
-              resolution = { ...resolution, resolved: { ...resolution.resolved, serversByName: {
-                [resolution.serverName]: applyAttachedPluginMcpTransport(item, server.transport),
-              } } };
-            }
+            resolution = { ...resolution, resolved: { ...resolution.resolved, serversByName: {
+              [resolution.serverName]: applyAttachedPluginMcpTransport(item, server.transport),
+            } } };
           }
           await assertCurrent();
           const selected = resolution.resolved.serversByName[resolution.serverName]?.config;

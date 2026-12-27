@@ -13,7 +13,8 @@ const Server = z.strictObject({
   id: z.string().check(z.minLength(1)), name: z.string().check(z.minLength(1)),
   title: z.optional(z.nullable(z.string())),
   transport: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('stdio') }),
+    z.strictObject({ kind: z.literal('stdio'), config: McpServerCatalogEntryV1Schema.shape.stdio,
+      env: z.optional(z.record(z.string(), z.string())) }),
     // headers: the hosted endpoint's own credential (daemon → runner over the authenticated runner channel).
     z.strictObject({ kind: z.literal('http'), url: McpRemoteUrlV1Schema, headers: z.optional(z.record(z.string(), z.string())) }),
     z.strictObject({ kind: z.literal('sse'), url: McpRemoteUrlV1Schema, headers: z.optional(z.record(z.string(), z.string())) }),
