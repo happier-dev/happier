@@ -178,11 +178,16 @@ async function listCollectionCandidates(rootPath: string): Promise<readonly stri
         return await isPluginCandidate(path, true) ? path : null;
       }
       if (!entry.isSymbolicLink()) return null;
-      const canonicalPath = await realpath(path);
-      if (!isCanonicalAbsolutePathInsideRoot(canonicalRoot, canonicalPath)) return null;
-      const candidateStat = await stat(canonicalPath);
-      if (!candidateStat.isFile() && !candidateStat.isDirectory()) return null;
-      return await isPluginCandidate(canonicalPath, candidateStat.isDirectory()) ? canonicalPath : null;
+      try {
+        const canonicalPath = await realpath(path);
+        if (!isCanonicalAbsolutePathInsideRoot(canonicalRoot, canonicalPath)) return null;
+        const candidateStat = await stat(canonicalPath);
+        if (!candidateStat.isFile() && !candidateStat.isDirectory()) return null;
+        return await isPluginCandidate(canonicalPath, candidateStat.isDirectory()) ? canonicalPath : null;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+        throw error;
+      }
     }));
     return Object.freeze(candidates.filter((path): path is string => path !== null).sort());
   } catch (error) {

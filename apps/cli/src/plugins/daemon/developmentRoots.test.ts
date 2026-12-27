@@ -1049,6 +1049,7 @@ describe('daemon plugin development root ownership', () => {
 
     await rm(candidateLink);
     await symlink(secondTarget, candidateLink, 'dir');
+    await symlink(join(targetContainer, 'removed-target'), join(collectionRoot, 'dangling'), 'dir');
     reconcile();
     await vi.waitFor(() => {
       expect(sourceStops.get(firstPhysical)).toHaveBeenCalledTimes(1);
