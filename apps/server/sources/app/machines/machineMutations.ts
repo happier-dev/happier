@@ -365,19 +365,6 @@ export async function createMachineWithInstallationIdentityInTx(
                 }
             }
         }
-        const machineCap = await admitRegisteredPersistentMachineInTx(tx, {
-            accountId: params.accountId,
-            replacesMachineId: params.installationIdentity?.replacesMachineId,
-            env: await readHomeEffectiveEnv({ tx }),
-            now: await readTransactionDatabaseTime(tx),
-        });
-        if (!machineCap.ok) {
-            throw new MachineRegistrationLimitError(
-                machineCap.error === "plan_config_unavailable" ? "plan_config_unavailable" : "registered_persistent_machines_limit",
-                machineCap.limit,
-                machineCap.current,
-            );
-        }
     }
 
     // A Restricted computer can't seal its own keys: whoever signed for it did, its controller or the member's own device.
@@ -430,7 +417,7 @@ export async function createMachineWithInstallationIdentityInTx(
 
     await bindMachineRegistrationCredentialInTx(tx, machine, params);
 
-    const machineReplacement = isPersistentMachine(machine) && params.installationIdentity?.replacesMachineId
+    const replacement = isPersistentMachine(machine) && params.installationIdentity?.replacesMachineId
         ? await applyVerifiedMachineRegistrationReplacement({
             tx,
             accountId: params.accountId,
@@ -440,6 +427,22 @@ export async function createMachineWithInstallationIdentityInTx(
             signInId: readMachineRegistrationCredentialToBind(machine, params),
         })
         : null;
+
+    if (isPersistentMachine(machine)) {
+        const machineCap = await admitRegisteredPersistentMachineInTx(tx, {
+            accountId: params.accountId,
+            registeredSlotDelta: replacement?.retiredLivePredecessor ? 0 : 1,
+            env: await readHomeEffectiveEnv({ tx }),
+            now: await readTransactionDatabaseTime(tx),
+        });
+        if (!machineCap.ok) {
+            throw new MachineRegistrationLimitError(
+                machineCap.error === "plan_config_unavailable" ? "plan_config_unavailable" : "registered_persistent_machines_limit",
+                machineCap.limit,
+                machineCap.current,
+            );
+        }
+    }
 
     if (params.managedEnrollment) await linkMachineEnrollmentInTx(tx, params.managedEnrollment, params.accountId, machine.id, declarationBodies, params.signInId);
     await assertMachineInstallationSignInBoundInTx(tx, machine.id, requiredSignInId);
@@ -483,7 +486,7 @@ export async function createMachineWithInstallationIdentityInTx(
         });
     });
 
-    return { machine: { ...machine, managedResource: enrolled.managedResource }, machineReplacement };
+    return { machine: { ...machine, managedResource: enrolled.managedResource }, machineReplacement: replacement?.result ?? null };
 }
 
 export type RevokeMachineInTxResult =

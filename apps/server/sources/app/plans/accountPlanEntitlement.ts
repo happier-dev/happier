@@ -842,18 +842,17 @@ function checkFiniteAllowance(
 }
 
 /**
- * Enforces `registeredPersistentMachinesMax` against durable persistent registered Machines:
+ * Enforces `registeredPersistentMachinesMax` after staging a persistent registration:
  * - Counts ONLY `kind = 'persistent'`, `revokedAt = null`, `replacedByMachineId = null`
  * - Excludes ephemeral/one-off runners (callers skip for non-persistent kinds)
- * - Replacements (`replacesMachineId` matching an existing live persistent Machine of the Account)
- *   have net delta `0` and never hit the cap
+ * - Only replacing a previously counted Machine leaves the count unchanged
  * - Self-hosted servers return `unlimited` in 0 queries when unset
  */
 export async function admitRegisteredPersistentMachineInTx(
     tx: Tx,
     input: Readonly<{
         accountId: string;
-        replacesMachineId?: string | null;
+        registeredSlotDelta: 0 | 1;
         env: NodeJS.ProcessEnv;
         now?: Date;
     }>,
@@ -878,26 +877,14 @@ export async function admitRegisteredPersistentMachineInTx(
             { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
         );
     }
-    const replacesExisting = input.replacesMachineId
-        ? (await tx.machine.count({
-            where: {
-                id: input.replacesMachineId,
-                accountId: input.accountId,
-                kind: 'persistent',
-                revokedAt: null,
-                replacedByMachineId: null,
-            },
-        })) > 0
-        : false;
-    if (replacesExisting) {
-        return { ok: true, allowance };
-    }
+    if (input.registeredSlotDelta === 0) return { ok: true, allowance };
     const pool = hosted.registeredMachinePool;
     // Account registration already holds its Account lock. The shared capacity needs the Team lock as well.
     if (pool) await acquireTeamMutationLockInTx(tx, pool.teamId);
     const activePersistentMachines = await countRegisteredPersistentMachinesInTx(tx, input.accountId, pool, now);
     return applyHostedCapRolloutMode(
-        checkFiniteAllowance(allowance, activePersistentMachines, 1, 'registered_persistent_machines_limit'),
+        checkFiniteAllowance(allowance, activePersistentMachines - input.registeredSlotDelta, input.registeredSlotDelta,
+            'registered_persistent_machines_limit'),
         allowance,
         rolloutMode,
         { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },

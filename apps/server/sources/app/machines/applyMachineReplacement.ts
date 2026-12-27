@@ -39,7 +39,10 @@ export class MachineReplacementWriteConflictError extends Error {
     }
 }
 
-export async function applyMachineReplacement(params: ApplyMachineReplacementParams): Promise<'applied' | 'alreadyApplied'> {
+export async function applyMachineReplacement(params: ApplyMachineReplacementParams): Promise<Readonly<{
+    status: 'applied' | 'alreadyApplied';
+    retiredLivePredecessor: boolean;
+}>> {
     // Reciprocal replacements touch different rows. The existing Account admission
     // serializes their one write-boundary validation before either row changes.
     const guestAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(params.tx, [params.oldMachineId]);
@@ -73,7 +76,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         readInitialRecipientPinContinuity: () => readInitialMachineRecipientPinContinuityInTx(params.tx, params.accountId),
     });
     if (!validation.ok) throw new MachineReplacementWriteConflictError(validation.reason, validation.statusCode);
-    if (validation.alreadyApplied && params.source === 'automatic') return 'alreadyApplied';
+    if (validation.alreadyApplied && params.source === 'automatic') return { status: 'alreadyApplied', retiredLivePredecessor: false };
     const replacedAt = params.replacedAt ?? new Date();
     const oldSignInId = oldMachine?.signInId;
     const transferredSignInId = params.source === "automatic" && !oldMachine?.revokedAt && !oldMachine?.deploymentAppDeploymentId
@@ -192,7 +195,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
             recipientFilter: { type: "user-scoped-only" },
         });
     });
-    return 'applied';
+    return { status: 'applied', retiredLivePredecessor: oldMachine?.revokedAt === null && !oldMachine.replacedByMachineId };
 }
 
 export async function clearMachineReplacement(params: Readonly<{

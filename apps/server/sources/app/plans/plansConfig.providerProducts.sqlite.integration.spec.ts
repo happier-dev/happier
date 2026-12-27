@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { AccountPlanResponseV1Schema, BILLING_PLAN_CHANGE_PATH_V1 } from "@happier-dev/protocol";
@@ -264,11 +265,14 @@ describe("Cloud deployment product mappings at checkout", () => {
         });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "owner" } });
 
-        const admitted = await inTx(async tx => ({
-            machines: await admitRegisteredPersistentMachineInTx(tx, { accountId: account.id, env, now }),
-            ingress: await admitHostedIngressEventInTx(tx, { accountId: account.id, env, now, requestedEvents: 10_000 }),
-            overIngress: await admitHostedIngressEventInTx(tx, { accountId: account.id, env, now }),
-        }));
+        const admitted = await inTx(async tx => {
+            await tx.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
+            return {
+                machines: await admitRegisteredPersistentMachineInTx(tx, { accountId: account.id, registeredSlotDelta: 1, env, now }),
+                ingress: await admitHostedIngressEventInTx(tx, { accountId: account.id, env, now, requestedEvents: 10_000 }),
+                overIngress: await admitHostedIngressEventInTx(tx, { accountId: account.id, env, now }),
+            };
+        });
         expect(admitted.machines).toEqual({ ok: true, allowance: { kind: "limited", value: 25 } });
         expect(admitted.ingress).toEqual({ ok: true, allowance: { kind: "limited", value: 10_000 } });
         expect(admitted.overIngress).toMatchObject({ ok: false, error: "hosted_ingress_events_limit", limit: 10_000 });

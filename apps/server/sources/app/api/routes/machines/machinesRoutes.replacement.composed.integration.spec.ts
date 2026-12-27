@@ -56,15 +56,15 @@ describe("machinesRoutes machine replacement", () => {
     });
     afterAll(async () => { if (harness) await harness.close(); });
 
-    function proposal(replacesMachineId?: string, key = installation, installationId = "install-1", dataEncryptionKey: string | null = null) {
-        const payload = { version: 1 as const, installationId, machineId: "m2", accountId,
+    function proposal(replacesMachineId?: string, key = installation, installationId = "install-1", dataEncryptionKey: string | null = null, machineId = "m2") {
+        const payload = { version: 1 as const, installationId, machineId, accountId,
             contentPublicKeyFingerprint: fingerprint, ...(replacesMachineId ? { replacesMachineId, replacementReason: "reauth" as const } : {}) };
-        return { id: "m2", metadata: "new-meta", dataEncryptionKey, installationId: payload.installationId,
+        return { id: machineId, metadata: "new-meta", dataEncryptionKey, installationId: payload.installationId,
             installationPublicKey: Buffer.from(key.publicKey).toString("base64url"), contentPublicKeyFingerprint: fingerprint,
             installationProof: signMachineInstallationProof({ payload, privateKey: key.secretKey }),
             ...(replacesMachineId ? { replacesMachineId, replacementReason: "reauth" } : {}) };
     }
-    async function invoke(payload: unknown, options: { method?: "POST" | "DELETE"; path?: string; legacy?: boolean } = {}) {
+    async function invoke(payload: unknown, options: { method?: "POST" | "DELETE"; path?: string; legacy?: boolean; token?: string } = {}) {
         let result!: { statusCode: number; body: string; json: () => unknown };
         await withAuthenticatedTestApp(app => {
             app.decorate('machineDaemonPresence', createSocketRoomDiscoveryHarness(async room => [...connectedMachines]
@@ -73,11 +73,11 @@ describe("machinesRoutes machine replacement", () => {
             machinesRoutes(app);
         }, async app => {
             const response = await app.inject({ method: options.method ?? "POST", url: options.path ?? "/v1/machines", headers: {
-                "x-test-user-id": accountId,
+                ...(options.token ? { authorization: `Bearer ${options.token}` } : { "x-test-user-id": accountId }),
                 ...(options.legacy ? {} : buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)),
             }, ...(payload === undefined ? {} : { payload }) });
             result = { statusCode: response.statusCode, body: response.body, json: () => response.json() };
-        });
+        }, { authentication: options.token ? "real" : undefined });
         return result;
     }
     async function readyReplacement(plain = false, connected = true) {
@@ -403,7 +403,7 @@ describe("machinesRoutes machine replacement", () => {
             tx, accountId, replacesMachineId: "m1", replacementMachineId: "m2",
             signInId: session, reason: "credentials_moved",
         }));
-        expect(replaced).toMatchObject({ status: "applied" });
+        expect(replaced?.result).toMatchObject({ status: "applied" });
         expect(await db.machine.findUniqueOrThrow({ where: { signInId: session }, select: { id: true } }))
             .toEqual({ id: "m1" });
     });
@@ -457,6 +457,60 @@ describe("machinesRoutes machine replacement", () => {
             status: "skipped", replacesMachineId: "missing-old", reason: "old_machine_not_found",
         } });
         expect(await db.machine.findUnique({ where: { id: "m2" } })).not.toBeNull();
+    });
+
+    function enforceMachineCap(limit: number) {
+        process.env.HAPPIER_MACHINES__REGISTERED_PERSISTENT_MAX = String(limit);
+        process.env.HAPPIER_PLANS__MACHINES_ROLLOUT_MODE = "enforce";
+    }
+
+    it("charges a slot when signed registration skips the predecessor", async () => {
+        enforceMachineCap(1);
+        const predecessorPin = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
+        await db.machine.update({ where: { id: "m1" }, data: { contentPublicKeyFingerprint: predecessorPin } });
+        const refused = await invoke(proposal("m1"), { token: await signedCredential("terminal") });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toEqual({ error: "registered_persistent_machines_limit", limit: 1, current: 1 });
+        expect(await db.machine.count({ where: { id: "m2" } })).toBe(0);
+        expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { replacedByMachineId: true } }))
+            .toEqual({ replacedByMachineId: null });
+    });
+
+    it("allows a signed replacement at the cap and a skipped replacement below it", async () => {
+        enforceMachineCap(1);
+        const replaced = await invoke(proposal("m1"), { token: await signedCredential("terminal") });
+        expect(replaced.statusCode, replaced.body).toBe(200);
+        expect(replaced.json()).toMatchObject({ machineReplacement: { status: "applied", replacesMachineId: "m1" } });
+        const live = () => db.machine.findMany({ where: { accountId, kind: "persistent", revokedAt: null, replacedByMachineId: null },
+            select: { id: true }, orderBy: { id: "asc" } });
+        expect(await live()).toEqual([{ id: "m2" }]);
+
+        enforceMachineCap(2);
+        const predecessorPin = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
+        await db.machine.update({ where: { id: "m2" }, data: { contentPublicKeyFingerprint: predecessorPin } });
+        const skipped = await invoke(proposal("m2", installation, "install-1", null, "m3"), { token: await signedCredential("terminal") });
+        expect(skipped.statusCode, skipped.body).toBe(200);
+        expect(skipped.json()).toMatchObject({ machineReplacement: {
+            status: "skipped", replacesMachineId: "m2", reason: "content_public_key_fingerprint_mismatch",
+        } });
+        expect(await live()).toEqual([{ id: "m2" }, { id: "m3" }]);
+    });
+
+    it("admits only one of two simultaneous registrations for the last slot", async () => {
+        enforceMachineCap(2);
+        const first = await signedCredential("terminal");
+        const second = await signedCredential("terminal");
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const register = (id: string, token: string) => app.inject({
+                method: "POST", url: "/v1/machines", headers: { authorization: `Bearer ${token}` },
+                payload: proposal(undefined, installation, "install-1", null, id),
+            });
+            const responses = await Promise.all([register("m2", first), register("m3", second)]);
+            expect(responses.map(response => response.statusCode).sort()).toEqual([200, 403]);
+            const accepted = responses.find(response => response.statusCode === 200)!.json().machine.id;
+            expect(await db.machine.findMany({ where: { accountId }, select: { id: true }, orderBy: { id: "asc" } }))
+                .toEqual([{ id: "m1" }, { id: accepted }]);
+        }, { authentication: "real" });
     });
 
     it.each([

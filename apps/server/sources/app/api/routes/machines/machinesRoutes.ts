@@ -1064,7 +1064,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                     }
 
                     if (verifiedInstallationIdentity?.replacesMachineId) {
-                        machineReplacement = await applyVerifiedMachineRegistrationReplacement({
+                        const replacement = await applyVerifiedMachineRegistrationReplacement({
                             tx,
                             accountId: userId,
                             replacementMachineId: updatedMachine.id,
@@ -1072,6 +1072,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                             reason: automaticReplacementReason,
                             signInId: readMachineRegistrationCredentialToBind(updatedMachine, registrationCredential),
                         });
+                        machineReplacement = replacement?.result ?? null;
                     }
 
                     if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, updatedMachine.id, declarationBodies, registrationCredential.signInId);
@@ -1249,10 +1250,11 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                                     if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, existingSameAccount.id, declarationBodies, registrationCredential.signInId);
                                     await bindMachineRegistrationCredentialInTx(tx, winningMachine, registrationCredential);
                                     if (verifiedInstallationIdentity?.replacesMachineId) {
-                                        machineReplacement = await applyVerifiedMachineRegistrationReplacement({ tx, accountId: userId,
+                                        const replacement = await applyVerifiedMachineRegistrationReplacement({ tx, accountId: userId,
                                             replacementMachineId: existingSameAccount.id,
                                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId, reason: automaticReplacementReason,
                                             signInId: readMachineRegistrationCredentialToBind(winningMachine, registrationCredential) });
+                                        machineReplacement = replacement?.result ?? null;
                                     }
                                     await assertMachineInstallationSignInBoundInTx(tx, winningMachine.id, requiredSignInId);
                                     const rowForSerialization: SerializableMachineRequestRow = managedEnrollment
