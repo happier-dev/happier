@@ -120,6 +120,7 @@ it('preserves caller cancellation without reporting the delivery deadline', asyn
 });
 
 it.each([
+  { status: 431, body: '', expectedCode: 'request_headers_too_large' },
   { status: 524, body: '<html>Cloudflare 524 Origin Timeout</html>', expectedCode: 'outcome_unknown' },
   { status: 504, body: '<html>504 Gateway Time-out</html>', expectedCode: 'outcome_unknown' },
   { status: 502, body: '', expectedCode: 'outcome_unknown' },

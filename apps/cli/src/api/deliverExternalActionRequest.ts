@@ -1,5 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { projectRelayedHomeAuthorizationFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { readHomeRefusalCode, readHttpStatus } from '@/api/client/httpStatusError';
 import { configuration } from '@/configuration';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
@@ -62,6 +63,11 @@ export async function deliverExternalActionRequest(input: Readonly<{
       ? readExternalActionResponseExecutionV1(parsed) : fail('invalid_action_output');
   } catch (error) {
     if (error instanceof SignedHomeAuthorizationHttpError) return error.failure;
+    const httpStatus = readHttpStatus(error);
+    if (httpStatus === 431) {
+      const refusal = readHomeRefusalCode(error);
+      if (refusal) return failHttp(refusal, httpStatus);
+    }
     // A dispatched write may have committed even when its response never arrives.
     // Return uncertainty without replaying it or asserting that the write failed.
     return finiteSavedSecret && deliverySignal?.aborted && !input.signal?.aborted
