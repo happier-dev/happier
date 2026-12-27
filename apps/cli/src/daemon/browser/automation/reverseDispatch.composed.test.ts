@@ -21,7 +21,6 @@ import type { TrackedSession } from '../../types';
 import { BROWSER_RUNTIME_ACTION_CONTROL_PATH } from '../actions/controlTransport';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const view = { browserSessionId: 'visible-session', viewId: 'visible-view' };
 const request = { v: 1, ...view, automationRequestId: 'click-1', actionKind: 'click', navigationGeneration: 0,
@@ -75,7 +74,7 @@ describe('daemon browser reverse dispatch protocol boundary', () => {
     const app = createDaemonControlApp({ getChildren: () => children, machineId: 'machine', controlToken: 'control-token',
       stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
-      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'home', currentAccountId: 'alice', executor: createActionExecutor({} as never),
+      externalActionApi: { currentServerId: 'home', currentAccountId: 'alice', executor: createActionExecutor({} as never),
         verifyPat: async () => { throw new Error('No external request in this test'); },
         resolveTarget: async () => { throw new Error('No external request in this test'); } },
       runtimeActionExecute: createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' },
