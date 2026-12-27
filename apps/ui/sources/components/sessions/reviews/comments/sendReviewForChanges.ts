@@ -12,6 +12,9 @@ import {
 import { sync } from '@/sync/sync';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
+/** What this send takes from the Session's draft; its commit message, pull request and Run drafts stay. */
+const SENT_DRAFT_FIELDS = ['composer.text', 'composer.mentions', 'composer.attachments'] as const;
+
 export type SendReviewForChangesOutcome =
     /** The message reached its durable handoff; the draft text and the sent comments were cleared. */
     | 'sent'
@@ -53,14 +56,14 @@ export async function sendReviewForChanges(input: Readonly<{
     const composer = snapshot?.composer ?? null;
     if (composer && (hasItems(composer.mentions.value) || hasItems(composer.attachments.value))) return 'handoff';
     const additionalMessage = typeof composer?.text.value === 'string' ? composer.text.value : '';
-    const currentness = snapshot ? captureSessionDraftCurrentness({ scope, address }) : null;
+    const currentness = snapshot ? captureSessionDraftCurrentness({ scope, address, fieldIds: SENT_DRAFT_FIELDS }) : null;
 
     let handedOff = false;
     const clearOnce = () => {
         if (handedOff) return;
         handedOff = true;
         if (currentness && input.accountLifetime.isCurrent()) {
-            void clearSessionDraftCurrentness({ scope, address, currentness, clearComposerReferencesWithCurrentText: true });
+            void clearSessionDraftCurrentness({ scope, address, currentness, fieldIds: SENT_DRAFT_FIELDS, clearComposerReferencesWithCurrentText: true });
         }
         input.clearSentDrafts(included);
     };
