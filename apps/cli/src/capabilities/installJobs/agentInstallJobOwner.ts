@@ -53,6 +53,9 @@ export type AgentInstallJobOwnerOptions = Readonly<{
   invalidateInventory?: () => void;
 }>;
 
+type AgentInstallJobStart = Extract<DaemonAgentInstallStartResponse, { ok: false }>
+  | (Extract<DaemonAgentInstallStartResponse, { ok: true }> & Readonly<{ created: boolean }>);
+
 type JobRecord = {
   accountId?: string;
   activeKey: string;
@@ -76,6 +79,12 @@ function withoutSupersededProgress(events: readonly AgentInstallJobEvent[]): Age
   return events.filter((event, index) => event.t !== 'progress'
     || !events.some((later, laterIndex) => laterIndex > index && later.t === 'progress' && later.stepId === event.stepId));
 }
+
+type AgentInstallJobStartAccount = Readonly<{
+  accountId: string;
+  catalog?: AcpCatalogSnapshotV1;
+  executeMember?: MemberAgentInstallExecutor;
+}>;
 
 export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions = {}) {
   let accountId = options.accountId;
@@ -213,7 +222,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
     });
   }
 
-  return {
+  const owner = {
     activity,
     isDefinitionJob(jobId: string): boolean { return jobs.get(jobId)?.snapshot.definitionId !== undefined; },
     bindAccountId(id: string): void { accountId = id; },
@@ -231,8 +240,13 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
     async waitForAdmission(signal?: AbortSignal): Promise<void> {
       if (admissionDrain) await waitForSessionSpawnAdmission(admissionDrain, signal);
     },
-    start(input: DaemonAgentInstallStartRequest, account?: Readonly<{ accountId: string; catalog?: AcpCatalogSnapshotV1;
-      executeMember?: MemberAgentInstallExecutor }>): DaemonAgentInstallStartResponse {
+    start(input: DaemonAgentInstallStartRequest, account?: AgentInstallJobStartAccount): DaemonAgentInstallStartResponse {
+      const started = owner.startWithOwnership(input, account);
+      if (!started.ok) return started;
+      const { created, ...response } = started;
+      return response;
+    },
+    startWithOwnership(input: DaemonAgentInstallStartRequest, account?: AgentInstallJobStartAccount): AgentInstallJobStart {
       const parsed = DaemonAgentInstallStartRequestSchema.safeParse(input);
       if (!parsed.success || parsed.data.expectedDefinitionVersion !== undefined
         && (parsed.data.definitionId === undefined || parsed.data.intent === 'uninstall')) {
@@ -285,7 +299,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
       const canonicalActive = activeByAgent.get(activeKey) ?? [...activeByAgent.values()].find(active =>
         active.recentKey === recentKey && (request.intent === 'uninstall' || active.snapshot.intent === 'uninstall'));
       if (canonicalActive?.cleanupError) return { ok: false, errorCode: 'install_unavailable', reason: 'previous_install_unfinished', error: 'The previous install process cleanup could not be verified.' };
-      if (canonicalActive) return { ok: true, jobId: canonicalActive.snapshot.jobId, executionScope: canonicalActive.snapshot.executionScope };
+      if (canonicalActive) return { ok: true, created: false, jobId: canonicalActive.snapshot.jobId, executionScope: canonicalActive.snapshot.executionScope };
       if (admissionDrain?.isQuiescing()) return { ok: false, errorCode: 'install_unavailable', reason: 'daemon_stopping',
         error: admissionDrain.isFinalShutdown() ? 'The daemon is shutting down.' : 'The daemon is draining.' };
       const job: JobRecord = {
@@ -343,7 +357,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
         }
       });
       notifyActivity();
-      return { ok: true, jobId: job.snapshot.jobId, executionScope: job.snapshot.executionScope };
+      return { ok: true, created: true, jobId: job.snapshot.jobId, executionScope: job.snapshot.executionScope };
     },
     read,
     async cancel(input: DaemonAgentInstallCancelRequest, requestedAccountId = accountId): Promise<DaemonAgentInstallCancelResponse> {
@@ -367,6 +381,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
       if (failedCleanup) throw failedCleanup;
     },
   };
+  return owner;
 }
 
 export type AgentInstallJobOwner = ReturnType<typeof createAgentInstallJobOwner>;

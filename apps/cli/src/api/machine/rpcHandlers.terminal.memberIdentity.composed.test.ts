@@ -486,7 +486,10 @@ const recordSessionStart = async (sessionId: string, accountId: string | null, s
 }
 
 describe.skipIf(process.platform !== 'linux')('installed host-composed member terminal native identity', () => {
-  it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART])('launches the custodian person native CLI login under linuxUsersV1 through %s', async method => {
+  it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART])('launches an interactive GitHub sign-in with its declared environment through %s', async method => {
+    const tokenKeys = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'gh_token'];
+    for (const key of tokenKeys) vi.stubEnv(key, 'fixture-token');
+    vi.stubEnv('HAPPIER_TEST_TERMINAL_ENV', 'fixture-value');
     const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
     onTestFinished(() => plugins.dispose());
@@ -497,6 +500,8 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     expect(f.processes).toHaveLength(1);
     expect(f.processes[0]?.params.file).toMatch(/(?:^|[/\\])gh(?:\.exe)?$/u);
     expect(f.processes[0]?.params.args).toEqual(['auth', 'login', '--git-protocol', 'https', '--web']);
+    for (const key of tokenKeys) expect(f.processes[0]?.params.options.env[key], key).toBeUndefined();
+    expect(f.processes[0]?.params.options.env.HAPPIER_TEST_TERMINAL_ENV).toBe('fixture-value');
     expect(f.processes[0]?.frames).toEqual([]);
   });
 

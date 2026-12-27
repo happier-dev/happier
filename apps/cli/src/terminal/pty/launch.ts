@@ -16,6 +16,7 @@ export type TerminalLaunchProcess = Readonly<{
   file: string;
   args: readonly string[];
   env?: Readonly<Record<string, string | undefined>> | undefined;
+  unsetEnvKeys?: readonly string[];
   /** Final host-rendered Windows argv; the PTY must not quote it again. */
   windowsVerbatimArguments?: boolean;
   initialInput?: string;
@@ -98,13 +99,13 @@ export async function resolveDaemonTerminalLaunch(
       if (tool) {
         const declaration = tool.authentication.loginLaunches.find(candidate => candidate.kind === (launchRequest.launchId ?? 'primary'));
         if (!declaration) throw new AgentLoginLaunchError('agent_login_unsupported');
-        const env = systemToolAuthenticationEnvironment(tool, deps.env ?? process.env);
+        const { environment: env, unsetEnvKeys } = systemToolAuthenticationEnvironment(tool, deps.env ?? process.env, deps.platform);
         try {
           const resolved = await createSystemToolAuthenticationResolver(tool, env, deps.platform).resolve({
             toolId: tool.tool.definition.id, purpose: 'Sign this machine CLI in',
           });
           return { file: resolved.launch.executablePath, args: [...(resolved.launch.args ?? []), ...declaration.args],
-            env: { ...env, ...resolved.launch.env } };
+            env: { ...env, ...resolved.launch.env }, unsetEnvKeys };
         } catch { throw new AgentLoginLaunchError('agent_cli_missing'); }
       }
       const agent = readAgentCatalogSnapshot().agentDefinitionsById.get(launchRequest.agentId);

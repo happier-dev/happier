@@ -46,23 +46,32 @@ export function registerMachineAgentInstallJobRpcHandlers(params: { rpcHandlerMa
     }
     if (executeMember === null) return memberUnavailable;
     const account = accountId ? { accountId, ...(executeMember ? { executeMember } : {}) } : undefined;
-    const start = async (selectedAccount: Parameters<AgentInstallJobOwner['start']>[1] = account) => {
+    const start = async (selectedAccount: Parameters<AgentInstallJobOwner['startWithOwnership']>[1] = account) => {
       await owner.waitForAdmission(context?.signal);
-      const started = owner.start(parsed.data, selectedAccount);
-      if (!started.ok || !parsed.data.waitForTerminal) return started;
-      // This is still the admitted install call. Read/cancel the owner's exact
-      // job locally, without another transport admission or permission decision.
-      const cancel = () => { void owner.cancel({ jobId: started.jobId }, accountId ?? undefined); };
-      context?.signal.addEventListener('abort', cancel, { once: true });
-      if (context?.signal.aborted) cancel();
+      const started = owner.startWithOwnership(parsed.data, selectedAccount);
+      if (!started.ok) return started;
+      const { created, ...response } = started;
+      if (!parsed.data.waitForTerminal) return response;
+      const signal = context?.signal;
+      const cancelled = { ok: false as const, errorCode: 'cancelled' as const, error: 'Agent install wait cancelled.' };
+      const waitCancelled = Promise.withResolvers<typeof cancelled>();
+      const onAbort = () => {
+        if (created) void owner.cancel({ jobId: response.jobId }, selectedAccount?.accountId);
+        else waitCancelled.resolve(cancelled);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) onAbort();
       try {
-        const terminal = await owner.read({ jobId: started.jobId, cursor: 0, waitForTerminal: true }, accountId ?? undefined);
+        const completion = owner.read({ jobId: response.jobId, cursor: 0, waitForTerminal: true }, selectedAccount?.accountId);
+        const terminal = signal && !created ? await Promise.race([completion, waitCancelled.promise]) : await completion;
         if (!terminal.ok) return terminal;
         if (terminal.outcome?.kind === 'failed') return { ok: false as const,
           errorCode: terminal.outcome.code === 'cancelled' ? 'cancelled' as const : 'native_effect_failed' as const,
           error: terminal.outcome.message, details: { jobId: started.jobId, outcome: terminal.outcome } };
-        return started;
-      } finally { context?.signal.removeEventListener('abort', cancel); }
+        return response;
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+      }
     };
     if (parsed.data.definitionId !== undefined) {
       if (!accountId) return unavailable;

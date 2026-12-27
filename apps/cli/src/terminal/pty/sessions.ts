@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
+import { stripUnsetEnvironmentVariables, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { stripCliApiTokenEnvironment } from '@/auth/cliApiToken';
@@ -829,7 +829,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
               : withProcessOwnerEnvironment(input.holdUntilExit
               ? stripCliApiTokenEnvironment(process.env ?? env)
               : resolveTerminalSpawnEnv(authorizedProjectLaunch ? authorizedProjectLaunch.env
-                : recordedRestart?.recordedEnvironment ?? { ...env, ...process.env }),
+                : recordedRestart?.recordedEnvironment ?? (process.unsetEnvKeys?.length
+                  ? stripUnsetEnvironmentVariables({ ...env, ...process.env }, process.unsetEnvKeys, platform)
+                  : { ...env, ...process.env })),
               { kind: 'terminal', terminalId }, env.HAPPIER_HOME_DIR),
             encoding: byteCapablePlatform ? null : 'utf8',
           },

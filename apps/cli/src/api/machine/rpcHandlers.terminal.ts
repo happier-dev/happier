@@ -59,6 +59,7 @@ import { createTerminalPtySessionManager, type TerminalPtySessionManager, type T
 import { byteStreamHoldEndsAtMs, readByteStreamHeld } from '@/terminal/pty/byteStreamHold';
 import { createNodePtyProvider } from '@/terminal/pty/provider';
 import { resolveTerminalShell } from '@/terminal/pty/shells';
+import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { SESSION_REQUESTED_DIRECTORY_ENV } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY } from '@/session/runtime/control/sessionControlEnvironment';
 import { getSharedTerminalProcessRegistry, type TerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
@@ -801,7 +802,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     const base = launchProcess ?? resolveTerminalShell(env, params.deps?.platform ?? process.platform);
     const authorizedProjectLaunch = await authorizeResolvedProjectExecLaunchForHost({
       launch: { command: base.file, args: base.args, cwd,
-        env: Object.fromEntries(Object.entries({ ...env, ...launchProcess?.env }).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) },
+        env: stripUnsetEnvironmentVariables({ ...env, ...launchProcess?.env }, launchProcess?.unsetEnvKeys, params.deps?.platform) },
       agentIsolation: nativeOperation.agentIsolation, requesterIdentity, agentLaunchKind: 'terminal', signal: context.signal,
       assertCurrent: () => context.signal.throwIfAborted(),
     });
