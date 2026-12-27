@@ -15,6 +15,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { sync } from '@/sync/sync';
 
+import { isSpentOnceSchedule } from './triggerSchedule';
+
 const EMPTY_SETS: readonly WorkflowTriggerSetV1[] = [];
 const EMPTY_TRIGGER_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_TRIGGER_SCOPE: StorageSubscriptionScope = Object.freeze({});
@@ -30,12 +32,15 @@ export type AttachedTriggerPage = Readonly<Omit<WorkflowAttachedTriggerPageV1, '
     attached: Readonly<WorkflowAttachedTriggerPageV1['attached']>;
 }>;
 
-function affectsAttachedRunOutcome(event: HomeAccountChangeEvent, page: AttachedTriggerPage | undefined, accountId: string): boolean {
-    if (!page?.attached.length || !event.changeKinds?.includes('automation')) return false;
+function affectsTriggerRunOutcome(event: HomeAccountChangeEvent, page: AttachedTriggerPage | undefined, accountId: string,
+    sets: readonly WorkflowTriggerSetV1[] = EMPTY_SETS): boolean {
+    if ((!page?.attached.length && sets.length === 0) || !event.changeKinds?.includes('automation')) return false;
     return event.entityIds?.some(entityId => {
         const automationId = readAutomationRunSummaryAutomationIdV1(entityId);
-        return automationId !== null && page.attached.some(row =>
-            row.automationId === automationId && row.setUpBy.accountId === accountId && row.relation !== 'context');
+        if (automationId === null) return false;
+        return sets.find(set => set.automationId === automationId)?.triggers.some(isSpentOnceSchedule)
+            || page?.attached.some(row =>
+                row.automationId === automationId && row.setUpBy.accountId === accountId && row.relation !== 'context');
     }) ?? false;
 }
 
@@ -66,7 +71,7 @@ function getSharedAttachedEntry(lifetime: ServerAccountScopeLifetime, queryKey: 
             const entries = sharedAttachedPagesByLifetime.get(lifetime);
             if (!entries) return;
             for (const entry of entries.values()) {
-                if (event.workflowTriggersAffect === false && !affectsAttachedRunOutcome(event, entry.page, lifetime.scope.accountId)) continue;
+                if (event.workflowTriggersAffect === false && !affectsTriggerRunOutcome(event, entry.page, lifetime.scope.accountId)) continue;
                 entry.stale = true;
                 entry.settled = undefined;
             }
@@ -216,8 +221,12 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         const cached = sharedAttachedPagesByLifetime.get(sharedLifetime)?.get(queryKey)?.page;
         return cached ? { identity, page: cached } : null;
     });
-    const currentAttachedPage = React.useRef<AttachedTriggerPage | undefined>(undefined);
-    currentAttachedPage.current = attachments?.identity === identity ? attachments.page : undefined;
+    const currentSets = request === null ? EMPTY_SETS : addressed ? state.identity === identity && lifetime?.isCurrent()
+        ? focused ? sets : snapshot.current?.identity === identity ? snapshot.current.sets : EMPTY_SETS
+        : EMPTY_SETS : sets;
+    const attachedPage = attachments?.identity === identity && lifetime?.isCurrent() ? attachments.page : undefined;
+    const displayed = React.useRef({ sets: currentSets, attachedPage });
+    displayed.current = { sets: currentSets, attachedPage };
     React.useEffect(() => {
         if (!shareAttachedPage || !sharedLifetime?.isCurrent()) return;
         const entry = getSharedAttachedEntry(sharedLifetime, queryKey);
@@ -284,17 +293,22 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = state.identity !== identity || state.status !== 'ready';
     React.useEffect(() => {
-        if (!readDemanded || !accountLifetime?.isCurrent() || retainFocusedSettlement) return;
+        if (!readDemanded || !lifetime?.isCurrent() || retainFocusedSettlement || (!addressed && workflow === null)) return;
         const unsubscribe = subscribeHomeAccountChange(event => {
-            if (!areServerProfileIdentifiersEquivalent(event.serverId, accountLifetime.scope.serverId)) return;
-            // Run summaries can refresh a displayed outcome without invalidating trigger definitions.
-            if (event.workflowTriggersAffect === false
-                && !affectsAttachedRunOutcome(event, currentAttachedPage.current, accountLifetime.scope.accountId)) return;
+            if (!areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)) return;
+            if (event.workflowTriggersAffect === false) {
+                // A spent schedule still reads the outcome of its admitted occurrence.
+                const { sets, attachedPage } = displayed.current;
+                if (!affectsTriggerRunOutcome(event, attachedPage, lifetime.scope.accountId, sets)) return;
+            } else if (!addressed) {
+                // The focused query already follows definition changes through the store.
+                return;
+            }
             retry();
         }, { reconnect: { readNotCurrent: () => readNotCurrent.current } });
-        const retirement = accountLifetime.onRetire(unsubscribe);
+        const retirement = lifetime.onRetire(unsubscribe);
         return () => { retirement.dispose(); unsubscribe(); };
-    }, [readDemanded, accountLifetime, retainFocusedSettlement, retry]);
+    }, [readDemanded, addressed, workflow, lifetime, retainFocusedSettlement, retry]);
     React.useEffect(() => {
         if (!readDemanded) {
             if (addressed && !retainFocusedSettlement) settledRead.current = null;
@@ -471,14 +485,11 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         wasSettling.current = homeSettling;
     }, [homeSettling, retry]);
     const status = unavailableAccount ? 'failed' as const : state.identity !== identity ? 'loading' as const : state.status;
-    const attachedPage = attachments?.identity === identity && lifetime?.isCurrent() ? attachments.page : undefined;
     const loadMore = React.useCallback(() => {
         const cursor = attachedPage?.nextCursor;
         if (cursor) setAttempt(current => ({ revision: current.revision + 1, cursor, identity }));
     }, [attachedPage, identity]);
-    return { sets: request === null ? EMPTY_SETS : addressed ? state.identity === identity && accountLifetime?.isCurrent()
-        ? focused ? sets : snapshot.current?.identity === identity ? snapshot.current.sets : EMPTY_SETS
-        : EMPTY_SETS : sets, attachedPage,
+    return { sets: currentSets, attachedPage,
         healthSources: healthSnapshot?.identity === identity && lifetime?.isCurrent() ? healthSnapshot.sources : EMPTY_HEALTH_SOURCES,
         failure: unavailableAccount ? unavailableAccount.failure : state.identity === identity && status === 'failed' ? state.failure : undefined,
         pullRequestLinks: sessionContext?.identity === identity && lifetime?.isCurrent() ? sessionContext.pullRequestLinks : undefined,

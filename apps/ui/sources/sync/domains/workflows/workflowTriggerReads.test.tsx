@@ -838,6 +838,50 @@ describe('Account trigger reads through real Action and Automation owners', () =
             await hook.unmount();
         }
     });
+    it('shows the outcome of an already spent one-time schedule when its Run summary is pushed', async () => {
+        const { buildAutomationRunSummaryChangeEntityIdV1 } = await import('@happier-dev/protocol/changes');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { presentSpentOnceSchedule } = await import('@/components/workflows/triggers/triggerSchedule');
+        const workflow = '00000000-0000-4000-8000-000000000250';
+        const triggerId = '00000000-0000-4000-8000-000000000251';
+        const automationId = 'once-schedule';
+        const scheduledAt = 1_798_390_000_000;
+        const setup = createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, workflowDefinitionId: workflow, triggerId });
+        const detail = AutomationDefinitionDetailSchema.parse({ ...setup,
+            triggers: [{ ...setup.triggers[0], schedule: { kind: 'once', scheduledAt }, remainingOccurrences: 0 }],
+        });
+        let current = detail;
+        home.answer(serverId, 'POST /v3/automations/query', { select: raw => ({ body: raw && typeof raw === 'object' && 'details' in raw && raw.details === true
+            ? selectWorkflowAutomationDetailsFixture([current], raw) : selectWorkflowAutomationListFixture([current], raw) }) });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected a real Account lifetime');
+        const hook = await renderHook(() => useWorkflowTriggerSets({ workflow }, lifetime));
+        const outcome = () => {
+            const trigger = hook.getCurrent().sets[0]?.triggers[0];
+            return trigger ? presentSpentOnceSchedule(trigger)?.state : undefined;
+        };
+        const reads = () => home.requests.filter(request => request.path === '/v3/automations/query').length;
+        const wake = (id: string) => act(async () => {
+            const change = publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['automation'],
+                entityIds: [buildAutomationRunSummaryChangeEntityIdV1(id, 'run-once')] }, 'socket');
+            expect(change.workflowTriggersAffect).toBe(false);
+        });
+        try {
+            await waitForHomeGovernance(() => expect(outcome()).toBe('unknown'));
+            const baseline = reads();
+            current = AutomationDefinitionDetailSchema.parse({ ...detail, scheduleOccurrences: [{
+                triggerId, triggerRevision: 1, scheduledFor: scheduledAt, held: false, startedAt: scheduledAt, runState: 'succeeded',
+            }] });
+            await wake('other-schedule');
+            expect(reads()).toBe(baseline);
+            await wake(automationId);
+            await waitForHomeGovernance(() => expect(outcome()).toBe('done'));
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('re-reads addressed triggers only for Artifact rows that can be saved workflows', async () => {
         const { planSyncActionsFromChanges, plannedChangesAffectWorkflowTriggers } = await import('@/sync/runtime/orchestration/changesPlanner');
         const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
