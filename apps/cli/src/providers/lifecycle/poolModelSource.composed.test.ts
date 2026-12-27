@@ -4,6 +4,7 @@ import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createRunnerManagedProviderHttpBindingRequest } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
+import { prepareRunnerProviderTransition } from '@/daemon/spawn/prepareRunnerProviderTransition';
 import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { readProviderLimitFailure } from '@/providers/broker/providerLimitFailure';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
@@ -59,6 +60,7 @@ import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { createManagedRunLaunchFixture } from './managedRunLaunch.testkit';
 import { reopenManagedPurposeSession } from './managedPurposeLaunch';
 import { prepareProviderLaunch } from './prepareLaunch';
+import { createProviderLaunchResourceScope } from './resourceScope';
 
 const service = { pluginId: 'acme.shared-registry', localId: 'accounts' };
 const provider = { pluginId: 'acme.shared-registry', localId: 'gateway' };
@@ -79,18 +81,19 @@ function dailyRefusal(resetAtMs: number) {
 }
 
 /** The Home's saved pool. Only its persistence is substituted. */
-function createSavedPool(accountIds: readonly string[], firstMemberState: object = {}, authenticationModeId = 'manual') {
+function createSavedPool(accountIds: readonly string[], authenticationModeId = 'manual') {
   let active = 'first';
   let borrowed = false;
   let generation = 1;
   let stateRevision = 1;
-  const memberStates = new Map<string, unknown>([['first', firstMemberState]]);
+  const memberStates = new Map<string, unknown>();
   const turnedOff = new Set<string>();
+  const members = new Set(accountIds);
   const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
     v: 1, ref: { service, groupId: 'source-pool' }, incarnation: 'pool-incarnation', displayName: 'Pool',
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
     activeConnectedAccountId: borrowed ? null : active, ...(borrowed ? { activeTeamCredentialMemberKey: 'team-member' } : {}), generation, runtimeStateRevision: stateRevision, state: {}, createdAt: 1, updatedAt: 1,
-    members: [...accountIds.map(connectedAccountId => ({ connectedAccountId })),
+    members: [...Array.from(members, connectedAccountId => ({ connectedAccountId })),
       { memberKey: 'team-member', teamCredential: { teamId: 'team', resourceId: 'team-account' } },
     ].map((member, priority) => ({ v: 1, ...member, priority, enabled: !('connectedAccountId' in member && turnedOff.has(member.connectedAccountId)), state: 'connectedAccountId' in member ? memberStates.get(member.connectedAccountId) ?? {} : {}, createdAt: 1, updatedAt: 1 })),
   });
@@ -99,6 +102,8 @@ function createSavedPool(accountIds: readonly string[], firstMemberState: object
     /** The owner presses "Make active" on the Account borrowed from a Team. */
     makeBorrowedActive: () => { borrowed = true; generation += 1; },
     makeOwnActive: () => { borrowed = false; generation += 1; },
+    removeMember: (accountId: string) => { members.delete(accountId); generation += 1; },
+    addMember: (accountId: string) => { members.add(accountId); generation += 1; },
     turnOff: (accountId: string) => { turnedOff.add(accountId); generation += 1; },
     listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
       accounts: accountIds.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId,
@@ -191,8 +196,7 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
       ? { status: 402, body: spentCredit } : { status: 200, body: 'answered' };
   };
   const pool = createSavedPool(alternateModel || threeAccounts ? ['first', 'second', 'third'] : ['first', 'second'],
-    // The vendor already refused this model on the first account.
-    alternateModel ? { modelUnavailableUntilMsByModelId: { example: Date.now() + 60_000 } } : {}, readVendorQuota ? 'token' : 'manual');
+    readVendorQuota ? 'token' : 'manual');
   const quota = readVendorQuota ? await openPoolQuotaReader(pool, spent) : null;
   const owner = createConnectedAccountPurposeBindingOwner({
     store: { read: async () => ({ v: 1, bindings: [] }), update: unused, subscribe: () => ({ dispose() {} }) },
@@ -310,13 +314,21 @@ it.each([
   { gateway: 'managed', kind: 'session', alternate: true },
   { gateway: 'direct', kind: 'session', alternate: true },
   { gateway: 'direct', kind: 'session', alternate: true, promoteBeforeRecording: true },
+  { gateway: 'managed', kind: 'session', alternate: true, third: true, dailyLimit: 'matching-spent' },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true, dailyLimit: 'matching-spent' },
   { gateway: 'managed', kind: 'session', alternate: true, third: true },
   { gateway: 'direct', kind: 'session', alternate: true, third: true },
+  { gateway: 'managed', kind: 'session', alternate: true, third: true, reopen: true },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true, reopen: true },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true, lateMember: true },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true, unknown: 'unreadable' },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true, unknown: 'empty' },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true, unknown: 'stale' },
   { gateway: 'managed', kind: 'session', alternate: false, third: true },
   { gateway: 'direct', kind: 'session', alternate: false, third: true },
   { gateway: 'managed', kind: 'execution_run', alternate: false, third: true },
   { gateway: 'direct', kind: 'execution_run', alternate: false, third: true },
-] as const)('moves to another pool account when the model source runs out of credit ($gateway, $kind, alternate=$alternate, late=$promoteBeforeRecording, daily limit=$dailyLimit, third=$third)', async scenario => {
+] as const)('moves to another pool account when the model source runs out of credit ($gateway, $kind, alternate=$alternate, late=$promoteBeforeRecording, daily limit=$dailyLimit, third=$third, reopen=$reopen, late member=$lateMember, unknown=$unknown)', async scenario => {
   await withConfiguredDaemonTestHome({ prefix: 'pool-model-source-' }, async ({ homeDir }) => {
     const { gateway: route, kind, alternate } = scenario;
     const promoteBeforeRecording = 'promoteBeforeRecording' in scenario;
@@ -331,6 +343,8 @@ it.each([
     const { vendorKeys, vendorQuotaReads, vendor, spent, pool, owner, requestAuth, fixture, accountAuthority, quotaGroups, close } = await openPoolHost(
       homeDir, alternate, promoteBeforeRecording, route === 'direct' && dailyLimit !== null,
       route === 'managed' && dailyLimit !== null ? resetAtMs : undefined, dailyLimit === 'restored', threeAccounts);
+    const lateMember = 'lateMember' in scenario;
+    if (lateMember) pool.removeMember('third');
     if (threeAccounts || dailyLimit === 'exhausted' || dailyLimit === 'restored') spent.add('Bearer key-second');
     let lease = fixture.lease;
     if (route === 'direct') {
@@ -352,6 +366,10 @@ it.each([
         })) } } };
     }
     try {
+      const catalogReads: string[] = [];
+      let projectionReads = 0;
+      const unknownList = 'unknown' in scenario ? scenario.unknown : undefined;
+      let catalogState: 'unreadable' | 'empty' | 'stale' | undefined = unknownList;
       const catalog = alternate ? createRuntimeProviderModelManagementServices({
         machineId: fixture.machineId, acquireRuntimeLease: async () => lease, featureGate: { isEnabled: () => true },
         getAccountSettingsSnapshot: () => fixture.snapshot,
@@ -361,44 +379,54 @@ it.each([
           const bindings = ConnectedServiceBindingsV2Schema.parse((params as { connectedServices: unknown }).connectedServices);
           const selection = bindings.bindingsByServiceId['acme.shared-registry/accounts'];
           if (selection?.source !== 'connected' || !('profileId' in selection)) throw new Error('Expected an account probe');
-          const id = selection.profileId === 'first' ? 'different-model' : 'example';
+          catalogReads.push(selection.profileId);
+          const firstCatalog = selection.profileId === 'first' ? catalogState : undefined;
+          if (firstCatalog === 'unreadable') throw new Error('Model vendor unavailable');
+          const id = selection.profileId === 'first' || (dailyLimit === 'matching-spent' && selection.profileId === 'third') ? 'different-model' : 'example';
           return { ok: true, result: { agentId: fixture.agentId, source: 'dynamic', supportsFreeform: false,
-            availableModels: [{ id, name: id }] } };
+            ...(firstCatalog === 'stale' ? { refreshError: true } : {}),
+            availableModels: firstCatalog === 'empty' ? [] : [{ id, name: id }] } };
         },
       }) : undefined;
+      const providerContext = { lease, happyHomeDir: homeDir, purposeBindings: owner, connectedAccountRequestAuth: requestAuth,
+        resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
+        ...(catalog ? { readModelProjection: ((request, context) => {
+          projectionReads += 1;
+          return catalog.projectModels(request, context);
+        }) satisfies typeof catalog.projectModels } : {}),
+        accountAuthority,
+        resolveProviderAddresses: async () => ['1.1.1.1'],
+        providerConnectionHttpTransport: createProviderConnectionHttpTransport({ openHttp: async request => {
+          const credential = request.headers?.authorization;
+          if (dailyLimit !== null) expect(new URL(request.url).pathname).toBe('/api/v1/messages');
+          const answer = vendor(credential);
+          const isDailyRefusal = dailyLimit !== null && answer.status === 402;
+          const body = dailyLimit === null ? answer.body
+            : isDailyRefusal ? dailyRefusal(resetAtMs + (credential === 'Bearer key-second' ? 3_600_000 : 0)) : JSON.stringify(answerMessage);
+          const chunks = [new TextEncoder().encode(body)];
+          return { status: isDailyRefusal ? 403 : answer.status, headers: { 'content-type': 'application/json' }, contentLength: null,
+            read: async () => chunks.shift() ?? null, cancel() {} };
+        } }) };
+      const selection = (modelId: string) => ({ v: 2, updatedAt: 1, ref: { source: 'connected_account', purpose,
+        endpointTemplateId: 'api', agentTargetKey: fixture.agentTargetKey, modelId } }) as const;
+      const backendTarget = { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } } as const;
+      const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+        'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: 'source-pool' } } });
       const launch = () => prepareProviderLaunch({
-        selection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', purpose, endpointTemplateId: 'api',
-          agentTargetKey: fixture.agentTargetKey, modelId: 'example' } },
-        backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+        selection: selection('example'), backendTarget, connectedServices,
         machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
-        connectedServices: { v: 2, bindingsByServiceId: {
-          'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: 'source-pool' } } },
         featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }), createAuthorizationAttempt: unused,
-        managedPurposeContext: { lease, happyHomeDir: homeDir, purposeBindings: owner, connectedAccountRequestAuth: requestAuth,
-          resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
-          ...(catalog ? { readModelProjection: (request, signal) => catalog.projectModels(request, signal) } : {}),
-          accountAuthority,
-          resolveProviderAddresses: async () => ['1.1.1.1'],
-          providerConnectionHttpTransport: createProviderConnectionHttpTransport({ openHttp: async request => {
-            const credential = request.headers?.authorization;
-            if (dailyLimit !== null) expect(new URL(request.url).pathname).toBe('/api/v1/messages');
-            const answer = vendor(credential);
-            const isDailyRefusal = dailyLimit !== null && answer.status === 402;
-            const body = dailyLimit === null ? answer.body
-              : isDailyRefusal ? dailyRefusal(resetAtMs + (credential === 'Bearer key-second' ? 3_600_000 : 0)) : JSON.stringify(answerMessage);
-            const chunks = [new TextEncoder().encode(body)];
-            return { status: isDailyRefusal ? 403 : answer.status, headers: { 'content-type': 'application/json' }, contentLength: null,
-              read: async () => chunks.shift() ?? null, cancel() {} };
-          } }) },
+        managedPurposeContext: providerContext,
       });
       const launched = await launch();
       if (!launched.ok || launched.kind !== 'managedPurpose') throw new Error(`Launch refused: ${JSON.stringify(launched)}`);
       if (threeAccounts && alternate) {
         expect(launched.sessionAdmission?.accountAtAdmission.accountId).toBe('second');
       }
+      if (alternate) expect([...catalogReads].sort()).toEqual(lateMember ? ['first', 'second'] : ['first', 'second', 'third']);
       const scope = kind === 'session' ? { kind, sessionId: 'pool-session' } : { kind, executionRunId: 'pool-run' };
       const running = await (async () => {
-        if (dailyLimit !== 'restored') {
+        if (dailyLimit !== 'restored' && !('reopen' in scenario)) {
           const materialized = await launched.materialize(scope);
           if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
           const environment = (name: string) => materialized.environmentOverlay.find(entry => entry.name === name)!.value!;
@@ -413,10 +441,8 @@ it.each([
         const admission = launched.sessionAdmission;
         if (!admission) throw new Error('Expected the Session admission');
         const reopened = reopenManagedPurposeSession({
-          lease, admission, agentId: fixture.agentId, machineId: fixture.machineId, happyHomeDir: homeDir,
-          signal: new AbortController().signal, purposeBindings: owner, connectedAccountRequestAuth: requestAuth, accountAuthority,
-          resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
-          resolveProviderAddresses: async () => ['1.1.1.1'],
+          ...providerContext, admission, agentId: fixture.agentId, machineId: fixture.machineId,
+          signal: new AbortController().signal,
         });
         if (!reopened) throw new Error('Expected the admitted gateway declaration');
         const gateway = await reopened.openGateway(scope);
@@ -432,19 +458,101 @@ it.each([
       })();
       const { send } = running;
       try {
+        const openedReads = [...catalogReads];
+        const openedProjections = projectionReads;
+        if (lateMember) pool.addMember('third');
+        const expectNoCatalogReads = () => {
+          expect(catalogReads).toEqual(openedReads);
+          expect(projectionReads).toBe(openedProjections);
+        };
+        if (dailyLimit === 'matching-spent') {
+          const refusal = await send();
+          const retryAt = resetAtMs + 3_600_000;
+          expect({ status: refusal.status, body: await refusal.json(), vendorKeys }).toMatchObject({
+            status: 429, body: { error: { code: 'usage_limit', reset_at_ms: retryAt } }, vendorKeys: ['Bearer key-second'],
+          });
+          expectNoCatalogReads();
+          const expected = { ok: false, error: { code: 'provider_endpoint_rate_limited', usageLimitResetAtMs: retryAt } };
+          expect(await launch()).toMatchObject(expected);
+          const admission = launched.sessionAdmission!;
+          const reopen = (saved = admission) => reopenManagedPurposeSession({
+            ...providerContext, admission: saved, agentId: fixture.agentId, machineId: fixture.machineId,
+            signal: new AbortController().signal,
+          })!.openGateway(scope);
+          const beforeReopen = [...catalogReads];
+          const projectionsBeforeReopen = projectionReads;
+          expect(await reopen()).toMatchObject(expected);
+          const cold = await reopen(structuredClone(admission));
+          expect(cold.ok).toBe(true);
+          if (cold.ok) await cold.cleanup();
+          expect(catalogReads).toEqual(beforeReopen);
+          expect(projectionReads).toBe(projectionsBeforeReopen);
+          return;
+        }
         if (threeAccounts) {
           const firstAnswer = await send();
           expect({ status: firstAnswer.status, body: await firstAnswer.text(), vendorKeys }).toEqual({
             status: 200, body: 'answered',
-            vendorKeys: alternate ? ['Bearer key-second', 'Bearer key-third'] : ['Bearer key-first', 'Bearer key-second', 'Bearer key-third'],
+            vendorKeys: unknownList ? ['Bearer key-first'] : alternate ? ['Bearer key-second', 'Bearer key-third']
+              : ['Bearer key-first', 'Bearer key-second', 'Bearer key-third'],
           });
           expect(await pool.readGroup()).toMatchObject({ activeConnectedAccountId: alternate ? 'first' : 'third' });
+          if (unknownList || lateMember) {
+            expectNoCatalogReads();
+            return;
+          }
           for (let message = 0; message < 3; message += 1) {
             vendorKeys.length = 0;
             const answer = await send();
             expect({ status: answer.status, body: await answer.text(), vendorKeys }).toEqual({
               status: 200, body: 'answered', vendorKeys: ['Bearer key-third'],
             });
+          }
+          expectNoCatalogReads();
+          if (alternate && !('reopen' in scenario) && scope.kind === 'session') {
+            for (const state of ['unreadable', 'empty'] as const) {
+              catalogState = state;
+              vendorKeys.length = 0;
+              const answer = await send();
+              expect({ status: answer.status, body: await answer.text(), vendorKeys }).toEqual({
+                status: 200, body: 'answered', vendorKeys: ['Bearer key-third'],
+              });
+            }
+            expectNoCatalogReads();
+            catalogState = undefined;
+
+            const launchResourceScope = createProviderLaunchResourceScope();
+            try {
+              const { environmentOverlay } = await prepareRunnerProviderTransition({
+                ...providerContext, effectiveBackendTarget: backendTarget, catalogAgentId: fixture.agentId,
+                options: { directory: homeDir, backendTarget, machineId: fixture.machineId, connectedServices },
+                modelSelection: selection('different-model'),
+                connectedAccountBinding: launched.connectedAccountBinding,
+                normalizedExistingSessionId: scope.sessionId, launchResourceScope, memberLaunch: false,
+                managedProviderAccountAuthority: accountAuthority, providerRuntimeHomeDir: homeDir,
+                accountSettingsSnapshot: fixture.snapshot, profileEnvironmentVariables: {}, daemonSpawnHooks: null,
+                persistedProviderBinding: null, processEnv: {}, resolveProvidersFeatureEnabled: () => true,
+                pluginRuntimeLease: { currentRegistry: lease.registry, acquire: async () => lease, release: async () => {} },
+              });
+              const environment = (name: string) => environmentOverlay.find(entry => entry.name === name)!.value!;
+              expect(catalogReads.slice(openedReads.length).sort()).toEqual(['first', 'second', 'third']);
+              const changedReads = projectionReads;
+              vendorKeys.length = 0;
+              const answer = await fetch(environment('RUN_PROVIDER_URL') + '/responses', { method: 'POST',
+                headers: { authorization: 'Bearer ' + environment('RUN_PROVIDER_TOKEN'), 'content-type': 'application/json' },
+                body: JSON.stringify({ model: 'different-model', input: 'hello' }) });
+              expect({ status: answer.status, body: await answer.text(), vendorKeys }).toEqual({
+                status: 200, body: 'answered', vendorKeys: ['Bearer key-first'],
+              });
+              vendorKeys.length = 0;
+              const incumbent = await send();
+              expect({ status: incumbent.status, body: await incumbent.text(), vendorKeys }).toEqual({
+                status: 200, body: 'answered', vendorKeys: ['Bearer key-third'],
+              });
+              expect(projectionReads).toBe(changedReads);
+            } finally {
+              await launchResourceScope.retire();
+            }
           }
           return;
         }

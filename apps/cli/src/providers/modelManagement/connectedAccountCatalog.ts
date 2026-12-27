@@ -9,6 +9,7 @@ import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/se
 import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { preserveConnectedAccountSourceHealthFailure } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
@@ -98,6 +99,7 @@ export function readConnectedAccountCatalogDeclarations(input: ConnectedAccountC
 export async function readConnectedAccountCatalogSources(input: ConnectedAccountCatalogDeclarationQuery & Readonly<{
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
   pickPoolAccount?: PickPoolAccount;
+  snapshotPoolModel?: boolean;
   acceptsPoolAccount?: (source: CatalogObservationSource, signal: AbortSignal) => Promise<boolean>;
   signal?: AbortSignal;
 }>) {
@@ -106,8 +108,9 @@ export async function readConnectedAccountCatalogSources(input: ConnectedAccount
   const resolved = await Promise.allSettled(candidates.map(async ({ provider, family, endpoints, requestAuthUses }) => {
     const purpose = { consumer: provider.identity, purpose: family.purpose };
     const { pickPoolAccount, acceptsPoolAccount } = input;
-    const selection = await input.resolveSelection({ purpose, target: input.target, serviceRefs: [family.service], signal,
-      pickPoolAccount: pickPoolAccount && acceptsPoolAccount ? Object.assign<PickPoolAccount, PickPoolAccount>(pool => pickPoolAccount(pool, async profile => {
+    let openingMatches: Promise<Map<string, boolean>> | undefined;
+    const catalogPicker = pickPoolAccount && acceptsPoolAccount ? Object.assign<PickPoolAccount, PickPoolAccount>((pool, accepts) => {
+      const match = async (profile: typeof pool.accounts[number]) => {
         pool.signal.throwIfAborted();
         if (readConnectedServiceCredentialKindRefusal(profile.kind, family.credentialKinds, 'provider')) return false;
         const { group } = pool;
@@ -119,7 +122,19 @@ export async function readConnectedAccountCatalogSources(input: ConnectedAccount
           }, pool.signal)) return true;
         }
         return false;
-      }), pickPoolAccount) : pickPoolAccount,
+      };
+      if (!input.snapshotPoolModel) return pickPoolAccount(pool, accepts ?? match);
+      // Read even a spent member's list before deciding which members count toward quota.
+      if (!openingMatches) {
+        const members = new Set(pool.group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
+          .filter(member => member.enabled).map(member => member.connectedAccountId));
+        openingMatches = Promise.all(pool.accounts.filter(profile => members.has(profile.ref.accountId))
+          .map(async profile => [profile.ref.accountId, await match(profile)] as const)).then(entries => new Map(entries));
+      }
+      return openingMatches.then(matches => pickPoolAccount(pool, accepts ?? (async profile => matches.get(profile.ref.accountId) ?? true)));
+    }, pickPoolAccount) : pickPoolAccount;
+    const selection = await input.resolveSelection({ purpose, target: input.target, serviceRefs: [family.service], signal,
+      pickPoolAccount: catalogPicker,
     }).catch(error => {
       if (error instanceof ProviderBrokerApplicationFailureError) throw error;
       return preserveConnectedAccountSourceHealthFailure(error);
@@ -168,6 +183,7 @@ type ConnectedAccountCatalogInput = Readonly<{
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
   pickPoolAccount?: PickPoolAccount;
   poolModel?: ProviderSourceModelCatalogRequest['poolModel'];
+  poolModelExclusions?: Set<string>;
   acquireIfMissing?: ProviderSourceModelCatalogRequest['acquireIfMissing'];
   includeNativeCandidates?: boolean;
   observeModels?: ObserveConnectedAccountModels;
@@ -338,7 +354,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
   const candidateProjections = new Map<string, ReturnType<typeof projectSource>>();
   const candidateKey = (source: CatalogObservationSource) => JSON.stringify([
     source.provider.identity, source.family.purpose, source.endpoint.id, source.selection.resolved.account,
-    source.selection.resolved.group,
+    input.poolModelExclusions ? undefined : source.selection.resolved.group,
   ]);
   let poolCatalogError: ProviderErrorV1 | undefined;
   let checkedPoolCatalog = false;
@@ -360,21 +376,25 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
       return false;
     }
     if (!group.sourceRevision || (poolModel.sourceRevision && group.sourceRevision !== poolModel.sourceRevision)) return false;
-    const matches = (id: string, aliases?: readonly string[]) =>
-      poolModel.modelId === undefined || id === poolModel.modelId || aliases?.includes(poolModel.modelId);
     if (input.request.includeDirectMaterialization) {
       checkedPoolCatalog ||= group.catalogObserved === true || source.family.staticModels !== undefined;
-      return group.rows.some(row => matches(row.descriptor.id, row.descriptor.aliases));
+      const matches = group.rows.some(({ descriptor }) =>
+        poolModel.modelId === undefined || descriptor.id === poolModel.modelId || descriptor.aliases?.includes(poolModel.modelId));
+      if (!matches && group.catalogObserved && group.rows.length > 0 && !group.rows.some(row => row.catalog.stale)) {
+        input.poolModelExclusions?.add(source.selection.resolved.account.accountId);
+      }
+      return matches;
     }
     const current = projectCurrentProviderSourceModelCatalogs([{ ...group, sourceRevision: group.sourceRevision }]);
     const usable = group.catalogObserved === true && !group.rows.some(row => row.catalog.stale);
     checkedPoolCatalog ||= usable;
     if (!usable && current.catalogs.length === 0) poolCatalogError ??= createProviderErrorV1('provider_catalog_unavailable');
-    return current.catalogs.some(catalog => catalog.rows.some(row => matches(row.descriptor.id)));
+    return current.catalogs.some(catalog => catalog.rows.some(row => poolModel.modelId === undefined
+      || row.descriptor.id === poolModel.modelId));
   } : undefined;
   const ownSources = borrowed ? []
     : await readConnectedAccountCatalogSources({ ...declarations, resolveSelection: input.resolveSelection,
-      pickPoolAccount: input.pickPoolAccount, acceptsPoolAccount, signal });
+      pickPoolAccount: input.pickPoolAccount, acceptsPoolAccount, snapshotPoolModel: input.poolModelExclusions !== undefined, signal });
   if (!borrowed && !ownSources.length && poolModel?.modelId) {
     const error = poolCatalogError ?? (checkedPoolCatalog ? createProviderErrorV1('provider_model_not_found', {
       failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE,

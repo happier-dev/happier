@@ -58,6 +58,7 @@ export function resolveExplicitManagedProviderOperationClaimId(input: Readonly<{
         operationKind: operation.kind,
         operationIdentity,
         poolMemberKey: input.operationClaim?.poolMemberKey,
+        poolModelId: input.operationClaim?.poolModelId,
         sharedGateway: input.sharedGateway,
     });
 }
@@ -67,6 +68,7 @@ export function createManagedProviderBrokerOperationClaimId(input: Readonly<{
     operationKind: 'session' | 'execution_run' | 'external_api_key' | 'resource_test';
     operationIdentity: string;
     poolMemberKey?: string;
+    poolModelId?: string;
     sharedGateway?: SharedManagedProviderGatewayBinding;
 }>): string | null {
     const operationIdentity = input.operationIdentity.trim();
@@ -79,6 +81,7 @@ export function createManagedProviderBrokerOperationClaimId(input: Readonly<{
         input.identity.localId,
         ...(input.sharedGateway ? [canonicalSharedManagedProviderGatewayBinding(input.sharedGateway)] : []),
         ...(input.poolMemberKey ? [{ poolMemberKey: input.poolMemberKey }] : []),
+        ...(input.poolModelId ? [{ poolModelId: input.poolModelId }] : []),
     ]);
 }
 

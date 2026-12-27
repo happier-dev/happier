@@ -1,4 +1,5 @@
 import type { ConnectedAccountSessionModelRefV2, SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -126,6 +127,9 @@ function readPoolUsageLimit(
   return refusal.failureCause?.code === 'usage_limit' ? refusal : undefined;
 }
 
+// A daemon-local admission retains the opening's model evidence until it is discarded.
+const openingPoolExclusions = new WeakMap<ConnectedAccountProviderSessionAdmissionV1, ReadonlySet<string>>();
+
 /** Admits the selected Provider source through the shared catalog, purpose and broker custody. */
 export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchContext & Readonly<{
   agentId: string;
@@ -180,8 +184,9 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     if (binding.target.kind !== 'account' && binding.target.kind !== 'group') return refuse('provider_authorization_changed');
     const modelId = connectedRef.modelId;
     const target = binding.target;
+    const poolModelExclusions = target.kind === 'group' && !suppliedModel ? new Set<string>() : undefined;
     const pickPoolAccount = target.kind === 'group' ? pickConnectedPoolAccount({
-      modelId,
+      modelId, admitsAccount: account => !poolModelExclusions?.has(account.accountId),
       recoverIdleQuota: true,
       onPoolExhausted: selection => {
         const refusal = readPoolUsageLimit(target.service, selection);
@@ -191,9 +196,10 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     const catalog = await readConnectedAccountModelCatalog({ registry, provider, purpose: binding.purpose.purpose,
       endpointTemplateId: connectedRef.endpointTemplateId,
       request: { machineId, agentTargetKey, connectedAccountTarget: binding.target, mode: 'management',
-        includeDirectMaterialization: true, sourceCatalog: true },
+        includeDirectMaterialization: true, sourceCatalog: true,
+        ...(poolModelExclusions ? { forceRefresh: true } : {}) },
       resolveSelection, readModelProjection: input.readModelProjection,
-      ...(pickPoolAccount ? { pickPoolAccount, poolModel: { modelId } } : {}),
+      ...(pickPoolAccount ? { pickPoolAccount, poolModel: { modelId }, poolModelExclusions } : {}),
       observeModels: provider.definition.managedRuntime && !suppliedModel ? undefined : observeModels, signal });
     if (catalog.error) { catalogError ??= catalog.error; continue; }
     for (const group of catalog.groups) {
@@ -218,15 +224,16 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         if (code !== 'provider_incompatible_with_agent') catalogError ??= refuse(code).error;
         continue;
       }
-      admitted.push({ candidate, provider, group, row, selection, catalog, transport, compatibility });
+      admitted.push({ candidate, provider, group, row, selection, catalog, transport, compatibility, poolModelExclusions });
     }
   }
   const chosen = admitted[0];
-  if (!chosen && poolRefusal) return { ...refuse('provider_endpoint_rate_limited'), poolRefusal };
+  if (!chosen && poolRefusal) return { ok: false, poolRefusal,
+    error: createProviderErrorV1('provider_endpoint_rate_limited', { machineId, usageLimitResetAtMs: poolRefusal.retryAtMs }) };
   if (!chosen) return catalogError ? { ok: false, error: catalogError }
     : { ok: false, error: createProviderErrorV1('provider_model_not_found', { machineId,
         ...(everySourceListed && !modelListed ? { failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } : {}) }) };
-  const { candidate, provider, group, row, selection, catalog, transport, compatibility } = chosen;
+  const { candidate, provider, group, row, selection, catalog, transport, compatibility, poolModelExclusions } = chosen;
   const { binding } = selection;
   if (input.restartCredentialAdmission) {
     const { purposeBindings } = input;
@@ -272,6 +279,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       { purpose: binding.purpose, sourceRevision: group.sourceRevision, catalogObserved: group.catalogObserved, rows: group.rows },
     ]),
   });
+  if (poolModelExclusions?.size) openingPoolExclusions.set(sessionAdmission, poolModelExclusions);
   return {
     ...createManagedPurposeLaunchEffects({
       input, machineId, signal, resolveSelection, admission: sessionAdmission, sourceDeclaration: group.source,
@@ -338,17 +346,21 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
   const refuse = (code: Parameters<typeof createProviderErrorV1>[0], cause?: unknown) => ({
     ok: false as const, error: createProviderErrorV1(code, { machineId }, cause),
   });
+  const excluded = openingPoolExclusions.get(admission);
+  const admitsAccount = (account: { accountId: string }) => !excluded?.has(account.accountId);
   const pickPool = (target: Extract<typeof binding.target, { kind: 'group' }>, recoverIdleQuota?: true) =>
-    pickConnectedPoolAccount({ modelId: model.id, recoverIdleQuota, onPoolExhausted: current => {
+    pickConnectedPoolAccount({ modelId: model.id, admitsAccount, recoverIdleQuota, onPoolExhausted: current => {
       const refusal = readPoolUsageLimit(target.service, current);
       if (refusal) throw refusal;
     } });
-  const resolvePoolSelection = async (target: Extract<typeof binding.target, { kind: 'group' }>) => {
-    return { ...(context.selection ?? await resolveSelection({
+  const requestPoolPicker = binding.target.kind === 'group' ? pickPool(binding.target) : undefined;
+  const resolvePoolSelection = async (target: Extract<typeof binding.target, { kind: 'group' }>) => ({
+    ...(context.selection ?? await resolveSelection({
       purpose: binding.purpose, target, serviceRefs: [target.service], signal,
-      pickPoolAccount: pickPool(target, provider.definition.managedRuntime ? true : undefined),
-    })), pickPoolAccount: pickPool(target) };
-  };
+      pickPoolAccount: provider.definition.managedRuntime ? pickPool(target, true) : requestPoolPicker,
+    })),
+    pickPoolAccount: requestPoolPicker,
+  });
   type Source = NonNullable<Awaited<ReturnType<ProviderConnectionHttpTransport['open']>>>;
   const withSource = async <T>(scope: ManagedPurposeScope,
     prepare: (source: Source, endpointUrl: string, resources: ProviderLaunchResourceScope) => T | Promise<T>,
@@ -386,7 +398,9 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
         const acquired = await acquireBrokerSourceOperation({ custody, identity: provider.identity,
           contributionKey: buildQualifiedPluginContributionKey(provider.identity), endpointTemplateId: carrierEndpointTemplateId,
           ...(endpointTemplateIds ? { endpointTemplateIds } : {}),
-          operationClaim: { kind: 'providerBroker', operation: scope }, purposeBindings, bindingSelections: runtimeSelections,
+          operationClaim: { kind: 'providerBroker', operation: scope,
+            ...(scope.kind === 'session' && target.kind === 'group' ? { poolModelId: model.id } : {}),
+          }, purposeBindings, bindingSelections: runtimeSelections,
           modelCatalogs: admission.modelCatalogs,
           sourceEnvelopeTransport: runtime.sourceEnvelopeTransport,
           isSourceCurrent: async currentSignal => !currentSignal.aborted && await context.isSourceCurrent(),
@@ -399,7 +413,9 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
         const use = requestAuthUses.find(use => use.purpose === family.purpose);
         if (!use) return refuse('provider_authorization_changed');
         const lease = accountBindings.activatePurposeBindings({
-          subject: { kind: 'operation', operationId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId,
+          // A replacement may open before the previous pool binding retires.
+          subject: { kind: 'operation', operationId: scope.kind === 'session'
+            ? (target.kind === 'group' ? randomUUID() : scope.sessionId) : scope.executionRunId,
             consumer: provider.identity, ...(scope.kind === 'session' ? { sessionId: scope.sessionId } : {}),
             isCurrent: () => !signal.aborted },
           purposes: [purpose], bindings: [binding], bindingSelections: runtimeSelections,
@@ -452,7 +468,7 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
     let resetAtMs: number | null = null;
     await resolveSelection({
       purpose: binding.purpose, target, serviceRefs: [target.service], signal: requestSignal,
-      pickPoolAccount: pickConnectedPoolAccount({ modelId: model.id,
+      pickPoolAccount: pickConnectedPoolAccount({ modelId: model.id, admitsAccount,
         onPoolExhausted: current => { resetAtMs = readPoolUsageLimit(target.service, current)?.retryAtMs ?? null; },
       }),
     }).catch(() => {
@@ -491,7 +507,7 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
     return replayBrokerPoolRequest(initial, async refused => {
       const current = await resolveSelection({
         purpose: binding.purpose, target, serviceRefs: [target.service], signal: requestSignal,
-        pickPoolAccount: context.selection?.pickPoolAccount ?? pickConnectedPoolAccount({ modelId: model.id }),
+        pickPoolAccount: requestPoolPicker,
       }).catch(() => {
         requestSignal.throwIfAborted();
         return null;

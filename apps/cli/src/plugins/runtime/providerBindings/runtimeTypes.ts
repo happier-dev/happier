@@ -79,6 +79,8 @@ export type ManagedProviderRuntimeOperationClaim = Readonly<
         /** The pool member this claim serves. The operation holds one claim per
          * member, so a pool move doesn't end an answer the previous one is giving. */
         poolMemberKey?: string;
+        /** The model whose pool picker this Session claim retains. */
+        poolModelId?: string;
     }
     | {
         kind: 'sessionDemand';

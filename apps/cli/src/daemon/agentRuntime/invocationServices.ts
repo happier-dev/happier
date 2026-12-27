@@ -597,7 +597,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               const isCurrent = () => !signal.aborted && authorizeOperation(undefined);
               const reopened = reopenManagedPurposeSession({
                 ...await readConnectedAccountProviderPorts({ requester: providerRequester, tracked, lease, admission, sessionId, signal }),
-                admission, lease, agentId: retainedAgent.agentId, machineId: params.machineId, signal,
+                admission: connectedAdmission, lease, agentId: retainedAgent.agentId, machineId: params.machineId, signal,
               });
               if (!reopened) throw createProviderErrorV1('provider_authorization_changed');
               const lifetime = createProviderLaunchResourceScope();

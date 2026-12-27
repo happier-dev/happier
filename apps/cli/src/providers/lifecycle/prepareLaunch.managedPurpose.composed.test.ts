@@ -147,7 +147,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
     { scenario: 'neither account gave a reset', bothSpent: true, confirmedResets: [false, false] },
     { scenario: 'only the second account gave a reset', bothSpent: true, confirmedResets: [false, true] },
     { scenario: 'one account can still serve', bothSpent: false, confirmedResets: [true, true] },
-  ])('uses the recorded pool usage before observing an account catalog when $scenario', async ({ bothSpent, confirmedResets }) => {
+  ])('uses the recorded usage of catalog-matching pool accounts when $scenario', async ({ bothSpent, confirmedResets }) => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-pool-quota-' }, async ({ homeDir }) => {
       let exhausted = bothSpent;
       let vendorStatus = 200;
@@ -238,10 +238,8 @@ describe('Provider-managed Connected Account purpose launch', () => {
             code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit',
             ...(resetAtMs === undefined ? {} : { resetAtMs }),
           });
-          expect(observed).toEqual([]);
         } else {
           expect(result).toMatchObject({ ok: true, kind: 'managedPurpose' });
-          expect(observed).toEqual(['second']);
           if (!result.ok || result.kind !== 'managedPurpose') throw new Error('Expected pool launch admission');
           const materialized = await result.materialize({ kind: 'session', sessionId: 'quota-session' });
           if (!materialized.ok) throw new Error(materialized.error.code);
@@ -271,6 +269,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
             ]);
           } finally { await materialized.cleanup(); }
         }
+        expect([...observed].sort()).toEqual(accountIds);
       } finally { await fixture.cleanup(); }
     });
   });
