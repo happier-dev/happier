@@ -211,25 +211,7 @@ async function executeAccountSecurityAction<TInputSchema extends z.ZodMiniType, 
       validateStatus: () => true,
     },
   );
-  if (response.status >= 400) {
-    const failure = AccountSecurityRouteErrorV1Schema.safeParse(response.data);
-    if (failure.success) return { ok: false, errorCode: failure.data.error, error: failure.data.error };
-    if ([404, 405, 501].includes(response.status)) return { ok: false, errorCode: 'unsupported', error: 'unsupported' };
-  }
-  if (isAuthenticationStatus(response.status)) {
-    throw createAuthenticationHttpStatusError(
-      response.status,
-      `Authentication failed while executing Account Security Action (${response.status})`,
-      response.data,
-    );
-  }
-  if (response.status < 200 || response.status >= 300) {
-    throw createHttpStatusError(
-      response.status,
-      `Failed to execute Account Security Action (${response.status})`,
-    );
-  }
-  return params.outputSchema.parse(response.data);
+  return projectAccountSecurityResponse(response, params.outputSchema);
 }
 
 async function executeAccountSecurityGet<TOutputSchema extends z.ZodMiniType>(
@@ -250,7 +232,16 @@ async function executeAccountSecurityGet<TOutputSchema extends z.ZodMiniType>(
       validateStatus: () => true,
     },
   );
+  return projectAccountSecurityResponse(response, params.outputSchema);
+}
+
+function projectAccountSecurityResponse<TOutputSchema extends z.ZodMiniType>(
+  response: Readonly<{ status: number; data: unknown }>,
+  outputSchema: TOutputSchema,
+): z.output<TOutputSchema> | ActionExecuteFailure {
   if (response.status >= 400) {
+    const failure = AccountSecurityRouteErrorV1Schema.safeParse(response.data);
+    if (failure.success) return { ok: false, errorCode: failure.data.error, error: failure.data.error };
     if ([404, 405, 501].includes(response.status)) return { ok: false, errorCode: 'unsupported', error: 'unsupported' };
   }
   if (isAuthenticationStatus(response.status)) {
@@ -266,7 +257,7 @@ async function executeAccountSecurityGet<TOutputSchema extends z.ZodMiniType>(
       `Failed to execute Account Security Action (${response.status})`,
     );
   }
-  return params.outputSchema.parse(response.data);
+  return outputSchema.parse(response.data);
 }
 
 

@@ -78,7 +78,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     await removeTempDir(home);
   });
 
-  it.each(['supported', 'unsupported', 'disabled', 'revoked'] as const)(
+  it.each(['supported', 'unsupported', 'disabled', 'revoked', 'inconsistent'] as const)(
     'demands only the HTTP reads needed for shared Account security admission (%s)', async scenario => {
     env.patch({ HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' });
     // Each row exercises the first invocation against its own Home.
@@ -95,6 +95,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       // The selected read authenticates after Settings admission; no earlier
       // Account-security observation can stand in for this request.
       if (scenario === 'revoked') return reply.code(401).send({ error: 'not_authenticated' });
+      if (scenario === 'inconsistent') return reply.code(409).send({ error: 'credential_inconsistent' });
       return { v: 1, encryptionMode: 'plain',
         nativeEmail: 'ada@example.test',
         password: { status: 'enrolled', revision: 3 } };
@@ -119,8 +120,12 @@ describe('trusted interactive CLI Account Security vertical', () => {
         ? ['/v2/account/settings', '/v1/account/settings', '/v1/account/security']
         : scenario === 'disabled' ? ['/v2/account/settings']
         : ['/v2/account/settings', '/v1/account/security']);
-      if (scenario === 'disabled' || scenario === 'revoked') {
-        expect(envelope).toMatchObject({ ok: false, error: { code: scenario === 'disabled' ? 'action_disabled' : 'not_authenticated' } });
+      const expectedError = scenario === 'disabled' ? 'action_disabled'
+        : scenario === 'revoked' ? 'not_authenticated'
+        : scenario === 'inconsistent' ? 'credential_inconsistent'
+        : undefined;
+      if (expectedError) {
+        expect(envelope).toMatchObject({ ok: false, error: { code: expectedError } });
         expect(envelope.data).toBeUndefined();
       } else {
         expect(envelope).toMatchObject({ ok: true, data: { nativeEmail: 'ada@example.test', password: { revision: 3 } } });
