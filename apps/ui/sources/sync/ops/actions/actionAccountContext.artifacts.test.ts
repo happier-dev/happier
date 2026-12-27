@@ -1616,17 +1616,17 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(await account.readArtifactPublicLinkResource('binary-artifact')).toMatchObject({ body, encryptionMode: 'plain', dataKey: null, access: 'edit' });
         } finally { account.dispose(); }
     });
-    it('records a Store listing on the exact owned Artifact revision and preserves its body', async () => {
-        const { recordArtifactPublishedAs } = await import('@/components/store/publish/freezeArtifactForStore');
+    it('records the Store listing without changing the next frozen Prompt version', async () => {
+        const { freezeArtifactForStore, recordArtifactPublishedAs } = await import('@/components/store/publish/freezeArtifactForStore');
         const home = await upsertAndActivateServer({ serverUrl: 'https://store-artifact-publication.test', scope: 'tab' });
         const accountId = 'artifact-account';
         const scope = { serverId: home.id, accountId };
         const tokenBody = encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url');
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: `header.${tokenBody}.signature` });
         const artifactId = '11111111-1111-4111-8111-111111111111';
-        const header = { title: 'Source draft', kind: 'home-hub-layout.v1', v: 1 };
-        const body = 'source body';
-        const row: Artifact = { id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+        const header = { title: 'Source draft', kind: 'prompt_doc.v2', v: 1 };
+        const body = JSON.stringify({ v: 1, markdown: 'Draft a release note.', createdAtMs: 1, updatedAtMs: 1 });
+        let row: Artifact & { bodyVersion: number } = { id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(header),
             body: encodePlainArtifactStoredContent({ body }), headerVersion: 3, bodyVersion: 4, seq: 4, createdAt: 1, updatedAt: 1 };
         const writes: ArtifactUpdateRequest[] = [];
@@ -1644,20 +1644,31 @@ describe('scoped Account workflow Artifact operations', () => {
                     : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false });
             if (path === `/v1/artifacts/${artifactId}`) {
                 if (init?.method !== 'POST') return json(row);
-                writes.push(JSON.parse(String(init.body)));
-                return json({ success: true, headerVersion: 4, bodyVersion: 5 });
+                const write = JSON.parse(String(init.body)) as ArtifactUpdateRequest;
+                writes.push(write);
+                row = {
+                    ...row,
+                    header: write.header ?? row.header,
+                    body: write.body ?? row.body,
+                    headerVersion: row.headerVersion + Number(write.header !== undefined),
+                    bodyVersion: row.bodyVersion + Number(write.body !== undefined),
+                };
+                return json({ success: true, headerVersion: row.headerVersion, bodyVersion: row.bodyVersion });
             }
             throw new Error(`Unexpected route ${path}`);
         });
         const publishedAs = { indexUrl: 'https://store.test/index', listingId: 'draft' };
 
+        const signal = new AbortController().signal;
+        const first = await freezeArtifactForStore(scope, artifactId, signal);
+        expect(first?.publication.payload.version).toBe('4');
+
         await expect(recordArtifactPublishedAs(scope, artifactId, publishedAs)).resolves.toBe(true);
+        const again = await freezeArtifactForStore(scope, artifactId, signal);
+        expect(again).toEqual({ ...first, publishedAs });
         expect(writes).toHaveLength(1);
-        expect(writes[0]).toMatchObject({
-            expectedHeaderVersion: 3,
-            expectedBodyVersion: 4,
-            body: encodePlainArtifactStoredContent({ body }),
-        });
+        expect(writes[0]).toMatchObject({ expectedMetadataRevision: { headerVersion: 3, bodyVersion: 4 } });
+        expect(writes[0]).not.toHaveProperty('body');
         expect(decodePlainArtifactStoredContent(writes[0]?.header ?? '')).toMatchObject({ ...header, publishedAs });
     });
 

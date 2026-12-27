@@ -132,7 +132,7 @@ export async function recordArtifactPublishedAs(
       artifactId,
       expectedRevision,
       header: nextHeader,
-      body: artifact.body,
+      ...(rawHeader.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 ? { body: artifact.body } : {}),
       signal,
     }, artifact);
     return result.ok;
