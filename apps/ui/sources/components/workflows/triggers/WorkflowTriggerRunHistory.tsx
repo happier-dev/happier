@@ -39,6 +39,10 @@ import { WorkflowSkippedReasonV1Schema, type WorkflowRunSummaryV1 } from '@happi
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { useWorkflowInlineRunControls } from '../run/useWorkflowInlineRunControls';
 import { TriggerEventDiagnostic } from './TriggerEventDiagnostic';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
+import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
+import { useWorkflowFolderArrival } from '../events/useWorkflowFolderArrival';
 
 type DispositionFilterKey = 'all' | 'ran' | 'skipped' | 'failed' | 'gaps';
 
@@ -269,6 +273,11 @@ const dispositionStyles = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         flexShrink: 0,
     },
+    lockedSubject: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+    },
     outcomeColumn: {
         width: DISPOSITION_OUTCOME_WIDTH,
         flexShrink: 0,
@@ -410,6 +419,29 @@ function DispositionChain(props: Readonly<{ entry: AutomationTriggerDispositionE
     );
 }
 
+/** The file an arrival brought, opened when its row comes near the viewport and shared with the Events list. */
+function DispositionArrivedFile(props: Readonly<{
+    automationId: string;
+    runId: string;
+    accountLifetime: ServerAccountScopeLifetime | null;
+}>) {
+    const { theme } = useUnistyles();
+    const tracker = useOptionalPluginUiScrollActivityTracker();
+    const node = React.useRef<View>(null);
+    const { near, measure } = useMeasuredNearViewport(tracker, node, true, props.runId);
+    const arrival = useWorkflowFolderArrival(props, props.accountLifetime, near);
+    return <View ref={node} collapsable={false} onLayout={measure}>
+        {arrival?.kind === 'opened' ? (
+            <Text style={dispositionStyles.subjectText} numberOfLines={2}>{arrival.file}</Text>
+        ) : arrival?.kind === 'locked' ? (
+            <View style={dispositionStyles.lockedSubject}>
+                <Icon name="lock" size={13} color={theme.colors.text.secondary} />
+                <Text style={dispositionStyles.detailText}>{t('workflows.events.contentLocked')}</Text>
+            </View>
+        ) : null}
+    </View>;
+}
+
 /**
  * A failed arrival's recovery, through the Run's own owners: Edit step opens the Run's failed step, and
  * Retry opens Run again for the exact failed managed Run.
@@ -482,8 +514,10 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const { read } = props;
     const runSummariesById = React.useMemo(() => new Map(read.rows.map(row => [row.id, row.summary])), [read.rows]);
     const { theme } = useUnistyles();
-    const width = useWindowWidth();
-    const isWide = width >= WIDE_DISPOSITION_ROW_MIN_WIDTH;
+    // History also stands in a narrow pane of a wide window: its own width decides, the window's until it is laid out.
+    const windowWidth = useWindowWidth();
+    const [ownWidth, setOwnWidth] = React.useState<number | null>(null);
+    const isWide = (ownWidth ?? windowWidth) >= WIDE_DISPOSITION_ROW_MIN_WIDTH;
     const [dispositionFilter, setDispositionFilter] = React.useState<DispositionFilterKey>('all');
     // A failed arrival opens on its chain; any row's override is the person's own toggle.
     const [openOverrides, setOpenOverrides] = React.useState<ReadonlyMap<string, boolean>>(EMPTY_OPEN_OVERRIDES);
@@ -562,7 +596,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         if (holdingRunId !== null) router.push(createWorkflowRunRoute({ kind: 'occurrence', automationId: props.automationId,
             runId: holdingRunId }, serverId) as never);
     });
-    return <View testID={`session-work-trigger-history:${props.automationId}`}>
+    return <View testID={`session-work-trigger-history:${props.automationId}`}
+        onLayout={event => { if (event.nativeEvent.layout.width > 0) setOwnWidth(event.nativeEvent.layout.width); }}>
         {automation ? <AutomationHistoryGapRecoveryAction automation={automation} triggerId={props.triggerId}
             isCurrentRoute={isCurrentRoute} rereadAutomationStatus={sync.refreshAutomations} /> : null}
         {observationWarning ? <SurfaceFreshnessLine testID={`session-work-trigger-history:${props.automationId}-observation`}
@@ -654,6 +689,9 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                     {filteredDispositions.map((entry, index) => {
                         const linkedSummary = entry.runId ? runSummariesById.get(entry.runId) ?? undefined : undefined;
                         const quietOutcome = formatQuietDisposition(entry, linkedSummary, linkedSummary?.where?.machineId ? machineNames[linkedSummary.where.machineId] : undefined);
+                        const cause = linkedSummary?.origin.kind === 'automation' ? linkedSummary.origin.cause : undefined;
+                        const eventRef = cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
+                            ? cause.evidence.eventRef : eventTrigger?.eventRef;
                         const outcomeTitle = quietOutcome ?? formatTriggerDispositionTitle(entry);
                         const excerpt = splitDispositionExcerpt(entry);
                         const timeLabel = entry.observedAt > 0 ? formatMoment(entry.observedAt, nowMs) : null;
@@ -719,6 +757,10 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                             <Text style={dispositionStyles.subjectText} numberOfLines={2}>
                                                 {excerpt.subject}
                                             </Text>
+                                        ) : null}
+                                        {entry.runId && eventRef && isFolderFileArrivedEventRefV1(eventRef) ? (
+                                            <DispositionArrivedFile automationId={entry.automationId} runId={entry.runId}
+                                                accountLifetime={read.accountLifetime} />
                                         ) : null}
                                         {excerpt.detail && !quietOutcome ? (
                                             <Text style={dispositionStyles.detailText} numberOfLines={2}>

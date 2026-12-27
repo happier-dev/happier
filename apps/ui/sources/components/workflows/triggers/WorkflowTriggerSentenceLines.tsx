@@ -383,6 +383,7 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
   const portal = nearestPortal ?? layerPortal;
   // A trigger that declares no fields (a schedule, or one not set up yet) has no Input column to show.
   const fields = !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null) : [];
+  const output = props.renderOutput?.() ?? null;
   const overlay = (
     <WorkflowStepIoFrame
       testID={`${props.testID}-step-io`}
@@ -394,8 +395,12 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
       anchorRef={props.anchorRef}
       onClose={props.onClose}
       inputPane={fields.length === 0 ? null : <WorkflowTriggerInputPane fields={fields} />}
-      outputPane={props.renderOutput?.()
-        ?? <WorkflowStepIoPaneNote title={t('workflows.run.stepIo.output')} note={t('workflows.run.stepIo.noRunValue')} />}
+      outputPane={output === null
+        ? <WorkflowStepIoPaneNote title={t('workflows.run.stepIo.output')} note={t('workflows.run.stepIo.noRunValue')} />
+        : <>
+          <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')} />
+          <View style={styles.output}>{output}</View>
+        </>}
       settings={<ScrollView style={styles.fill} contentContainerStyle={styles.settings} keyboardShouldPersistTaps="handled">
         <TriggerEventStepProvider editing={stepping} onEditingChange={setStepping}>
           {props.renderRows()}
@@ -454,6 +459,7 @@ const styles = StyleSheet.create((theme) => ({
   historyLink: { textDecorationLine: 'underline' },
   fill: { flex: 1, minHeight: 0 },
   settings: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16, gap: theme.space.s8 },
+  output: { paddingHorizontal: theme.space.s16 },
   note: { color: theme.colors.text.secondary },
 }));
 

@@ -869,3 +869,47 @@ it('keeps the dated offline-files explanation in trigger History after an ordina
   await act(async () => { publishHomeAccountChange(serverId, [buildAutomationTriggerDispositionChangeEntityIdV1(triggerId)], { changeKinds: ['automation'] }); });
   await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sentence));
 });
+
+it('says which file each arrival brought and opens it once across refreshes', async () => {
+  const { buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+  const { AutomationRunCauseSchema, AutomationV3RunDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
+  const { createAutomationRunFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+  const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+  const files = [{ runId: 'run-a', relativePath: 'invoice-0415.pdf' }, { runId: 'run-b', relativePath: 'brochure-spring.pdf' },
+    { runId: 'run-c', relativePath: 'sealed.pdf', locked: true }];
+  const detailRoute = (runId: string) => `/v3/automations/hourly/runs/${runId}`;
+  const runs = files.map(({ runId, relativePath, locked }, index) => {
+    const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1,
+      sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurredAt: 1_000 + index, occurrenceId: runId,
+      payload: { relativePath, sizeBytes: 42 } });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1, triggerId,
+      occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+      evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+    home.answer(serverId, detailRoute(runId), { body: AutomationV3RunDetailSchema.parse({
+      ...createAutomationRunFixture({ id: runId, automationId: 'hourly', cause, triggerId, state: 'succeeded' }),
+      triggerEvidenceEnvelope: JSON.stringify(locked ? { t: 'encrypted', c: 'sealed-elsewhere' } : { t: 'plain', v: evidence }),
+      executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null, legacySummaryCiphertext: null,
+      executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [] }) });
+    return createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'account-a', state: 'succeeded',
+      origin: { kind: 'automation', automationId: 'hourly', cause } });
+  });
+  answerDispositions(files.map(({ runId }, index) => ({ v: 1, id: `arrival-${runId}`, triggerId, automationId: 'hourly',
+    disposition: 'admitted_ran', observedAt: 10_000 - index, runId, contentLocked: true })), runs);
+  const target = getActiveServerSnapshot();
+  const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId });
+  if (!credentials) throw new Error('Expected credentials for the watched folder Home');
+  const connection = await restoreServerAccountForTest({ serverUrl: target.serverUrl, accountId: 'account-a', credentials, request: home.request });
+  onTestFinished(() => connection.dispose());
+
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  await waitForHomeGovernance(() => {
+    expect(screen.getTextContent()).toContain('invoice-0415.pdf');
+    expect(screen.getTextContent()).toContain('brochure-spring.pdf');
+    expect(screen.getTextContent()).toContain(t('workflows.events.contentLocked'));
+  });
+  expect(screen.getTextContent()).not.toContain('sealed.pdf');
+  await act(async () => { publishHomeAccountChange(serverId, [buildAutomationTriggerDispositionChangeEntityIdV1(triggerId)], { changeKinds: ['automation'] }); });
+  await flushHookEffects({ cycles: 4 });
+  for (const { runId } of files) expect(home.requestsFor(detailRoute(runId))).toHaveLength(1);
+});
