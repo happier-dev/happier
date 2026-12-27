@@ -1187,7 +1187,7 @@ describe('Account encryption historical material custody', () => {
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
-    it('offers only Recovery Key restore, with the switch usable again, after the person closes the recovery key card', async () => {
+    it('makes the switch usable again without an alert after the person closes the recovery key card', async () => {
         // The Account keeps another Recovery Key's fingerprints, so this device cannot turn encryption on by itself.
         const accountSeed = new Uint8Array(32).fill(9);
         const { contentPublicKey } = await buildContentKeyBinding(accountSeed);
@@ -1209,12 +1209,8 @@ describe('Account encryption historical material custody', () => {
 
             await closeCustomModal(recoveryCard()!);
 
-            await vi.waitFor(() => expect(vi.mocked(Modal.alertAsync).mock.calls).toEqual([[
-                'settingsAccount.restoreRequiredTitle',
-                'settingsAccount.restoreRequiredBody',
-                [{ text: 'navigation.restoreWithSecretKey', onPress: expect.any(Function) }],
-            ]]));
             await vi.waitFor(() => expect(usableSwitch().length).toBeGreaterThan(0));
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
             expect(h.migrations).toEqual([]);
             await h.expectCredentialsUnchanged();
         } finally { await h.screen.unmount(); await h.restored.dispose(); }

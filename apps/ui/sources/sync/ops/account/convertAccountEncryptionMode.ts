@@ -1,5 +1,6 @@
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { deriveLegacyAccountContentKey } from '@/sync/encryption/encryption';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAccountPq';
 import { readOriginalRecoverySecretForModeConversion } from '@/auth/encryption/readOriginalRecoveryContentKey';
@@ -23,7 +24,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { getMachineDisplayName, readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { HappyError } from '@/utils/errors/errors';
 import { derivePasswordAuthenticationKey } from '@/auth/password/preparePasswordCredential';
-import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
+import { holdsAccountE2eeMaterial, isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { migrateAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMigrate';
@@ -179,7 +180,9 @@ export function refuseEncryptionWithoutAccountKey({ credentials, currentness }: 
     const { mode, signingKeyFingerprint, contentKeyFingerprint } = currentness;
     if (mode !== 'plain') return;
     const registered = isAccountKeyRegistered(signingKeyFingerprint);
-    if (registered ? !isTokenOnlyAuthCredentials(credentials) : contentKeyFingerprint === null) return;
+    const hasAccountKey = holdsAccountE2eeMaterial(credentials)
+        && (!isDataKeyAuthCredentials(credentials) || Boolean(credentials.encryption.contentRoot));
+    if (registered ? hasAccountKey : contentKeyFingerprint === null) return;
     throw accountEncryptionRestoreRequired();
 }
 
@@ -297,25 +300,6 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const prepareRetainedRecipient = () => retainedRecipientPreparation ??= readRetainedRecipient(homeRequest, params.signal);
         const { signingKeyFingerprint: expectedSigningKeyFingerprint, contentKeyFingerprint: expectedContentKeyFingerprint } = currentness;
         const keyParams = { credentials, expectedSigningKeyFingerprint, expectedContentKeyFingerprint };
-        const prepareKey = async () => {
-            try {
-                return await prepareAccountEncryptionMigrateToE2eeKey(keyParams);
-            } catch (error) {
-                if (!(error instanceof HappyError) || error.code !== 'restore_required'
-                    || !isAccountKeyRegistered(expectedSigningKeyFingerprint)) throw error;
-                requireCurrentScope();
-                await prepareRetainedRecipient();
-                requireCurrentScope();
-                const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.enableEncryptionRecoveryKeyRequired'));
-                try {
-                    requireCurrentScope();
-                    if (!entered || entered.locator) throw error;
-                    return await prepareAccountEncryptionMigrateToE2eeKey({ ...keyParams, recoverySecret: entered.secret });
-                } finally {
-                    entered?.secret.fill(0);
-                }
-            }
-        };
         if (nextMode === 'e2ee') refuseEncryptionWithoutAccountKey({ credentials, currentness });
         requireCurrentScope();
         const expectedAudience = nextMode === 'e2ee'
@@ -324,29 +308,69 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         if (nextMode === 'e2ee' && !expectedAudience) throw new AccountRecipientKeyUnavailableError('update_required');
         let rotatedRecipient: AccountRecoveryRotationBindingV1 | undefined;
         let recoveryLocator: Uint8Array | undefined;
-        let preparedE2eeKey: Awaited<ReturnType<typeof prepareKey>> | null = null;
-        if (expectedAudience && isLegacyAuthCredentials(credentials) && credentials.recoveryLocator && holdsReplacedAccountKeys(credentials)) {
-            const response = await prepareRetainedRecipient();
+        const enterRecoveryKey = async () => {
+            const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.enableEncryptionRecoveryKeyRequired'));
+            temporaryRecoverySecret = entered?.secret;
+            recoveryLocator = entered?.locator;
             requireCurrentScope();
-            if (response?.status !== 'enrolled' || isInitialAccountPqBindingProof(response.enrollment)) {
-                throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+            return entered;
+        };
+        let preparedE2eeKey: Awaited<ReturnType<typeof prepareAccountEncryptionMigrateToE2eeKey>> | null = null;
+        if (expectedAudience) {
+            if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator && holdsReplacedAccountKeys(credentials)) {
+                recoveryLocator = decodeBase64(credentials.recoveryLocator, 'base64url');
+                temporaryRecoverySecret = decodeBase64(credentials.secret, 'base64url');
+            } else {
+                try {
+                    preparedE2eeKey = await prepareAccountEncryptionMigrateToE2eeKey(keyParams);
+                    temporaryRecoverySecret = preparedE2eeKey.seed;
+                } catch (error) {
+                    if (!(error instanceof HappyError) || error.code !== 'restore_required'
+                        || !isAccountKeyRegistered(expectedSigningKeyFingerprint)) throw error;
+                    requireCurrentScope();
+                    await prepareRetainedRecipient();
+                    requireCurrentScope();
+                    const entered = await enterRecoveryKey();
+                    if (!entered) return null;
+                    if (!entered.locator) {
+                        preparedE2eeKey = await prepareAccountEncryptionMigrateToE2eeKey({ ...keyParams, recoverySecret: entered.secret });
+                        entered.secret.fill(0);
+                        temporaryRecoverySecret = preparedE2eeKey.seed;
+                    }
+                }
             }
-            recoveryLocator = decodeBase64(credentials.recoveryLocator, 'base64url');
-            temporaryRecoverySecret = decodeBase64(credentials.secret, 'base64url');
-            const originalSecret = await readOriginalRecoverySecretForModeConversion({
-                request: homeRequest, homeId: expectedAudience.serverIdentityId, accountId,
-                locator: recoveryLocator, secret: temporaryRecoverySecret, assertCurrent: requireCurrentScope,
-            }, response.enrollment);
-            try {
-                preparedE2eeKey = await prepareAccountEncryptionMigrateToE2eeKey({ ...keyParams, recoverySecret: originalSecret });
-                temporaryOriginalProofSecret = preparedE2eeKey.seed;
-                rotatedRecipient = response.enrollment;
-            } finally {
-                originalSecret.fill(0);
+            if (recoveryLocator && temporaryRecoverySecret) {
+                const response = await prepareRetainedRecipient();
+                requireCurrentScope();
+                if (response?.status !== 'enrolled' || isInitialAccountPqBindingProof(response.enrollment)) {
+                    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                }
+                const originalSecret = await readOriginalRecoverySecretForModeConversion({
+                    request: homeRequest, homeId: expectedAudience.serverIdentityId, accountId,
+                    locator: recoveryLocator, secret: temporaryRecoverySecret, assertCurrent: requireCurrentScope,
+                }, response.enrollment);
+                try {
+                    // The linked device keeps its sign-in. These credentials are only for building the conversion.
+                    let conversionCredentials = credentials;
+                    if (!isLegacyAuthCredentials(credentials)) {
+                        const legacyContentKey = await deriveLegacyAccountContentKey(originalSecret);
+                        try {
+                            conversionCredentials = { token: credentials.token,
+                                secret: encodeBase64(temporaryRecoverySecret, 'base64url'),
+                                recoveryLocator: encodeBase64(recoveryLocator, 'base64url'),
+                                legacyContentKey: encodeBase64(legacyContentKey, 'base64url'),
+                            };
+                        } finally { legacyContentKey.fill(0); }
+                    }
+                    preparedE2eeKey = await prepareAccountEncryptionMigrateToE2eeKey({
+                        ...keyParams, credentials: conversionCredentials, recoverySecret: originalSecret,
+                    });
+                    temporaryOriginalProofSecret = preparedE2eeKey.seed;
+                    rotatedRecipient = response.enrollment;
+                } finally {
+                    originalSecret.fill(0);
+                }
             }
-        } else if (nextMode === 'e2ee') {
-            preparedE2eeKey = await prepareKey();
-            temporaryRecoverySecret = preparedE2eeKey.seed;
         }
         requireCurrentScope();
         const transitionPassword = accountSecurity.password.status === 'enrolled'
@@ -384,6 +408,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             if (isLegacyAuthCredentials(credentials)) {
                 try {
                     temporaryRecoverySecret = decodeBase64(credentials.secret, 'base64url');
+                    recoveryLocator = credentials.recoveryLocator ? decodeBase64(credentials.recoveryLocator, 'base64url') : undefined;
                 } catch {
                     throw accountEncryptionRestoreRequired();
                 }
@@ -391,9 +416,14 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 if (!isAccountKeyRegistered(currentness.signingKeyFingerprint)) {
                     throw accountEncryptionRestoreRequired();
                 }
-                temporaryRecoverySecret = (await prepareKey()).seed;
+                const entered = await enterRecoveryKey();
+                if (!entered) return null;
+                if (!entered.locator) {
+                    // A wrong key is refused here, before the password work starts.
+                    (await prepareAccountEncryptionMigrateToE2eeKey({ ...keyParams, recoverySecret: entered.secret })).seed.fill(0);
+                }
             }
-            if (temporaryRecoverySecret.length !== 32) throw accountEncryptionRestoreRequired();
+            if (temporaryRecoverySecret?.length !== 32) throw accountEncryptionRestoreRequired();
             requireCurrentScope();
         }
         const transitionSecret = temporaryRecoverySecret ?? null;
@@ -813,10 +843,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 expectedCredentialRevision: transitionCredentialRevision!,
                 normalizedNativeEmail: accountSecurity.nativeEmail,
                 secret: transitionSecret,
-                // After rotation the Account keeps its original signing key, which the current secret cannot derive.
-                ...(isLegacyAuthCredentials(credentials) && credentials.recoveryLocator
-                    ? { recoveryLocator: decodeBase64(credentials.recoveryLocator, 'base64url') }
-                    : {}),
+                ...(recoveryLocator ? { recoveryLocator } : {}),
                 expectedAudience: transitionChallengeAudience!,
                 baseRequest: request,
                 scope: capturedRequest,

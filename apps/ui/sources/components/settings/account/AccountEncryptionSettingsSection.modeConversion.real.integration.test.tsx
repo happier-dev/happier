@@ -214,7 +214,8 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     scope: { serverId: string; accountId: string };
     credentials: AuthCredentials;
     request: ReturnType<typeof createServerFetchAtEndpoint>;
-}>) => Promise<void>, signIn: 'recovery' | 'unenrolled-recovery' | 'rotated' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
+}>, recoveryBackup?: string) => Promise<void>,
+    signIn: 'recovery' | 'unenrolled-recovery' | 'rotated' | 'rotated-linked-device' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
     beforeRotation?: (fixture: CurrentAccount) => Promise<void | { email: string; password: string }>,
     secret = nacl.randomBytes(32)) {
     browser.activate();
@@ -261,7 +262,8 @@ async function withCurrentAccount(run: (fixture: Readonly<{
                 ...(signIn === 'linked-device' ? { contentRoot: encodeBase64(deriveAccountContentRootV2(secret)) } : {}) } };
             account = await restore(credentials);
         }
-        if (signIn === 'rotated') {
+        let recoveryBackup: string | undefined;
+        if (signIn === 'rotated' || signIn === 'rotated-linked-device') {
             const request = requestFor(credentials);
             const passwordSignIn = await beforeRotation?.({
                 scope: { serverId: account.serverId, accountId }, credentials, request,
@@ -280,10 +282,20 @@ async function withCurrentAccount(run: (fixture: Readonly<{
             try {
                 const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
                     secret: bytes, locator, expectedAccountId: accountId, requireExistingAccount: true });
-                const legacyContentKey = await readOriginalRecoveryContentKey({ request: requestFor(bearer), homeId, accountId,
-                    locator, secret: bytes, assertCurrent: () => {} });
-                credentials = withAccountE2eeCustody({ ...bearer, secret: encodeBase64(bytes, 'base64url'),
-                    recoveryLocator: encodeBase64(locator, 'base64url'), legacyContentKey }, 'active');
+                if (signIn === 'rotated-linked-device') {
+                    const contentRoot = deriveAccountContentRootV2(bytes);
+                    try {
+                        credentials = { token: bearer.token, rotatedContent: {
+                            contentRoot: encodeBase64(contentRoot), recoveryLocator: encodeBase64(locator),
+                        } };
+                        recoveryBackup = prepared.backup;
+                    } finally { contentRoot.fill(0); }
+                } else {
+                    const legacyContentKey = await readOriginalRecoveryContentKey({ request: requestFor(bearer), homeId, accountId,
+                        locator, secret: bytes, assertCurrent: () => {} });
+                    credentials = withAccountE2eeCustody({ ...bearer, secret: encodeBase64(bytes, 'base64url'),
+                        recoveryLocator: encodeBase64(locator, 'base64url'), legacyContentKey }, 'active');
+                }
             } finally { bytes.fill(0); }
             await account.dispose();
             account = await restore(credentials);
@@ -300,8 +312,10 @@ async function withCurrentAccount(run: (fixture: Readonly<{
         if (signIn !== 'unenrolled-recovery') {
             expect(currentness).toMatchObject({ signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
         }
-        if (signIn === 'rotated') expect(currentness.rotatedContentKeyFingerprint).toEqual(expect.any(String));
-        await run({ scope: { serverId: account.serverId, accountId }, credentials, request });
+        if (signIn === 'rotated' || signIn === 'rotated-linked-device') {
+            expect(currentness.rotatedContentKeyFingerprint).toEqual(expect.any(String));
+        }
+        await run({ scope: { serverId: account.serverId, accountId }, credentials, request }, recoveryBackup);
     } finally {
         sourceRoot?.fill(0);
         sourceRoot = undefined;
@@ -404,7 +418,7 @@ it.each([false, true])('converts an enrolled Account with a purposes row present
 type CurrentAccount = Parameters<Parameters<typeof withCurrentAccount>[0]>[0];
 
 async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
-    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void; closeRecovery?: () => void; enterRecovery?: Uint8Array;
+    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void; closeRecovery?: () => void; enterRecovery?: Uint8Array; recoveryLocator?: Uint8Array;
         /** The switch refuses before it asks anything. */ refusesFirst?: true;
         /** Takes the switch's own work and goes on while it runs. */ running?: (work: Promise<void>) => void }>) => Promise<void>,
         alert: MockInstance<typeof Modal.alertAsync>, screen: Awaited<ReturnType<typeof renderSettingsView>>) => Promise<void>) {
@@ -427,7 +441,7 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
                     const props = config.props;
                     if (props && typeof props === 'object' && 'onEntered' in props && typeof props.onEntered === 'function') {
                         const entered = props.onEntered;
-                        queueMicrotask(() => entered({ secret: options.enterRecovery?.slice() }));
+                        queueMicrotask(() => entered({ secret: options.enterRecovery?.slice(), locator: options.recoveryLocator?.slice() }));
                         return 'recovery-entered';
                     }
                     return present?.(config) ?? 'confirmation';
@@ -1010,11 +1024,73 @@ it('re-enables E2EE after recovery entry on a QR-linked data-key device', async 
     }, 'linked-device', undefined, secret);
 });
 
-it('sends a sign-in without the Account key to the restore step before it asks anything', async () => {
+it('cancels and changes encryption mode with a password on a linked device after recovery key replacement', async () => {
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withCurrentAccount(async (fixture, backup) => {
+            const recovery = backup && parseRecoveryKey(backup);
+            if (!recovery || !recovery.ok || !recovery.locator) throw new Error('Expected the current Recovery Key');
+            const { bytes, locator } = recovery;
+            try {
+                await withEncryptionSettings(fixture, async (toggle, alert) => {
+                    const enterRecovery = { enterRecovery: bytes, recoveryLocator: locator };
+                    const readStoredSignIn = async () => {
+                        const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: fixture.scope.serverId });
+                        if (!stored || !('rotatedContent' in stored) || isLegacyAuthCredentials(stored)) {
+                            throw new Error('Expected the rotated linked-device sign-in');
+                        }
+                        return stored;
+                    };
+                    const recoveryOpened = vi.fn();
+                    await toggle(false, { closeRecovery: recoveryOpened });
+                    expect(recoveryOpened).toHaveBeenCalledOnce();
+                    expect(alert).not.toHaveBeenCalled();
+                    expect(migrations).toEqual([]);
+
+                    await toggle(false, enterRecovery);
+                    expect(migrations).toEqual([200]);
+                    expect(await fetchAccountEncryptionCurrentness(await readStoredSignIn(), { request: fixture.request }))
+                        .toMatchObject({ mode: 'plain' });
+
+                    recoveryOpened.mockClear();
+                    await toggle(true, { closeRecovery: recoveryOpened });
+                    expect(recoveryOpened).toHaveBeenCalledOnce();
+                    expect(alert).not.toHaveBeenCalled();
+                    expect(migrations).toEqual([200]);
+
+                    await toggle(true, enterRecovery);
+                    expect(migrations).toEqual([200, 200]);
+                    expect(alert).not.toHaveBeenCalled();
+                    expect(await fetchAccountEncryptionCurrentness(await readStoredSignIn(), { request: fixture.request }))
+                        .toMatchObject({ mode: 'e2ee' });
+                });
+            } finally { bytes.fill(0); }
+        }, 'rotated-linked-device', async fixture => ({ email: await enrollPassword(fixture), password: accountPassword }));
+    } finally { prompt.mockRestore(); }
+});
+
+it('refuses a wrong recovery key before turning encryption off with a password on a linked device', async () => {
+    const secret = nacl.randomBytes(32);
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withCurrentAccount(async fixture => {
+            await enrollPassword({ ...fixture, credentials: { token: fixture.credentials.token, secret: encodeBase64(secret, 'base64url') } });
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                await toggle(false, { enterRecovery: nacl.randomBytes(32) });
+                expect(migrations).toEqual([]);
+                expect(alert).toHaveBeenCalledWith(expect.anything(), 'The existing Account key must be restored before changing encryption mode');
+            });
+        }, 'linked-device', undefined, secret);
+    } finally { prompt.mockRestore(); }
+});
+
+it.each(['token only', 'data key without a content root'] as const)('offers Restore before prompting on a %s sign-in', async signIn => {
     await withCurrentAccount(async fixture => {
         await withEncryptionSettings(fixture, async toggle => { await toggle(false); });
-        // The same person signs in on another device, which a plain Account gives no key.
-        const signedIn = { token: fixture.credentials.token };
+        const { credentials } = fixture;
+        if (!isDataKeyAuthCredentials(credentials)) throw new Error('Expected linked-device credentials');
+        const { token, encryption: { publicKey, machineKey } } = credentials;
+        const signedIn = signIn === 'token only' ? { token } : { token, encryption: { publicKey, machineKey }, custody: 'historical' as const };
         await TokenStorage.setCredentialsForServerUrlWithRollback(homeUrl, { serverId: fixture.scope.serverId }, signedIn);
         await withEncryptionSettings({ ...fixture, credentials: signedIn }, async (toggle, alert) => {
             const recoveryOpened = vi.fn();
