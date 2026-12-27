@@ -52,6 +52,7 @@ import {
   MANAGED_INVENTORY_PREVIEW_ROWS,
 } from './ManagedInventoryDirectory';
 import type {
+  FilteredManagedInventorySections,
   ManagedInventoryGroupBy,
   ManagedInventorySectionsState,
 } from './ManagedInventorySections';
