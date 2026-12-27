@@ -79,10 +79,18 @@ describe('persistent profile extension application', () => {
     } });
     const install = { machineId: 'machine', profileId: 'personal', source: { kind: 'unpacked', directory: source } };
     try {
-      expect(await service.execute('browser.extensions.install', install)).toMatchObject({ status: 'needs_review',
+      const review = await service.execute('browser.extensions.install', install);
+      expect(review).toEqual({ status: 'needs_review',
         review: { version: '1.0', permissions: ['storage'], hostPermissions: ['https://example.test/*'] } });
-      const installed = await service.execute('browser.extensions.install', { ...install, reviewedPermissions: {
-        version: '1.0', permissions: ['storage'], hostPermissions: ['https://example.test/*'] } });
+      if (review.status !== 'needs_review') throw new Error('Expected extension permission review');
+      const reviewedInstall = { ...install, reviewedPermissions: review.review };
+      active = true;
+      expect(await service.execute('browser.extensions.install', reviewedInstall))
+        .toEqual({ status: 'needs_restart_confirmation', profileId: 'personal' });
+      expect(restartProfile).not.toHaveBeenCalled();
+      expect(await store.loadPersistentProfile('personal')).toBeNull();
+      active = false;
+      const installed = await service.execute('browser.extensions.install', reviewedInstall);
       expect(installed).toMatchObject({ status: 'updated', entry: { profileId: 'personal',
         extension: { version: '1.0', enabled: true } } });
       const initial = await store.listExtensions('personal');
@@ -97,7 +105,7 @@ describe('persistent profile extension application', () => {
         restartRequired: true,
         review: { version: '2.0', permissions: ['storage', 'tabs'] } });
       expect(await store.listExtensions('personal')).toEqual(initial);
-      expect(await service.execute('browser.extensions.update', { ...update, reviewedPermissions: {
+      expect(await service.execute('browser.extensions.update', { ...update, restartConfirmed: true, reviewedPermissions: {
         version: '2.0', permissions: ['tabs', 'storage'], hostPermissions: ['https://example.test/*'] } }))
         .toMatchObject({ status: 'updated', entry: { extension: { id: extension.id, version: '2.0' } } });
       expect(restartProfile).toHaveBeenCalledTimes(1);

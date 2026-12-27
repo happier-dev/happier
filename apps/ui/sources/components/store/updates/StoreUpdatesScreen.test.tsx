@@ -36,13 +36,14 @@ const { StoreMachineScopeContext } = await import('@/components/settings/plugins
 
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
 
-it('windows theme updates in the existing page while retaining version and review navigation', async () => {
+it.each([false, true])('keeps theme updates visible when the computer refuses: %s', async (refused) => {
+    const themeCount = refused ? 1 : 200;
     const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_theme_updates',
         machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now(), metadata: {
             ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] },
         } })] });
     const scope = storage.getState().settingsScope!;
-    const rows: Extract<DecryptedArtifact, { isDecrypted: true }>[] = Array.from({ length: 200 }, (_, index) => ({
+    const rows: Extract<DecryptedArtifact, { isDecrypted: true }>[] = Array.from({ length: themeCount }, (_, index) => ({
         id: `update-theme-${index}`, sourceServerId: scope.serverId, ownerAccountId: scope.accountId, access: 'owner',
         isDecrypted: true, title: `Theme ${index}`, headerVersion: 1, bodyVersion: 1, seq: index, createdAt: 0, updatedAt: 0,
         rawHeader: ThemeProfileArtifactHeaderSchema.parse({ v: 1, kind: 'theme_profile.v1', title: `Theme ${index}`,
@@ -81,13 +82,15 @@ it('windows theme updates in the existing page while retaining version and revie
         checks++;
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
         return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
-            execution: { ok: true, result: { checkedAt: 10, results: [] } } } };
+            execution: refused
+                ? { ok: false, errorCode: 'machine_unavailable', error: 'Computer refused the check' }
+                : { ok: true, result: { checkedAt: 10, results: [] } } } };
     } });
     const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
         <StoreMachineScopeContext.Provider value={null}><StoreUpdatesScreen /></StoreMachineScopeContext.Provider>
     </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
     await vi.waitFor(() => expect(screen.findAll(node => Array.isArray(node.props.families))[0]?.props.families
-        .find((family: { kind: string }) => family.kind === 'theme')?.result.rows).toHaveLength(200));
+        .find((family: { kind: string }) => family.kind === 'theme')?.result.rows).toHaveLength(themeCount));
     await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
     await screen.pressByTestIdAsync('store.updates.checkNow');
     await vi.waitFor(() => expect(checks).toBe(1));
@@ -101,7 +104,12 @@ it('windows theme updates in the existing page while retaining version and revie
     }));
     const mounted = screen.tree.findAllByType(StoreUpdateRow);
     console.info('[theme-window-cost] Store updates', { source: rows.length, mounted: mounted.length });
-    expect(mounted.length).toBeLessThan(200);
+    if (refused) {
+        expect(mounted).toHaveLength(1);
+        expect(screen.findByTestId('store.updates.checkFailed')?.props.diagnosticCode).toBe('machine_unavailable');
+    } else {
+        expect(mounted.length).toBeLessThan(themeCount);
+    }
     expect(mounted[0]!.findAll(node => typeof node.props.description === 'string'
         && node.props.description.includes('1.0.0 → 2.0.0')).length).toBeGreaterThan(0);
     const { router } = await import('expo-router');
@@ -410,11 +418,9 @@ it.each([true, false])('dispatches the selected version through real Action admi
     await act(async () => screen.pressByTestId(accepted ? 'store.browserExtension.review.confirm' : 'store.browserExtension.review.cancel'));
     if (accepted) {
         await vi.waitFor(() => expect(requests).toHaveLength(2));
-        expect(requests[1]).toMatchObject({ expectedVersion: '2.0', reviewedPermissions: review });
-        await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
-        await act(async () => screen.pressByTestId('web-modal-confirm'));
+        expect(requests[1]).toMatchObject({ expectedVersion: '2.0', reviewedPermissions: review, restartConfirmed: true });
         await vi.waitFor(() => expect(screen.findHostByTestId(rowId)).toBeNull());
-        expect(requests[2]).toMatchObject({ expectedVersion: '2.0', reviewedPermissions: review, restartConfirmed: true });
+        expect(screen.findHostByTestId('web-modal-confirm')).toBeNull();
     } else {
         expect(requests).toHaveLength(1);
         expect(screen.findHostByTestId(rowId)).not.toBeNull();

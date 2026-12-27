@@ -93,7 +93,6 @@ export function createBrowserExtensionService(input: Readonly<{
         }
         if (actionId !== 'browser.extensions.install' && !existing) return unavailable('extension_not_found');
         let replacement: BrowserExtensionRecordV1 | undefined;
-        let reviewedChange = false;
         if (actionId === 'browser.extensions.install' || actionId === 'browser.extensions.update') {
           const source = 'source' in request ? request.source : existing!.source;
           const chromeVersion = source.kind === 'webStore' ? await resolveChromeForTestingVersionForExtension(signal) : undefined;
@@ -120,14 +119,13 @@ export function createBrowserExtensionService(input: Readonly<{
               permissions: replacement.permissions, hostPermissions: replacement.hostPermissions },
               ...(runtimeFor(profileId)?.active ? { restartRequired: true as const } : {}) };
           }
-          reviewedChange = addsGrants;
         } else if (existing && actionId !== 'browser.extensions.remove') {
           replacement = { ...existing, enabled: actionId === 'browser.extensions.enable' };
         }
         // This is the point of effect, after acquisition/review. The engine owner settles its own
         // views before a package is removed. No extra Action admission or policy decision occurs.
         const active = runtimeFor(profileId)?.active;
-        if (active && !reviewedChange && !('restartConfirmed' in request && request.restartConfirmed)) {
+        if (active && !('restartConfirmed' in request && request.restartConfirmed)) {
           return { status: 'needs_restart_confirmation', profileId };
         }
         if (active) {

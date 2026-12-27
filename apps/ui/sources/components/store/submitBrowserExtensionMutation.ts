@@ -55,7 +55,8 @@ export async function submitBrowserExtensionMutation(params: Readonly<{
                 if (!await showStoreBrowserExtensionReview({ review: result.review, restartRequired: result.restartRequired === true,
                     confirmText: params.confirmText, signal: params.signal })) return { ok: false, cancelled: true };
             }
-            input = { ...input, reviewedPermissions: result.review };
+            input = { ...input, reviewedPermissions: result.review,
+                ...(result.restartRequired ? { restartConfirmed: true } : {}) };
         } else {
             if (!await confirmRestart()) return { ok: false, cancelled: true };
             input = { ...input, restartConfirmed: true };
