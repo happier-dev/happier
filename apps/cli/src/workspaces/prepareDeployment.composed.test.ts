@@ -7,7 +7,7 @@ import axios, { AxiosHeaders } from 'axios';
 import { validatePreparedDeploymentHead } from './prepareDeploymentValidation.composed.testkit';
 import childProcess from 'child_process';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, join } from 'node:path';
@@ -241,15 +241,24 @@ function attachPreparationRpcPeer(socket: Awaited<ReturnType<typeof createReques
   }));
 }
 
-function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal?: AbortSignal; onSourceRead?: () => void; enforceHomeRpcAdmission?: boolean; refuseHomeOriginalAction?: boolean }> = {}) {
+function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal?: AbortSignal; onSourceRead?: () => void; enforceHomeRpcAdmission?: boolean; refuseHomeOriginalAction?: boolean; trailingSpace?: boolean }> = {}) {
   // Observe the real logger's I/O boundary without replacing transport decisions.
   const log = vi.spyOn(logger, 'debug');
   const phaseLog = vi.spyOn(logger, 'warnLocalFile');
-  const rootPath = createGitWorkspace('happier-prepare-');
-  onTestFinished(() => removeTempDir(rootPath));
+  const unspacedPath = createGitWorkspace('happier-prepare-');
+  onTestFinished(() => removeTempDir(unspacedPath));
+  const rootPath = options.trailingSpace ? `${unspacedPath} ` : unspacedPath;
+  if (options.trailingSpace) {
+    cpSync(unspacedPath, rootPath, { recursive: true });
+    onTestFinished(() => removeTempDir(rootPath));
+  }
   runGit(rootPath, ['commit', '--allow-empty', '-m', 'base']);
   runGit(rootPath, ['remote', 'add', 'origin', 'https://github.com/prepare/app.git']);
   const baseCommit = runGit(rootPath, ['rev-parse', 'HEAD']);
+  if (options.trailingSpace) {
+    runGit(unspacedPath, ['commit', '--allow-empty', '-m', 'sibling']);
+    runGit(unspacedPath, ['remote', 'add', 'origin', 'https://github.com/prepare/app.git']);
+  }
   const workspace = { id: 'workspace', serverId: 'prepare-home', machineId: 'workspace-daemon', rootPath,
     createdAtMs: 1, repositoryIdentity: repository, source: { sourceId: 'source', revision: 3 } };
   const input = { projectSourceId: 'source', sourceRevision: 3, repository, baseCommit,
@@ -999,6 +1008,14 @@ describe('Prepare native workspace to normal Session handoff', () => {
       executionParsed: true, rootActionId: 'deployments.prepare',
     }));
     expect(f.launches).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses Prepare when draft parsing changes the selected checkout to its unspaced sibling', async () => {
+    const f = fixture({ trailingSpace: true });
+
+    expect(await f.execute()).toEqual({ ok: true, result: { kind: 'conflict', reason: 'input_changed' } });
+    expect(f.launches).toEqual([]);
+    expect(f.accepted).toEqual([]);
   });
 
   it('retains Home original-Action refusal cause and no-effect metadata in the approved Prepare receipt', async () => {
