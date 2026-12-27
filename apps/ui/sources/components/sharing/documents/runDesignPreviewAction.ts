@@ -2,8 +2,8 @@ import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/actionFailure';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-export async function runDesignPreviewAction(scope: ServerAccountScope, action: 'previewList' | 'previewPublish',
-    input: PluginUiJsonValueV1, isCurrent: () => boolean): Promise<PluginSurfaceActionDispatchOutcome> {
+export async function runDesignPreviewAction(scope: ServerAccountScope, action: 'previewList' | 'previewPublish' | 'previewFreeze',
+    input: PluginUiJsonValueV1, isCurrent: () => boolean, signal?: AbortSignal): Promise<PluginSurfaceActionDispatchOutcome> {
     const [design, dispatcher, credential, frontDoor] = await Promise.all([
         import('@happier-dev/plugins-design'), import('@/components/plugins/surfaces/launchPluginSurfaceAction'),
         import('@/sync/domains/scope/serverCredentialAccountScope'), import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
@@ -20,6 +20,7 @@ export async function runDesignPreviewAction(scope: ServerAccountScope, action: 
         hostAction: { execute: frontDoor.createFrontDoorActionExecute(), context: { surface: 'ui', authority: 'present_user',
             serverId: scope.serverId, expectedAccountId: scope.accountId } },
         clientAction: {},
+        signal,
         isCurrent: () => isCurrent() && actionAccountLifetime.isCurrent(),
     });
     return outcome;

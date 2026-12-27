@@ -68,6 +68,8 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import {
     preparePluginAccountCollectionContractV1,
     PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
     PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -147,6 +149,8 @@ const host = vi.hoisted(() => ({
     cloudRequests: [] as Array<Readonly<{ path: string; method: string; accountId: string | null }>>,
     cloudUnreachable: false,
     previewAssociationReads: null as number | null,
+    previewAssociationWrites: [] as unknown[],
+    designStorePosts: null as { path: string; body: unknown }[] | null,
     previewAssociationReadGate: null as Promise<void> | null,
     documentUpdates: [] as Array<Readonly<Record<string, unknown>>>,
     documentUpdateGate: null as Promise<void> | null,
@@ -157,6 +161,7 @@ const host = vi.hoisted(() => ({
     artifactRequests: [] as Array<Readonly<{ home: string; method: string; path: string; accountId: string | null }>>,
     approvalArtifacts: new Map<string, import('@/sync/domains/artifacts/artifactTypes').Artifact>(),
     documentVersion: 1,
+    documentBodyVersion: null as number | null,
     binaryHtml: false,
     blobUnavailable: false,
     settings: {} as Record<string, unknown>,
@@ -228,7 +233,7 @@ function storedArtifact(artifactId: string, document = host.document) {
         sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) } : document.body;
     return { id: artifactId, header: encodePlainArtifactStoredContent(document.header),
         body: encodePlainArtifactStoredContent({ body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-        headerVersion: host.documentVersion, bodyVersion: host.documentVersion, seq: 1, createdAt: 1, updatedAt: 1,
+        headerVersion: host.documentVersion, bodyVersion: host.documentBodyVersion ?? host.documentVersion, seq: 1, createdAt: 1, updatedAt: 1,
         ownerAccountId: host.ownerAccountId, access: host.access, encryptionMode: 'plain' as const,
         publicAudience: host.publicShare ? 'retained' as const : 'none' as const };
 }
@@ -301,6 +306,16 @@ async function serveHome(): Promise<void> {
             // The sheet targets its captured profile scope, not the focused Home's transport.
             if (request.home !== 'home') return undefined;
             if (host.previewAssociationReads !== null) {
+                if (request.path === '/v1/account/plugin-storage/happier.design' && request.method === 'GET') {
+                    return Response.json({ status: 'absent' });
+                }
+                if (request.path === PLUGIN_COLLECTION_GET_HTTP_PATH_V1) {
+                    return Response.json({ row: null, absenceEpoch: 0 });
+                }
+                if (request.path === PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1) {
+                    host.previewAssociationWrites.push(request.body);
+                    return Response.json({ error: 'forbidden' }, { status: 403 });
+                }
                 if (request.path === PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1) {
                     host.previewAssociationReads += 1;
                     await host.previewAssociationReadGate;
@@ -312,6 +327,20 @@ async function serveHome(): Promise<void> {
                     if (!contribution) throw new Error('Missing Design Preview collection declaration');
                     const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
                     return Response.json({ access: 'writable', contract });
+                }
+            }
+            if (host.designStorePosts) {
+                if (request.path === '/v1/community-index/publisher-preview') {
+                    return host.designStorePosts.length === 0 ? Response.json({ publicByline: 'Public Designer' })
+                        : Response.json({ listing: { title: 'Garden', summary: '', license: 'CC0',
+                            publisherByline: 'Public Designer', status: 'live' } });
+                }
+                if (request.method === 'POST' && (request.path === '/v1/community-index/listings'
+                    || request.path === '/v1/community-index/listings/garden/versions')) {
+                    const { version } = request.body as { version: string };
+                    host.designStorePosts.push({ path: request.path, body: request.body });
+                    const status = request.path.endsWith('/versions') ? { status: 'live' } : {};
+                    return Response.json({ slug: 'garden', version, ...status }, { status: 201 });
                 }
             }
             if (request.path === '/v3/automations/query' && request.method === 'POST') {
@@ -503,12 +532,13 @@ async function serveHome(): Promise<void> {
                     host.binaryHtml = false;
                     host.documentVersion += 1;
                     const committedVersion = host.documentVersion;
+                    if (host.documentBodyVersion !== null && update.body !== undefined) host.documentBodyVersion += 1;
                     if (host.rewidenAfterNetworkUpdate) {
                         host.document = { ...host.document, body: JSON.stringify({ ...JSON.parse(host.document.body),
                             requestedCapabilities: { network: 'open' } }) };
                         host.documentVersion += 1;
                     }
-                    return Response.json({ success: true, headerVersion: committedVersion, bodyVersion: committedVersion,
+                    return Response.json({ success: true, headerVersion: committedVersion, bodyVersion: host.documentBodyVersion ?? committedVersion,
                         ...(update.header === undefined ? {} : { header: update.header }),
                         ...(update.body === undefined ? {} : { body: update.body }) });
                 }
@@ -648,6 +678,22 @@ async function startGenericArtifactDecision(artifactId: string) {
     const screen = await renderScreen(React.createElement(configuration.component, { ...configuration.props,
         onClose: () => configuration.onRequestClose?.() }));
     return { hook, screen, decision: decision! };
+}
+
+async function installDesignForShare() {
+    const pluginDataVersion = PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION.protocolVersion;
+    recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: {
+        v: 1, minimumProtocolVersion: pluginDataVersion, currentProtocolVersion: pluginDataVersion,
+        declarationTransport: 'http-header-and-socket-auth-v1',
+    } });
+    const { manifest, activateAccount } = await import('@happier-dev/plugins-design/manifest');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the restored Work Home Account');
+    const design = await installPortableAccountPluginReleaseForTest({
+        manifest, activate: activateAccount, accountLifetime, publishProjection: true,
+    });
+    return design.dispose;
 }
 
 // Render the real confirmation owner and answer its public controls at the presentation boundary.
@@ -1058,6 +1104,7 @@ describe('DocumentShareSheet', () => {
         host.approvalArtifacts.clear();
         host.workflowPublications.clear();
         host.documentVersion = 1;
+        host.documentBodyVersion = null;
         host.binaryHtml = false;
         host.blobUnavailable = false;
         host.settings = {};
@@ -1643,6 +1690,112 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('document-share-publish-to-store')).toBeNull();
     });
 
+    it('opens Store review without writing and publishes edited Design Work to its original listing', async () => {
+        vi.useRealTimers();
+        host.previewAssociationReads = 0;
+        host.previewAssociationWrites = [];
+        host.designStorePosts = [];
+        host.documentVersion = 7;
+        host.documentBodyVersion = 4;
+        const work = { v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {},
+            viewports: [], themeModes: [], assets: [] };
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: JSON.stringify(work) };
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.public', false)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+        primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
+        await activateWidgetHome();
+        const disposeDesign = await installDesignForShare();
+        const screen = await renderScreen(<ModalProvider>
+            <DocumentShareSheet artifactId="wf-1" kind="design_work.v1" />
+        </ModalProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-publish-to-store');
+            await waitForHomeGovernance(() => expect(
+                screen.findByTestId('store.publish.cancel') ?? modal.alert.mock.lastCall ?? host.previewAssociationWrites[0],
+            ).toBeDefined());
+            expect(host.previewAssociationWrites).toEqual([]);
+            expect(modal.alert.mock.lastCall?.[1]).toBeUndefined();
+            expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
+            expect(screen.findByTestId('store.publish.cancel')).not.toBeNull();
+            expect(vi.mocked(renderedModalHost.show).mock.lastCall?.[0].props).toMatchObject({
+                publication: { registryKind: 'designTemplate', payload: { kind: 'designTemplate', version: '4' } },
+            });
+            await screen.pressByTestIdAsync('store.publish.cancel');
+            expect(screen.findByTestId('store.publish.cancel')).toBeNull();
+            expect(host.artifactRequests.filter(({ path, method }) => method === 'POST' && path !== '/v1/artifacts/read')).toEqual([]);
+            expect(host.publicRequests.filter(({ method }) => method !== 'GET')).toEqual([]);
+            expect(host.designStorePosts).toEqual([]);
+
+            const publish = async () => {
+                await screen.pressByTestIdAsync('document-share-publish-to-store');
+                await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+                const review = vi.mocked(renderedModalHost.show).mock.lastCall?.[0].props as {
+                    publication: { payload: { version: string; contentBase64: string } };
+                };
+                await screen.pressByTestIdAsync('store.publish.primary');
+                await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.done')
+                    ?? screen.findByTestId('store.publish.failure')).not.toBeNull());
+                expect(screen.findByTestId('store.publish.failure')?.props.children).toBeUndefined();
+                return review.publication.payload;
+            };
+            const first = await publish();
+            await waitForHomeGovernance(() => expect(host.document.header.publishedAs).toMatchObject({ listingId: 'garden' }));
+            expect(host.documentBodyVersion).toBe(4);
+            await screen.pressByTestIdAsync('store.publish.done');
+
+            host.document = { ...host.document, body: JSON.stringify({ ...work, breakpoints: [360] }) };
+            host.documentVersion += 1;
+            host.documentBodyVersion = 5;
+            const latest = await publish();
+            expect(first.version).toBe('4');
+            expect(latest.version).toBe('5');
+            expect(latest.contentBase64).not.toBe(first.contentBase64);
+            expect(host.designStorePosts).toMatchObject([
+                { path: '/v1/community-index/listings', body: { slug: 'garden', version: first.version, payload: first } },
+                { path: '/v1/community-index/listings/garden/versions', body: { version: latest.version, payload: latest } },
+            ]);
+            expect(host.previewAssociationWrites).toEqual([]);
+            expect(host.artifactRequests.filter(({ path, method }) => method === 'POST' && path !== '/v1/artifacts/read'))
+                .toEqual([{ home: 'home', path: '/v1/artifacts/wf-1', method: 'POST', accountId: 'owner' }]);
+            expect(host.publicRequests.filter(({ method }) => method !== 'GET')).toEqual([]);
+        } finally {
+            await screen.unmount();
+            await disposeDesign();
+            host.previewAssociationReads = null;
+            host.designStorePosts = null;
+        }
+    });
+
+    it.each([
+        { kind: 'design_system.v1', registryKind: 'designSystem',
+            body: { v: 1, kind: 'design_system.v1', designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [] } },
+        { kind: 'design_preview.v1', registryKind: 'designTemplate',
+            body: { v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] } },
+    ])('reviews a stored $kind from Share and cancels without writing', async ({ kind, registryKind, body }) => {
+        vi.useRealTimers();
+        host.documentVersion = 3;
+        host.document = { header: { kind, title: 'Garden' }, body: JSON.stringify(body) };
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.public', false)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+        primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
+        const screen = await renderScreen(<ModalProvider><DocumentShareSheet artifactId="wf-1" kind={kind} /></ModalProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-publish-to-store');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.cancel')).not.toBeNull());
+            expect(vi.mocked(renderedModalHost.show).mock.lastCall?.[0].props).toMatchObject({
+                publication: { registryKind, payload: { kind: registryKind, version: '3' } },
+            });
+            await screen.pressByTestIdAsync('store.publish.cancel');
+            expect(host.artifactRequests.filter(({ path, method }) => method === 'POST' && path !== '/v1/artifacts/read')).toEqual([]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['account', 'checkout'] as const)('offers Store publication for a %s Design with guest links disabled', async source => {
         vi.useRealTimers();
         host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
@@ -1847,19 +2000,7 @@ describe('DocumentShareSheet', () => {
         try {
             await activateWidgetHome();
             vi.useRealTimers();
-            const pluginDataVersion = PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION.protocolVersion;
-            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: {
-                v: 1, minimumProtocolVersion: pluginDataVersion, currentProtocolVersion: pluginDataVersion,
-                declarationTransport: 'http-header-and-socket-auth-v1',
-            } });
-            const { manifest, activateAccount } = await import('@happier-dev/plugins-design/manifest');
-            const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
-            const accountLifetime = captureActiveServerAccountScopeLifetime();
-            if (!accountLifetime) throw new Error('Expected the restored Work Home Account');
-            const design = await installPortableAccountPluginReleaseForTest({
-                manifest, activate: activateAccount, accountLifetime, publishProjection: true,
-            });
-            disposeDesign = design.dispose;
+            disposeDesign = await installDesignForShare();
             const mounted = await renderScreen(sheet(1));
             screen = mounted;
             await mounted.pressByTestIdAsync('document-share-public-link');
@@ -2700,8 +2841,8 @@ describe('DocumentShareSheet', () => {
             await pressUpdate(cloudScreen);
             await cloudScreen.unmount();
             cloudScreen = await renderScreen(<CloudLink />);
-            await settle();
-            expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(15, Date.UTC(2026, 11, 13, 8, 0)));
+            await waitForHomeGovernance(() => expect(text(cloudScreen, 'document-share-public-link-frozen'))
+                .toContain(frozenLine(15, Date.UTC(2026, 11, 13, 8, 0))));
 
             await pressUpdate(cloudScreen);
             expect(cloudRefresh).toHaveBeenCalledTimes(3);

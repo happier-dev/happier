@@ -9,12 +9,14 @@ import {
     PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
     PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1,
 } from '@happier-dev/plugin-sdk/collections';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { z } from 'zod/v4';
 
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { freezeDesignPreview } from '../artifacts/freezeDesignPreview.js';
+import { freezePublishedDesignTemplateV1 } from '../artifacts/publishedDesignContentV1.js';
 import { designWorkWithEffectiveTokens } from '../render/resolveDesignRenderScene.js';
 import { designWorkWithEffectiveViewports } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_COLLECTION_MIGRATIONS, DESIGN_COLLECTION_MIGRATIONS_ARTIFACT_ID } from '../collectionMigrations.js';
@@ -26,6 +28,11 @@ import {
     openDesignArtifact, openWork, readDesignSettings, readMutation, readWorkBreakpoints, saveDesignPackageContent, saveDesignSnapshotContent,
 } from './designActions.js';
 
+const previewReadOptions = { verifyAllObserved: true, includeAssets: true, repoAssetDemand: 'scene' } as const;
+const freezeInput = z.union([
+    z.strictObject({ ref: designArtifactRef }),
+    z.strictObject({ ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis }),
+]);
 const publishOptions = {
     cloudDestination: z.optional(CloudDesignPreviewDestinationV1Schema),
     cloudShareId: z.string().min(1).optional(),
@@ -62,7 +69,51 @@ function associatedWork({ repo, workArtifactId }: Readonly<{ repo?: unknown; wor
     if (workArtifactId) return { serverId, artifactId: workArtifactId };
 }
 
+type PreviewWork = Awaited<ReturnType<typeof openWork>>;
+
+function ownedPreviewSource(basis: PreviewWork) {
+    const artifact = 'artifact' in basis ? basis.artifact : undefined;
+    // Publishing a frozen copy belongs to the source owner. Copying a Team grant must not confer it.
+    if (artifact && artifact.access !== 'owner') {
+        throw new PluginError({ code: 'forbidden', message: 'Only the Design Work owner can publish a frozen public preview.' });
+    }
+    const header = 'artifact' in basis ? basis.artifact.header : basis.header;
+    return {
+        title: typeof header.title === 'string' ? header.title : 'Design preview',
+        sourceVersion: artifact?.revision.bodyVersion,
+        publishedAs: artifact?.header.publishedAs,
+    };
+}
+
+async function effectivePreviewWork(context: PluginAccountActionContext, serverId: string, basis: PreviewWork,
+    preferences: ReturnType<typeof readDesignSettings>) {
+    const viewports = await readWorkBreakpoints(context, serverId, basis, preferences);
+    return designWorkWithEffectiveTokens(
+        designWorkWithEffectiveViewports(basis.work, viewports),
+        'repoSaveBasis' in basis ? basis.repoTokenModes : undefined,
+    );
+}
+
 export const designPreviewActions = {
+    // Store review consumes the public bytes from the preview owner without saving a preview.
+    [ids.previewFreeze]: defineDesignAccountAction(ids.previewFreeze,
+        { key: 'plugins.design.actions.work.read', fallback: 'Read Design work' }, freezeInput, false, async (input, context) => {
+            const serverId = context.accountScope?.serverId;
+            if (!serverId) unavailableSource();
+            const preferences = readDesignSettings(context);
+            void preferences.catch(() => undefined);
+            const basis = 'repoSaveBasis' in input ? await readMutation(context, input, previewReadOptions)
+                : await openWork(context, input.ref, previewReadOptions);
+            const { title, sourceVersion, publishedAs } = ownedPreviewSource(basis);
+            const work = await effectivePreviewWork(context, serverId, basis, preferences);
+            const bytes = freezePublishedDesignTemplateV1(work, basis.media);
+            return {
+                name: title,
+                version: String(sourceVersion ?? 1),
+                contentBase64: encodeBase64(bytes),
+                ...(publishedAs === undefined ? {} : { publishedAs }),
+            };
+        }, { invokingUi: true, settings: true, surfaces: ['ui'], returnsContent: 'files' }),
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
     [ids.previewList]: defineDesignAccountAction(ids.previewList, { key: 'plugins.design.actions.preview.list', fallback: 'List Design previews' }, z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
         async ({ ref }, context): Promise<DesignPreviewListResult> => {
@@ -122,8 +173,7 @@ export const designPreviewActions = {
             }
             if (!sourceRef) unavailableSource();
             const previewRead = existingPreviewRef ? openDesignArtifact(context, existingPreviewRef.artifactId) : undefined;
-            const readOptions = { verifyAllObserved: true, includeAssets: true, repoAssetDemand: 'scene' } as const;
-            const basisRead = 'ref' in input ? readMutation(context, input, readOptions) : openWork(context, sourceRef, readOptions);
+            const basisRead = 'ref' in input ? readMutation(context, input, previewReadOptions) : openWork(context, sourceRef, previewReadOptions);
             // Both reads use the verified association. Preserve the existing preview's refusal if both fail.
             void basisRead.catch(() => undefined);
             const preview = previewRead && await previewRead;
@@ -134,24 +184,15 @@ export const designPreviewActions = {
             const preferences = readDesignSettings(context);
             void preferences.catch(() => undefined);
             const basis = await basisRead;
-            const { work } = basis;
-            // Anonymous Artifact publishing belongs to the source owner. Copying a Team grant must not confer it.
-            if ('artifact' in basis && basis.artifact.access !== 'owner') throw new PluginError({ code: 'forbidden', message: 'Only the Design Work owner can publish a frozen public preview.' });
-            const sourceHeader = 'artifact' in basis ? basis.artifact.header : basis.header;
-            const title = typeof sourceHeader.title === 'string' ? sourceHeader.title : 'Design preview';
             // The Work version this freezes, so the owner can tell how far the Work has moved on since.
-            const sourceVersion = 'artifact' in basis ? basis.artifact.revision.bodyVersion : undefined;
+            const { title, sourceVersion } = ownedPreviewSource(basis);
             const unsplashPhotoDelivery = input.unsplashPhotoDelivery
                 ?? (preview && readDesignPreviewPhotoDeliveryV1(preview.artifact.header)) ?? 'embedded';
             const facts = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery, ...(sourceVersion === undefined ? {} : { sourceVersion }) };
             // The copy carries when it was frozen, so a destination serving an older copy reports that copy's facts.
             const header = { ...facts, frozenAt: Date.now() };
             const frozen = { at: header.frozenAt, ...(sourceVersion === undefined ? {} : { version: sourceVersion }) };
-            const viewports = await readWorkBreakpoints(context, serverId, basis, preferences);
-            const effectiveWork = designWorkWithEffectiveTokens(
-                designWorkWithEffectiveViewports(work, viewports),
-                'repoSaveBasis' in basis ? basis.repoTokenModes : undefined,
-            );
+            const effectiveWork = await effectivePreviewWork(context, serverId, basis, preferences);
             const { snapshot, media } = freezeDesignPreview(effectiveWork, basis.media);
             if (preview) {
                 const current = preview.artifact;

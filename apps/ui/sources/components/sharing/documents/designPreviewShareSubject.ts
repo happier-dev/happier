@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { DesignPreviewListResultSchema } from '@happier-dev/plugins-design';
 import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { StorePublishedAsV1Schema } from '@happier-dev/protocol/registries';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { PluginUiOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
@@ -10,7 +11,7 @@ import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/su
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DocumentPublicLinkSubject } from './useDocumentPublicLinkController';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
-import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import type { StorePublication } from '@/components/store/publish/storePublication';
 import { runDesignPreviewAction } from './runDesignPreviewAction';
 
 const publishedPreviewSchema = z.object({ ref: z.object({ serverId: z.string().min(1), artifactId: z.string().min(1) }) });
@@ -102,12 +103,23 @@ export function designWorkPreviewShareSource(scope: ServerAccountScope, artifact
     });
 }
 
-/** Freeze the saved Work through the same Action as guest links, without issuing a link. */
-export function prepareDesignStorePreview(scope: ServerAccountScope, subject: DocumentPublicLinkSubject, signal: AbortSignal) {
-    return subject.prepare(async (id, input) => {
-        signal.throwIfAborted();
-        const result = await scopedHomeActionExecutor(scope)(id, input, { surface: 'ui', authority: 'present_user', signal });
-        if (!result.ok) throw createActionExecuteFailureError(result);
-        return result.result;
-    }, () => !signal.aborted, 'embedded');
+const designStorePreviewSchema = z.object({
+    name: z.string(),
+    version: z.string().min(1),
+    contentBase64: z.string().min(1),
+    publishedAs: z.unknown().optional(),
+});
+
+export async function prepareDesignStorePreview(scope: ServerAccountScope, source: string | DesignRepoShareIntent, signal: AbortSignal) {
+    const input: Parameters<typeof runDesignPreviewAction>[2] = typeof source === 'string' ? { ref: { serverId: scope.serverId, artifactId: source } }
+        : { ref: source.ref, repoSaveBasis: source.repoSaveBasis };
+    const outcome = await runDesignPreviewAction(scope, 'previewFreeze', input, () => !signal.aborted, signal);
+    if (!outcome.ok) throw previewActionFailure(outcome);
+    const parsed = designStorePreviewSchema.safeParse(outcome.result);
+    if (!parsed.success) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
+    const { name, version, contentBase64, publishedAs } = parsed.data;
+    const publication: StorePublication = {
+        registryKind: 'designTemplate', payload: { kind: 'designTemplate', version, contentBase64 },
+    };
+    return { name, publication, publishedAs: StorePublishedAsV1Schema.safeParse(publishedAs).data };
 }

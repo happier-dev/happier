@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
-import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, type ActionsService, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -45,10 +45,11 @@ const unusedFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 7
 const fontFaces = [{ family: 'Review Sans', assetId: font.assetId }, { family: 'Sans', assetId: unusedFont.assetId }];
 
 type RepoTransport = (id: string, value: JsonValue) => Promise<JsonValue>;
-async function setup({ packaged = false, denied = false, access = 'owner', repo = false, repoTransport, refreshCloud, onArtifactRead }: {
+async function setup({ packaged = false, denied = false, access = 'owner', repo = false, repoTransport, refreshCloud, onArtifactRead, readStoreVersion }: {
     packaged?: boolean; denied?: boolean; access?: string; repo?: boolean; repoTransport?: RepoTransport;
     refreshCloud?: (input: JsonValue) => Promise<JsonValue>;
     onArtifactRead?: (artifactId: string) => Promise<void> | undefined;
+    readStoreVersion?: (version: string) => string;
 } = {}) {
     const snapshot = JSON.stringify(DesignWorkV1Schema.parse({
         v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Review', children: [] } },
@@ -119,14 +120,17 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 const { version } = value as { version: string };
                 expect(value).toEqual({ kind: 'designTemplate', sourceId: 'community', itemId: 'review', version });
                 expect(['4', '5']).toContain(version);
-                const preview = [...created.values()].find(item => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1);
-                if (!preview || typeof preview.body === 'string') throw new Error('Missing published package');
-                const before = decodeDesignPackageV1(preview.body);
-                const body = version === '4' ? preview.body : encodeDesignPackageV1({ ...before, assets: [...before.assets.values()],
-                    snapshot: JSON.stringify({ ...JSON.parse(before.snapshot), nodes: { frame: { kind: 'frame', title: 'Version five', children: [] } } }),
-                });
+                const contentBase64 = readStoreVersion?.(version) ?? (() => {
+                    const preview = [...created.values()].find(item => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1);
+                    if (!preview || typeof preview.body === 'string') throw new Error('Missing published package');
+                    const before = decodeDesignPackageV1(preview.body);
+                    const body = version === '4' ? preview.body : encodeDesignPackageV1({ ...before, assets: [...before.assets.values()],
+                        snapshot: JSON.stringify({ ...JSON.parse(before.snapshot), nodes: { frame: { kind: 'frame', title: 'Version five', children: [] } } }),
+                    });
+                    return encodeBase64(body);
+                })();
                 return { item: { summary: { sourceId: 'community', itemId: 'review', kind: 'designTemplate',
-                    title: 'Review', version }, payload: { kind: 'designTemplate', version, contentBase64: encodeBase64(body) },
+                    title: 'Review', version }, payload: { kind: 'designTemplate', version, contentBase64 },
                     fetchedAt: 1 } };
             }
             if (id === 'artifact.get') {
@@ -215,6 +219,59 @@ it('keeps the photo delivery on an untouched refresh and switches to embedded on
     await expect(publish({ existingPreviewRef, unsplashPhotoDelivery: 'embedded' })).resolves.toMatchObject({ ref: existingPreviewRef });
     expect(created.get(existingId)?.header).toHaveProperty('unsplashPhotoDelivery', 'embedded');
     expect(created.size).toBe(1);
+});
+
+it('freezes the next Work version for a different Account to adopt while keeping the link snapshot', async () => {
+    const { kit, created, associations, nextVersion } = await setup({ packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller);
+    const [existingId, before] = [...created.entries()][0]!;
+    if (typeof before.body === 'string') throw new Error('Expected the packaged link preview');
+    const originalLinkBytes = before.body.slice();
+
+    const first = await kit.invokeAction(DESIGN_ACTION_IDS.previewFreeze, { ref }, caller);
+    expect(first).toHaveProperty('version', '4');
+    expect(first).toHaveProperty('contentBase64', encodeBase64(originalLinkBytes));
+    nextVersion();
+    const latest = await kit.invokeAction(DESIGN_ACTION_IDS.previewFreeze, { ref }, caller);
+    expect(latest).toHaveProperty('version', '5');
+    if (!latest || typeof latest !== 'object' || !('contentBase64' in latest) || typeof latest.contentBase64 !== 'string') {
+        throw new Error('Expected the frozen Store bytes');
+    }
+    const { contentBase64 } = latest;
+    expect([...created.keys()]).toEqual([existingId]);
+    expect([...associations.keys()]).toEqual([existingId]);
+    expect(created.get(existingId)?.body).toEqual(originalLinkBytes);
+
+    const reader = await setup({ denied: true, readStoreVersion: version => {
+        expect(version).toBe('5');
+        return contentBase64;
+    } });
+    const source = { sourceId: 'community', itemId: 'review', version: '5' };
+    const readerCaller = { accountScope: { serverId: accountScope.serverId, accountId: 'new-reader' }, surface: 'ui' } as const;
+    const copy = await reader.kit.invokeAction(DESIGN_ACTION_IDS.storeAdopt, { kind: 'designTemplate', source }, readerCaller);
+    const artifact = [...reader.created.values()][0]!;
+    if (!copy || typeof copy !== 'object' || !('artifactId' in copy) || typeof copy.artifactId !== 'string') {
+        throw new Error('Expected the adopted Design');
+    }
+    await expect(reader.kit.invokeAction(DESIGN_ACTION_IDS.read, {
+        ref: { serverId: accountScope.serverId, artifactId: copy.artifactId },
+    }, readerCaller)).resolves.toMatchObject({ work: { nodes: { frame: { title: 'Latest review' } } } });
+    expect(artifact.header).toMatchObject({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, storeLineage: { source } });
+    expect(artifact.body).toEqual(decodeBase64(contentBase64));
+    if (typeof artifact.body === 'string') throw new Error('Expected the adopted package');
+    expect(JSON.parse(decodeDesignPackageV1(artifact.body).snapshot)).toMatchObject({
+        nodes: { frame: { title: 'Latest review' } },
+    });
+});
+
+it('freezes a checkout Work at its save basis without creating a Home preview', async () => {
+    const { kit, created, associations } = await setup({ repo: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewFreeze, { ref: repoRef, repoSaveBasis }, caller))
+        .resolves.toMatchObject({ name: 'Review', version: '1', contentBase64: expect.any(String) });
+    expect(created.size).toBe(0);
+    expect(associations.size).toBe(0);
 });
 
 it('adopts an exact published Design package as editable Work with private lineage', async () => {
