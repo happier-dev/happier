@@ -2,12 +2,11 @@ import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
 import { readShownProviderAddressChangeV1 } from '../providers/connections/endpointPolicyReviewV1.js';
 import { hashWave2StoreCopyContentV1 } from '../artifacts/artifactSharingV1.js';
-import { materializeStoreItemCopyV1, recordStoreCommunityUseV1, replaceStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
+import { captureStoreCommunityUseV1, materializeStoreItemCopyV1, replaceStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { readStoreArtifactCopyLineageV1 } from '../registries/registryCopyLineageV1.js';
 import { isRegistryVersionUpdateV1 } from '../registries/registryUpstreamV1.js';
-import { resolveLegacyRegistrySourceRefV1 } from '../registries/registrySourcesV1.js';
 import { ACTION_ID_FAMILIES_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
@@ -7485,15 +7484,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (replaceArtifactId && !reviewAdmitted && (isAgentCaller(ctx) || ctx.surface === 'mcp')) {
           return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };
         }
-        let useSource: import('../registries/registrySourcesV1.js').RegistrySourceDescriptorV1 | undefined;
-        let homeIndexUrl: string | undefined;
+        const use = replaceArtifactId ? undefined : captureStoreCommunityUseV1(source, deps, ctx);
         const read = completeActionResult(await deps.registryActionExecute({
           actionId: REGISTRY_ITEMS_READ_ACTION_ID_V1, input: { kind, ...source }, context: ctx,
-          onReadSources: replaceArtifactId || !deps.homeDomainAction ? undefined : (sources, home) => {
-            const sourceId = resolveLegacyRegistrySourceRefV1(source.sourceId);
-            useSource = sources.find(entry => entry.id === sourceId);
-            homeIndexUrl = home?.url;
-          },
+          onReadSources: use?.onReadSources,
         }));
         if (!read.ok) return read;
         const listing = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].safeParse(read.result);
@@ -7555,7 +7549,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: code, error: code, details: saved.data, effectAttempted: true };
           }
         }
-        if (useSource) await recordStoreCommunityUseV1(useSource, homeIndexUrl, source.itemId, deps, ctx);
+        await use?.record();
         return { ok: true, result: { artifactId: receipt.data.artifactId } };
       }
 
@@ -7636,7 +7630,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               switch (workflowId) {
                 case WORKFLOW_STORE_ACTION_IDS_V1.adopt: {
                   const input = WorkflowActionInputSchemasV1[workflowId].parse(parsed.data);
-                  return { definitionId: await adoptStoreWorkflow(input.source, ports) };
+                  const use = captureStoreCommunityUseV1(input.source, deps, ctx);
+                  const definitionId = await adoptStoreWorkflow(input.source, {
+                    ...ports,
+                    executeRegistry: async (id, input) => completeActionResult(await deps.registryActionExecute!({
+                      actionId: id, input, context: ctx, onReadSources: use.onReadSources,
+                    })),
+                  });
+                  await use.record();
+                  return { definitionId };
                 }
                 case WORKFLOW_STORE_ACTION_IDS_V1.check:
                   return checkStoreCopyUpdate({ ...WorkflowActionInputSchemasV1[workflowId].parse(parsed.data), ports, signal: ctx.signal });

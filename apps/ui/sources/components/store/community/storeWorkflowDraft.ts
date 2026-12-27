@@ -2,6 +2,8 @@ import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1, readRe
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
+import type { StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
+import { recordStoreUse } from './adoptStoreItem';
 
 export const STORE_WORKFLOW_SETUP_MESSAGE = {
   ready: 'capabilities.store.community.listing.useWorkflowCaution',
@@ -15,12 +17,14 @@ export function readStoreWorkflowSetup(payload: RegistryItemV1['payload']): keyo
 }
 
 /** Open the unsaved copy after the setup decision selects a recipient draft. */
-export function openStoreWorkflowDraft(item: RegistryItemV1, source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime) {
+export function openStoreWorkflowDraft(item: RegistryItemV1, source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime,
+  destination?: StorePublishDestination) {
   const { payload } = item;
   if (payload.kind !== 'workflow' || !('format' in payload)) return null;
   const copy = materializeRegistryWorkflowV1(payload, new Map());
   if (!copy) return null;
   const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: item.summary.title, definition: copy.definition,
-    storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: copy.definition, automations: copy.automations }) }, recipient);
+    storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: copy.definition, automations: copy.automations }),
+    ...(destination ? { onStoreCopySaved: () => { recordStoreUse(destination, source); } } : {}) }, recipient);
   return { pathname: '/workflows/new' as const, params: { definitionDraftSeedId, serverId: recipient.scope.serverId } };
 }

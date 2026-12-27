@@ -528,6 +528,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const definitionDraftSeedId = props.source.kind === 'new' ? props.source.definitionDraftSeedId ?? null : null;
     const definitionDraftSeedState = useWorkflowEditorDraftSeed(definitionDraftSeedId, readWorkflowDefinitionDraftSeed, props.accountLifetime);
     const definitionDraftSeed = definitionDraftSeedState.seed;
+    const onStoreCopySaved = definitionDraftSeed?.onStoreCopySaved;
     const privateDraftSeedUnavailable = [reviewedRunSeedState, definitionDraftSeedState, newSessionSeedState, triggerSeedState]
         .some(({ id, seed }) => id !== null && seed === null);
     const newCatalogSource = props.source.kind === 'new' ? props.source : null;
@@ -1728,7 +1729,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         saved: persisted, baseline: { draft: savedDraftRef.current ?? initialDraftBaselineRef.current, description: savedDescriptionRef.current },
                         pendingCreate: pendingDefinitionCreatesRef.current[createIntent],
                         retainCreate: (pending) => { pendingDefinitionCreatesRef.current[createIntent] = pending; },
-                        owner: createOwner, copying, accountLifetime: lifetime, ...(caller === undefined ? {} : { caller }),
+                        owner: createOwner, copying, onStoreCopySaved, accountLifetime: lifetime, ...(caller === undefined ? {} : { caller }),
                         ...(operation === undefined ? {} : { operation }), isCurrent,
                         trackUpdate: (update) => {
                             const pending = { update, isCurrent };
@@ -1900,7 +1901,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, unsavedSourceKey, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject, retargetFailed]);
+    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, unsavedSourceKey, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject, retargetFailed, onStoreCopySaved]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;

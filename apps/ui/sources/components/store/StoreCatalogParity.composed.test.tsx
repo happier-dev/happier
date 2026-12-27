@@ -200,6 +200,39 @@ it('uses a pinned Store Workflow bundle in the recipient Home without creating a
     expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
 });
 
+it('records first use after the Workflow adoption Action saves a copy in the recipient Home', async () => {
+    const { answer, serve, sourceId, fixture } = await setup('workflow-adoption-use', 'workflow');
+    const source = { sourceId, itemId: 'incident-review', version: '1' };
+    const acceptedWrites: number[] = [];
+    let canSave = false;
+    serve(async (path, init) => {
+        if (path === '/v1/artifacts' && init?.method === 'POST' && !canSave) {
+            return Response.json({ error: 'storage_quota_exceeded' }, { status: 413 });
+        }
+        if (path === '/v1/community-index/listings/incident-review/use' && init?.method === 'POST') {
+            acceptedWrites.push(fixture.boundary.list().length);
+            return Response.json({ recorded: true });
+        }
+        return null;
+    });
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const definition = { version: 1 as const, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait' as const, id: 'review', document: { text: 'Review', references: [], attachments: [] } }] };
+    answer('/v1/community-index/listings/incident-review/versions/1', { body: { fetchedAt: 1,
+        summary: { ...source, kind: 'workflow', title: 'Review' },
+        payload: freezeRegistryWorkflowV1({ version: source.version, definition }) } });
+    const { WORKFLOW_STORE_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const take = () => scopedHomeActionExecutor({ serverId: fixture.home.id, accountId: 'alice' })(
+        WORKFLOW_STORE_ACTION_IDS_V1.adopt, { source }, { surface: 'ui', authority: 'present_user' });
+    expect(await take()).toMatchObject({ ok: false });
+    expect(acceptedWrites).toEqual([]);
+
+    canSave = true;
+    expect(await take()).toMatchObject({ ok: true });
+    expect(acceptedWrites).toEqual([1]);
+});
+
 it('opens an earlier Workflow copy on a later listing visit and can deliberately make another', async () => {
     const { answer, fixture, sourceId } = await setup('workflow-held', 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
@@ -586,7 +619,7 @@ it('opens a Store Bot copy against its exact Community source', async () => {
 });
 
 it('opens a Store Workflow without an Agent as a draft, keeps its source once saved, and keeps the chosen Agent on update', async () => {
-    const { answer, fixture, sourceId } = await setup('workflow-no-agent', 'workflow');
+    const { answer, fixture, serve, sourceId } = await setup('workflow-no-agent', 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
     const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
     const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
@@ -596,6 +629,12 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
     const { applyStoreCopyWorkflowUpdate } = await import('./community/storeCopyUpdate');
     const itemId = 'custom-agent-review';
+    const acceptedWrites: number[] = [];
+    serve(async (path, init) => {
+        if (path !== `/v1/community-index/listings/${itemId}/use` || init?.method !== 'POST') return null;
+        acceptedWrites.push(fixture.boundary.list().length);
+        return Response.json({ recorded: true });
+    });
     const authorAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
     const publicAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     const chosenAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
@@ -621,6 +660,7 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const useWorkflow = selected.config.detailFooter(selected.item).primary.onPress;
     await act(async () => { await useWorkflow(); });
     expect(fixture.boundary.list()).toEqual([]);
+    expect(acceptedWrites).toEqual([]);
     expect(opened).toMatchObject([{ pathname: '/workflows/new', params: { definitionDraftSeedId: expect.any(String) } }]);
     const recipient = captureActiveServerAccountScopeLifetime()!;
     const seed = readWorkflowDefinitionDraftSeed((opened[0] as { params: { definitionDraftSeedId: string } }).params.definitionDraftSeedId, recipient.scope);
@@ -630,7 +670,8 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const draft = setWorkflowDefaultField(empty, 'agentTarget', chosenAgent);
     const saved = await saveWorkflowEditorDefinition({ draft, description: '', definition: validateWorkflowEditorDraft(draft).normalizedDefinition!,
         saved: null, baseline: { draft: empty, description: '' }, pendingCreate: null, retainCreate: () => {},
-        accountLifetime: recipient, isCurrent: () => true, acknowledge: () => {} });
+        accountLifetime: recipient, onStoreCopySaved: seed.onStoreCopySaved, isCurrent: () => true, acknowledge: () => {} });
+    await waitForHomeGovernance(() => expect(acceptedWrites).toEqual([1]));
     const copy = await getWorkflowDefinition({ definitionId: saved!.definitionId, accountLifetime: recipient });
     expect(copy.metadata.storeCopy?.lineage.source).toEqual({ sourceId, itemId, version: '1' });
 
@@ -682,8 +723,9 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     // Copying the just-saved Workflow makes an ordinary Workflow, as it does after reopening.
     const duplicate = await saveWorkflowEditorDefinition({ draft, description: '', definition: validateWorkflowEditorDraft(draft).normalizedDefinition!,
         saved: { definitionId: kept.definitionId, revision: kept.revision }, baseline: { draft, description: '' }, copying: true,
-        pendingCreate: null, retainCreate: () => {}, accountLifetime: recipient, isCurrent: () => true, acknowledge: () => {} });
+        pendingCreate: null, retainCreate: () => {}, accountLifetime: recipient, onStoreCopySaved: seed.onStoreCopySaved, isCurrent: () => true, acknowledge: () => {} });
     expect((await getWorkflowDefinition({ definitionId: duplicate!.definitionId, accountLifetime: recipient })).metadata.storeCopy).toBeUndefined();
+    expect(acceptedWrites).toEqual([1]);
 });
 
 it('says why a Store Workflow bundle that lost its Agent cannot be added, and saves nothing', async () => {

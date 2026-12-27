@@ -65,6 +65,7 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     captureProvenance?: WorkflowDefinitionCaptureResultV1['provenance'];
     /** A Store listing that names no Agent opens unsaved, so the person chooses one first. */
     storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
+    onStoreCopySaved?: () => void;
 }>;
 
 const WORKFLOW_DEFINITION_DRAFT_SEED_KIND = 'workflow-definition-draft-seed';

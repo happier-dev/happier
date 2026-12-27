@@ -252,7 +252,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                     throw new HappyError(t(STORE_WORKFLOW_SETUP_MESSAGE.unavailable), false);
                 }
                 if (workflowSetup === 'draft') {
-                    const draft = openStoreWorkflowDraft(item, source, lifetime);
+                    const draft = openStoreWorkflowDraft(item, source, lifetime, destination);
                     if (!draft) throw new HappyError(t(STORE_WORKFLOW_SETUP_MESSAGE.unavailable), false);
                     openRoute(draft);
                     return null;
@@ -269,7 +269,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                                 ? await adoption.adoptStoreAssetPack(source, lifetime)
                                 : null;
                 if (!itemId) return null;
-                if (payload.kind === 'workflow' || payload.kind === 'designTemplate' || payload.kind === 'designSystem') {
+                if (payload.kind === 'designTemplate' || payload.kind === 'designSystem') {
                     adoption.recordStoreUse(destination, source);
                 }
                 if (payload.kind === 'botTemplate' && lifetime.isCurrent()) {

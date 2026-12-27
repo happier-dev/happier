@@ -16,10 +16,28 @@ import { projectRegistryAssetPackListingV1 } from './registryAssetPackV1.js';
 import { RegistryItemPointerV1Schema, type RegistryItemPointerV1 } from './registryContentRefV1.js';
 import { hashRegistryCopyContentV1, type RegistryCopyLineageV1 } from './registryCopyLineageV1.js';
 import { isWave2CommunityPayloadV1 } from './registryItemsV1.js';
-import { findCommunityIndexRegistrySourceV1, WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
+import { findCommunityIndexRegistrySourceV1, resolveLegacyRegistrySourceRefV1, WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
   type RegistrySourceDescriptorV1, type Wave2CommunityArtifactKindV1 } from './registrySourcesV1.js';
 
-/** Record use only after the installed copy is saved, with the original Action's requester. */
+/** Capture the Index serving the exact read and record use after the copy is saved. */
+export function captureStoreCommunityUseV1(
+  source: RegistryItemPointerV1,
+  deps: Pick<ActionExecutorDeps, 'homeDomainAction' | 'resolveConnectedStoreUseDestination'>,
+  context: ActionExecutorContext,
+) {
+  let useSource: RegistrySourceDescriptorV1 | undefined;
+  let homeIndexUrl: string | undefined;
+  type ReadSources = NonNullable<Parameters<NonNullable<ActionExecutorDeps['registryActionExecute']>>[0]['onReadSources']>;
+  const onReadSources: ReadSources | undefined = deps.homeDomainAction ? (sources, home) => {
+    const sourceId = resolveLegacyRegistrySourceRefV1(source.sourceId);
+    useSource = sources.find(entry => entry.id === sourceId);
+    homeIndexUrl = home?.url;
+  } : undefined;
+  return { onReadSources, record: async () => {
+    if (useSource) await recordStoreCommunityUseV1(useSource, homeIndexUrl, source.itemId, deps, context);
+  } };
+}
+
 export async function recordStoreCommunityUseV1(
   source: RegistrySourceDescriptorV1,
   homeIndexUrl: string | undefined,

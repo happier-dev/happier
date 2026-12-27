@@ -54,6 +54,7 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
     pendingCreate: PendingWorkflowDefinitionCreate | null;
     retainCreate: (pending: PendingWorkflowDefinitionCreate | null) => void;
     copying?: boolean;
+    onStoreCopySaved?: () => void;
     accountLifetime: ServerAccountScopeLifetime;
     caller?: WorkflowActionCallerContext;
     operation?: WorkflowActionOperation;
@@ -76,6 +77,7 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
             metadata: { ...metadata, ...(draft.storeCopy === undefined || saved !== null ? {} : { storeCopy: draft.storeCopy }) }, ...intended, ...(params.owner ? { owner: params.owner } : {}) }, draft, description };
         params.retainCreate(retained);
         const result = await createWorkflowDefinition({ ...retained.input, ...options });
+        if (!params.copying && retained.input.metadata?.storeCopy) params.onStoreCopySaved?.();
         if (!params.isCurrent()) return null;
         saved = { definitionId: result.definitionId, revision: result.revision };
         baseline = { draft: retained.draft, description: retained.description };
