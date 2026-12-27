@@ -50,6 +50,63 @@ function definition(id: string, title: string, command: string, env: Record<stri
   return { id, name: id, title, launch: { kind: 'command' as const, command, args: [] }, env, capabilities: {}, createdAt: 1, updatedAt: 1 };
 }
 
+it('carries an owned configured Agent launch through target-only foreground admission and claim', async () => {
+  await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.custom-acp'] } }, async fixture => {
+    const credentials = { token: accountToken('owner'), encryption: null } as const;
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    const command = await writeExecutableShim({ dir: fixture.directory, fileName: process.platform === 'win32' ? 'owned-acp.cmd' : 'owned-acp',
+      contents: process.platform === 'win32' ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n' });
+    const launchValue = 'fixture-launch-value';
+    const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [
+      definition('owned', 'Owned ACP', command, { ACP_OPTION: { t: 'literal', v: launchValue } }),
+    ] });
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+      acpCatalog: { status: 'ready', revision: 1, record: catalog } });
+
+    const home = fastify();
+    home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+    home.get('/v1/account/encryption/currentness', async () => ({
+      mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+    }));
+    home.get(ACP_CATALOG_ROWS_ROUTE_V1, async () => AcpCatalogRowReadResponseV1Schema.parse({
+      status: 'present', revision: 1, content: { t: 'plain', v: catalog },
+    }));
+    home.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, async () =>
+      ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }));
+    await home.ready();
+    const restoreAxios = installAxiosFastifyAdapter({ app: home, origin: new URL(configuration.apiServerUrl).origin });
+    try {
+      const agent = fixture.runtime.registry.contributes.agents.find(
+        contribution => contribution.identity?.pluginId === CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId,
+      );
+      if (!agent) throw new Error('Configured Agent contribution unavailable');
+      const agentTarget = { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'owned' } as const;
+      const admitted = await fixture.prepare({ agentId: agent.id, agentTarget,
+        backendTarget: projectResolvedAgentBackendTarget(agentTarget, agent.id) });
+      expect(admitted.ok, admitted.ok ? undefined : JSON.stringify(admitted.error)).toBe(true);
+      if (!admitted.ok) throw new Error(admitted.error.code);
+
+      const bootstrapText = await readFile(admitted.prepared.authorization.bootstrapFilePath, 'utf8');
+      const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(bootstrapText));
+      expect(bootstrap.launch?.configuredAcp?.definitionId).toBe(agentTarget.definitionId);
+      expect(bootstrapText.includes(launchValue)).toBe(false);
+
+      const claim = await admitted.prepared.claim({ canonicalSessionId: 'owned-session', httpPort: 43127,
+        foregroundSatisfiedProfileSecretRequirementNames: [] });
+      expect(claim.ok, claim.ok ? undefined : JSON.stringify(claim.error)).toBe(true);
+      if (!claim.ok) throw new Error(claim.error.code);
+      const launch = claim.invocationContext.configuredAcpLaunch;
+      expect(launch?.definitionId).toBe(agentTarget.definitionId);
+      expect(launch?.material.launchEnv.ACP_OPTION === launchValue).toBe(true);
+    } finally {
+      withdrawActiveProjectAccountRowsSnapshot();
+      restoreAxios();
+      await home.close();
+    }
+  });
+});
+
 describe('guest foreground Custom ACP Resume', () => {
   it('hands the claimed runner the guest\'s admitted definition on cold and warm Resume, never the installed Account\'s', async () => {
     await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.custom-acp'] } }, async fixture => {

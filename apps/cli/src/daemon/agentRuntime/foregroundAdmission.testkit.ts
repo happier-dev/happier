@@ -116,8 +116,8 @@ export async function withRealForegroundAdmissionFixture<T>(
       // The idle child stands in for the source runner. Give its OS command line
       // the checkout’s CLI entrypoint so source custody resolves the real plugin tree.
       const foregroundProcessArgs = [
-        fileURLToPath(new URL('../../testkit/process/fixtures/src/index.mjs', import.meta.url)),
-        fileURLToPath(new URL('../../index.ts', import.meta.url)),
+        '--import', fileURLToPath(new URL('../../testkit/process/fixtures/src/index.mjs', import.meta.url)),
+        '--eval', '', '--', fileURLToPath(new URL('../../index.ts', import.meta.url)),
       ];
       foreground = spawnTestProcess(process.execPath, foregroundProcessArgs);
       await once(foreground, 'spawn');

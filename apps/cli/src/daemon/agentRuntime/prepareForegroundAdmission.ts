@@ -958,12 +958,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
       ?? (requestedPermissionMode === undefined ? undefined : request.permissionModeUpdatedAt);
     // Admitting can install a managed ACP and read Saved Secrets, so it waits until Machine policy has said yes.
     const admittedConfiguredAcp = configuredAcp ? await configuredAcp.admitLaunch({ cwd: request.directory }) : undefined;
-    // A protected requester's runner can't open its Account ACP definition: it composes this one.
-    const requesterConfiguredAcp = requester ? admittedConfiguredAcp : undefined;
-    // The facts travel in the bootstrap launch, so a request that names its definition only by target uses the
-    // admitted launch's own descriptor. Without them the runner would select from the installed Account.
-    const launchRuntimeDescriptorV1 = request.runtimeDescriptorV1
-      ?? (requesterConfiguredAcp ? configuredAcp?.runtimeDescriptorV1 : undefined);
+    // A target-only request uses the admitted definition's descriptor to carry its facts to the runner.
+    const launchRuntimeDescriptorV1 = request.runtimeDescriptorV1 ?? configuredAcp?.runtimeDescriptorV1;
     // Machine admission precedes Provider IO. Provider refusals still settle
     // before Agent activation or runner bootstrap material is written.
     const providerLaunch = await prepareForegroundProviderLaunch({ request, lease, dependencies });
@@ -997,7 +993,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
         start?.ok ? start.fields.capabilitySelection ?? undefined : undefined),
       ...(launchRuntimeDescriptorV1 ? { launch: { runtimeDescriptorV1: launchRuntimeDescriptorV1,
         ...projectAgentIsolationSessionBootstrap(dependencies.agentIsolation, agentLaunchMaterials),
-        ...(requesterConfiguredAcp ? { configuredAcp: requesterConfiguredAcp.facts } : {}),
+        ...(admittedConfiguredAcp ? { configuredAcp: admittedConfiguredAcp.facts } : {}),
       } } : {}),
     });
     const registration = lease.registry.agentRuntimesByAgentId.get(
@@ -1857,9 +1853,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
                   cwd: request.directory, processEnv: { ...hostEnvironment, ...mergedEnvironment.environment,
                     HAPPIER_HOME_DIR: configuration.happyHomeDir } })
               : undefined;
-            if (requesterConfiguredAcp && requesterConfiguredAcp.secretValues.length > 0) {
-              transcriptSecretValues = Object.freeze([...new Set([...transcriptSecretValues, ...requesterConfiguredAcp.secretValues])]);
-              const redaction = registerSensitiveDiagnosticValues([...requesterConfiguredAcp.secretValues]);
+            if (admittedConfiguredAcp && admittedConfiguredAcp.secretValues.length > 0) {
+              transcriptSecretValues = Object.freeze([...new Set([...transcriptSecretValues, ...admittedConfiguredAcp.secretValues])]);
+              const redaction = registerSensitiveDiagnosticValues([...admittedConfiguredAcp.secretValues]);
               connectedServiceLaunchScope.register({ onFailure: () => redaction.close(), onExit: () => redaction.close() });
               ownsConnectedServiceLaunchScope = true;
             }
@@ -2148,9 +2144,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
                       }),
                     }
                   : {}),
-                ...(requesterConfiguredAcp ? { configuredAcpLaunch: Object.freeze({
-                  definitionId: requesterConfiguredAcp.facts.definitionId,
-                  material: requesterConfiguredAcp.material,
+                ...(admittedConfiguredAcp ? { configuredAcpLaunch: Object.freeze({
+                  definitionId: admittedConfiguredAcp.facts.definitionId,
+                  material: admittedConfiguredAcp.material,
                 }) } : {}),
                 providerBindingActive: false,
               }),

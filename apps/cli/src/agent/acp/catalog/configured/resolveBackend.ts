@@ -19,7 +19,11 @@ export function resolveConfiguredAcpAgentSelection(definitionId: string): Config
   if (!declared || !isCustomAcpAgentContributionIdentityV1(declared.identity)) {
     throw new AcpCatalogUnavailableError('contribution-unavailable');
   }
-  return { ...selection, runtimeRoutingAgentId: declared.id };
+  return {
+    ...selection,
+    runtimeRoutingAgentId: declared.id,
+    runtimeAuthorityAgentId: declared.id,
+  };
 }
 
 export type ResolvedConfiguredAcpBackend = Readonly<{
