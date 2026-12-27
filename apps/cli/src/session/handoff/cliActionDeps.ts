@@ -2,6 +2,7 @@ import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { HandoffTargetReplacementPreflightResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
@@ -83,7 +84,8 @@ export function createCliSessionHandoffActionDeps(
       if (!handoffChoosesDestination && destinationIntent === undefined) {
         return { type: 'not_required' as const };
       }
-      if (!params.credentials || !targetPath?.trim() || !serverId?.trim() || !operationId.trim()) {
+      const targetFolder = readWorkspacePathSpellingV1(targetPath);
+      if (!params.credentials || !targetFolder || !serverId?.trim() || !operationId.trim()) {
         return { type: 'error' as const, result: { ok: false, errorCode: 'invalid_input', error: 'invalid_input' } };
       }
       const mirrors = activatesExactMirror
@@ -113,7 +115,7 @@ export function createCliSessionHandoffActionDeps(
             serverId: serverId.trim(),
             machineId: targetMachineId,
             operationId: operationId.trim(),
-            targetPath: targetPath.trim(),
+            targetPath: targetFolder,
             ...(mirrors ? { activatesExactMirror: true } : {}),
             ...(destinationIntent ? { destinationIntent } : {}),
             ...(replaceRelationshipId ? { replaceRelationshipId } : {}),

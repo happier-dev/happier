@@ -7,6 +7,7 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import * as React from 'react';
 import { View } from 'react-native';
 import { evaluateSessionHandoffWorkspaceTransferSourcePathSafety } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import { readBundledAgentPresentation } from '@happier-dev/agents/presentation';
 import { resolveBundledAgentRoutingIdV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -323,7 +324,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     });
     const targetMachineHomeDir = String(selectedMachine?.metadata?.homeDir ?? '').trim() || '/home';
     const resolvedTargetPath = React.useMemo(
-        () => resolveAbsolutePath(targetPath?.trim() ?? '', targetMachineHomeDir),
+        () => resolveAbsolutePath(readWorkspacePathSpellingV1(targetPath) ?? '', targetMachineHomeDir),
         [targetMachineHomeDir, targetPath],
     );
     const workspaceTargetPathSafety = React.useMemo(

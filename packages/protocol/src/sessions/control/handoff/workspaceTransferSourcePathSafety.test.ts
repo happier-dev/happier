@@ -93,6 +93,15 @@ describe('normalizeSessionHandoffWorkspaceRootPath', () => {
       .toBe('/Users/alice/projects/demo');
   });
 
+  it('keeps a backslash and an edge space in a POSIX folder name', async () => {
+    const mod = await loadSafetyModule();
+    expect(mod).not.toHaveProperty('error');
+    if ('error' in mod) return;
+
+    expect(mod.normalizeSessionHandoffWorkspaceRootPath('/Users/alice/a\\b ')).toBe('/Users/alice/a\\b ');
+    expect(mod.normalizeSessionHandoffWorkspaceRootPath('/Users/alice/..\\b')).toBe('/Users/alice/..\\b');
+  });
+
   it('normalizes Windows drive and UNC roots without rewriting them as POSIX paths', async () => {
     const mod = await loadSafetyModule();
     expect(mod).not.toHaveProperty('error');

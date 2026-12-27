@@ -1,5 +1,6 @@
 import { rm } from 'node:fs/promises';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { MACHINES_UNREACHABLE_CODES } from '@/daemon/peer/iroh/machineCarrier';
@@ -254,7 +255,7 @@ export async function runSessionHandoffPrepareTargetJob(
       const targetPath = managedAllocation
         ? managedAllocation.directory
         : request.sourceMachineId === request.targetMachineId
-          ? expandHomeDirPath(request.targetPath.trim())
+          ? expandHomeDirPath(readWorkspacePathSpellingV1(request.targetPath) ?? '')
           : request.targetPath;
       managedAllocationPrepared = managedIdentity !== null;
       if (managedIdentity && managedAllocation) {

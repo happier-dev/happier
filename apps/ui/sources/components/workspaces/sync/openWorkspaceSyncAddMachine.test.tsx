@@ -451,7 +451,7 @@ describe('Project Add machine modal', () => {
         const browser = shownModal.mock.calls[1]![0];
         expect(browser.props).toMatchObject({ machineId: 'machine-b', initialPath: '/members/machine-b/workspace' });
         await act(async () => browser.props.onResolve(null));
-        await act(async () => invokeTestInstanceHandler(modal.screen.findByType(PathSelectionList), 'onCommit', '~/copy'));
+        await act(async () => invokeTestInstanceHandler(modal.screen.findByType(PathSelectionList), 'onCommit', '~/copy '));
         expect(modal.screen.getTextContent()).toContain('workspaceSync.endpoint.source:{"label":"~/project"}');
         expect(availabilityCalls().map(request => request.machineId).sort()).toEqual(['machine-a', 'machine-b']);
         for (let index = 0; index < 3; index++) await act(async () => {
@@ -463,7 +463,7 @@ describe('Project Add machine modal', () => {
         await act(async () => modal.submit().props.onPress());
         await vi.waitFor(() => expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toHaveLength(1));
         expect(WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)[0]!.payload).actionInput.targetPath)
-            .toBe('/members/machine-b/copy');
+            .toBe('/members/machine-b/copy ');
         await act(async () => pendingCreate.resolve(committedLink()));
     });
 

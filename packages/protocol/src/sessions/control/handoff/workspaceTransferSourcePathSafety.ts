@@ -1,3 +1,5 @@
+import { isPosixAbsoluteWorkspacePathV1, readWorkspacePathSpellingV1 } from '../../../workspaces/readWorkspacePathSpellingV1.js';
+
 export type SessionHandoffWorkspaceTransferPathSafetyReasonCode =
   | 'missing_source_path'
   | 'path_is_not_absolute'
@@ -18,7 +20,7 @@ export type SessionHandoffWorkspaceTransferPathSafety = Readonly<
 function normalizePath(value: unknown): string {
   const trimmed = trimPathInput(value);
   if (!trimmed) return '';
-  const withForwardSlashes = trimmed.replace(/\\/g, '/');
+  const withForwardSlashes = withForwardSeparators(trimmed);
   const normalizedDrivePrefix = /^[A-Z]:/.test(withForwardSlashes)
     ? `${withForwardSlashes.charAt(0).toLowerCase()}${withForwardSlashes.slice(1)}`
     : withForwardSlashes;
@@ -97,7 +99,12 @@ function isHomeDirectoryShorthand(path: string): boolean {
 }
 
 function trimPathInput(value: unknown): string {
-  return String(value ?? '').trim();
+  return readWorkspacePathSpellingV1(value) ?? '';
+}
+
+/** A backslash separates folders only outside a POSIX absolute path, where it is part of a name. */
+function withForwardSeparators(path: string): string {
+  return isPosixAbsoluteWorkspacePathV1(path) ? path : path.replace(/\\/g, '/');
 }
 
 function isAbsolutePathInput(value: string): boolean {
@@ -123,7 +130,7 @@ export function normalizeSessionHandoffWorkspaceRootPath(value: unknown): string
     return null;
   }
 
-  const slashNormalizedInput = rawPath.replace(/\\/g, '/');
+  const slashNormalizedInput = withForwardSeparators(rawPath);
   if (slashNormalizedInput.split('/').some((segment) => segment === '..')) {
     return null;
   }

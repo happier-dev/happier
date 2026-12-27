@@ -294,7 +294,7 @@ export async function prepareWorkspaceSyncGitTarget(input: Readonly<{
       inspectWorkspaceLocation: dependencies.inspectWorkspaceLocation,
     });
   }
-  const sourceRootPath = input.sourceRootPath?.trim();
+  const sourceRootPath = input.sourceRootPath;
   if (!sourceRootPath || !(await lstat(sourceRootPath).catch(() => null))?.isDirectory()) {
     throw bootstrapError('target_bootstrap_offline', 'Source workspace is unavailable for Git target preparation');
   }

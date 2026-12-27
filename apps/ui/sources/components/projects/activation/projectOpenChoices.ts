@@ -1,4 +1,5 @@
 import { OpenProjectInputV1Schema, suggestProjectOpenCloneDestinationV1, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { OpenProjectDraftSelectionV1Schema, type OpenProjectDraftSelectionV1 } from '@happier-dev/protocol/projects/openProjectDraftV1';
 import { normalizeProjectSourceSubdirV1, type ProjectSourceV1, type ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -201,7 +202,7 @@ export function buildProjectOpenDraft(state: ProjectOpenChoiceState): OpenProjec
           includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] });
       // Copy is an explicit Sync operation, never the handoff helper's no-copy arm.
       if (!workspaceAction || workspaceAction.kind === 'none') throw new Error('project_open_copy_action_unavailable');
-      const candidate = { kind: 'sync' as const, targetPath: state.destination.trim(),
+      const candidate = { kind: 'sync' as const, targetPath: readWorkspacePathSpellingV1(state.destination) ?? '',
         workspaceAction };
       const parsed = OpenProjectDraftSelectionV1Schema.shape.materialization.safeParse(candidate);
       materialization = parsed.success ? candidate : { ...candidate, targetPath: '' };
@@ -255,7 +256,7 @@ export function buildProjectOpenInput(selection: OpenProjectDraftSelectionV1, ch
     materialization = { ...materialization, checkout: { ...materialization.checkout, displayName: editing.branch.trim(),
       ...(editing.ref !== undefined ? { baseRef: editing.ref.trim() || null } : {}) } };
   } else if (materialization?.kind === 'sync' && editing?.destination !== undefined) {
-    materialization = { ...materialization, targetPath: editing.destination.trim() };
+    materialization = { ...materialization, targetPath: readWorkspacePathSpellingV1(editing.destination) ?? '' };
   }
   const capturedSource = selection.source?.kind === 'source' ? {
     kind: 'source' as const, id: selection.source.id, revision: selection.source.revision,

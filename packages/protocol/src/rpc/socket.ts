@@ -63,6 +63,7 @@ import { MachineInstallationIdentifierSchema } from '../machines/identity/instal
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
 import { WorkspaceContentPolicyV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { readWorkspacePathSpellingV1, WorkspacePathSpellingV1Schema } from '../workspaces/workspacePathSpellingV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 
 import type { ExternalActionMachineRpcExecutionV1, ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelope } from '../actions/externalActionApi.js';
@@ -259,7 +260,7 @@ export const WorkspaceSyncSourceRoutingV1Schema: z.ZodMiniObject<{
     operationId: z.ZodMiniString<string>;
     accountServerId: z.ZodMiniString<string>;
     sourceMachineId: z.ZodMiniString<string>;
-    sourceRootPath: z.ZodMiniString<string>;
+    sourceRootPath: typeof WorkspacePathSpellingV1Schema;
     sourceSessionId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     sourceContext: z.ZodMiniOptional<typeof WorkspaceSyncSourceContextV1Schema>;
     originalActionEnvelope: z.ZodMiniOptional<z.ZodMiniLazy<typeof ExternalActionRequestEnvelopeSchema>>;
@@ -269,7 +270,7 @@ export const WorkspaceSyncSourceRoutingV1Schema: z.ZodMiniObject<{
   operationId: z.string().check(z.trim(), z.minLength(1)),
   accountServerId: z.string().check(z.trim(), z.minLength(1)),
   sourceMachineId: z.string().check(z.trim(), z.minLength(1)),
-  sourceRootPath: z.string().check(z.trim(), z.minLength(1)),
+  sourceRootPath: WorkspacePathSpellingV1Schema,
   sourceSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   sourceContext: z.optional(WorkspaceSyncSourceContextV1Schema),
   originalActionEnvelope: z.optional(z.lazy(() => ExternalActionRequestEnvelopeSchema)),
@@ -405,7 +406,7 @@ export function isHandoffTargetNamedByOriginalRequestV1(
   if (!input || typeof input !== 'object') return false;
   const { targetMachineId, targetPath } = input as Readonly<{ targetMachineId?: unknown; targetPath?: unknown }>;
   return typeof targetMachineId === 'string' && targetMachineId.trim() === target.targetMachineId
-    && typeof targetPath === 'string' && targetPath.trim() === target.targetRootPath;
+    && typeof targetPath === 'string' && readWorkspacePathSpellingV1(targetPath) === target.targetRootPath;
 }
 
 /** The installed physical source writer retains the original child root for exact target custody phases. */

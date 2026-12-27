@@ -4,11 +4,13 @@ import { isPosixAbsoluteWorkspacePathV1, readWorkspacePathSpellingV1 } from '@ha
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 
 function trimTrailingSeparators(path: string): string {
-    return (readWorkspacePathSpellingV1(path) ?? '').replace(/[\\/]+$/, '');
+    const spelling = readWorkspacePathSpellingV1(path) ?? '';
+    return spelling.replace(isPosixAbsoluteWorkspacePathV1(spelling) ? /\/+$/ : /[\\/]+$/, '');
 }
 
-function normalizeRelativePath(relativePath: string): string {
-    return relativePath.replace(/[\\/]+/g, '/');
+/** A backslash separates folders only outside a POSIX root, where it is part of a name. */
+function normalizeSeparators(path: string, posix = isPosixAbsoluteWorkspacePathV1(path)): string {
+    return path.replace(posix ? /\/+/g : /[\\/]+/g, '/');
 }
 
 function isWindowsAbsolutePath(path: string): boolean {
@@ -16,7 +18,7 @@ function isWindowsAbsolutePath(path: string): boolean {
 }
 
 function normalizePathForComparison(path: string): string {
-    const normalizedPath = normalizeRelativePath(trimTrailingSeparators(path));
+    const normalizedPath = normalizeSeparators(trimTrailingSeparators(path));
     return isWindowsAbsolutePath(path)
         ? normalizedPath.toLowerCase()
         : normalizedPath;
@@ -31,8 +33,8 @@ function normalizePathForComparison(path: string): string {
  * normalizer for path containment.
  */
 export function getPathRemainderWithinBase(path: string, basePath: string): string | null {
-    const displayPath = normalizeRelativePath(trimTrailingSeparators(path));
-    const displayBasePath = normalizeRelativePath(trimTrailingSeparators(basePath));
+    const displayPath = normalizeSeparators(trimTrailingSeparators(path));
+    const displayBasePath = normalizeSeparators(trimTrailingSeparators(basePath));
     const normalizedBasePath = normalizePathForComparison(basePath);
     const normalizedPath = normalizePathForComparison(path);
 
@@ -56,8 +58,9 @@ export function resolveSessionHandoffWorkspaceSessionPath(input: Readonly<{
     sessionRelativeCwd: string;
 }>): string {
     const targetRoot = trimTrailingSeparators(input.targetRoot);
-    const spelling = isPosixAbsoluteWorkspacePathV1(targetRoot) ? input.sessionRelativeCwd : input.sessionRelativeCwd.trim();
-    const relativeCwd = normalizeRelativePath(spelling).replace(/^\.\/+/, '');
+    const posix = isPosixAbsoluteWorkspacePathV1(targetRoot);
+    const spelling = posix ? input.sessionRelativeCwd : input.sessionRelativeCwd.trim();
+    const relativeCwd = normalizeSeparators(spelling, posix).replace(/^\.\/+/, '');
     if (!targetRoot || relativeCwd.startsWith('/') || isWindowsAbsolutePath(relativeCwd)) {
         throw new Error('Workspace session path is not contained by its target repository root');
     }
@@ -74,7 +77,7 @@ export function expandHomeRelativePath(params: Readonly<{
     path: string;
     homeDir: string;
 }>): string {
-    return expandHomeDirPath(params.path.trim(), { HOME: params.homeDir, USERPROFILE: params.homeDir });
+    return expandHomeDirPath(readWorkspacePathSpellingV1(params.path) ?? '', { HOME: params.homeDir, USERPROFILE: params.homeDir });
 }
 
 export async function resolveSessionHandoffLocalDirectory(params: Readonly<{

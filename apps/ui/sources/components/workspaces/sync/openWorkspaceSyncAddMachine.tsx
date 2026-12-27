@@ -2,6 +2,7 @@ import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } f
 import * as React from 'react';
 import type { WorkspaceSyncPersistentModeV1, WorkspaceSyncDestinationIntentV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { evaluateSessionHandoffWorkspaceTransferSourcePathSafety } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -223,7 +224,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     const sourceRoots = sourceAvailability?.kind === 'available' ? sourceAvailability : null;
     const targetRoots = targetAvailability?.kind === 'available' ? targetAvailability : null;
     const homeDir = targetRoots?.homeDir ?? '';
-    const resolvedPath = resolveAbsolutePath(targetPath.trim(), homeDir);
+    const resolvedPath = resolveAbsolutePath(readWorkspacePathSpellingV1(targetPath) ?? '', homeDir);
     const pathSafety = evaluateSessionHandoffWorkspaceTransferSourcePathSafety({
         sourcePath: resolvedPath,
         sourceHomeDir: homeDir,
