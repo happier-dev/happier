@@ -6311,6 +6311,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.prUpdating": "S’està actualitzant la PR…",
   "plugins.github.ui.preview.readFailed": "No s’ha pogut llegir la previsualització d’aquesta pull request",
   "plugins.github.ui.preview.ready": "Desplegat {sha}",
+  "plugins.github.ui.preview.ready.noDomain": "Aquesta previsualització no té cap domini, així que no hi ha cap adreça per obrir.",
   "plugins.github.ui.preview.redeployNote": "Cada push a {branch} la torna a desplegar · s’elimina quan es tanca #{number}",
   "plugins.github.ui.preview.removed": "Eliminada",
   "plugins.github.ui.preview.removed.reason": "S’ha eliminat en tancar-se #{number}",

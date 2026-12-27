@@ -6311,6 +6311,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.prUpdating": "PRを更新中…",
   "plugins.github.ui.preview.readFailed": "このプルリクエストのプレビューを読み取れませんでした",
   "plugins.github.ui.preview.ready": "{sha} をデプロイ済み",
+  "plugins.github.ui.preview.ready.noDomain": "このプレビューにはドメインがないため、開けるアドレスはありません。",
   "plugins.github.ui.preview.redeployNote": "{branch} へのプッシュごとに再デプロイ · #{number} がクローズされると削除",
   "plugins.github.ui.preview.removed": "削除済み",
   "plugins.github.ui.preview.removed.reason": "#{number} のクローズ時に削除されました",

@@ -6311,6 +6311,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.prUpdating": "正在更新 PR…",
   "plugins.github.ui.preview.readFailed": "無法讀取此拉取請求的預覽",
   "plugins.github.ui.preview.ready": "已部署 {sha}",
+  "plugins.github.ui.preview.ready.noDomain": "此預覽沒有網域，因此沒有可開啟的位址。",
   "plugins.github.ui.preview.redeployNote": "每次推送到 {branch} 都會重新部署 · #{number} 關閉時移除",
   "plugins.github.ui.preview.removed": "已移除",
   "plugins.github.ui.preview.removed.reason": "已在 #{number} 關閉時移除",

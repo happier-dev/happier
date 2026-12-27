@@ -6311,6 +6311,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.prUpdating": "Aggiornamento della PR…",
   "plugins.github.ui.preview.readFailed": "Impossibile leggere l’anteprima di questa pull request",
   "plugins.github.ui.preview.ready": "Distribuito {sha}",
+  "plugins.github.ui.preview.ready.noDomain": "Questa anteprima non ha un dominio, quindi non c’è un indirizzo da aprire.",
   "plugins.github.ui.preview.redeployNote": "Ogni push su {branch} la ridistribuisce · rimossa alla chiusura di #{number}",
   "plugins.github.ui.preview.removed": "Rimossa",
   "plugins.github.ui.preview.removed.reason": "Rimossa alla chiusura di #{number}",

@@ -761,7 +761,7 @@ export type HomeGovernanceActionResultById = {
             kind: 'movement';
             id: string;
             at: number;
-            movement: 'charge' | 'refund' | 'reversal';
+            movement: 'charge' | 'dispute' | 'refund' | 'reversal';
             grossCents: number;
             currency: string;
         })[] | undefined;
