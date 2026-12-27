@@ -21,6 +21,10 @@ export const FeedItemSchema = z.object({
 
 export type FeedItem = z.infer<typeof FeedItemSchema>;
 
+export function parseFeedCursorCounter(cursor: string | null): number {
+    return cursor ? parseInt(cursor.substring(2), 10) : Number.NaN;
+}
+
 // Feed response schema
 export const FeedResponseSchema = z.object({
     items: z.array(z.object({

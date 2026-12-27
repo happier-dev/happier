@@ -12206,12 +12206,11 @@ class Sync {
         await fetchAndApplyFeed({
             credentials,
             request,
-            getFeedItems: () => storage.getState().feedItems,
             getFeedHead: () => storage.getState().feedHead,
             assumeUsers: (userIds) => this.assumeUsers(userIds, { credentials, request, shouldContinue }),
             getUsers: () => storage.getState().users,
             shouldContinue,
-            applyFeedItems: (items) => storage.getState().applyFeedItems(items),
+            applyFeedItems: (items, fetchedThrough) => storage.getState().applyFeedItems(items, fetchedThrough),
             log,
         });
     }

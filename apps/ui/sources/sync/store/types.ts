@@ -301,7 +301,7 @@ export interface FeedDomainSlice {
     feedTail: string | null;
     feedHasMore: boolean;
     feedLoaded: boolean;
-    applyFeedItems: (items: FeedItem[]) => void;
+    applyFeedItems: (items: FeedItem[], fetchedThrough?: string) => void;
     clearFeed: () => void;
 }
 

@@ -1,4 +1,4 @@
-import type { FeedItem } from '@/sync/domains/social/feedTypes';
+import { type FeedItem, parseFeedCursorCounter } from '@/sync/domains/social/feedTypes';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { UserProfile } from '@/sync/domains/social/friendTypes';
 import { fetchFeed as fetchFeedApi } from '@/sync/api/social/apiFeed';
@@ -26,7 +26,7 @@ export async function handleNewFeedPostUpdate(params: {
         cursor: feedUpdate.cursor,
         createdAt: feedUpdate.createdAt,
         repeatKey: feedUpdate.repeatKey ?? null,
-        counter: parseInt(feedUpdate.cursor.substring(2), 10),
+        counter: parseFeedCursorCounter(feedUpdate.cursor),
     };
 
     // Check if we need to fetch user for friend-related items
@@ -102,24 +102,22 @@ export function handleRelationshipUpdatedSocketUpdate(params: {
 
 export async function fetchAndApplyFeed(params: {
     credentials: AuthCredentials;
-    getFeedItems: () => FeedItem[];
     getFeedHead: () => string | null;
     assumeUsers: (userIds: string[]) => Promise<void>;
     getUsers: () => Record<string, UserProfile | null>;
-    applyFeedItems: (items: FeedItem[]) => void;
+    applyFeedItems: (items: FeedItem[], fetchedThrough?: string) => void;
     request?: ServerFetch;
     shouldContinue?: () => boolean;
     log: { log: (message: string) => void };
 }): Promise<void> {
-    const { credentials, getFeedItems, getFeedHead, assumeUsers, getUsers, applyFeedItems, log } = params;
+    const { credentials, getFeedHead, assumeUsers, getUsers, applyFeedItems, log } = params;
     const shouldContinue = params.shouldContinue ?? (() => true);
     if (!shouldContinue()) return;
 
     try {
         log.log('📰 Fetching feed...');
-        const existingItems = getFeedItems();
-        const existingIds = existingItems.length > 0 ? new Set(existingItems.map((existing) => existing.id)) : null;
         const head = getFeedHead();
+        const headCounter = parseFeedCursorCounter(head);
 
         // Load feed items - if we have a head, load newer items
         const allItems: FeedItem[] = [];
@@ -128,7 +126,7 @@ export async function fetchAndApplyFeed(params: {
         let loadedCount = 0;
         const maxItems = 500;
 
-        // Keep loading until we reach known items or hit max limit
+        // Keep loading until we reach the last completed feed read or the existing limit.
         while (hasMore && loadedCount < maxItems) {
             const response = await fetchFeedApi(credentials, {
                 limit: 100,
@@ -138,18 +136,12 @@ export async function fetchAndApplyFeed(params: {
             });
             if (!shouldContinue()) return;
 
-            // Check if we reached known items
-            const foundKnown = existingIds !== null && response.items.some((item) => existingIds.has(item.id));
-
             allItems.push(...response.items);
             loadedCount += response.items.length;
-            hasMore = response.hasMore && !foundKnown;
-
+            const lastItem = response.items.at(-1);
+            hasMore = response.hasMore && !(lastItem && lastItem.counter <= headCounter);
             // Results are newest first; continue toward older items even after a head catch-up query.
-            if (response.items.length > 0) {
-                const lastItem = response.items[response.items.length - 1];
-                cursor = { before: lastItem.cursor };
-            }
+            if (lastItem) cursor = { before: lastItem.cursor };
         }
 
         // Collect user IDs from friend-related feed items
@@ -184,7 +176,7 @@ export async function fetchAndApplyFeed(params: {
 
         // Apply only compatible items to storage
         if (!shouldContinue()) return;
-        applyFeedItems(compatibleItems);
+        applyFeedItems(compatibleItems, allItems[0]?.cursor);
         log.log(
             `📰 fetchFeed completed - loaded ${compatibleItems.length} compatible items (${allItems.length - compatibleItems.length} filtered)`,
         );

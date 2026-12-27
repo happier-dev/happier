@@ -1,3 +1,4 @@
+import { createStore } from 'zustand/vanilla';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const runtimeFetchSpy = vi.hoisted(() => vi.fn());
@@ -80,7 +81,6 @@ describe('fetchAndApplyFeed pagination and retry semantics', () => {
 
             await fetchAndApplyFeed({
                 credentials: { token: buildTokenWithSub('server-test'), secret: encodeBase64(new Uint8Array(32).fill(1), 'base64url') },
-                getFeedItems: () => [],
                 getFeedHead: () => null,
                 assumeUsers: async () => {},
                 getUsers: () => ({}),
@@ -94,7 +94,7 @@ describe('fetchAndApplyFeed pagination and retry semantics', () => {
         },
     );
 
-    it.each([50, 150])('catches up %i newer items and stops at the known page', async (newCount) => {
+    it.each([50, 150])('catches up %i newer items and stops at the last completed read', async (newCount) => {
         const items = buildFeedItems(101 + newCount);
         const existing = items.slice(newCount);
         const request = createFeedRequest(items);
@@ -103,7 +103,6 @@ describe('fetchAndApplyFeed pagination and retry semantics', () => {
 
         await fetchAndApplyFeed({
             credentials: { token: buildTokenWithSub('server-test'), secret: encodeBase64(new Uint8Array(32).fill(1), 'base64url') },
-            getFeedItems: () => existing,
             getFeedHead: () => existing[0].cursor,
             assumeUsers: async () => {},
             getUsers: () => ({}),
@@ -119,6 +118,36 @@ describe('fetchAndApplyFeed pagination and retry semantics', () => {
         // reaching known rows while the server still has older rows available.
         expect(request).toHaveBeenCalledTimes(newCount <= 100 ? 1 : 2);
         expect(applied).toEqual(items.slice(0, newCount <= 100 ? newCount : 200));
+    });
+
+    it('recovers a multi-page gap after immediately showing a later socket post', async () => {
+        const { createFeedDomain } = await import('@/sync/store/domains/feed');
+        const { fetchAndApplyFeed, handleNewFeedPostUpdate } = await import('./syncFeed');
+        type State = ReturnType<typeof createFeedDomain> & { friendsLoaded: boolean };
+        const store = createStore<State>((set, get) => ({
+            friendsLoaded: true, ...createFeedDomain<State>({ get, set }),
+        }));
+        const get = store.getState;
+        const helpers = { assumeUsers: async () => {}, getUsers: () => ({}), log: { log: vi.fn() },
+            applyFeedItems: get().applyFeedItems };
+        const credentials = { token: buildTokenWithSub('feed-reconnect'),
+            secret: encodeBase64(new Uint8Array(32).fill(1), 'base64url') };
+        const refresh = (request: ServerFetch) => fetchAndApplyFeed({
+            ...helpers, credentials, request, getFeedHead: () => get().feedHead,
+        });
+        await refresh(createFeedRequest(buildFeedItems(2)));
+        const recoveredItems = buildFeedItems(153);
+        const live = recoveredItems[0]!;
+        await handleNewFeedPostUpdate({ ...helpers, feedUpdate: live });
+        expect(get().feedItems.map(item => item.counter)).toEqual([153, 2, 1]);
+
+        const request = createFeedRequest(recoveredItems);
+        await refresh(request);
+        expect(request.mock.calls[0]?.[0]).toBe('/v1/feed?limit=100&after=0-2');
+        expect(get().feedItems.map(item => item.id)).toEqual(recoveredItems.map(item => item.id));
+        await refresh(request);
+        expect(request.mock.calls[2]?.[0]).toBe('/v1/feed?limit=100&after=0-153');
+        expect(get().feedItems.map(item => item.id)).toEqual(recoveredItems.map(item => item.id));
     });
 
     it('throws and performs only a single HTTP attempt when retry mode is none', async () => {
@@ -137,7 +166,6 @@ describe('fetchAndApplyFeed pagination and retry semantics', () => {
 
         const promise = fetchAndApplyFeed({
             credentials,
-            getFeedItems: () => [],
             getFeedHead: () => null,
             assumeUsers: async () => {},
             getUsers: () => ({}),
@@ -177,7 +205,6 @@ describe('fetchAndApplyFeed pagination and retry semantics', () => {
 
         await fetchAndApplyFeed({
             credentials,
-            getFeedItems: () => [],
             getFeedHead: () => null,
             assumeUsers: async () => {},
             getUsers: () => ({}),
