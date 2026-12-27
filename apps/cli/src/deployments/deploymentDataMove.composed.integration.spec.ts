@@ -257,12 +257,11 @@ describe('Data Move through the existing Workflow and Action owners', () => {
 
     it('holds a refused copy seal before any writer is stopped, with nothing to resume', async () => {
         const f = fixture({ failAt: 'copyRestoreSeal' });
-        // The current Move asks for a decision while retaining the seal refusal on its child.
         expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
         expect(f.calls.map(call => call.phase)).toEqual(['copyRestoreSeal']);
         expect([...f.serving]).toEqual(reviewed.writers.map(writer => writer.serviceId));
         expect(f.store.list().find(row => row.blockId === 'copyRestoreSeal')).toMatchObject({ lifecycle: 'failed', reason: 'native_failed' });
-        expect(f.store.list().find(row => row.lifecycle === 'waiting_for_review')?.blockId).toBe('operationRecovery');
+        expect(f.store.list().find(row => row.lifecycle === 'waiting_for_review')?.blockId).toBe('copyRestoreSealRefused');
         expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
         expect(f.calls.map(call => call.phase)).toEqual(['copyRestoreSeal']);
     });
