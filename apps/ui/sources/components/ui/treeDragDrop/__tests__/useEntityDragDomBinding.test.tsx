@@ -44,6 +44,11 @@ describe('entity DOM carry boundary', () => {
         act(() => { sourceHook.getCurrent()(source); outerHook.getCurrent()(outer); innerHook.getCurrent()(inner); });
         try {
             act(() => { source.dispatchEvent(dragEvent('dragstart')); });
+            expect(runtime.getSnapshot().targetId).toBe('target-0');
+            // The browser can enter a new element and stop sending hover events
+            // until the person moves the mouse again.
+            act(() => { inner.dispatchEvent(dragEvent('dragenter', 150)); });
+            expect(runtime.getSnapshot()).toMatchObject({ phase: 'carrying', targetId: 'target-1' });
             geometryReads = 0; admissions = 0;
             for (let frame = 0; frame < 100; frame++) {
                 const hover = dragEvent('dragover', 10 + frame % 80);

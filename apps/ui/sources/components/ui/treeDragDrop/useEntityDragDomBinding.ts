@@ -93,8 +93,11 @@ export function useEntityDragDomBinding(input: EntityDragDomBindingInput): (node
             const handle = current.begin ? current.begin() : current.runtime.begin(current.sourceId, 'pointer');
             if (!handle) { event.preventDefault(); return; }
             carry.current = handle;
+            // Entering may be the last event until the pointer moves again.
+            window.addEventListener('dragenter', move, true);
             window.addEventListener('dragover', move, true);
             stopMove.current = () => {
+                window.removeEventListener('dragenter', move, true);
                 window.removeEventListener('dragover', move, true);
                 stopMove.current = null;
             };
