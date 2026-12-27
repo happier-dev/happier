@@ -474,6 +474,7 @@ export type ClaudeUnifiedTerminalSessionOptions<Mode extends EnhancedMode = Enha
    */
   initialGoalObjective?: string | undefined;
   onTerminalPromptInjected?: ((input: ClaudeUnifiedTerminalAcceptedInput<Mode>) => void | Promise<void>) | undefined;
+  onPendingDeliveryDelayed?: (() => void) | undefined;
   onTerminalInjectionFailure?: ((error: ClaudeUnifiedTerminalInjectionFailureError) =>
     void
     | Readonly<{ action: 'claimed_pending_delivery' }>
@@ -2254,6 +2255,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
         onSteerAcceptanceArmed: steerWiring.onSteerAcceptanceArmed,
         isCanonicalTurnActive: opts.isCanonicalTurnActive,
         resolvePromptDeliveryState: opts.resolvePromptDeliveryState,
+        onPendingDeliveryDelayed: opts.onPendingDeliveryDelayed,
         onPendingInputInterruptAndRunLocalIdChange: (localId) => {
           opts.onPendingInputInterruptAndRunLocalIdChange?.(
             pendingInputInterruptAndRunEnabled ? localId : null,

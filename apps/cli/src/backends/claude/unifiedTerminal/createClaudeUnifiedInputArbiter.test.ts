@@ -6,6 +6,55 @@ import { createClaudeUnifiedPromptInjector } from './createClaudeUnifiedPromptIn
 import { runTerminalPromptSubmission, resolveTerminalPromptSubmissionFailureReason } from '@/integrations/terminalHost/promptSubmitVerification';
 
 describe('createClaudeUnifiedInputArbiter', () => {
+  it.each(['verifying the terminal write', 'awaiting provider evidence'])(
+    'surfaces a held Pending row while %s and still accepts late evidence',
+    async (phase) => {
+      vi.useFakeTimers();
+      const deliveryDelayed = vi.fn();
+      const accepted = vi.fn();
+      let finishWrite!: () => void;
+      const write = new Promise<void>((resolve) => { finishWrite = resolve; });
+      const injectPrompt = vi.fn(async () => {
+        await write;
+        return { status: 'injected' as const, at: Date.now(), bytesWritten: 12 };
+      });
+      const arbiter = createClaudeUnifiedInputArbiter({
+        quietPeriodMs: 0,
+        injectPrompt,
+        onPendingDeliveryDelayed: deliveryDelayed,
+        onPromptAccepted: accepted,
+      });
+      try {
+        if (phase === 'awaiting provider evidence') finishWrite();
+        arbiter.observeLifecycle({ type: 'turn_state', state: 'idle' });
+        arbiter.observeLifecycle({ type: 'output' });
+        const batch = {
+          message: 'submitted without evidence',
+          origin: { kind: 'ui_pending' as const },
+          userMessageLocalIds: ['held-row'],
+        };
+        await arbiter.enqueueUiMessage(batch);
+        const drain = arbiter.drainWhenSafe();
+        if (phase === 'awaiting provider evidence') await drain;
+        await vi.advanceTimersByTimeAsync(119_999);
+        expect(deliveryDelayed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(120_001);
+        expect(deliveryDelayed).toHaveBeenCalledExactlyOnceWith(batch);
+        expect(injectPrompt).toHaveBeenCalledTimes(1);
+        expect(accepted).not.toHaveBeenCalled();
+
+        finishWrite();
+        await drain;
+        await expect(arbiter.confirmPromptAcceptedByProviderIf((candidate) => candidate === batch)).resolves.toBe(true);
+        expect(accepted).toHaveBeenCalledTimes(1);
+      } finally {
+        finishWrite();
+        await arbiter.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(['accepted', 'retired'] as const)('releases a waiting terminal submission when its canonical delivery is %s', async settledState => {
     let state: 'pending' | 'accepted' | 'retired' = 'pending';
     const acceptedTexts: string[] = [];
