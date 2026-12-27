@@ -431,8 +431,11 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
     encryptionKey: admission.dataKey, encryptionVariant: 'dataKey', metadata, agentState: null,
   });
   // The person stopped this Session before reopening it, and the new launch runs in a moved checkout.
-  const fields = sealMetadata(createTestMetadata({ flavor: 'codex', codexSessionId: 'native-open',
-    lifecycleState: 'stopped', lifecycleStateSince: 5, permissionMode: 'read-only', permissionModeUpdatedAt: 5 }));
+  // Its Agent added a Skill, so this process replaces the one that ran without it.
+  const chosenSkills = { v: 1 as const, forceIncludeSkillIds: ['created-skill'], forceExcludeSkillIds: [] };
+  const fields = sealMetadata(writeSessionCapabilitySelectionToMetadataV1(createTestMetadata({ flavor: 'codex', codexSessionId: 'native-open',
+    lifecycleState: 'stopped', lifecycleStateSince: 5, permissionMode: 'read-only', permissionModeUpdatedAt: 5 }),
+  { skills: chosenSkills }, { sessionActive: true }));
   row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
     metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
     agentState: fields.agentState, dataEncryptionKey: admission.dataEncryptionKey, share: null });
@@ -464,6 +467,8 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
     compatibilityFingerprint: 'compatible', bindingSecurityFingerprint: 'reopen-endpoint',
     displaySnapshot: { providerName: 'Provider', connectionName: 'Reopen', connectionRole: 'named' as const, connectionDisplayNameMode: 'custom' as const } };
   tracked.admittedProviderBindingMetadata = admittedBinding;
+  const launchedSelection = readSessionCapabilitySelectionFromMetadataV1({ skillSelectionV1: chosenSkills });
+  tracked.launchedCapabilitySelection = launchedSelection;
   tracked.spawnOptions = { ...tracked.spawnOptions!, attachMetadataIdentityPolicy: 'replace_with_runtime_identity' };
   tracked.happySessionMetadataFromLocalWebhook = createTestMetadata({ flavor: 'codex', path: '/moved/checkout',
     machineId: 'reported-machine',
@@ -493,9 +498,23 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   expect(JSON.stringify(started)).not.toContain('reported-machine');
   expect(JSON.stringify(started)).not.toContain('reported-log-path');
   expect(JSON.stringify(started)).not.toContain('yolo');
+  // The new process started with the chosen Skill, so nothing asks for another restart.
+  expect(started?.runtime?.skillSelectionV1).toMatchObject(chosenSkills);
+  expect(started?.runtime).not.toHaveProperty('skillSelectionRestartRequiredV1');
   if (requester === 'owner') {
     expect({ reads: ownerSessionReads, writes: row.metadataVersion - initialVersion }).toEqual({ reads: 1, writes: 1 });
     expect(started?.nativeSession?.runtimeDescriptorV1).toMatchObject(openedRuntimeDescriptor);
+    // Another choice made while the next process starts still waits for its own restart, and the runner's first
+    // read right after Open sees the sealed start.
+    const newerSkills = { ...chosenSkills, forceIncludeSkillIds: ['created-skill', 'later-skill'] };
+    const changed = sealMetadata(writeSessionCapabilitySelectionToMetadataV1(createTestMetadata({ flavor: 'codex', codexSessionId: 'native-open' }),
+      { skills: newerSkills }, { sessionActive: true }));
+    row.metadata = changed.sharedMetadata.ciphertext;
+    row.ownerMetadata = changed.ownerMetadata;
+    tracked.launchedCapabilitySelection = launchedSelection;
+    expect(await fixture.dispatch({ ...opening, requestId: 'next-open' })).toMatchObject({ ok: true });
+    expect(await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'capability_selection' } })).toMatchObject({ ok: true, result: { facts: { metadata: {
+      skillSelectionV1: newerSkills, skillSelectionRestartRequiredV1: { appliedSelection: chosenSkills } } } } });
     // On their own computer the choices come from their Settings, never from a runner.
     expect(await fixture.dispatch({ ...opening, requestId: 'own-choices', ownerRuntimeFacts: { actionChoices: sendOff(4) } })).toMatchObject({ ok: false });
     expect(readRequesterActionChoices(accountId)?.settingsVersion).not.toBe(4);

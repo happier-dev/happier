@@ -4,6 +4,7 @@
 
 import type { HostedSessionHandle } from './sessionHost/daemonSessionHost';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import type { SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
 import { Metadata, type SessionCreationOutcome } from '@/api/types';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -301,6 +302,8 @@ export interface TrackedSession {
    * holds only the Session key, so the daemon seals this binding when the runner's Open commits.
    */
   admittedProviderBindingMetadata?: SessionProviderBindingMetadataV1;
+  /** The Skill and MCP selection a protected runner was launched with; the daemon seals it with that runner's start. */
+  launchedCapabilitySelection?: SessionCapabilitySelectionV1;
   /**
    * Set when this Session runs in the daemon's session host (`pid` is the host's): the host ends
    * it, never a signal to `pid`, which would end every Session of the host.

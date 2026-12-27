@@ -4568,19 +4568,22 @@ describe('executeSpawnSessionRequest', () => {
   });
 
   it.each([
-    { start: 'a Session that starts again', options: {}, reopens: true },
+    { start: 'a Session that starts again', options: {}, reopens: true, skills: { v: 1, forceIncludeSkillIds: ['created-skill'], forceExcludeSkillIds: [] } },
     { start: "another person's Session that their message opens again", options: { existingSessionId: undefined, scopedSessionReopen: {
       sessionId: 'existing-session-1', waitingMessageId: 'waiting', requestedAt: 1, requester: { homeServerIdentityId: 'home',
         attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine-1', installationId: 'installation' } } } }, reopens: true },
     { start: 'the first start of a Session created just before', options: { freshSessionCreation: true }, reopens: undefined },
-  ])('tells the running Session whether it came back: $start', async ({ options, reopens }) => {
+  ])('tells the running Session whether it came back: $start', async ({ options, reopens, skills }) => {
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
       ok: true,
       normalizedExistingSessionId: 'scopedSessionReopen' in options ? '' : 'existing-session-1',
       effectiveResume: '',
       effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
-      sessionAttachPayload: { v: 2, encryptionMode: 'plain' },
+      sessionAttachPayload: { v: 2, encryptionMode: 'plain', ...(skills ? { snapshot: { metadataLayoutVersion: 1,
+        metadata: { v: 1 }, metadataVersion: 1, agentState: null, agentStateVersion: 1,
+        ownerMetadata: { v: 1, runtime: { skillSelectionV1: skills,
+          skillSelectionRestartRequiredV1: { v: 1, appliedSelection: { v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: [] } } } } } } : {}) },
       catalogAgentId: 'codex',
     });
     hoisted.ensureSessionDirectory.mockResolvedValueOnce({ ok: true, directoryCreated: false });
@@ -4605,6 +4608,8 @@ describe('executeSpawnSessionRequest', () => {
     });
     expect(result).toEqual({ type: 'success', sessionId: 'existing-session-1' });
     expect(tracked.reopensSession).toBe(reopens);
+    // The selection the new process starts with, not the one its predecessor ran.
+    if (skills) expect(tracked.launchedCapabilitySelection?.skills).toMatchObject(skills);
   });
 
   it('uses a daemon-certified materialization identity repair for existing connected-service spawns', async () => {

@@ -8,6 +8,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/windowsSessionConsoleMode';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -2429,6 +2430,10 @@ export async function executeSpawnSessionRequest(
                         trackedSession.sessionGrantConnectedAccountAccess = sessionGrantConnectedAccounts.accessByServiceId;
                     }
                     if (suppliedAcpDefinition) trackedSession.scopedSessionAgent = suppliedAcpDefinition;
+                    const launchedOwnerMetadata = launchSessionAttachPayload?.snapshot?.ownerMetadata;
+                    if (launchedOwnerMetadata) {
+                        trackedSession.launchedCapabilitySelection = readSessionCapabilitySelectionFromMetadataV1(launchedOwnerMetadata.runtime);
+                    }
                     const admittedBinding = spawnEnvironment.providerBindingLaunchHandoff?.sessionBindingMetadata;
                     if (normalizedExistingSessionId && admittedBinding
                         && requesterRuntime?.bootstrap.accountEncryptionMode === 'e2ee') {

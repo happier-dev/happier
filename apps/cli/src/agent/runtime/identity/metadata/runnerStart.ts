@@ -1,4 +1,6 @@
 import type { SessionAttachMetadataIdentityPolicy } from '@happier-dev/protocol';
+import { resolveSelectionRestartMarkersForStartupV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import type { SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 
 import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import type { Metadata } from '@/api/types';
@@ -13,6 +15,8 @@ export type SessionRunnerStart = Readonly<{
   attachMetadataIdentityPolicy: SessionAttachMetadataIdentityPolicy | null;
   /** What the runner reported at attach; only its placement is used, and only when the launch replaces it. */
   reportedMetadata: Metadata | undefined;
+  /** The Skill and MCP selection this process started with; without it a pending restart stays pending. */
+  appliedCapabilitySelection?: SessionCapabilitySelectionV1 | undefined;
 }>;
 
 const REPLACED_PLACEMENT_KEYS = [
@@ -23,7 +27,11 @@ const REPLACED_PLACEMENT_KEYS = [
 /** The startup merge an owner-capable runner applies at attach, limited to its process and placement. */
 export function applySessionRunnerStart(metadata: Metadata, start: SessionRunnerStart): Metadata {
   if (metadata.lifecycleState === 'running' && metadata.hostPid === start.hostPid
-    && metadata.hostProcessStartTimeMs === start.hostProcessStartTimeMs) return metadata;
+    && metadata.hostProcessStartTimeMs === start.hostProcessStartTimeMs) {
+    // Sessions of one host share its process, so a replacement can look like the start already sealed.
+    return start.appliedCapabilitySelection
+      ? resolveSelectionRestartMarkersForStartupV1({ current: metadata, applied: start.appliedCapabilitySelection }) : metadata;
+  }
   // The merge clears a departed plain runner's terminal only when the new runner names none.
   const { terminal: _departedTerminal, ...next } = metadata;
   const reported = start.reportedMetadata;
@@ -41,6 +49,7 @@ export function applySessionRunnerStart(metadata: Metadata, start: SessionRunner
     next: { ...next, hostPid: start.hostPid, hostProcessStartTimeMs: start.hostProcessStartTimeMs },
     nowMs: start.startedAtMs,
     attachMetadataIdentityPolicy: start.attachMetadataIdentityPolicy,
+    appliedCapabilitySelection: start.appliedCapabilitySelection,
     mode: 'attach',
   });
 }

@@ -14958,6 +14958,8 @@ export async function startDaemonSessionControlRuntime(
             }
             if (demand.kind === 'capability_selection') {
               const { readAdmittedCapabilitySelection } = await import('../agentRuntime/readAdmittedCapabilitySelection');
+              // Open doesn't await its owner metadata; read before it, the runner would take its own start for a pending restart.
+              await protectedOwnerPublications.get(trackedSession);
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedCapabilitySelection({
                 sessionId, bootstrap, signal: context.signal, isCurrent,
               }));
@@ -15609,7 +15611,9 @@ export async function startDaemonSessionControlRuntime(
                         hostProcessStartTimeMs: runner.processStartTimeMs, startedAtMs: Date.now(),
                         attachMetadataIdentityPolicy: tracked.spawnOptions?.attachMetadataIdentityPolicy ?? null,
                         reportedMetadata: tracked.happySessionMetadataFromLocalWebhook,
+                        appliedCapabilitySelection: tracked.launchedCapabilitySelection,
                       } : undefined;
+                    if (start) tracked.launchedCapabilitySelection = undefined;
                     const providerSessionId = recorded.request.kind === 'create' || operation.replacesProviderSessionId ? recorded.providerSessionId : null;
                     const identity = tracked.hostedSession && !tracked.scopedSessionRequester && (openedRuntimeDescriptor || providerSessionId !== null)
                       ? {
