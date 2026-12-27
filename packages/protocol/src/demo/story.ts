@@ -418,7 +418,7 @@ function createWorkflow(nowMs: number): {
                     return {
                         id: `${runId}-${block}`, runId, parentRecordId: rootId,
                         sequence: String(ordinal + 1), memberOrdinal: String(ordinal), attempt: '0',
-                        contentRevision: String(Math.max(1, Math.min(2, revision - ordinal))),
+                        contentRevision: String(Math.min(revision, ordinal + 2)),
                         lifecycle: ordinal < completed ? 'completed' : started ? 'running' : 'pending',
                         createdAt: run.createdAt, updatedAt: started ? timestamp(steps[Math.min(ordinal + 1, index)].atMs) : run.createdAt,
                     };

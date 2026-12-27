@@ -100,8 +100,11 @@ export function mergeSessionWorkStateV1(params: Readonly<{
   // stability (keep an active task/todo primary across updates), and the items the
   // current publish wrote are passed as a recency tie-break (the goal you just set
   // beats a stale goal of the same status) — without ever overriding priority.
+  // A publication that carries the per-source totals also decides the combined one, even by omitting it.
+  const { truncated: previousTruncation, ...keptExisting } = existing;
   return {
-    ...existing,
+    ...keptExisting,
+    ...(previousTruncation && !nextOwned.sourceTruncations ? { truncated: previousTruncation } : {}),
     ...nextOwned,
     items: mergedItems,
     primaryItemId: resolveSessionWorkStatePrimaryItemId(

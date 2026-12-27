@@ -28,6 +28,16 @@ describe('Machine vitals Action front door', () => {
     expect(series.networkTx).toEqual([]);
   });
 
+  it('shows the sample a gap follows in its own slot and leaves the slots after it empty', () => {
+    const series = projectMachineVitalsSeriesV1({
+      cpu: [{ t: 60_000, y: 25 }, { t: 62_000, y: null }, { t: 105_000, y: 40 }],
+      memory: [], networkRx: [], networkTx: [],
+    }, 120_000);
+    expect(series.cpu).toEqual([
+      { t: 60_000, y: 25 }, { t: 75_000, y: null }, { t: 90_000, y: null }, { t: 105_000, y: 40 }, { t: 120_000, y: 40 },
+    ]);
+  });
+
   it('exposes safe reads on their answering surfaces and returns the machine answer', async () => {
     const cases = [
       ['machines.vitals.get', { machineId: 'machine', view: 'summary' }, { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } }],

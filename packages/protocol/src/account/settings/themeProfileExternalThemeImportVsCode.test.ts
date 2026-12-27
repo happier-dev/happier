@@ -105,6 +105,17 @@ describe('portable VS Code theme import', () => {
         }
     });
 
+    it.each([[['comment', 'string.quoted']], ['comment, string.quoted']])('colors every scope a rule groups (%j)', scope => {
+        const profile = map({ type: 'dark', tokenColors: [
+            { scope, settings: { foreground: '#ABCDEF' } },
+            { scope: 'string', settings: { foreground: '#445566' } },
+            { scope: ['constant.numeric', 'keyword'], settings: { foreground: '#998877' } },
+        ] });
+        expect(profile?.overrides.dark).toMatchObject({
+            'syntax.comment': '#ABCDEF', 'syntax.string': '#445566', 'syntax.number': '#998877', 'syntax.keyword': '#998877',
+        });
+    });
+
     it('preserves supplied diff fills and imported addition and removal ink', () => {
         const profile = map({ type: 'dark', colors: {
             'diffEditor.insertedTextBackground': '#12345680',

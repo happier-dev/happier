@@ -149,9 +149,10 @@ const assignTokenColors = (tokenColors: unknown, overrides: Record<string, strin
                 ? [entry.scope]
                 : [];
 
-        const syntaxToken = scopes.map(mapTokenColorScopeToSyntaxToken).find((tokenId): tokenId is string => tokenId !== null);
-        if (syntaxToken) {
-            setOverride(overrides, syntaxToken, color);
+        // One string may hold several scopes, separated by commas.
+        for (const scope of scopes.flatMap(value => value.split(','))) {
+            const syntaxToken = mapTokenColorScopeToSyntaxToken(scope);
+            if (syntaxToken) setOverride(overrides, syntaxToken, color);
         }
     }
 };

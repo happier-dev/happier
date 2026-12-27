@@ -184,4 +184,16 @@ describe('mergeSessionWorkStateMetadataV1', () => {
     expect(goalThenTask.primaryItemId).toBe('task:active');
     expect(taskThenGoal.primaryItemId).toBe('task:active');
   });
+
+  it('drops the omitted total once no source reports one and keeps it for a source that says nothing about it', () => {
+    const existing = { v: 1, backendId: 'claude', updatedAt: 5, items: [],
+      truncated: { reason: 'item_limit', omittedCount: 4 }, sourceTruncations: { tasks: { reason: 'item_limit', omittedCount: 4 } } } as const;
+    const nextOwned = { v: 1, backendId: 'claude', updatedAt: 6, items: [] } as const;
+
+    expect(mergeSessionWorkStateV1({ existing, nextOwned: { ...nextOwned, sourceTruncations: {} } }).truncated).toBeUndefined();
+    const other = { reason: 'provider_limit', omittedCount: 2 } as const;
+    expect(mergeSessionWorkStateV1({ existing, nextOwned: { ...nextOwned, truncated: other, sourceTruncations: { goals: other } } }).truncated)
+      .toEqual(other);
+    expect(mergeSessionWorkStateV1({ existing, nextOwned }).truncated).toEqual(existing.truncated);
+  });
 });

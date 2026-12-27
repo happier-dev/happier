@@ -35,21 +35,23 @@ export function projectMachineVitalsSeriesV1(series: Series, sampledAt: number):
     const end = Math.floor(sampledAt / stepMs) * stepMs;
     const start = end - 300_000 + stepMs;
     const points = (incoming: Series['cpu']): Series['cpu'] => {
-        const byStep = new Map<number, Series['cpu'][number]>();
+        const byStep = new Map<number, { point: Series['cpu'][number]; endsInGap: boolean }>();
         for (const point of incoming) {
             if (point.t < start || point.t > sampledAt) continue;
             const at = Math.floor(point.t / stepMs) * stepMs;
             // Keep the first observation in a slot; a later live tick cannot redraw it.
-            if (!byStep.has(at)) byStep.set(at, point);
+            // A gap after it stays with the slot, so the observation covers no slot past the gap.
+            byStep.set(at, { point: byStep.get(at)?.point ?? point, endsInGap: point.y === null });
         }
         const projected: Series['cpu'] = [];
         const first = byStep.size > 0 ? Math.min(...byStep.keys()) : end + stepMs;
         let covering: Series['cpu'][number] | undefined;
         for (let at = first; at <= end; at += stepMs) {
             const observed = byStep.get(at);
-            if (observed) covering = observed;
+            if (observed) covering = observed.point;
             projected.push(covering && covering.y !== null && at < covering.t + 60_000
                 ? { t: at, y: covering.y } : { t: at, y: null });
+            if (observed?.endsInGap) covering = undefined;
         }
         return projected;
     };
