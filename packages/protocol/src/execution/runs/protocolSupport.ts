@@ -26,7 +26,7 @@ function record(value: unknown): Readonly<Record<string, unknown>> {
     ? value as Readonly<Record<string, unknown>> : {};
 }
 
-function failure(errorCode: 'cancelled' | 'execution_run_protocol_unsupported' | 'execution_run_target_unavailable') {
+function failure(errorCode: 'cancelled' | 'execution_run_not_allowed' | 'execution_run_protocol_unsupported' | 'execution_run_target_unavailable') {
   return { ok: false, errorCode, error: errorCode } as const;
 }
 
@@ -58,6 +58,7 @@ export function readExecutionRunProtocolV2Support(
   const descriptor = response.protocolVersion === 1 && Array.isArray(response.capabilities)
     ? response.capabilities.map(record).find(capability => capability.id === EXECUTION_RUN_CAPABILITY_ID) : undefined;
   const protocol = parseCapabilityProtocol(descriptor?.protocol);
+  if (protocol?.version === 2 && !protocol.available) return failure('execution_run_not_allowed');
   if (!protocol || protocol.available !== true || protocol.version !== 2
     || Object.entries(requirement).some(([feature, required]) => required && protocol.features[feature] !== true)) {
     return failure('execution_run_protocol_unsupported');

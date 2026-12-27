@@ -205,10 +205,10 @@ describe('detached exact Run output observation transport', () => {
   });
 
   it.each([
-    ['missing', undefined],
-    ['disabled', { version: 2, available: false, features: { detachedScope: true } }],
-    ['malformed', { version: 2, available: true, features: { detachedScope: 'true' } }],
-  ] as const)('keeps %s Run describe facts unsupported without falling back to discovery', async (_name, protocol) => {
+    ['missing', undefined, 'execution_run_protocol_unsupported'],
+    ['disabled', { version: 2, available: false, features: { detachedScope: true } }, 'execution_run_not_allowed'],
+    ['malformed', { version: 2, available: true, features: { detachedScope: 'true' } }, 'execution_run_protocol_unsupported'],
+  ] as const)('preserves %s Run support without falling back to discovery', async (_name, protocol, errorCode) => {
     const methods: string[] = [];
     const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null,
