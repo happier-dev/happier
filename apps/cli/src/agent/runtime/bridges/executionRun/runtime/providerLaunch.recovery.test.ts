@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '@happier-dev/plugins-cliproxy
 import { OPENROUTER_PROVIDER_CONTRIBUTION } from '@happier-dev/plugins-openrouter';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AccountSettingsSchema, ProviderBoundModelRefSchema, ProviderConnectionIdSchema,
-    ProviderSettingsV1Schema, ProviderConnectionV1Schema, type PluginAgentContributionV2, splitProviderSettingsV1 } from '@happier-dev/protocol';
+    ProviderSettingsV1Schema, ProviderConnectionV1Schema, FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1, type PluginAgentContributionV2, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -41,12 +42,16 @@ import { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
 import { prepareExecutionRunProviderLaunch, type ExecutionRunProviderLaunchRequest, type ExecutionRunTeamCredentialProviderBindingPreparer } from './providerLaunch';
 import { createExecutionRunRuntime } from './create';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import * as controlClient from '@/daemon/controlClient';
 import * as persistence from '@/persistence';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 const runtimeAccountId = 'account';
 
@@ -56,6 +61,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     publicHeaders?: Readonly<Record<string, string>>;
     maxTokens?: number;
     nativeText?: string;
+    appCredential?: boolean;
     cwd?: string;
     useGit?: boolean;
     titleInstructions?: string;
@@ -65,6 +71,10 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
 }> = {}) {
     const nativeRequests: AgentSessionOpenRequest[] = [];
+    const keyRef = formatSharedSavedSecretRefV1('app-provider-key');
+    const credentials = { token: 'provider-recovery-test-account', encryption: null };
+    const scopeKey = options.appCredential ? resolveAccountSettingsScopeKeyForToken(credentials.token) : 'recovery-account';
+    const nativeTurnCredentials: boolean[] = [];
     const open = async (request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> => {
         nativeRequests.push(request);
         let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
@@ -82,7 +92,15 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
                     sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 emit?.({ kind: 'turn-start', turnId, startedBy: 'host',
                     sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
-                if (request.kind === 'create' && !publishCatalog) {
+                const correctedCredential = request.launchEnvironment?.values.FIXTURE_PROVIDER_KEY === 'fixture-corrected';
+                if (options.appCredential) nativeTurnCredentials.push(correctedCredential);
+                if (options.appCredential && !correctedCredential) {
+                    emit?.({ kind: 'turn-failed', turnId, diagnostic: {
+                        code: 'opencode_provider_session_error', severity: 'error',
+                        details: { v: 1, source: 'auth_error', agentId: 'opencode',
+                            failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 } },
+                    }, sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                } else if (!options.appCredential && request.kind === 'create' && !publishCatalog) {
                     emit?.({ kind: 'turn-failed', turnId, diagnostic: { code: 'fixture_provider_failed', severity: 'error' },
                         sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 } else {
@@ -99,8 +117,10 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     };
     const protocol = options.protocol ?? 'openai-responses';
     const support = { acceptsProtocols: [protocol], required: { streaming: true }, supportsReasoningEffort: true,
-        credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
-        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+        credentialSupport: { supportsNoAuth: true, apiKeyTransports: options.appCredential ? [{
+            protocol, destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] },
+        }] : [] },
+        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: options.appCredential ? ['FIXTURE_PROVIDER_KEY'] : [] },
         materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: false } satisfies NonNullable<PluginAgentContributionV2['providerRequirements']>;
     const plugin = definePlugin({ id: 'test.provider-recovery', version: '0.0.0', displayName: 'Provider recovery boundary',
         entrypoints: { daemon: './daemon.mjs' }, agents: { agent: {
@@ -124,7 +144,8 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
                 sessionRunnerFactory: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
                 providerBinding: { v: 1, adapterVersion: 1, supportsModelSettings: true,
                     prepare() { return { v: 1, materialization: 'spawnEnv' }; },
-                    materialize() { return { v: 1, kind: 'spawnEnv', env: [] }; } } }); }
+                    materialize({ credential }) { return { v: 1, kind: 'spawnEnv', env:
+                        credential.kind === 'apiKey' ? [{ name: 'FIXTURE_PROVIDER_KEY', value: credential.value, source: 'provider' }] : [] }; } } }); }
             export function configure(open) { runtime.configure(open); return { activate }; }`,
     }, instantiateCommittedModule(module) {
         if (typeof module.configure !== 'function') throw new Error('Missing native boundary');
@@ -140,6 +161,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     const compatibleTemplate = normalizeCustomProviderTemplateV1({
         name: 'Controlled inference endpoint', protocol: protocol === 'gemini' || protocol === 'ollama-native' ? 'openai-responses' : protocol,
         baseUrl: options.externalBaseUrl ?? 'http://127.0.0.1:43129/v1', catalog: 'manual',
+        ...(options.appCredential ? { credentialStyle: 'bearer' } : {}),
     });
     const template = {
         ...compatibleTemplate,
@@ -152,7 +174,10 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
         ...(options.maxTokens !== undefined ? { modelSettings: { 'gpt-5': { maxTokens: options.maxTokens } } } : {}),
     }), manualModels: [{ id: 'gpt-5', addedAt: 1, reasoningEffortLevels: ['low', 'high'] }] });
     if (imported.status !== 'prepared') throw new Error('Custom Provider import was refused');
-    const initial = composeProviderSettingsV1(imported.catalog, {});
+    const initial = composeProviderSettingsV1({
+        ...imported.catalog,
+        ...(options.appCredential ? { secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: keyRef } } } } : {}),
+    }, {});
     const resolved = resolveProviderConnectionForMachine({ connectionId: 'pc_recovery', machineId: 'machine',
         providerSettings: initial, registry: fixture.registry.contributes, dnsEvidenceByEndpointUrl: new Map() });
     if (resolved.status !== 'resolved') throw new Error('Custom Provider did not resolve');
@@ -167,12 +192,30 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
         v: 1, connectionId: 'pc_recovery', machineId: 'machine', connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
         endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: 1,
     }] });
-    const snapshot: ActiveAccountSettingsSnapshot = { source: 'cache', scopeKey: 'recovery-account',
+    let corrected = false;
+    if (options.appCredential) {
+        const featureReads = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(
+            FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} }),
+        ), { headers: { 'Content-Type': 'application/json' } }));
+        const materialReads = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: { resources: [{
+            resourceId: 'app-provider-key', encryptionMode: 'plain', recipientEnvelope: null,
+            entry: { ref: keyRef, source: 'shared_resource', relationship: 'owner', name: 'Provider key', kind: 'apiKey',
+                ownerAccountId: runtimeAccountId, revision: corrected ? 2 : 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'app-provider-key', mode: 'plain',
+                content: { v: 1, name: 'Provider key', kind: 'apiKey', value: corrected ? 'fixture-corrected' : 'fixture-invalid' } }),
+        }] } }));
+        onTestFinished(() => { materialReads.mockRestore(); featureReads.mockRestore(); });
+    }
+    const snapshot: ActiveAccountSettingsSnapshot = { source: 'cache', scopeKey,
         settings: AccountSettingsSchema.parse({ voiceCleanupRunnerV1: 'inherit',
             ...(options.titleInstructions ? { codingPromptBehaviorV1: { sessionTitleInstructions: options.titleInstructions } } : {}),
             backgroundTasksDefaultRunnerV1: { v: 1, modelSelection: selection } }),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
         providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog } };
+    const secretOperation = options.appCredential ? createInvocationSavedSecretOperationContextV1({
+        credentials, snapshot, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
+    }) : undefined;
     const resources = createProviderLaunchResourceScope();
     const descriptor = await resolveRunnerAgentSessionDescriptorForLease({ target: readBackendTargetRefV2(backendTarget), lease: fixture.lease });
     const binding = fixture.registry.agentRuntimesByAgentId.get(agentId)?.sessionRunnerFactoryBinding;
@@ -186,6 +229,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
             requests.push(request);
             return { providerAccountId: runtimeAccountId, machineId: 'machine', featureEnabled: true, happyHomeDir: fixture.happyHomeDir,
                 accountSettingsSnapshot: snapshot, readAccountSettingsSnapshot: () => snapshot,
+                ...(secretOperation ? { savedSecretOperationContext: secretOperation } : {}),
                 ...(options.prepareRunTeamCredentialProviderBinding
                     ? { prepareTeamCredentialProviderBinding: options.prepareRunTeamCredentialProviderBinding } : {}),
                 readCurrentnessRefusal: async () => null };
@@ -200,9 +244,53 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({
         resolveAgentIdentity: () => ({ pluginId: plugin.manifest.id, localId: 'agent' }) });
     const cwd = options.cwd ?? fixture.happyHomeDir;
-    const session = createMutableApiSessionClientFixture({ sessionId: 'parent', metadata: createTestMetadata({ path: cwd }),
+    const metadata = createTestMetadata({ path: cwd });
+    const queued: ExecutionRunAdmittedPendingInputV1[] = [];
+    const claimed = new Map<string, ExecutionRunAdmittedPendingInputV1>();
+    const accepted = new Set<string>();
+    let pendingBinding: ExecutionRunPendingInputBinding | undefined;
+    function enqueueInput(text: string, localId: string) {
+        queued.push({ role: 'user', content: { type: 'text', text }, localId,
+            authorAccountId: runtimeAccountId, inputAdmissionReceipt: null, pendingProviderAction: 'send' });
+        pendingBinding?.wake?.();
+    }
+    const session = createMutableApiSessionClientFixture({ sessionId: 'parent', metadata,
         overrides: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }),
-            enqueueUserTextMessageCommitted: async () => ({ persisted: true, delivered: true }) } });
+            enqueueUserTextMessageCommitted: async () => ({ persisted: true, delivered: true }),
+            ...(options.appCredential ? { enqueueSessionUserMessageWithDisposition: async ({ text, localId }) => {
+                enqueueInput(text, localId);
+                return { status: 'accepted', localId };
+            }, bindExecutionRunPendingInput(binding) {
+                pendingBinding = binding;
+                return {
+                    getMetadataSnapshot: () => metadata,
+                    waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+                    shouldAttemptPendingMaterialization: () => queued.length > 0,
+                    reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
+                    materializeNextPendingMessageSafely: async () => {
+                        const input = queued.shift();
+                        if (!input?.localId) return { type: 'no_pending' };
+                        claimed.set(input.localId, input);
+                        binding.consume(input);
+                        return { type: 'materialized', localId: input.localId, seq: null, content: null };
+                    },
+                    observeProviderInputSettlement: async outcome => {
+                        claimed.delete(outcome.localId);
+                        if (outcome.kind === 'accepted') accepted.add(outcome.localId);
+                        return true;
+                    },
+                    readDurableProviderInputAcceptanceV1: async (localId) => accepted.has(localId) ? 'accepted' : 'unknown',
+                    readHomeConnection: () => 1,
+                    waitForHomeConnection: async () => {},
+                    releaseUndeliveredInput(localId) {
+                        const input = claimed.get(localId);
+                        if (!input) return;
+                        claimed.delete(localId);
+                        queued.unshift(input);
+                    },
+                    dispose() { if (pendingBinding === binding) pendingBinding = undefined; },
+                };
+            } } : {}) } });
     const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Provider recovery fixture]' });
     permissionHandler.setPermissionMode('read-only');
     let hasPinnedService = true;
@@ -218,7 +306,8 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
             ...(hasPinnedService ? { providerLaunch } : {}) }) });
     const input = { selection, backendTarget, agentId, runId: 'exact-recovery-run', machineId: 'machine',
         featureEnabled: true, happyHomeDir: fixture.happyHomeDir, accountSettingsSnapshot: snapshot };
-    return { fixture, bridge, input, nativeRequests, requests, services, engineRegistry, admitStart,
+    return { fixture, bridge, input, nativeRequests, nativeTurnCredentials, requests, services, engineRegistry, admitStart, enqueueInput,
+        correctSavedKey() { corrected = true; },
         removePinnedService() { hasPinnedService = false; },
         async cleanup() { await bridge.dispose(); await resources.release(); await fixture.dispose(); } };
 }
@@ -716,6 +805,31 @@ describe('real custom Provider Run recovery', () => {
                 agentId: test.input.agentId, runId: test.input.runId, expectedAccountSettingsScopeKey: 'recovery-account' });
             expect(prepared.providerBinding).toMatchObject({ connectionId: 'pc_recovery', model: { id: 'gpt-5' } });
             await prepared.cleanupOnExit?.();
+        } finally { await test.cleanup(); }
+    });
+
+    it('continues an idle Run on its next queued input after an App Saved Secret correction', async () => {
+        const test = await createRecoveryFixture(false, { appCredential: true });
+        try {
+            const started = await test.bridge.start({ sessionId: 'parent', intent: 'agent', backendTarget: test.input.backendTarget,
+                modelSelection: test.input.selection, instructions: 'Try the initial key.', localInputId: 'initial-key-input',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+            await vi.waitFor(() => expect(test.bridge.getPublic(started.runId)).toMatchObject({
+                status: 'running', turnInFlight: false,
+                inputTurns: { last: { state: 'failed', error: { runtimeIssueV1: {
+                    source: 'auth_error', failureCause: { failureReason: 'authentication_required', httpStatus: 401 },
+                } } } },
+            }));
+            expect(test.nativeTurnCredentials).toEqual([false]);
+            expect(test.nativeRequests).toHaveLength(1);
+
+            test.correctSavedKey();
+            test.enqueueInput('Continue the same conversation.', 'corrected-key-input');
+            await vi.waitFor(() => expect(test.bridge.getPublic(started.runId)?.inputTurns?.last)
+                .toMatchObject({ state: 'completed', inputIds: ['corrected-key-input'] }));
+            expect(test.nativeTurnCredentials).toEqual([false, true]);
+            expect(test.nativeRequests.map(request => request.kind)).toEqual(['create', 'resume']);
+            expect(test.nativeRequests.at(-1)).toMatchObject({ kind: 'resume', providerSessionId: 'custom-provider-thread' });
         } finally { await test.cleanup(); }
     });
 

@@ -1,4 +1,6 @@
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { randomUUID } from 'node:crypto';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
@@ -1430,7 +1432,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         return [task, buildExecutionRunResultContractPrompt(firstInput.resultContract)].filter(Boolean).join('\n\n');
       } } } : {}),
       sessionRunContext: this.readRetainedRunSessionPromptContext(runId),
-      authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
+      authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId, { retainedSessionInput: !bounded }),
       structuredInputContext: {
         catalogs: {
           ...(referenceReads ?? (host.readReferenceAction ? { readReferenceAction: host.readReferenceAction } : {})),
@@ -1480,7 +1482,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           logger.warn('[EXECUTION RUN] The reason of a refused message could not be written', { runId });
         });
       },
-      reopenForInput: async ({ localId, diagnostic, release }) => !bounded && diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED
+      reopenForInput: async ({ localId, diagnostic, release }) => !bounded
+        && (diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED || diagnostic.code === 'provider_endpoint_unauthorized')
         && params.reopenedForInput !== localId && await this.reopenRunWithCurrentAccounts(runId, controller, localId, release),
       onInputRejectedBeforeEffect: async (outcome) => {
         // A one-shot Run's loop settles its own turns.
@@ -4212,7 +4215,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return this.boundedTimeoutMs;
   }
 
-  private async authorizeRunProviderEffect(runId: string): Promise<
+  private async authorizeRunProviderEffect(runId: string, options?: { retainedSessionInput: boolean }): Promise<
     { ok: true } | { ok: false; errorCode: string; error: string }
   > {
     const run = this.runs.get(runId);
@@ -4222,6 +4225,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const unavailable = () => ({ ok: false as const, errorCode: 'execution_run_not_allowed', error: 'Run is unavailable for new input' });
     if (!run || !canAcceptInput(run)) {
       return unavailable();
+    }
+    if (options?.retainedSessionInput && controller?.kind === 'backend' && !controller.turnInFlight) {
+      const cause = controller.lastInputTurn?.error?.runtimeIssueV1?.failureCause;
+      const model = run.launch?.modelSelection;
+      if (cause?.failureReason === 'authentication_required' && cause.httpStatus === 401
+        && model && readSessionModelRefProviderConnectionId(model) !== null
+        && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable') {
+        // Acquire the current App-managed Provider key on the next admitted message.
+        // The failed turn has already settled and is never replayed here.
+        const refusal = createProviderErrorV1('provider_endpoint_unauthorized');
+        return { ok: false, errorCode: refusal.code, error: describeProviderRefusalV1(refusal) };
+      }
     }
     const registration = run.launch?.connectedServicesRegistration;
     if (!registration) return { ok: true };
