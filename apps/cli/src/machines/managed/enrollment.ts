@@ -22,6 +22,7 @@ import { installManagedNativePayload } from './enrollmentPayload';
 import { resolveManagedEnrollmentSshTrust } from './enrollmentSshTrust';
 import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import { createAccountServerMachineMetadataClient } from '@/api/machine/accountServerMachineMetadata';
 import { getMachineMetadataFieldV1, mutateMachineMetadataFieldV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
@@ -168,7 +169,10 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
           ...(carrier.hostKeyEvidence ? { hostKeyEvidence: carrier.hostKeyEvidence } : {}),
           ...trust,
         } } }) });
-      } finally { await credential?.dispose(); }
+      } finally {
+        try { await credential?.dispose(); }
+        catch { logger.warn('[MANAGED MACHINE] SSH credential cleanup failed'); }
+      }
     } } : {}),
   });
 }
