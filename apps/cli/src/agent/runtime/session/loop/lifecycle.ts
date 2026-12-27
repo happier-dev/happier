@@ -907,7 +907,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   });
   async function flushCapabilitiesAfterSettlement(turnId?: string): Promise<void> {
     await drainRuntimeTranscriptProjections();
-    await sessionTurnLifecycle.drainAcceptedLifecycle();
+    await sessionTurnLifecycle.drainHomeLifecycle();
     if (!shouldExit) await capabilityOverrideSync?.flushAfterSettledTurn?.(turnId);
   }
   const runtimeTranscriptProvider = normalizeAcpProvider(params.config.agentMessageType, 'agent');
@@ -1211,7 +1211,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     if (failureLineWritten) {
       // A turn's failure line stands before every row of the next one. A turn whose end writes no line
       // (never accepted, or the write failed) holds nothing back once that end is settled.
-      const settled = Promise.race([failureLineWritten, sessionTurnLifecycle.drainAcceptedLifecycle()]);
+      const settled = Promise.race([failureLineWritten, sessionTurnLifecycle.drainHomeLifecycle()]);
       runtimeTranscriptProjectionSerial = runtimeTranscriptProjectionSerial.then(() => settled);
     }
     setThinkingState(sessionTurnLifecycle.hasActiveTurn());
@@ -1440,7 +1440,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       cause: 'user',
     });
     await drainRuntimeTranscriptProjections();
-    await sessionTurnLifecycle.drainAcceptedLifecycle();
+    await sessionTurnLifecycle.drainHomeLifecycle();
   };
   params.setAbortRequestedCallback(handleAbort, () => abortController.signal);
   let inkInstance: ReturnType<typeof render> | null = null;
@@ -1586,10 +1586,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       if (closeFailedSession) params.session.prepareForClose();
       unsubscribeRuntimeEventsOnce();
       await drainRuntimeTranscriptProjections();
-      // Normal completion retains accepted marker custody until it drains.
-      // Termination retires publication separately when the daemon is quiescing.
-      await sessionTurnLifecycle.drainAcceptedLifecycle();
       sessionTurnLifecycle.retireAcceptedLifecyclePublication();
+      await sessionTurnLifecycle.drainHomeLifecycle();
       releaseFinishedObservation?.();
       if (closeFailedSession) {
         // Failed startup/terminal admission still owns an open Session RPC
@@ -1676,7 +1674,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           unsubscribeRuntimeEventsOnce();
           await drainRuntimeTranscriptProjections();
           sessionTurnLifecycle.retireAcceptedLifecyclePublication();
-          await sessionTurnLifecycle.drainAcceptedLifecycle();
+          await sessionTurnLifecycle.drainHomeLifecycle();
           await onBeforeSessionClose?.({
             session: params.session,
             runtime: hookRuntimeForCallbacks,

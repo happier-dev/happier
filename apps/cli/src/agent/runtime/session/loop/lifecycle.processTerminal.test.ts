@@ -21,6 +21,55 @@ import { createLifecycleParams, createMetadata } from './lifecycle.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
+it('finishes the Home turn and stops the runner while the daemon start marker is pending', async () => {
+  const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+  const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+  let releaseStart!: () => void;
+  const startPending = new Promise<void>(resolve => { releaseStart = resolve; });
+  const markerEvents: string[] = [];
+  const stopped = { kind: 'signal', signal: 'SIGTERM', stoppedByPerson: true } as const;
+  let termination: RunnerTerminationHandlerRegistration | undefined;
+  const run = runSessionLoopLifecycle({
+    ...base, opts: { ...base.opts, startedBy: 'daemon' },
+    config: { ...base.config, startRuntimeBeforeFirstPrompt: true,
+      lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
+    deps: { ...base.deps,
+      notifyDaemonConnectedServiceTurnLifecycleFn: async ({ event, turnId }) => {
+        markerEvents.push(event);
+        if (event === 'task_started') await startPending;
+        return { status: 'continue', turnCustody: { status: 'recorded', activeTurnId: turnId ?? null } };
+      },
+      registerRunnerTerminationHandlersFn: options => {
+        termination = registerRunnerTerminationHandlers({ ...options, process: new EventEmitter(), exit() {}, sessionExitReport: null });
+        return termination;
+      },
+    },
+  });
+  try {
+    const subscription = vi.mocked(base.runtime.subscribeRuntimeEvents!);
+    await vi.waitFor(() => expect(subscription).toHaveBeenCalled());
+    const [emit] = subscription.mock.calls[0]!;
+    const facts = { sessionId: base.session.sessionId, emittedAtMs: Date.now(), turnId: 'pending-marker' };
+    emit(AgentSessionRuntimeEventV1Schema.parse({ ...facts, sequence: 1, kind: 'turn-start', startedBy: 'provider' }));
+    await vi.waitFor(() => expect(markerEvents).toEqual(['task_started']));
+    emit(AgentSessionRuntimeEventV1Schema.parse({ ...facts, sequence: 2, kind: 'turn-complete' }));
+    termination!.requestTermination(stopped);
+    await vi.waitFor(() => {
+      const actions = vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.map(([mutation]) => mutation.action);
+      expect(actions).toEqual(['begin', 'complete']);
+      expect(base.session.endSessionAndClose).toHaveBeenCalledOnce();
+    });
+    expect(markerEvents.filter(event => event !== 'foreground_stop_requested')).toEqual(['task_started']);
+    releaseStart();
+    await vi.waitFor(() => expect(markerEvents).toContain('assistant_message_end'));
+  } finally {
+    releaseStart();
+    termination?.requestTermination(stopped);
+    await run;
+    restoreHttp();
+  }
+});
+
 it('reports a rejected native interrupt and lets a retry settle the same active turn', async () => {
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
   const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });

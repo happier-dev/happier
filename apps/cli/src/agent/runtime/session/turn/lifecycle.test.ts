@@ -546,7 +546,7 @@ describe('createSessionTurnLifecycle', () => {
         }
     });
 
-    it('publishes Home begin while the daemon marker is pending and orders completion after both', async () => {
+    it('publishes Home completion while the daemon start marker is pending', async () => {
         const sessionId = 'session-1';
         const turnId = 'turn-1';
         const daemonEvents: string[] = [];
@@ -563,7 +563,9 @@ describe('createSessionTurnLifecycle', () => {
         lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId, turnId, emittedAtMs: 1 }));
         lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-complete', sessionId, turnId, emittedAtMs: 2 }));
         try {
-            await vi.waitFor(() => expect(homeEvents).toEqual(['begin']));
+            await vi.waitFor(() => expect(homeEvents).toEqual(['begin', 'complete']));
+            lifecycle.retireAcceptedLifecyclePublication();
+            await lifecycle.drainHomeLifecycle();
             expect(daemonEvents).toEqual(['task_started']);
         } finally {
             releaseMarker();
@@ -987,40 +989,40 @@ describe('createSessionTurnLifecycle', () => {
         expect(mutations.map((mutation) => mutation.action)).toEqual(['begin', 'complete']);
     });
 
-    it('drains writer-owned exact begin publication before cleanup', async () => {
+    it('keeps a Home begin and completion queued at retirement', async () => {
         let releasePublishedBegin!: () => void;
         const publishedBegin = new Promise<void>((resolve) => {
             releasePublishedBegin = resolve;
         });
-        const onAcceptedTurnLifecycle = vi.fn(async () => {
-            await publishedBegin;
-        });
+        const homeEvents: string[] = [];
+        const daemonEvents: string[] = [];
         const lifecycle = createSessionTurnLifecycle({
             session: {
                 sessionId: 'session-1',
-                enqueueSessionTurnMutation: async () => undefined,
+                enqueueSessionTurnMutation: async mutation => {
+                    if ('turnId' in mutation) homeEvents.push(`${mutation.action}:${mutation.turnId}`);
+                    if (mutation.action === 'begin' && mutation.turnId === 'turn-1') await publishedBegin;
+                },
             },
-            onAcceptedTurnLifecycle,
+            onAcceptedTurnLifecycle: async ({ event, turnId }) => {
+                daemonEvents.push(`${event}:${turnId}`);
+            },
         });
 
-        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
-            kind: 'turn-start',
-            sessionId: 'session-1',
-            emittedAtMs: 100,
-            turnId: 'turn-1',
-        }));
-
-        await vi.waitFor(() => expect(onAcceptedTurnLifecycle).toHaveBeenCalledTimes(1));
-        let drained = false;
-        const drain = lifecycle.drainAcceptedLifecycle().then(() => {
-            drained = true;
-        });
-        await Promise.resolve();
-        expect(drained).toBe(false);
-
-        releasePublishedBegin();
-        await drain;
-        expect(drained).toBe(true);
+        const sessionId = 'session-1';
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId, emittedAtMs: 100, turnId: 'turn-1' }));
+        try {
+            await vi.waitFor(() => expect(homeEvents).toEqual(['begin:turn-1']));
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-complete', sessionId, emittedAtMs: 101, turnId: 'turn-1' }));
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId, emittedAtMs: 102, turnId: 'turn-2' }));
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-complete', sessionId, emittedAtMs: 103, turnId: 'turn-2' }));
+            lifecycle.retireAcceptedLifecyclePublication();
+        } finally {
+            releasePublishedBegin();
+            await lifecycle.drainAcceptedLifecycle();
+        }
+        expect(homeEvents).toEqual(['begin:turn-1', 'complete:turn-1', 'begin:turn-2', 'complete:turn-2']);
+        expect(daemonEvents).not.toContain('task_started:turn-2');
     });
 
     it('still tells Home of a begin whose local publication was rejected, and lets cleanup drain', async () => {

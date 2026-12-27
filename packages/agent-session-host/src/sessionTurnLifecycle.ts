@@ -74,6 +74,7 @@ export type SessionTurnLifecycle = Readonly<{
     hasActiveTurn(turnId?: string): boolean;
     dispose(): void;
     retireAcceptedLifecyclePublication(): void;
+    drainHomeLifecycle(): Promise<void>;
     drainAcceptedLifecycle(): Promise<void>;
 }>;
 
@@ -145,7 +146,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     let providerAnswered = false;
     // Unknown until first observation: remove any fact retained from a prior runner.
     let turnProgress: SessionTurnProgressV1 | null | undefined;
-    let acceptedLifecycleTail = Promise.resolve();
+    let homeLifecycleTail = Promise.resolve();
+    let markerLifecycleTail = Promise.resolve();
     let acceptedLifecyclePublicationRetired = false;
     const turnPublicationAbortController = new AbortController();
     const turnsWithoutAcceptedBegin = new Set<string>();
@@ -224,74 +226,53 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             return result;
         };
 
-        if (!params.onAcceptedTurnLifecycle) {
-            acceptedLifecycleTail = acceptedLifecycleTail.then(async () => {
+        const notifyMarker = params.onAcceptedTurnLifecycle;
+        const enqueueMarker = (marker: NonNullable<typeof acceptedLifecycle>) => {
+            if (!notifyMarker) return;
+            markerLifecycleTail = markerLifecycleTail.then(async () => {
+                if (marker.event === 'task_started' && acceptedLifecyclePublicationRetired) return;
                 try {
-                    // Construction has no daemon turn-marker callback, but its
-                    // begin must still enter durable custody before its terminal.
-                    await enqueueResolvedMutation();
-                } catch (error) {
-                    recordPublicationFailure(mutation, 'mutation_failed');
-                    reportRejectedBegin(mutation, error);
-                    // Mutation persistence is best-effort; runtime lifecycle observation must keep progressing.
-                    return;
+                    await notifyMarker(marker);
+                } catch {
+                    recordPublicationFailure(mutation, 'marker_failed');
                 }
-                if (failedEvent && mutation.action === 'fail') await params.onAcceptedTurnFailure?.(failedEvent, mutation.issue);
             });
-            return;
-        }
-
-        acceptedLifecycleTail = acceptedLifecycleTail.then(async () => {
+        };
+        homeLifecycleTail = homeLifecycleTail.then(async () => {
             const mutationTurnId = 'turnId' in mutation ? mutation.turnId : null;
-            if (acceptedLifecycle?.event === 'task_started') {
+            const begin = notifyMarker && acceptedLifecycle?.event === 'task_started';
+            if (begin) {
                 turnsWithoutAcceptedBegin.add(acceptedLifecycle.turnId);
-                if (acceptedLifecyclePublicationRetired) return;
-                // Home admits its own publisher. Local exit recovery observes the marker
-                // independently, but the terminal stays ordered behind both results.
-                const recordMarker = async () => {
-                    try {
-                        await params.onAcceptedTurnLifecycle?.(acceptedLifecycle);
-                    } catch {
-                        recordPublicationFailure(mutation, 'marker_failed');
-                    }
-                };
-                const marker = recordMarker();
-                try {
-                    await enqueueResolvedMutation();
-                    turnsWithoutAcceptedBegin.delete(acceptedLifecycle.turnId);
-                } catch (error) {
-                    recordPublicationFailure(mutation, 'mutation_failed');
-                    reportRejectedBegin(mutation, error);
-                } finally {
-                    await marker;
-                }
-                return;
-            }
-
-            if (mutationTurnId && turnsWithoutAcceptedBegin.has(mutationTurnId)) {
+                enqueueMarker(acceptedLifecycle);
+            } else if (mutationTurnId && turnsWithoutAcceptedBegin.has(mutationTurnId)) {
                 return;
             }
             let admission: void | Readonly<{ terminalStatusOverride: 'failed' }>;
             try {
                 admission = await enqueueResolvedMutation();
-            } catch {
+            } catch (error) {
                 recordPublicationFailure(mutation, 'mutation_failed');
+                reportRejectedBegin(mutation, error);
                 return;
             }
-            if (!acceptedLifecycle) return;
-            const acceptedLifecycleAfterAdmission =
-                admission?.terminalStatusOverride === 'failed'
-                && acceptedLifecycle.event === 'assistant_message_end'
-                    ? { ...acceptedLifecycle, terminalStatus: 'failed' as const }
-                    : acceptedLifecycle;
-            try {
-                await params.onAcceptedTurnLifecycle?.(acceptedLifecycleAfterAdmission);
-            } catch {
-                recordPublicationFailure(mutation, 'marker_failed');
-                // A failed terminal clear safely retains the exact marker. Observed exit
-                // settlement can then close the stale turn idempotently.
+            if (begin) {
+                turnsWithoutAcceptedBegin.delete(acceptedLifecycle.turnId);
+            } else if (acceptedLifecycle && acceptedLifecycle.event !== 'task_started') {
+                enqueueMarker(admission?.terminalStatusOverride === 'failed'
+                    && acceptedLifecycle.event === 'assistant_message_end'
+                    ? { ...acceptedLifecycle, terminalStatus: 'failed' }
+                    : acceptedLifecycle);
             }
-            if (failedEvent && mutation.action === 'fail') await params.onAcceptedTurnFailure?.(failedEvent, mutation.issue);
+            if (notifyMarker && !acceptedLifecycle) return;
+            if (failedEvent && mutation.action === 'fail' && params.onAcceptedTurnFailure) {
+                const reportFailure = params.onAcceptedTurnFailure;
+                const issue = mutation.issue;
+                if (notifyMarker) {
+                    void markerLifecycleTail.then(() => reportFailure(failedEvent, issue)).catch(() => undefined);
+                } else {
+                    await reportFailure(failedEvent, issue);
+                }
+            }
         });
     }
 
@@ -312,7 +293,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             });
         },
         async confirmSessionOpened() {
-            await acceptedLifecycleTail;
+            await homeLifecycleTail;
             // A provider may already have started a turn while opening the Session.
             if (activeTurnId === null) projectTurnProgress(null, Date.now());
             try {
@@ -334,8 +315,13 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             acceptedLifecyclePublicationRetired = true;
         },
 
+        drainHomeLifecycle() {
+            return homeLifecycleTail;
+        },
+
         async drainAcceptedLifecycle() {
-            await acceptedLifecycleTail;
+            await homeLifecycleTail;
+            await markerLifecycleTail;
         },
 
         hasActiveTurn(turnId) {
@@ -397,7 +383,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     },
                 },
             }, input.transcriptPreview);
-            await lifecycle.drainAcceptedLifecycle();
+            await lifecycle.drainHomeLifecycle();
             return true;
         },
 
