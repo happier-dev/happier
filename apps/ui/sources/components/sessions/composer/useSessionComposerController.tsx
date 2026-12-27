@@ -9834,9 +9834,10 @@ export function useSessionComposerController({
                     || externalSessionOperationShell.blocksNewOperation
                     || composerInputEffects.composerInputLock !== null
                 }
-                onAbort={handleAgentInputAbort}
+                onAbort={isReadOnly ? undefined : handleAgentInputAbort}
                 showAbortButton={
-                    (session.agentState?.capabilities?.explicitTurnCancellationSupported ?? !cloudSession)
+                    !isReadOnly
+                    && (session.agentState?.capabilities?.explicitTurnCancellationSupported ?? !cloudSession)
                     && (shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)
                         || (session.active && contextCompactionRunning))
                 }

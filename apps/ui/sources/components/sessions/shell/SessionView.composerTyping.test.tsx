@@ -436,8 +436,9 @@ describe('SessionView composer typing', () => {
     { placement: 'Cloud', supported: false, showsStop: false },
     { placement: 'Cloud', supported: undefined, showsStop: false },
     { placement: 'local', supported: undefined, showsStop: true },
-  ])('offers composer Stop=$showsStop for a thinking $placement Session with cancellation capability $supported', async ({
-    placement, supported, showsStop,
+    { placement: 'local', supported: true, showsStop: false, accessLevel: 'view' as const },
+  ])('offers composer Stop=$showsStop for a thinking $placement Session with cancellation capability $supported and access $accessLevel', async ({
+    placement, supported, showsStop, accessLevel,
   }) => {
     if (placement === 'Cloud') {
       publishSessionOwnerMetadata(metadata => ({
@@ -448,7 +449,7 @@ describe('SessionView composer typing', () => {
     const current = storage.getState().sessions.s1;
     const activeAt = Date.now();
     storage.getState().applySessions([{
-      ...current, activeAt, presence: 'online', thinking: true, thinkingAt: activeAt,
+      ...current, ...(accessLevel ? { access: createSessionAccessFixture(accessLevel) } : {}), activeAt, presence: 'online', thinking: true, thinkingAt: activeAt,
       agentStateVersion: current.agentStateVersion + 1,
       agentState: AgentStateSchema.parse({
         controlledByUser: false,
@@ -459,6 +460,7 @@ describe('SessionView composer typing', () => {
     const screen = await renderScreen();
     const input = findAgentInput(screen);
     expect(input.props.showAbortButton).toBe(showsStop);
+    if (accessLevel === 'view') expect(input.props.onAbort).toBeUndefined();
     if (showsStop) {
       await renderer.act(async () => { await input.props.onAbort(); });
       expect(stoppedSessions).toEqual(['s1']);
