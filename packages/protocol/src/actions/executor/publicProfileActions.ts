@@ -91,6 +91,15 @@ async function check(ports: PublicProfileActionPorts, context: ActionExecutorCon
   throwIfAborted(context.signal);
 }
 
+/** A failed lookup says nothing about visibility, so its typed cause ends the preparation. */
+function readRepositoryLookupFailure(observation: ScmHostingRepositoryGetResponseV1 | ActionExecuteFailure): ActionExecuteFailure | null {
+  const refused = readActionFailureEnvelope(observation);
+  if (refused) return refused;
+  return 'kind' in observation && observation.kind === 'failed' ? {
+    ...failure(observation.code), ...(observation.failureCause ? { failureCause: observation.failureCause } : {}),
+  } : null;
+}
+
 async function resolveMetadata(input: PublicProfileMetadataSelectionV1, policy: PublicProfilePolicyV1,
   ports: PublicProfileActionPorts, context: ActionExecutorContext) {
   const { projectSelections: selected = [], ...disclosure } = input;
@@ -108,11 +117,8 @@ async function resolveMetadata(input: PublicProfileMetadataSelectionV1, policy: 
   throwIfAborted(context.signal);
   const projects: NonNullable<PublicProfileMetadataV1['projects']> = [];
   for (const [index, observation] of observed.entries()) {
-    const refused = readActionFailureEnvelope(observation);
-    if (refused) return refused;
-    if ('kind' in observation && observation.kind === 'failed') return {
-      ...failure(observation.code), ...(observation.failureCause ? { failureCause: observation.failureCause } : {}),
-    };
+    const failed = readRepositoryLookupFailure(observation);
+    if (failed) return failed;
     if ('kind' in observation && observation.kind === 'private') {
       omittedPrivateProjectCount += 1;
       continue;
@@ -128,11 +134,14 @@ async function resolveMetadata(input: PublicProfileMetadataSelectionV1, policy: 
 
 async function recheckProjects(record: PublicProfileOwnerRecordV1, ports: PublicProfileActionPorts, context: ActionExecutorContext) {
   if (!record.policy?.fields.projects || !record.projectSelections.length) return undefined;
-  const observed = await Promise.all(record.projectSelections.map(async selector => {
-    try { return await ports.getRepository?.(selector, context); }
-    catch { return undefined; }
-  }));
+  const observed = await Promise.all(record.projectSelections.map(selector => ports.getRepository?.(selector, context)));
   throwIfAborted(context.signal);
+  // A link that must go now goes, even when another lookup failed.
+  const mustRemove = observed.some(observation => observation && 'success' in observation && observation.success && observation.kind !== 'public');
+  for (const observation of mustRemove ? [] : observed) {
+    const failed = observation && readRepositoryLookupFailure(observation);
+    if (failed) return failed;
+  }
   // Refresh can remove consented links; even a newly public or renamed repository
   // cannot add a link that was absent from the acknowledged public edition.
   return (record.metadata?.projects ?? []).filter(link => observed.some(observation => observation
@@ -240,6 +249,7 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
     if (built.kind === 'unavailable') return unavailable(built.reason);
     const projectLinks = await recheckProjects(record, ports, context);
     throwIfAborted(context.signal);
+    if (projectLinks && 'ok' in projectLinks) return { kind: 'settled', result: projectLinks };
     return { kind: 'prepared', effect: { actionId, publicationContext: owner.context,
       request: PublicProfilePreparedRequestV1Schema.parse({ operation: actionId === 'account.public_profile.resume' ? 'resume' : 'refresh',
         body: { query, snapshot: built.snapshot, ...(projectLinks ? { projectLinks } : {}) } }),

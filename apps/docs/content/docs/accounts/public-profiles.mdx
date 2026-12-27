@@ -145,7 +145,10 @@ running, and the first Publish review states that the page refreshes daily.
 There is no separate permission to enable by default. An explicit Action-policy
 override can still disable unattended refresh or require approval; the daemon
 does not open an approval prompt. Refresh cannot resume a paused page, widen
-fields or apply drafts. Producing a snippet is separate from actually copying it.
+fields or apply drafts. If a linked repository can't be checked, Refresh changes
+nothing and your current page stays. As soon as one is found private or missing,
+its link is removed, along with any link that can't be checked at that moment.
+Producing a snippet is separate from actually copying it.
 
 Pause hides public facts while retaining the applied edition; Resume uses its
 existing consent without applying a draft. Unpublish erases the public edition

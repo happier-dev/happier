@@ -122,6 +122,61 @@ describe('public-profile Actions through the shared executor', () => {
     }, context);
     expect(result).toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'project_visibility_unavailable' } });
   });
+  it.each(['unavailable', 'refused', 'thrown'] as const)('keeps the published project link when Refresh meets a %s repository lookup', async failure => {
+    const link = { label: 'owner/repository', url: 'https://forge.test/owner/repository' };
+    const failureCause = { phase: 'scm.repository.read', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null };
+    const current = owner();
+    if (current.kind !== 'ready') throw new Error('Expected existing edition');
+    const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields } };
+    for (const field of PUBLIC_PROFILE_FIELDS_V1) policy.fields[field] = field === 'projects';
+    current.record.policy = policy;
+    current.record.metadata = { projects: [link] };
+    current.record.projectSelections = [{
+      provider: { id: 'example/forge', kind: 'custom', displayName: 'Forge', baseUrl: 'https://forge.test' },
+      repository: { nameWithOwner: link.label }, protocol: 'https',
+    }];
+    let lookup: 'failure' | 'public' | 'private' | 'gone' = 'failure';
+    const writes: unknown[] = [];
+    const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async args => {
+      if (args.actionId === 'account.public_profile.get') return current;
+      writes.push(bindPublicProfilePreparedHttpRequestV1(args.actionId, args.preparedRequest));
+      return { kind: 'updated', record: null };
+    };
+    const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
+      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {},
+        getRepository: async selector => {
+          if (selector.repository.nameWithOwner === 'owner/now-private') return { success: true, kind: 'private' };
+          if (lookup === 'public') return { success: true, kind: 'public', repository: link };
+          if (lookup === 'private') return { success: true, kind: 'private' };
+          if (lookup === 'gone') return { success: true, kind: 'unknown' };
+          if (failure === 'thrown') throw new Error('connection reset');
+          return failure === 'refused' ? { ok: false, errorCode: 'machine_unreachable', error: 'machine_unreachable' }
+            : { success: false, kind: 'failed', code: 'repository_unavailable', failureCause };
+        },
+      }),
+    } as ActionExecutorDeps);
+    const refresh = () => executor.execute('account.public_profile.refresh', {}, context);
+
+    // No write reaches Home, so the saved edition and its link stay.
+    const interrupted = await refresh();
+    expect(writes).toEqual([]);
+    expect(interrupted).toMatchObject({ ok: false,
+      ...(failure === 'unavailable' ? { errorCode: 'repository_unavailable', failureCause } : {}),
+      ...(failure === 'refused' ? { errorCode: 'machine_unreachable' } : {}),
+    });
+
+    for (const [next, projectLinks] of [['public', [link]], ['private', []], ['gone', []]] as const) {
+      lookup = next;
+      await expect(refresh()).resolves.toMatchObject({ ok: true, result: { kind: 'updated' } });
+      expect(writes.pop()).toMatchObject({ body: { projectLinks } });
+    }
+
+    // A failed lookup must not keep a repository public that was just found private.
+    lookup = 'failure';
+    current.record.projectSelections.push({ ...current.record.projectSelections[0]!, repository: { nameWithOwner: 'owner/now-private' } });
+    await expect(refresh()).resolves.toMatchObject({ ok: failure !== 'thrown' });
+    expect(writes).toMatchObject(failure === 'thrown' ? [] : [{ body: { projectLinks: [] } }]);
+  });
   it.each(['account.public_profile.preview', 'account.public_profile.update', 'account.public_profile.publish'] as const)(
     'retains the repository authentication cause when %s metadata cannot be prepared', async actionId => {
     const failureCause = { phase: 'scm.repository.read', errorClass: 'Error', errorCode: 'authentication_required',
