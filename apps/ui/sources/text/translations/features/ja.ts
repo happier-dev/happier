@@ -26322,7 +26322,7 @@ const ja = completeWorkspaceSyncTranslation({
         machinesUnreachable: 'これらのコンピューターは、この Home のリレー経由でも互いに接続できません。どちらかがファイアウォールや VPN でブロックされていないか確認して、もう一度お試しください。',
         machinesUnreachableNoRelay: 'これらのコンピューターは互いに接続できません。両方を同じネットワークに接続するか、この Home を運営している人にリレーの許可を依頼してから、もう一度お試しください。',
         destinationNeedsPreparation: '同期を開始する前に宛先フォルダーの準備が必要です。',
-        gitPreparationFailed: 'どちらかのフォルダーが Git リポジトリではないため、バージョン管理されたファイルを同期できません。詳細設定で「すべてのファイル」を選んで、もう一度お試しください。',
+        gitPreparationFailed: 'どちらかのフォルダーが Git リポジトリではないため、バージョン管理されたファイルを同期できません。「すべてのファイル」を選んで、もう一度お試しください。',
         authorizationExpired: 'ワークスペースの承認期限が切れました。操作をもう一度開始してください。',
         rootNoLongerAuthorized: 'ワークスペースフォルダーが変更され、承認対象ではなくなりました。再試行する前にリンクを確認してください。',
         conflictNeedsAttention: 'この競合は変更されています。バージョンを選ぶ前に更新してください。',

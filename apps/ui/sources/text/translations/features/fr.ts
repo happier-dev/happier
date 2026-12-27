@@ -26469,7 +26469,7 @@ const fr = completeWorkspaceSyncTranslation({
         machinesUnreachable: 'Ces machines n’arrivent pas à se joindre, même par le relais de ce Home. Vérifie qu’aucun pare-feu ou VPN ne bloque l’une d’elles, puis réessaie.',
         machinesUnreachableNoRelay: 'Ces machines n’arrivent pas à se joindre. Connecte-les au même réseau, ou demande à la personne qui gère ce Home d’autoriser un relais. Puis réessaie.',
         destinationNeedsPreparation: 'Le dossier de destination doit être préparé avant le début de la synchronisation.',
-        gitPreparationFailed: 'L’un de ces dossiers n’est pas un dépôt Git, donc ses fichiers sous contrôle de version ne peuvent pas être synchronisés. Choisis Tous les fichiers dans Avancé, puis réessaie.',
+        gitPreparationFailed: 'L’un de ces dossiers n’est pas un dépôt Git, donc ses fichiers sous contrôle de version ne peuvent pas être synchronisés. Choisis Tous les fichiers, puis réessaie.',
         authorizationExpired: 'L’autorisation de l’espace de travail a expiré. Relance l’opération.',
         rootNoLongerAuthorized: 'Le dossier de l’espace de travail a changé et n’est plus autorisé. Vérifie le lien avant de réessayer.',
         conflictNeedsAttention: 'Ce conflit a changé. Actualise-le avant de choisir une version.',

@@ -26392,7 +26392,7 @@ const it = completeWorkspaceSyncTranslation({
         machinesUnreachable: 'Questi computer non riescono a raggiungersi, nemmeno tramite il relay di questa Home. Controlla che nessun firewall o VPN blocchi uno dei due, poi riprova.',
         machinesUnreachableNoRelay: 'Questi computer non riescono a raggiungersi. Collegali alla stessa rete o chiedi a chi gestisce questa Home di consentire un relay. Poi riprova.',
         destinationNeedsPreparation: 'La cartella di destinazione deve essere preparata prima di avviare la sincronizzazione.',
-        gitPreparationFailed: 'Una di queste cartelle non è un repository Git, quindi i suoi file sotto controllo di versione non possono essere sincronizzati. Scegli Tutti i file in Avanzate, poi riprova.',
+        gitPreparationFailed: 'Una di queste cartelle non è un repository Git, quindi i suoi file sotto controllo di versione non possono essere sincronizzati. Scegli Tutti i file, poi riprova.',
         authorizationExpired: 'L’autorizzazione dell’area di lavoro è scaduta. Avvia di nuovo l’operazione.',
         rootNoLongerAuthorized: 'La cartella dell’area di lavoro è cambiata e non è più autorizzata. Controlla il collegamento prima di riprovare.',
         conflictNeedsAttention: 'Questo conflitto è cambiato. Aggiornalo prima di scegliere una versione.',

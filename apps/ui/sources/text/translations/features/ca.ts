@@ -26409,7 +26409,7 @@ const ca = completeWorkspaceSyncTranslation({
         machinesUnreachable: 'Aquests ordinadors no es poden connectar entre si, ni tan sols amb el relay d’aquest Home. Comprova que cap tallafoc ni VPN en bloquegi cap i torna-ho a provar.',
         machinesUnreachableNoRelay: 'Aquests ordinadors no es poden connectar entre si. Connecta’ls a la mateixa xarxa o demana a qui gestiona aquest Home que permeti un relay. Després, torna-ho a provar.',
         destinationNeedsPreparation: 'Cal preparar la carpeta de destinació abans d’iniciar la sincronització.',
-        gitPreparationFailed: 'Una d’aquestes carpetes no és un repositori Git, així que els seus fitxers amb control de versions no es poden sincronitzar. Tria Tots els fitxers a Avançat i torna-ho a provar.',
+        gitPreparationFailed: 'Una d’aquestes carpetes no és un repositori Git, així que els seus fitxers amb control de versions no es poden sincronitzar. Tria Tots els fitxers i torna-ho a provar.',
         authorizationExpired: 'L’autorització de l’espai de treball ha caducat. Torna a iniciar l’operació.',
         rootNoLongerAuthorized: 'La carpeta de l’espai de treball ha canviat i ja no està autoritzada. Revisa l’enllaç abans de tornar-ho a provar.',
         conflictNeedsAttention: 'Aquest conflicte ha canviat. Actualitza’l abans de triar una versió.',

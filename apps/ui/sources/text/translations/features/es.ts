@@ -26331,7 +26331,7 @@ const es = completeWorkspaceSyncTranslation({
         machinesUnreachable: 'Estos equipos no logran conectarse entre sí, ni siquiera a través del relay de este Home. Comprueba que ningún cortafuegos ni VPN bloquee a uno de ellos y vuelve a intentarlo.',
         machinesUnreachableNoRelay: 'Estos equipos no logran conectarse entre sí. Conéctalos a la misma red o pide a quien administra este Home que permita un relay. Después, vuelve a intentarlo.',
         destinationNeedsPreparation: 'La carpeta de destino debe prepararse antes de iniciar la sincronización.',
-        gitPreparationFailed: 'Una de estas carpetas no es un repositorio Git, así que sus archivos bajo control de versiones no se pueden sincronizar. Elige Todos los archivos en Avanzado y vuelve a intentarlo.',
+        gitPreparationFailed: 'Una de estas carpetas no es un repositorio Git, así que sus archivos bajo control de versiones no se pueden sincronizar. Elige Todos los archivos y vuelve a intentarlo.',
         authorizationExpired: 'La autorización del espacio de trabajo ha caducado. Inicia de nuevo la operación.',
         rootNoLongerAuthorized: 'La carpeta del espacio de trabajo cambió y ya no está autorizada. Revisa el vínculo antes de volver a intentarlo.',
         conflictNeedsAttention: 'Este conflicto cambió. Actualízalo antes de elegir una versión.',

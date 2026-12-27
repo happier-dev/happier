@@ -16391,7 +16391,7 @@ const enWorkspaceSync = {
     destinationNeedsPreparation:
       'The destination folder needs preparation before syncing can start.',
     gitPreparationFailed:
-      'One of these folders isn’t a Git repository, so its version-controlled files can’t sync. Choose All files under Advanced, then try again.',
+      'One of these folders isn’t a Git repository, so its version-controlled files can’t sync. Choose All files, then try again.',
     authorizationExpired:
       'Workspace authorization expired. Start the operation again.',
     rootNoLongerAuthorized:

@@ -26420,7 +26420,7 @@ const pl = completeWorkspaceSyncTranslation({
         machinesUnreachable: 'Te komputery nie mogą się ze sobą połączyć, nawet przez relay tego Home. Sprawdź, czy zapora sieciowa lub VPN nie blokuje któregoś z nich, i spróbuj ponownie.',
         machinesUnreachableNoRelay: 'Te komputery nie mogą się ze sobą połączyć. Podłącz oba do tej samej sieci albo poproś osobę prowadzącą ten Home, aby zezwoliła na relay. Potem spróbuj ponownie.',
         destinationNeedsPreparation: 'Folder docelowy wymaga przygotowania przed rozpoczęciem synchronizacji.',
-        gitPreparationFailed: 'Jeden z tych folderów nie jest repozytorium Git, więc jego plików pod kontrolą wersji nie można synchronizować. Wybierz Wszystkie pliki w sekcji Zaawansowane i spróbuj ponownie.',
+        gitPreparationFailed: 'Jeden z tych folderów nie jest repozytorium Git, więc jego plików pod kontrolą wersji nie można synchronizować. Wybierz Wszystkie pliki i spróbuj ponownie.',
         authorizationExpired: 'Autoryzacja obszaru roboczego wygasła. Uruchom operację ponownie.',
         rootNoLongerAuthorized: 'Folder obszaru roboczego zmienił się i nie jest już autoryzowany. Sprawdź łącze przed ponowną próbą.',
         conflictNeedsAttention: 'Ten konflikt zmienił się. Odśwież go przed wybraniem wersji.',

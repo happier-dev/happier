@@ -25907,7 +25907,7 @@ const de = completeWorkspaceSyncTranslation({
         machinesUnreachable: 'Diese Computer erreichen sich nicht, auch nicht über das Relay dieses Home. Prüfe, ob eine Firewall oder ein VPN einen von beiden blockiert, und versuche es dann erneut.',
         machinesUnreachableNoRelay: 'Diese Computer erreichen sich nicht. Verbinde beide mit demselben Netzwerk oder bitte die Person, die dieses Home betreibt, ein Relay zuzulassen. Versuche es dann erneut.',
         destinationNeedsPreparation: 'Der Zielordner muss vorbereitet werden, bevor die Synchronisierung beginnen kann.',
-        gitPreparationFailed: 'Einer dieser Ordner ist kein Git-Repository, daher lassen sich seine versionierten Dateien nicht synchronisieren. Wähle unter Erweitert „Alle Dateien“ und versuche es erneut.',
+        gitPreparationFailed: 'Einer dieser Ordner ist kein Git-Repository, daher lassen sich seine versionierten Dateien nicht synchronisieren. Wähle „Alle Dateien“ und versuche es erneut.',
         authorizationExpired: 'Die Berechtigung für den Arbeitsbereich ist abgelaufen. Starte den Vorgang erneut.',
         rootNoLongerAuthorized: 'Der Arbeitsbereichsordner wurde geändert und ist nicht mehr autorisiert. Prüfe die Verbindung, bevor du es erneut versuchst.',
         conflictNeedsAttention: 'Dieser Konflikt hat sich geändert. Aktualisiere ihn, bevor du eine Version auswählst.',
