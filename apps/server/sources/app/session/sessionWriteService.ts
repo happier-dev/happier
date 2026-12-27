@@ -1495,15 +1495,20 @@ export async function loadSessionInputMutationContextInTx(tx: Tx, params: { acto
     return loadSessionMutationContextInTx(tx, { ...params, kind: "capability", capability: "submitAgentInput" });
 }
 
+type SessionInputAccessRefusalCode = "session_access_forbidden" | "team_seat_required" | "team_authentication_required" | "team_authentication_unavailable";
+
 async function loadSessionInputWriteContextInTx(
     tx: Tx, params: { actorUserId: string; sessionId: string; authentication: SessionAccessAuthentication; includeFollowCandidates?: boolean },
-): Promise<SessionMutationContextResult | { ok: false; error: "forbidden"; code: "session_access_forbidden" | "team_seat_required" }> {
+): Promise<SessionMutationContextResult | { ok: false; error: "forbidden"; code: SessionInputAccessRefusalCode }> {
     const context = await loadSessionMutationContextPreservingAccessFailureInTx(tx, {
         ...params, kind: "capability", capability: "submitAgentInput", preserveAccessFailure: true,
     });
     if (context.ok) return context;
     if (context.error === "forbidden") return { ok: false, error: "forbidden", code: "session_access_forbidden" };
     if (context.error === "team_seat_required") return { ok: false, error: "forbidden", code: context.error };
+    if (context.error === "authentication_required" || context.error === "authentication_unavailable") {
+        return { ok: false, error: "forbidden", code: `team_${context.error}` };
+    }
     return { ok: false, error: context.error === "unavailable" || context.error === "session-not-found" ? "session-not-found" : "forbidden" };
 }
 
@@ -1587,7 +1592,7 @@ export type CreateSessionMessageResult =
         recipientCursors: [];
       }
     | { ok: false; error: "invalid-params" | "forbidden" | "session-not-found" | "internal"; code?: SessionTranscriptWriteRejectionCode | SessionInputPermissionModesDisjointError["code"]; databaseErrorCause?: unknown }
-    | { ok: false; error: "forbidden"; code: "session_access_forbidden" | "team_seat_required" }
+    | { ok: false; error: "forbidden"; code: SessionInputAccessRefusalCode }
     | { ok: false; error: "forbidden"; code: "session_publisher_authority_lost" }
     | { ok: false; error: "forbidden"; code: "machine_reach_denied"; details: MachineReachDenialDetailsV1 }
     | { ok: false; error: "local-id-conflict" };

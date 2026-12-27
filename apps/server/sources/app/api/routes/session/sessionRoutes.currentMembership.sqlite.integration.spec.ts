@@ -284,6 +284,40 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
     it.each([
         { methodId: 'key_challenge', statusCode: 403, error: 'team_authentication_required' },
         { methodId: 'missing-method', statusCode: 503, error: 'team_authentication_unavailable' },
+    ])('says a message needs the Team sign-in ($statusCode) without writing it', async ({ methodId, statusCode, error }) => {
+        harness.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1' });
+        const fixture = await createSharedSessionFixture();
+        await revokeShare(fixture);
+        const team = await db.team.create({ data: { name: crypto.randomUUID(),
+            authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId }] } } });
+        await db.teamMembership.create({ data: {
+            teamId: team.id, accountId: fixture.collaboratorId, role: 'member', sessionAccessStartsAt: null } });
+        const grant = await db.sessionGrant.create({ data: { principalKind: 'team',
+            sessionId: fixture.sessionId, teamId: team.id, accessLevel: 'edit', effectiveAt: new Date() } });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const before = await db.sessionMessage.count({ where: { sessionId: fixture.sessionId } });
+        try {
+            await withAuthenticatedTestApp(app => sessionRoutes(app), async app => {
+                const send = (accountId: string) => app.inject({ method: 'POST', url: `/v2/sessions/${fixture.sessionId}/messages`,
+                    headers: { 'x-test-user-id': accountId, 'x-happier-account-stored-content-protocol': '4' },
+                    payload: { localId: crypto.randomUUID(), messageRole: 'user',
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Hello' } } } } });
+                const refused = await send(fixture.collaboratorId);
+                expect(refused.statusCode, refused.body).toBe(statusCode);
+                expect(refused.json()).toEqual({ error });
+                const unrelated = await send(stranger.id);
+                expect(unrelated.statusCode, unrelated.body).toBe(404);
+                expect(unrelated.json()).toEqual({ error: 'Session not found' });
+            });
+            expect(await db.sessionMessage.count({ where: { sessionId: fixture.sessionId } })).toBe(before);
+        } finally {
+            await db.sessionGrant.delete({ where: { id: grant.id } });
+        }
+    });
+
+    it.each([
+        { methodId: 'key_challenge', statusCode: 403, error: 'team_authentication_required' },
+        { methodId: 'missing-method', statusCode: 503, error: 'team_authentication_unavailable' },
     ])('retains admitted Team detail and applies authentication denial ($statusCode) on the next request', async ({ methodId, statusCode, error }) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1' });

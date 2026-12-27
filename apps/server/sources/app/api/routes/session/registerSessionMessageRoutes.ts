@@ -764,12 +764,14 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 403: z.union([
                     z.strictObject({ error: z.literal('forbidden'), code: z.enum(['session_access_forbidden', 'team_seat_required']) }),
                     z.object({ error: z.literal('Forbidden') }),
+                    z.strictObject({ error: z.literal("team_authentication_required") }),
                     z.strictObject({ error: z.literal('machine_reach_denied'), details: MachineReachDenialDetailsV1Schema }),
                     z.strictObject({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
                     z.strictObject({ error: z.literal("credential_scope_denied") }),
                 ]),
                 404: z.object({ error: z.literal('Session not found') }),
                 500: z.object({ error: z.literal('Failed to create message') }),
+                503: z.strictObject({ error: z.literal("team_authentication_unavailable") }),
             },
         },
     }, async (request, reply) => {
@@ -856,6 +858,8 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 if (result.code === "machine_reach_denied") {
                     return reply.code(403).send({ error: result.code, details: result.details });
                 }
+                if (result.code === "team_authentication_required") return reply.code(403).send({ error: result.code });
+                if (result.code === "team_authentication_unavailable") return reply.code(503).send({ error: result.code });
                 return reply.code(403).send(result.code === "session_access_forbidden" || result.code === "team_seat_required"
                     ? { error: result.error, code: result.code }
                     : { error: "Forbidden" });
