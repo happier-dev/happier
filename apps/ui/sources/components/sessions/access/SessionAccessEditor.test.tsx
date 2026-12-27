@@ -319,7 +319,7 @@ describe('SessionAccessEditor', () => {
         await screen.pressByTestIdAsync(ISSUE_ROW_TEST_ID);
         expect(intent.retryContent).toHaveBeenCalledTimes(1);
     });
-    it('changes only the selected principal and keeps removal as two explicit intents', async () => {
+    it('changes only the selected principal and confirms a removal with credential consequences', async () => {
         const intent = actions();
         const screen = await renderScreen(<SessionAccessEditor model={model()} actions={intent} presentation="compact" />);
         await screen.pressByTestIdAsync('session-access-grant-account:alice');
@@ -329,9 +329,17 @@ describe('SessionAccessEditor', () => {
         await screen.pressByTestIdAsync('session-access-remove:account:alice');
         expect(intent.requestRemove).toHaveBeenCalledWith(alice.grant);
         expect(intent.confirmRemove).not.toHaveBeenCalled();
-        await screen.update(<SessionAccessEditor model={model({ revision: 2, grants: [{ ...alice, removal: { kind: 'confirming', consequences: [] } }, team] })} actions={intent} presentation="compact" />);
-        await screen.pressByTestIdAsync('session-access-remove-confirm:account:alice');
-        expect(intent.confirmRemove).toHaveBeenCalledWith(alice.grant);
+        const removableTeam: SessionAccessGrantRowModel = { ...team, requiredByTeamPolicy: false, removal: { kind: 'allowed' } };
+        await screen.update(<SessionAccessEditor model={model({ revision: 2, grants: [alice, removableTeam] })} actions={intent} presentation="compact" />);
+        await screen.pressByTestIdAsync('session-access-grant-team:acme');
+        await screen.pressByTestIdAsync('session-access-remove:team:acme');
+        expect(intent.requestRemove).toHaveBeenCalledWith(team.grant);
+        const confirmingTeam: SessionAccessGrantRowModel = {
+            ...removableTeam, removal: { kind: 'confirming', consequences: ['Deploy key will be unavailable.'] },
+        };
+        await screen.update(<SessionAccessEditor model={model({ revision: 3, grants: [alice, confirmingTeam] })} actions={intent} presentation="compact" />);
+        await screen.pressByTestIdAsync('session-access-remove-confirm:team:acme');
+        expect(intent.confirmRemove).toHaveBeenCalledWith(team.grant);
     });
     it('offers the anchored composer editor a route into the full Collaboration surface', async () => {
         const intent = actions();

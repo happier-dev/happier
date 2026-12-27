@@ -32,13 +32,11 @@ vi.mock("@/storage/db", () => ({
   getActivePrismaRuntime: () => ({ DbNull: Symbol("DbNull") }),
 }));
 vi.mock("@/app/session/access/sessionAccess", () => ({
-  SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE: 50,
   SESSION_ACCESS_SESSION_BATCH_SIZE: 50,
   readSessionDeliveryAccessInTx: vi.fn(async (_db: unknown, i: { recipientAccountIds: readonly string[] }) => {
     await delay(20);
     return new Map(i.recipientAccountIds.map((id) => [id, { sessionId: "s-1", accountId: id }]));
   }),
-  isSessionDeliveryAccessBatchCurrentInTx: vi.fn(async () => true),
   resolveSessionAccessForOperation: vi.fn(async () => {
     state.presenceInFlight += 1;
     if (state.presenceInFlight > state.presencePeak) state.presencePeak = state.presenceInFlight;

@@ -37,7 +37,7 @@ describe('Session access Action contracts', () => {
       expect(resolveActionApprovalRouting({ actionId: id, spec, input,
         context: { surface: 'ui', authority: 'present_user' } }).required).toBe(false);
       expect(resolveActionApprovalRouting({ actionId: id, spec, input,
-        context: { surface: 'ui', authority: 'present_user' } }).uiConfirmationRequired === true).toBe(name === 'session.access.layout.update');
+        context: { surface: 'ui', authority: 'present_user' } }).uiConfirmationRequired).not.toBe(true);
     }
   });
   it('exposes sharing discovery reads to agents and plugins through the existing server contracts', () => {

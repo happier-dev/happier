@@ -127,8 +127,8 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
             // replacement regardless of its byte size: the engine's inbound
             // maxHttpBufferSize is not an outbound presence ceiling.
             await expect.poll(() => snapshotPayloads(emissions).at(-1)?.viewers).toHaveLength(3);
-            // One shared access read and one shared check immediately before emit.
-            expect(pointReads).toHaveBeenCalledTimes(2);
+            // The one shared access read admits the entire replacement.
+            expect(pointReads).toHaveBeenCalledTimes(1);
             const lastSnapshot = snapshotPayloads(emissions).at(-1)!;
             expect(lastSnapshot.sessionId).toBe(session.id);
             expect(lastSnapshot.viewers.map(value => value.account.accountId).sort())
@@ -146,14 +146,14 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
         }
     }, 30_000);
 
-    it("drops a queued presence snapshot when a Direct grant is revoked after its access read", async () => {
+    it("evicts a Direct viewer on the next projection after an admitted snapshot finishes", async () => {
         const [owner, viewer] = await Promise.all(["Revocation Owner", "Revoked Viewer"].map(name =>
             db.account.create({ data: { publicKey: crypto.randomUUID(), name, encryptionMode: "plain" } })));
         const session = await db.session.create({
             data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}" },
         });
         const grant = await db.sessionGrant.create({
-            data: { principalKind: "account", sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view" },
+            data: { principalKind: "account", sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "edit" },
         });
         const ownerSocket = createAdmittedPresenceSocketFixture({ id: "revocation-owner", accountId: owner.id, sessionId: session.id });
         const viewerSocket = createAdmittedPresenceSocketFixture({ id: "revocation-viewer", accountId: viewer.id, sessionId: session.id });
@@ -186,12 +186,21 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
 
             presence.schedule([session.id]);
             await captured;
-            // Another writer may commit while its transport is still delivering
-            // the room invalidation. The stale observation must never be emitted.
+            // The grant commits before this process receives the room invalidation.
             await db.sessionGrant.delete({ where: { id: grant.id } });
+            viewerSocket.data.humanPresenceTypingSessionId = session.id;
+            viewerSocket.data.humanPresenceTypingExpiresAt = Number.MAX_SAFE_INTEGER;
             release();
 
+            await expect.poll(() => emissions.at(-1)?.socketIds).toEqual([ownerSocket.id, viewerSocket.id]);
+            expect(snapshotPayloads(emissions).at(-1)?.viewers).toContainEqual({
+                account: expect.objectContaining({ accountId: viewer.id }), typing: true,
+            });
+            emissions.length = 0;
+            presence.schedule([session.id]);
             await expect.poll(() => emissions.at(-1)?.socketIds).toEqual([ownerSocket.id]);
+            expect(viewerSocket.rooms.has(presenceRoomPrefix + session.id)).toBe(false);
+            expect(viewerSocket.data.humanPresenceTypingSessionId).toBeUndefined();
             expect(emissions.flatMap(emission => emission.socketIds)).not.toContain(viewerSocket.id);
             expect(snapshotPayloads(emissions).flatMap(snapshot => snapshot.viewers.map(entry => entry.account.accountId)))
                 .not.toContain(viewer.id);
@@ -202,7 +211,7 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
         }
     }, 30_000);
 
-    it("never emits to a first-batch socket after a separate process revokes it during the next batch", async () => {
+    it("reads Session delivery access once per Account batch and evicts a revoked viewer on the next projection", async () => {
         const [ownerId, viewerId, ...otherIds] = Array.from({ length: 101 }, () => crypto.randomUUID());
         await db.account.createMany({ data: [ownerId!, viewerId!, ...otherIds].map(id => ({
             id, publicKey: crypto.randomUUID(), encryptionMode: "plain",
@@ -222,12 +231,10 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
         const delegate = db.session;
         const findUnique = delegate.findUnique.bind(delegate);
         let sessionReads = 0;
-        let emissionsAtRevocation: number | undefined;
         vi.spyOn(delegate, "findUnique").mockImplementation(args => {
-            if (++sessionReads === 4) {
-                // Two initial queries and the first final query have returned.
-                // Commit through another process before the second final query starts,
-                // with no local or cluster notification delivered to this process.
+            if (++sessionReads === 2) {
+                // The first batch has already been read. Commit from a separate
+                // process before the second batch, without notifying this replica.
                 execFileSync(process.execPath, ["--input-type=commonjs", "-e", `
                     const { DatabaseSync } = require("node:sqlite");
                     const database = new DatabaseSync(process.argv[1]);
@@ -238,17 +245,22 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
                         database.close();
                     }
                 `, harness.dbPath, grant.id]);
-                emissionsAtRevocation = emissions.length;
             }
             return findUnique(args);
         });
         try {
             presence.schedule([session.id]);
             await expect.poll(() => emissions.some(emission => emission.socketIds.includes(sockets.at(-1)!.id))).toBe(true);
-            expect(emissionsAtRevocation).toBeDefined();
-            expect(emissions.slice(emissionsAtRevocation).flatMap(emission => emission.socketIds))
-                .not.toContain(sockets[0]!.id);
+            expect(sessionReads).toBe(2);
+            expect(emissions.flatMap(emission => emission.socketIds)).toContain(sockets[0]!.id);
             expect(await db.sessionGrant.findUnique({ where: { id: grant.id } })).toBeNull();
+
+            emissions.length = 0;
+            presence.schedule([session.id]);
+            await expect.poll(() => emissions.at(-1)?.socketIds).toEqual([sockets.at(-1)!.id]);
+            expect(emissions.flatMap(emission => emission.socketIds)).not.toContain(sockets[0]!.id);
+            expect(sockets[0]!.rooms.has(presenceRoomPrefix + session.id)).toBe(false);
+            expect(sessionReads).toBe(3);
         } finally {
             delegate.findUnique = findUnique;
             presence.close();

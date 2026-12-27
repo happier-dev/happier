@@ -1,3 +1,4 @@
+import type { SessionTeamCredentialBindingConsequenceV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as React from 'react';
@@ -194,6 +195,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
     const paths: string[] = [];
     const teamPaths: string[] = [];
     const candidatePaths: string[] = [];
+    const inspectedCandidateSubjects: unknown[] = [];
     /** The exact collection view each envelope GET asked for, in order. */
     const envelopeStates: string[] = [];
     const recipientEnvelopeItem = createRecipientEnvelopeItem();
@@ -211,6 +213,8 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         primaryTeamId: null as string | null,
         includeRequiredTeamGrant: false,
         additionalTeamIds: [] as string[],
+        removableTeamId: null as string | null,
+        credentialBindingConsequences: undefined as SessionTeamCredentialBindingConsequenceV1[] | undefined,
         includeContextGroupGrant: false,
         contextMode: 'normal' as 'normal' | 'denied' | 'malformed_after_commit' | 'malformed_without_commit',
         contextArchived: false,
@@ -302,6 +306,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             );
             if (state.candidatePolicyUnavailable) return Response.json({ error: 'Not Found' }, { status: 404 });
             const body = JSON.parse(String(init?.body)) as { subjects: Array<{ kind: string; teamId?: string }> };
+            inspectedCandidateSubjects.push(...body.subjects);
             const team = TEAM_DIRECTORY.items.find((item) => item.id === state.primaryTeamId);
             const reason = state.contextArchived || team?.policy.externalSharingPolicy === 'disabled'
                 ? 'session_access_external_sharing_disabled' : state.contextAuthenticationRefusal;
@@ -376,11 +381,16 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
                 grants: [...(state.granted ? [{...GRANT_ROW,grant:{...GRANT_ROW.grant,accessLevel:state.grantAccessLevel}}] : []), ...(state.includeRequiredTeamGrant ? [TEAM_GRANT_ROW] : []), ...state.additionalTeamIds.map(teamId => ({
                     ...TEAM_GRANT_ROW, grant: { ...TEAM_GRANT_ROW.grant, subject: { kind: 'team', teamId } },
                     principal: { kind: 'team', teamId, name: teamId },
-                })), ...(state.includeContextGroupGrant ? [{
+                })), ...(state.removableTeamId ? [{
+                    grant: { subject: { kind: 'team', teamId: state.removableTeamId }, accessLevel: 'view', canApprovePermissions: false, requiredByTeamPolicy: false },
+                    principal: { kind: 'team', teamId: state.removableTeamId, name: 'Design' },
+                    allowedTransitions: { accessLevels: ['view'], canChangePermissionDelegation: false, canRemove: true },
+                }] : []), ...(state.includeContextGroupGrant ? [{
                     grant: { subject: { kind: 'group', teamId: 'team-acme', groupId: 'reviewers' }, accessLevel: 'view', canApprovePermissions: false },
                     principal: { kind: 'group', teamId: 'team-acme', groupId: 'reviewers', name: teamGroupFixture({ name: 'Reviewers' }).name, teamName: 'Product Reliability' },
                     allowedTransitions: { accessLevels: ['view'], canChangePermissionDelegation: false, canRemove: true },
                 }] : [])],
+                credentialBindingConsequences: state.credentialBindingConsequences,
                 effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: CAPABILITIES },
             }));
         }
@@ -416,6 +426,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             if (state.removeFailure) return Response.json({ error: state.removeFailure.code }, { status: state.removeFailure.status });
             const { subject } = JSON.parse(String(init?.body)) as { subject: { kind: string } };
             if (subject.kind === 'group') state.includeContextGroupGrant = false;
+            else if (subject.kind === 'team') state.removableTeamId = null;
             else state.granted = false;
             await state.mutationGate;
             return new Response(JSON.stringify({ changed: state.mutationChanged, subject }));
@@ -506,7 +517,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
     // Account scopes name the Home by its own identity, not by this device's saved row.
     const profile = { ...connection.home, id: HOME_IDENTITY_ID };
     initializeActionSettings({ serverId: profile.id, accountId: MANAGER.accountId });
-    return { profile, paths, teamPaths, candidatePaths, envelopeStates, state, sessionDataKey, artifacts };
+    return { profile, paths, teamPaths, candidatePaths, inspectedCandidateSubjects, envelopeStates, state, sessionDataKey, artifacts };
 }
 
 type ProbeProps = Readonly<{ serverId: string; sessionId?: string; metadataLayoutVersion?: number; detailsDemanded?: boolean; onRender: (controller: SessionAccessEditorController) => void }>;
@@ -628,6 +639,47 @@ describe('Share grant inspection refusals', () => {
 });
 
 describe('Share removal refusals', () => {
+    it.each(['empty', 'unknown', 'credentials'] as const)('handles a removable Team with %s consequences', async consequence => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        const subject = { kind: 'team', teamId: 'team-design' } as const;
+        home.state.removableTeamId = subject.teamId;
+        if (consequence === 'empty') home.state.credentialBindingConsequences = [];
+        if (consequence === 'credentials') home.state.credentialBindingConsequences = [{
+            resourceId: 'credential-1', teamId: subject.teamId, policy: 'team_visibility_required',
+            displayName: { content: { t: 'plain', v: 'Deploy key' }, recipientEnvelope: null },
+        }];
+        const controller = await mountController(home.profile.id);
+        const row = () => controller().model.grants.find(grant => grant.grant.kind === 'team');
+        const removals = () => home.paths.filter(path => path === '/v2/sessions/access-grants/remove');
+        await vi.waitFor(() => expect(row()?.removal.kind).toBe('allowed'));
+        await act(async () => { controller().actions.requestRemove(subject); });
+        if (consequence !== 'empty') {
+            expect(row()?.removal).toMatchObject({
+                kind: 'confirming',
+                consequences: consequence === 'credentials' ? [expect.any(String)] : [],
+            });
+            expect(removals()).toHaveLength(0);
+            await act(async () => { controller().actions.confirmRemove(subject); });
+        }
+        await vi.waitFor(() => expect(row()).toBeUndefined());
+        expect(removals()).toHaveLength(1);
+    });
+
+    it('keeps a saved Ask for an otherwise direct removal', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.includeContextGroupGrant = true;
+        await requireSharedActionConfirmation({ serverId: home.profile.id, accountId: MANAGER.accountId }, ['session.access.grant.remove']);
+        const controller = await mountController(home.profile.id);
+        const subject = { kind: 'group', teamId: 'team-acme', groupId: 'reviewers' } as const;
+        const answer = holdNativeConfirmation();
+        await act(async () => { controller().actions.requestRemove(subject); });
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        expect(home.paths).not.toContain('/v2/sessions/access-grants/remove');
+        await act(async () => { answer.resolve(true); });
+        await vi.waitFor(() => expect(controller().model.grants).toHaveLength(0));
+        expect(home.paths.filter(path => path === '/v2/sessions/access-grants/remove')).toHaveLength(1);
+    });
+
     it.each([
         { code: 'session_access_authentication_required', status: 403, label: 'session.access.authenticationRequired' },
         { code: 'session_access_authentication_unavailable', status: 503, label: 'session.access.authenticationUnavailable' },
@@ -645,10 +697,7 @@ describe('Share removal refusals', () => {
         const subject = { kind: 'group', teamId: 'team-acme', groupId: 'reviewers' } as const;
         const row = () => controller().model.grants.find(grant => grant.grant.kind === 'group');
         await vi.waitFor(() => expect(row()?.removal.kind).toBe('allowed'));
-        act(() => { controller().actions.requestRemove(subject); });
-        expect(row()?.removal.kind).toBe('confirming');
-
-        await act(async () => { controller().actions.confirmRemove(subject); });
+        await act(async () => { controller().actions.requestRemove(subject); });
         await vi.waitFor(() => expect(row()?.operation.kind).toBe('error'));
         const operation = row()?.operation;
         expect(operation).toMatchObject({ kind: 'error', error: { code, message: t(label), retryable: false } });
@@ -984,8 +1033,6 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         await vi.waitFor(() => expect(controller().model.context?.options.find((option) => option.teamId === 'team-acme'))
             .toMatchObject({ label: 'Acme', blockedReason: { message: 'Acme is archived.' } }));
         expect(controller().model.notice?.message).toBe('Acme is archived.');
-        await act(async () => { controller().actions.addPrincipal({ kind: 'team', teamId: 'team-design' }); });
-        expect(home.paths).not.toContain('/v2/sessions/access-grants/set');
     });
 
     it('uses the server candidate verdict rather than blocking every member under disabled outside sharing', async () => {
@@ -1002,7 +1049,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         expect(candidates.find((row) => row.principal.key === 'team:team-design')?.addition.kind).toBe('blocked');
     });
 
-    it('reuses the admitted preview on Add and shows a current writer refusal', async () => {
+    it.each(['allowed', 'denied'] as const)('uses the %s writer result on Add after a roster refresh', async outcome => {
         const home = await setupHome({ sharing: true, encrypted: false });
         home.state.primaryTeamId = 'team-acme';
         TEAM_DIRECTORY.items = [{ id: 'team-design', name: 'Design', policy: {
@@ -1012,17 +1059,27 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         const teamSection = () => controller().model.directory.sections.find(section => section.kind === 'team')!;
         const [row] = await teamSection().resolveCandidates!('', new AbortController().signal);
         expect(row?.addition.kind).toBe('allowed');
-        const inspected = home.candidatePaths.length;
+        const inspected = home.inspectedCandidateSubjects.length;
 
-        home.state.contextArchived = true;
-        home.state.grantFailure = { status: 403, code: 'session_access_external_sharing_disabled' };
+        home.state.includeContextGroupGrant = true;
+        await act(async () => { publishHomeAccountChange(home.profile.id, [SESSION_ID]); });
+        await vi.waitFor(() => expect(controller().model.grants[0]?.grant.kind).toBe('group'));
+
+        if (outcome === 'denied') {
+            home.state.contextArchived = true;
+            home.state.grantFailure = { status: 403, code: 'session_access_external_sharing_disabled' };
+        }
         await act(async () => { controller().actions.addPrincipal(row!.principal.ref); });
-        await vi.waitFor(() => expect(teamSection().candidates[0]?.operation).toMatchObject({
-            kind: 'error', error: { code: 'session_access_external_sharing_disabled', retryable: false },
-        }));
-        expect(home.candidatePaths).toHaveLength(inspected);
+        if (outcome === 'denied') {
+            await vi.waitFor(() => expect(teamSection().candidates[0]?.operation).toMatchObject({
+                kind: 'error', error: { code: 'session_access_external_sharing_disabled', retryable: false },
+            }));
+            expect(controller().model.grants).toHaveLength(1);
+        } else {
+            await vi.waitFor(() => expect(controller().model.grants).toHaveLength(2));
+        }
+        expect(home.inspectedCandidateSubjects).toHaveLength(inspected);
         expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
-        expect(controller().model.grants).toHaveLength(0);
     });
 
     it.each([
@@ -1317,7 +1374,6 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         await vi.waitFor(() => expect(controller().model.grants).toHaveLength(1));
 
         await act(async () => { controller().actions.requestRemove(GRANT_ROW.grant.subject); });
-        await act(async () => { controller().actions.confirmRemove(GRANT_ROW.grant.subject); });
         await vi.waitFor(() => expect(controller().model.grants).toHaveLength(0));
 
         // The removed recipient's stored tuple goes inert at the key owner. The
@@ -1504,8 +1560,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         const controller = await mountController(home.profile.id);
         if (kind === 'remove') {
             home.state.granted = false;
-            act(() => { controller().actions.requestRemove(GRANT_ROW.grant.subject); });
-            await act(async () => { controller().actions.confirmRemove(GRANT_ROW.grant.subject); });
+            await act(async () => { controller().actions.requestRemove(GRANT_ROW.grant.subject); });
         } else {
             await vi.waitFor(() => expect(controller().model.context?.options).toEqual(expect.arrayContaining([
                 expect.objectContaining({ teamId: 'team-acme' }),
@@ -1733,7 +1788,6 @@ describe('useLiveSessionAccessEditorController waiting approval', () => {
         expect(approvalIds(home)).toEqual([artifactId]);
 
         await act(async () => { controller().actions.requestRemove(reviewers); });
-        await act(async () => { controller().actions.confirmRemove(reviewers); });
         await vi.waitFor(() => expect(controller().model.grants).toHaveLength(0));
         expect(home.paths).toContain('/v2/sessions/access-grants/remove');
         expect(controller().model.pendingApproval?.artifactId).toBe(artifactId);
@@ -1741,6 +1795,39 @@ describe('useLiveSessionAccessEditorController waiting approval', () => {
         expect(await decideApprovalAsInbox(home.profile.id, artifactId!, 'approve')).toMatchObject({ ok: true });
         await vi.waitFor(() => expect(controller().model.grants).toMatchObject([{ grant: invited }]));
         expect(controller().model.pendingApproval).toBeUndefined();
+    });
+
+    it.each(['level', 'approval right'] as const)('reopens the exact pending access change when the %s differs', async (difference) => {
+        const home = await setupHome({ sharing: true, encrypted: false, checkedActionId: 'session.access.grant.set' });
+        home.state.granted = true;
+        if (difference === 'approval right') home.state.grantAccessLevel = 'edit';
+        const controller = await mountController(home.profile.id);
+        const person = GRANT_ROW.grant.subject;
+        const chooseEdit = () => controller().actions.setAccessLevel(person, 'edit');
+
+        await act(async () => {
+            if (difference === 'level') controller().actions.setAccessLevel(person, 'admin');
+            else controller().actions.setPermissionDelegation(person, true);
+        });
+        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeDefined());
+        const [older] = approvalIds(home);
+
+        await act(async () => { chooseEdit(); });
+        await vi.waitFor(() => expect(approvalIds(home)).toHaveLength(2));
+        const [, edit] = approvalIds(home);
+        expect(navigation.push).not.toHaveBeenCalled();
+
+        await act(async () => { chooseEdit(); });
+        expect(navigation.push).toHaveBeenLastCalledWith(expect.stringContaining(`/inbox/approvals/${edit}?`));
+        expect(approvalIds(home)).toEqual([older, edit]);
+
+        expect(await decideApprovalAsInbox(home.profile.id, older!, 'reject')).toMatchObject({ ok: true });
+        expect(await decideApprovalAsInbox(home.profile.id, edit!, 'approve')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeUndefined());
+        await vi.waitFor(() => expect(controller().model.grants[0]).toMatchObject({
+            level: { value: 'edit' },
+            permissionDelegation: { value: false },
+        }));
     });
 
     it('settles the invitation decided first, even when another one was asked for before it', async () => {
@@ -1789,7 +1876,6 @@ describe('useLiveSessionAccessEditorController waiting approval', () => {
         await act(async () => { controller().actions.setAccessLevel(person, 'edit'); });
         await vi.waitFor(() => expect(controller().model.pendingApproval).toBeDefined());
         await act(async () => { controller().actions.requestRemove(person); });
-        await act(async () => { controller().actions.confirmRemove(person); });
         await vi.waitFor(() => expect(controller().model.grants).toHaveLength(0));
         expect(home.state.granted).toBe(false);
     });
@@ -1872,21 +1958,14 @@ describe('useLiveSessionAccessEditorController historical (0.2) Session', () => 
         expectNoDurableApproval(home, controller());
     });
 
-    it('offers its owner an explicit update that splits it through the one tuple owner without changing content', async () => {
+    it('updates the historical layout on the first press without changing content', async () => {
         const home = await setupHome({ sharing: true, encrypted: true });
         await storePredecessorSession(home);
-        await requireSharedActionConfirmation({ serverId: home.profile.id, accountId: MANAGER.accountId }, ['session.access.layout.update']);
         const controller = await mountController(home.profile.id, { metadataLayoutVersion: 0 });
         await vi.waitFor(() => expect(controller().model.historicalLayout).toEqual({ updating: false }));
 
-        const answer = holdNativeConfirmation();
         await act(async () => { controller().actions.updateHistoricalLayout?.(); });
-        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
-        expect(controller().model.historicalLayout?.error).toBeUndefined();
-        expect(home.state.metadataPatches).toHaveLength(0);
-        expectNoDurableApproval(home, controller());
-
-        await act(async () => { answer.resolve(true); });
+        expect(Modal.confirm).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(home.paths).toContain(`PATCH /v2/sessions/${SESSION_ID}`));
         await vi.waitFor(() => expect(controller().model.historicalLayout).toBeUndefined());
 

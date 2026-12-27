@@ -1,6 +1,5 @@
 import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type MachineDriveCaller, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
-import { isDeepStrictEqual } from "node:util";
 import { requiresPaidTeamSeat } from "@/app/teams/memberships/teamGrowth";
 import type { TeamRole } from "@/storage/enums.generated";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -544,7 +543,7 @@ export async function readSessionAccessTranscriptRowsInTx(
 export type SessionDeliveryAccess = ReadonlyMap<string, SessionDeliveryAccessRow>;
 
 // Keep Account-set filters within the portable bind budget.
-export const SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE = 100;
+const SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE = 100;
 
 async function readSessionDeliveryAccessRowInTx(tx: Tx, sessionId: string, accountIds: readonly string[]) {
     const pgReader = getPostgresSessionAccessRawReader(tx);
@@ -576,23 +575,6 @@ export async function readSessionDeliveryAccessInTx(tx: Tx, input: Readonly<{
         for (const accountId of batch) access.set(accountId, row);
     }
     return access;
-}
-
-/** Recheck the same Account batch immediately before publishing its presence frame. */
-export async function isSessionDeliveryAccessBatchCurrentInTx(tx: Tx, input: Readonly<{
-    sessionId: string;
-    recipientAccountIds: readonly string[];
-    expected: SessionDeliveryAccessRow;
-}>): Promise<boolean> {
-    const current = await readSessionDeliveryAccessRowInTx(tx, input.sessionId, input.recipientAccountIds);
-    if (!current) return false;
-    const authorizationFacts = (row: SessionDeliveryAccessRow) => ({
-        accountId: row.accountId,
-        ownerStatus: row.account.status,
-        shareable: isSessionTranscriptShareable(row),
-        grants: row.grants,
-    });
-    return isDeepStrictEqual(authorizationFacts(input.expected), authorizationFacts(current));
 }
 
 export interface ApplicableSessionGrant {

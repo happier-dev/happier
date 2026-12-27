@@ -45,6 +45,14 @@ export function projectSessionAccessPrincipal(principal: SessionAccessPrincipalS
             : { name: principal.name }) });
 }
 
+export function sessionAccessCredentialConsequencesForTeam(
+    consequences: readonly SessionTeamCredentialBindingConsequenceV1[],
+    teamId: string,
+    policy: SessionTeamCredentialBindingConsequenceV1['policy'],
+): readonly SessionTeamCredentialBindingConsequenceV1[] {
+    return consequences.filter(row => row.teamId === teamId && row.policy === policy);
+}
+
 /**
  * The Home's credential-consequence preview for one Team, spoken as the
  * confirmation copy the editor already uses.
@@ -60,7 +68,7 @@ export function projectSessionAccessCredentialConsequences(
     openedDisplayNames: Readonly<Record<string, string | null>> = {},
 ): readonly string[] {
     if (!consequences || scope.teamId === null) return [];
-    const affected = consequences.filter((row) => row.teamId === scope.teamId && row.policy === scope.policy);
+    const affected = sessionAccessCredentialConsequencesForTeam(consequences, scope.teamId, scope.policy);
     const names = affected.flatMap((row) => {
         const name = openedDisplayNames[row.resourceId];
         return name ? [name] : [];

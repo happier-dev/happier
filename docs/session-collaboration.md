@@ -287,8 +287,9 @@ manager-only `/v2/sessions/access-candidates/inspect` read. It batches the direc
 and delegates externality and the context Team's verdict to the same server policy owner
 as the grant writer. The reply also names the current context and reports its archive state;
 absence from an active-Team directory alone does not prove archiving. A Home without this
-read leaves context-scoped additions unavailable with a retry explanation. The grant writer
-still rechecks current policy when a change is submitted.
+read leaves context-scoped additions unavailable with a retry explanation. When a person
+chooses Add on an available row, the grant writer decides current policy and the editor
+shows any refusal on that row.
 
 ## Key delivery is a separate fact
 

@@ -96,7 +96,7 @@ function createSessionAccessActionSpecs() {
     inputSchema: SessionAccessEncryptionReprepareInputV1Schema, outputSchema: SessionAccessEncryptionPrepareResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.access.layout.update', approvalPolicy: { uiConfirmation: 'policy' }, approval: { result: 'optional', flow: 'deferred' },
+    id: 'session.access.layout.update', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
     confirmVerb: { key: 'common.update', fallback: 'Update' },
     title: 'Update historical Session sharing layout',
     safety: 'danger', sideEffectClass: 'danger', requiredAuthority: 'account_automation', executionPlacement: 'client',

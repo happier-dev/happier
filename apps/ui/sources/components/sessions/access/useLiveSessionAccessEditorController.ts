@@ -23,7 +23,7 @@ import { Modal } from '@/modal';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
 import { HappyError } from '@/utils/errors/errors';
-import { projectSessionAccessEditorSnapshot, sessionAccessSubjectKey } from './projectSessionAccessEditorSnapshot';
+import { projectSessionAccessEditorSnapshot, sessionAccessCredentialConsequencesForTeam, sessionAccessSubjectKey } from './projectSessionAccessEditorSnapshot';
 import { sessionAccessGrantMutation } from './sessionAccessGrantMutation';
 import { projectSessionAccessEncryptionSection } from './projectSessionAccessEncryptionSection';
 import { projectSessionAccessContextChange } from './projectSessionAccessContextChange';
@@ -459,7 +459,9 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         if (!snapshot?.effectiveAccess.capabilities.manageAccess) return;
         const key=sessionAccessSubjectKey(subject);
         // Only the same change waits for its approval. Removing never waits for an open invitation, not even this person's.
-        const approvalKey=`${mutation?'set':'remove'}:${key}`;
+        const approvalKey=mutation
+            ? `set:${key}:${mutation.accessLevel}:${mutation.canApprovePermissions}`
+            : `remove:${key}`;
         if(openHeldApproval(approvalKey))return;
         const previous=stateRef.current.operations[key];
         if(previous?.kind==='saving'||previous?.kind==='removing')return;
@@ -672,9 +674,6 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 navigate: (href) => routerRef.current.push(href as Href),
             })
             : externalSharingReason ? presentSessionAccessReason(externalSharingReason) : undefined);
-    // The picker passes the row's principal ref through to Add. Binding the
-    // preview to that reference gives it the row's lifetime, including search.
-    const [admittedCandidateRows] = React.useState(() => new WeakMap<PrincipalRefV1, SessionAccessEditorState['snapshot']>());
     const resolveCandidateAvailability = React.useCallback(async (
         rows: readonly SessionAccessCandidateRowModel[], signal?: AbortSignal,
     ): Promise<readonly SessionAccessCandidateRowModel[]> => {
@@ -691,13 +690,9 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 : result?.context?.archived ? {
                     code: decision.reason, message: t('session.access.contextTeamArchived', { team: result.context.name }),
                 } : presentSessionAccessReason(decision.reason);
-            if (reason) return { ...row, addition: { kind: 'blocked' as const, reason } };
-            if (row.addition.kind !== 'allowed' || signal?.aborted) return row;
-            const ref: PrincipalRefV1 = { ...row.principal.ref };
-            admittedCandidateRows.set(ref, snapshot);
-            return { ...row, principal: { ...row.principal, ref } };
+            return reason ? { ...row, addition: { kind: 'blocked' as const, reason } } : row;
         });
-    }, [admittedCandidateRows, inspectCandidatePolicy]);
+    }, [inspectCandidatePolicy]);
     const candidateSections = React.useMemo(() => directory.sections.map((section) => ({
         ...section,
         // Known rows have not yet been inspected in this resolver. Its returned page carries each verdict.
@@ -749,25 +744,9 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         retryDirectory:(kind)=>{directory.retry(kind);setDirectoryRevision(value=>value+1);},
         loadMore:(kind)=>directory.loadMore(kind),
         retryMutation,
-        addPrincipal:(subject)=>{void (async () => {
-            if (!isScopeCurrent()) return;
-            const snapshot = stateRef.current.snapshot;
-            if (snapshot?.primaryTeamId && admittedCandidateRows.get(subject) !== snapshot) {
-                const inspected = await inspectCandidatePolicy([subject]);
-                const result = inspected?.result;
-                if (!isScopeCurrent() || stateRef.current.snapshot !== snapshot) return;
-                const decision = result?.candidates.find((candidate) => sessionAccessSubjectKey(candidate.subject) === sessionAccessSubjectKey(subject));
-                if (!decision || decision.reason) {
-                    const reason = decision?.reason ? presentSessionAccessReason(decision.reason) : inspected?.reason ?? {
-                        code: 'session_access_context_policy_unavailable', message: t('session.access.contextPolicyUnavailable'),
-                    };
-                    dispatch({ type: 'operation', scopeKey, key: sessionAccessSubjectKey(subject),
-                        operation: { kind: 'error', error: { ...reason, retryable: false } } });
-                    return;
-                }
-            }
-            await mutate(subject,sessionAccessGrantMutation(subject,{accessLevel:'view',canApprovePermissions:false}),true);
-        })();},
+        addPrincipal:(subject)=>{
+            void mutate(subject,sessionAccessGrantMutation(subject,{accessLevel:'view',canApprovePermissions:false}),true);
+        },
         setAccessLevel:(subject,level)=>{
             const row=stateRef.current.snapshot?.grants.find(row=>sessionAccessSubjectKey(row.grant.subject)===sessionAccessSubjectKey(subject));
             if(!row?.allowedTransitions.accessLevels.includes(level))return;
@@ -779,8 +758,18 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             void mutate(subject,sessionAccessGrantMutation(subject,{accessLevel:row.grant.accessLevel,canApprovePermissions:enabled}));
         },
         requestRemove:(subject)=>{
-            const row=stateRef.current.snapshot?.grants.find(row=>sessionAccessSubjectKey(row.grant.subject)===sessionAccessSubjectKey(subject));
-            if(row?.allowedTransitions.canRemove)dispatch({type:'confirm',scopeKey,key:sessionAccessSubjectKey(subject)});
+            const snapshot = stateRef.current.snapshot;
+            const key = sessionAccessSubjectKey(subject);
+            const row = snapshot?.grants.find(row => sessionAccessSubjectKey(row.grant.subject) === key);
+            if (!snapshot || !row?.allowedTransitions.canRemove) return;
+            if (subject.kind === 'team') {
+                const consequences = snapshot.visibility === 'complete' ? snapshot.credentialBindingConsequences : undefined;
+                if (!consequences || sessionAccessCredentialConsequencesForTeam(consequences, subject.teamId, 'team_visibility_required').length > 0) {
+                    dispatch({ type: 'confirm', scopeKey, key });
+                    return;
+                }
+            }
+            void mutate(subject, null);
         },
         confirmRemove:(subject)=>{if(stateRef.current.confirmingRemoval===sessionAccessSubjectKey(subject))void mutate(subject,null);},
         cancelRemove:()=>dispatch({type:'confirm',scopeKey,key:null}),
@@ -796,7 +785,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         loadMoreRecipients,
         openPendingApproval,
         updateHistoricalLayout,
-    }),[admittedCandidateRows,confirmContext,directory,inspectCandidatePolicy,isScopeCurrent,loadMoreRecipients,mutate,openPendingApproval,prepareEncryptedAccess,refresh,retryMutation,scopeKey,setContext,toggleAllRecipients,updateHistoricalLayout]);
+    }),[confirmContext,directory,loadMoreRecipients,mutate,openPendingApproval,prepareEncryptedAccess,refresh,retryMutation,scopeKey,setContext,toggleAllRecipients,updateHistoricalLayout]);
     // Lane 04's existing projection names every grant principal; the encryption
     // resource deliberately carries no names, roles or avatars.
     const grantedDisplayNameForAccount=React.useCallback((accountId:string)=>{
