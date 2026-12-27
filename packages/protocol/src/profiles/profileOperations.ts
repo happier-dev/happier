@@ -1,6 +1,6 @@
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
 import { hasRetainedProfileAttachmentsV1 } from './convertRetainedProfileAttachmentsV1.js';
-import { ProfileRecordV1Schema, parseProfileRecordForMutationV1, hasChangedReadonlyProfileDefinitionV1, type ProfileRecordV1, type ProfileRowMutationV1, type ProfileLegacyCloneSourceV1 } from './profileRecordSchemaV1.js';
+import { buildProfileArtifactReferenceRecordV1, ProfileRecordV1Schema, parseProfileRecordForMutationV1, hasChangedReadonlyProfileDefinitionV1, type ProfileRecordV1, type ProfileRowMutationV1, type ProfileLegacyCloneSourceV1 } from './profileRecordSchemaV1.js';
 import { createLegacyProfileCloneRecordV1, isLegacyProfileSourcePreservingCloneV1, isBuiltInAiLaunchProfileV1, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, readAiLaunchProfileEnabledV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeProfileEnabledPreferenceV1, type AiLaunchProfile } from './read.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -374,6 +374,11 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       }
       return { status: 'listed' as const, profiles, complete: true as const };
     },
+    createArtifactReference: ({ artifactId, revision }: Readonly<{ artifactId: string; revision: ArtifactRevisionV1 }>) =>
+      ports.writeRecord({
+        record: buildProfileArtifactReferenceRecordV1(artifactId),
+        expectedRevision: 'absent', operation: 'create', expectedArtifactRevision: revision,
+      }),
     save: async (input: ProfileSaveInputV1): Promise<ProfileSaveResultV1> => {
       const opened = inventory();
       if (opened.status !== 'ready') return opened;

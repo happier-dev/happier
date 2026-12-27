@@ -6,7 +6,7 @@ import { LaunchProfileV2Schema } from './v2/schema.js';
 import { EnvVarRequirementSchema } from './environmentVariables.js';
 import { ProfileRecordIdV1Schema, ProfileRecordV1Schema, ProfileReferenceGuardRevisionV1Schema, ProfileRowRevisionV1Schema,
   ProfileSecretBindingOverridesV1Schema, ProfileLegacyCloneSourceV1Schema } from './profileRecordSchemaV1.js';
-import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
 import { ArtifactCallerAccessV1Schema } from '../artifacts/artifactAccessV1.js';
 import { TeamPrincipalRefV1Schema } from '../teams/principal.js';
 import type { createTeamLaunchProfileV1 } from '../launchProfiles/publishLaunchProfile.js';
@@ -22,7 +22,7 @@ import {
   DaemonProviderProfileMigrationConflictConfirmRequestV1Schema, DaemonProviderProfileMigrationConflictConfirmResponseV1Schema,
 } from '../rpc/providers.js';
 import { SHARED_SAVED_SECRET_REF_V1_PREFIX, formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
-import { PROFILE_ACTION_IDS_V1, type ProfileActionIdV1 } from './profileActionIdsV1.js';
+import { PROFILE_ACTION_IDS_V1, PROFILE_CREATE_ACTION_ID_V1, type ProfileActionIdV1 } from './profileActionIdsV1.js';
 export { PROFILE_ACTION_IDS_V1, isProfileActionIdV1, type ProfileActionIdV1 } from './profileActionIdsV1.js';
 
 export const ProfileActionIdV1Schema = lazyZodSchema(() => z.enum(PROFILE_ACTION_IDS_V1));
@@ -198,7 +198,11 @@ export type ProfileActionOutputByIdV1 = {
 };
 export type ProfileActionRequestV1 = {
   [TId in ProfileActionIdV1]: Readonly<{ actionId: TId; input: ProfileActionInputByIdV1[TId] }>;
-}[ProfileActionIdV1];
+}[ProfileActionIdV1] | Readonly<{
+  actionId: typeof PROFILE_CREATE_ACTION_ID_V1;
+  // The host can attach an acknowledged copy. Public Create still takes a Preset definition.
+  artifact: Readonly<{ artifactId: string; revision: ArtifactRevisionV1 }>;
+}>;
 
 /** Pair the discriminant with its schema before crossing the host execution port. */
 export function parseProfileActionRequestV1(actionId: ProfileActionIdV1, input: unknown): ProfileActionRequestV1 {
@@ -263,7 +267,11 @@ export function createProfileActionExecuteV1(ports: ProfileActionHostPortsV1) {
           ?? (ports.read ? await ports.read(request.input, context) : (await resolveOperations()).read(request.input));
         break;
       case 'launch_profiles.search': result = (await resolveOperations()).search(request.input); break;
-      case 'launch_profiles.create': {
+      case PROFILE_CREATE_ACTION_ID_V1: {
+        if ('artifact' in request) {
+          result = await (await resolveOperations()).createArtifactReference(request.artifact);
+          break;
+        }
         const { owner, ...input } = request.input;
         if (!owner) { result = await (await resolveOperations()).save(input); break; }
         if (!ports.createTeam) return unsupported();

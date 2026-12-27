@@ -151,7 +151,16 @@ async function setup() {
         const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
         const publication = published.find(value => url === communityIndexListingUrlV1(
             catalogUrl, value.slug, value.version));
-        if (!publication) return served.fetch(input, init);
+        if (!publication) {
+            const versions = published.filter(value => url === communityIndexListingUrlV1(catalogUrl, value.slug));
+            const latest = versions.at(-1);
+            if (!latest) return served.fetch(input, init);
+            return Response.json({ status: 'live',
+                summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind: latest.payload.kind, itemId: latest.slug,
+                    version: latest.version, title: latest.title },
+                markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+                versions: versions.map(value => ({ version: value.version, changelog: null, createdAt: 1 })) });
+        }
         publicRequests.push({ url, authorization: new Headers(init?.headers).get('authorization') });
         return Response.json({
             fetchedAt: 1,
@@ -558,4 +567,56 @@ it('publishes the Crew branches, private Role and Preset for another Account (Pr
             url: communityIndexListingUrlV1(catalogUrl, pointer.itemId, pointer.version), authorization: null,
         })));
     } finally { account.dispose(); }
+});
+
+it('keeps a Store Preset in the recipient’s Start as catalog across an update', async () => {
+    const { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema } = await import('@happier-dev/protocol/launchProfiles/launchProfileArtifactV1');
+    const { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const { readStoreArtifactCopyLineageV1 } = await import('@happier-dev/protocol/registries/registryCopyLineageV1');
+    const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+    const { readProfileCatalogProjection } = await import('@/sync/api/account/apiProfileCatalog');
+    const { readUiProfileCatalogSnapshot } = await import('@/sync/domains/profiles/aiLaunchProfileCollection');
+    const { updateStoreCopy } = await import('../community/adoptStoreItem');
+    const { scope, publish, served } = await setup();
+    const profileId = randomUUID();
+    const content = LaunchProfileArtifactV1Schema.parse({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Release checklist', createdAt: 1, updatedAt: 1,
+    } });
+    const publisherAccount = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    dispositions.push(() => publisherAccount.dispose());
+    const { artifactId } = await publisherAccount.createArtifactDocument({
+        artifactId: randomUUID(), header: buildLaunchProfileArtifactHeaderV1(content), body: JSON.stringify(content),
+    });
+    const { source } = await publish(artifactId);
+    expect(await recordArtifactPublishedAs(scope, artifactId, {
+        listingId: source.itemId, indexUrl: catalogUrl,
+    }, new AbortController().signal)).toBe(true);
+    const original = await publisherAccount.readArtifact(artifactId, { fresh: true });
+    if (original?.headerVersion === undefined || original.bodyVersion === undefined) throw new Error('Missing published Preset');
+    const updated = { ...content, profile: { ...content.profile, name: 'Release checklist with signoff', updatedAt: 2 } };
+    expect(await publisherAccount.updateArtifactDocument({
+        artifactId, expectedRevision: { headerVersion: original.headerVersion, bodyVersion: original.bodyVersion },
+        header: { ...original.rawHeader, ...buildLaunchProfileArtifactHeaderV1(updated) }, body: JSON.stringify(updated),
+    })).toMatchObject({ ok: true });
+    const later = await publish(artifactId);
+    expect(later.source.version).not.toBe(source.version);
+
+    await served.switchAccount('home', recipient);
+    const recipientScope = { ...scope, accountId: recipient };
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, recipientScope);
+    const copyId = await adoptStoreWave2Artifact('launchProfile', source, account.accountLifetime).finally(() => account.dispose());
+    expect(copyId).not.toBe(artifactId);
+    expect(copyId).not.toBe(profileId);
+    const catalog = readUiProfileCatalogSnapshot(await readProfileCatalogProjection(recipientScope));
+    expect(catalog.available).toBe(true);
+    expect(catalog.profiles).toEqual([expect.objectContaining({ id: copyId, name: content.profile.name, artifactId: copyId })]);
+
+    const reopened = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, recipientScope);
+    try {
+        expect(await updateStoreCopy('launchProfile', later.source, copyId, reopened.accountLifetime)).toBe(copyId);
+        const installed = await reopened.readArtifact(copyId, { fresh: true });
+        expect(readStoreArtifactCopyLineageV1(installed?.rawHeader)).toMatchObject({ source: later.source });
+    } finally { reopened.dispose(); }
+    const refreshed = readUiProfileCatalogSnapshot(await readProfileCatalogProjection(recipientScope));
+    expect(refreshed.profiles).toEqual([expect.objectContaining({ id: copyId, name: updated.profile.name, artifactId: copyId })]);
 });

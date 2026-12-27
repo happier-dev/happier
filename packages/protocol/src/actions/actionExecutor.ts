@@ -410,7 +410,8 @@ import { prepareWidgetDefinitionPublicationV1 } from '../widgets/widgetDefinitio
 import type { HomeHubLayoutActionId } from './specs/homeHub.js';
 import { executeWorkBoardActionV1 } from '../boards/executeWorkBoardActionV1.js';
 import { LaunchProfilePublishInputV1Schema } from '../launchProfiles/publishLaunchProfile.js';
-import { isProfileActionIdV1, parseProfileActionRequestV1, savesOtherLaunchProfileApprovalV1 } from '../profiles/profileActionsV1.js';
+import { isProfileActionIdV1, parseProfileActionRequestV1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1, savesOtherLaunchProfileApprovalV1 } from '../profiles/profileActionsV1.js';
+import { PROFILE_CREATE_ACTION_ID_V1 } from '../profiles/profileActionIdsV1.js';
 import { isMcpServerActionIdV1 } from '../mcp/servers/serverActionIdsV1.js';
 import { isProviderActionIdV1, parseProviderActionRequestV1 } from '../providers/providerActionsV1.js';
 import { isRemoteHostActionIdV1, REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1, type RemoteHostActionRequestV1 } from '../remoteHosts/remoteHostActionsV1.js';
@@ -7514,6 +7515,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...(ctx.signal ? { signal: ctx.signal } : {}) });
           return readActionFailureEnvelope(updated) ?? { ok: true, result: { artifactId: replaceArtifactId } };
         }
+        const registerPreset = kind === 'launchProfile' ? deps.profileActionExecute : undefined;
         const copy = materializeStoreItemCopyV1({ kind, source }, listing.data.item, deps.randomUUID(), { serverId, accountId });
         if (!copy) return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
         ctx.signal?.throwIfAborted();
@@ -7524,6 +7526,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const receipt = ArtifactActionOutputSchemasV1[ARTIFACT_CREATE_ACTION_ID_V1].safeParse(created);
         if (!receipt.success || receipt.data.artifactId !== copy.artifactId) {
           return invalidActionOutputFailure(receipt.success ? undefined : receipt.error);
+        }
+        if (registerPreset) {
+          const registered = await registerPreset({ actionId: PROFILE_CREATE_ACTION_ID_V1, artifact: receipt.data }, ctx);
+          if (!registered.ok) return { ...registered, effectAttempted: true };
+          const saved = PROFILE_ACTION_OUTPUT_SCHEMAS_V1[PROFILE_CREATE_ACTION_ID_V1].safeParse(registered.result);
+          if (!saved.success) return { ...invalidActionOutputFailure(saved.error), effectAttempted: true };
+          if (saved.data.status !== 'updated') {
+            const code = saved.data.status === 'conflict' ? 'version_mismatch' : saved.data.reason;
+            return { ok: false, errorCode: code, error: code, details: saved.data, effectAttempted: true };
+          }
         }
         if (useSource) await recordStoreCommunityUseV1(useSource, homeIndexUrl, source.itemId, deps, ctx);
         return { ok: true, result: { artifactId: receipt.data.artifactId } };

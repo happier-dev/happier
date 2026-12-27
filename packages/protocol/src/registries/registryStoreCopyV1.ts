@@ -6,6 +6,7 @@ import { ASSET_PACK_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { freezeWave2StoreArtifactContentV1, hashWave2StoreCopyContentV1, isUnchangedWave2StoreCopyContentV1 } from '../artifacts/artifactSharingV1.js';
 import { materializeWorkBoardArtifactV1, readWorkBoardArtifactV1 } from '../boards/workBoardArtifactV1.js';
 import { readBotTemplateArtifactV1 } from '../bots/templates/botTemplateV1.js';
+import { buildLaunchProfileArtifactHeaderV1, readLaunchProfileArtifactV1 } from '../launchProfiles/launchProfileArtifactV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { buildWidgetDefinitionArtifactHeaderV1 } from '../widgets/widgetDefinitionArtifactV1.js';
 import { WidgetDefinitionV1StoredSchema } from '../widgets/widgetDefinitionV1.js';
@@ -95,6 +96,12 @@ export function materializeStoreItemCopyV1(
     nextHeader = {
       ...buildWidgetDefinitionArtifactHeaderV1(remapped),
     };
+    nextBody = JSON.stringify(remapped);
+  } else if (kind === 'launchProfile') {
+    const preset = readLaunchProfileArtifactV1({ artifactId, header: nextHeader, body: nextBody });
+    if (!preset) throw new Error('invalid_payload');
+    const remapped = { ...preset, profile: { ...preset.profile, id: artifactId } };
+    nextHeader = buildLaunchProfileArtifactHeaderV1(remapped);
     nextBody = JSON.stringify(remapped);
   } else if (kind === 'botTemplate') {
     if (!readBotTemplateArtifactV1({ header: nextHeader, body: nextBody })) {

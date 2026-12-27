@@ -67,6 +67,11 @@ export const ProfileRecordV1Schema = lazyZodSchema(() => z.strictObject({
   }
 })));
 export type ProfileRecordV1 = z.infer<typeof ProfileRecordV1Schema>;
+
+export function buildProfileArtifactReferenceRecordV1(artifactId: string): ProfileRecordV1 {
+  return ProfileRecordV1Schema.parse({ v: 1, id: artifactId, definition: { kind: 'artifact', artifactId },
+    enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} });
+}
 export const StoredProfileRecordV1Schema: typeof ProfileRecordV1Schema = createStoredReadSchema(ProfileRecordV1Schema);
 
 /** Code-owned current presets admit only private attachments, never a changed definition. */

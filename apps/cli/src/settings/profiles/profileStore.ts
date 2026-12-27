@@ -1,11 +1,16 @@
 import { readHomeStackSkillHeadersV1 } from '@happier-dev/protocol/prompts/library/skills/convertStackSkillEntriesV1';
 import axios from '@/api/client/credentialAxios';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import type { ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PROFILE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/profiles/profileActionIdsV1';
+import { readSignedHomeAuthorizationHttpError, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { randomBytes } from 'node:crypto';
 import { loadProfileCatalogV1, openActiveProfileCatalogRecordV1, type ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { isLegacyProfileSourcePreservingCloneV1, loadAiLaunchProfileArtifacts, removeProfilePreferenceReferencesV1, readEffectiveProfileSecretBindingsV1 } from '@happier-dev/protocol/profiles/read';
 import { prepareBuiltinProfileAttachmentV1, readAdmittedProfileRecordV1 } from '@happier-dev/protocol/profiles/profileOperations';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, ProfileRowsListResponseV1Schema, ProfileReferenceGuardReadResponseV1Schema,
-  ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, sealProfileRecordContentV1,
+  ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, sealProfileRecordContentV1, buildProfileArtifactReferenceRecordV1,
   parseProfileRecordForMutationV1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowReadWithTransferV1Schema,
   PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileProviderConversionMutationV1Schema, ProfileProviderConversionResponseV1Schema,
   type ProfileProviderConversionMutationV1, type ProfileProviderConversionResponseV1, type ProfileRecordV1,
@@ -101,24 +106,46 @@ export function createCliProfileStoreForOperation(input: Readonly<{
     signal: input.signal, assertCurrent });
 }
 
-function createCapturedCliProfileStore(input: Readonly<{
+export async function registerCliSignedStorePresetV1(input: Readonly<{
+  artifactId: string; revision: ArtifactRevisionV1; credentials: StoredCredentials;
+  signed: ExternalActionRequesterHttpProjectionV1; signal?: AbortSignal;
+}>): Promise<ProfileRowMutationResponseV1> {
+  const { artifactId, revision, signed, signal } = input;
+  const { readStorageContext, mutateRecord } = createProfileRowTransport({ ...input, serverHttpBaseUrl: signed.serverHttpBaseUrl,
+    assertCurrent: () => signal?.throwIfAborted() });
+  // Store publication strips private secret bindings. The copy receipt already
+  // captures the Artifact this row references, so no catalog load is needed.
+  const context = await readStorageContext();
+  return mutateRecord({ id: artifactId, operation: 'create', expectedRevision: 'absent',
+    content: sealProfileRecordContentV1({ ...context, writePolicy: context.admittedWritePolicy,
+      record: buildProfileArtifactReferenceRecordV1(artifactId) }),
+    artifactRevision: { artifactId, ...revision }, referencedSavedSecretIds: [], savedSecretRevisions: [] });
+}
+
+function createProfileRowTransport(input: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
-  operationContext?: SavedSecretOperationContextV1;
+  signed?: ExternalActionRequesterHttpProjectionV1;
   assertCurrent(): void;
-}>): CliProfileStore {
+}>) {
   const base = input.serverHttpBaseUrl.replace(/\/+$/, '');
   const assertCurrent = input.assertCurrent;
   const verifyCurrent = async () => {
     assertCurrent();
   };
-  const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
-    'Content-Type': 'application/json' };
+  const headers = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
+    const signed = input.signed;
+    const authorization = signed
+      ? await signed.createRequestHeaders({ effectActionId: PROFILE_CREATE_ACTION_ID_V1, method, path, body, signal: input.signal })
+      : { Authorization: `Bearer ${input.credentials.token}` };
+    if (!authorization) throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' });
+    return { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization, 'Content-Type': 'application/json' };
+  };
   const request = async (path: string, body?: unknown, addressedRead = false) => {
     await verifyCurrent();
-    const options = { headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true };
+    const options = { headers: await headers(body === undefined ? 'GET' : 'POST', path, body), ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true };
     const response = body === undefined ? await axios.get(`${base}${path}`, options)
       : await axios.post(`${base}${path}`, body, options).catch(cause => {
-        if (addressedRead) throw cause;
+        if (addressedRead || cause instanceof SignedHomeAuthorizationHttpError) throw cause;
         // A dispatched mutation may already have committed; no automatic replay.
         throw new ProfileAccountTransportError('outcome_unknown', 'Profile mutation outcome is unknown');
       });
@@ -127,6 +154,10 @@ function createCapturedCliProfileStore(input: Readonly<{
     if (body === undefined || addressedRead) await verifyCurrent();
     if (addressedRead && (response.status === 404 || response.status === 400)) return null;
     if (response.status < 200 || response.status >= 300 && response.status !== 409) {
+      if (input.signed && (response.status === 401 || response.status === 403)) {
+        const refusal = readSignedHomeAuthorizationHttpError(response.status, response.data, path);
+        if (refusal) throw refusal;
+      }
       throw new ProfileAccountTransportError(
         response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
           : response.status === 404 ? 'unsupported' : 'unreachable',
@@ -141,16 +172,27 @@ function createCapturedCliProfileStore(input: Readonly<{
       signal: input.signal, shouldContinue: () => {
         assertCurrent();
         return true;
-      }, authorizationHeaders: headers });
+      }, authorizationHeaders: await headers('GET', ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1),
+      ...(input.signed ? { predecessor: 'exclude' } : {}) });
     await verifyCurrent();
     return context;
   };
+  const mutateRecord = async (mutation: ProfileRowMutationV1) => ProfileRowMutationResponseV1Schema.parse(await request(
+    PROFILE_RECORDS_ROUTE_V1, ProfileRowMutationV1Schema.parse(mutation)));
+  return { base, verifyCurrent, request, readStorageContext, mutateRecord };
+}
+
+function createCapturedCliProfileStore(input: Readonly<{
+  credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
+  operationContext?: SavedSecretOperationContextV1;
+  assertCurrent(): void;
+}>): CliProfileStore {
+  const assertCurrent = input.assertCurrent;
+  const { base, verifyCurrent, request, readStorageContext, mutateRecord } = createProfileRowTransport(input);
   const readPage = async (cursor?: string) => ProfileRowsListResponseV1Schema.parse(await request(
     `${PROFILE_ROWS_ROUTE_V1}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`));
   const readReferenceGuard = async () => ProfileReferenceGuardReadResponseV1Schema.parse(await request(`${PROFILE_ROWS_ROUTE_V1}/reference-guard`));
   const readTransfer = async () => ProfileTransferRowReadResponseV1Schema.parse(await request(PROFILE_TRANSFER_ROUTE_V1));
-  const mutateRecord = async (mutation: ProfileRowMutationV1) => ProfileRowMutationResponseV1Schema.parse(await request(
-    PROFILE_RECORDS_ROUTE_V1, ProfileRowMutationV1Schema.parse(mutation)));
   const prepareAttachmentConversion = async (): Promise<RetainedProfileAttachmentConversionV1 | undefined> => {
     const accountId = readAccountIdFromToken(input.credentials.token);
     if (!accountId) return undefined;

@@ -1,3 +1,4 @@
+import { PROFILE_CREATE_ACTION_ID_V1 } from '../../profiles/profileActionIdsV1.js';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 as ids, STORE_ADOPT_ACTION_ID_V1 } from '../actionIds.js';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { StoreAdoptInputV1Schema, StoreAdoptResultV1Schema } from '../../registries/registryStoreCopyV1.js';
@@ -97,7 +98,7 @@ function publisherActionRow<T extends PreNormalizedActionSpec>(row: T, inputSche
 const adoptStoreItem = {
   id: STORE_ADOPT_ACTION_ID_V1,
   title: 'Copy Store item',
-  executionChildEffects: [ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, ids.use],
+  executionChildEffects: [ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, PROFILE_CREATE_ACTION_ID_V1, ids.use],
   description: 'Copy one pinned Store item into the requesting Account, or update an earlier copy of it to that version.',
   safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', returnsContent: 'none',
   approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' },

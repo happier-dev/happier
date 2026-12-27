@@ -214,7 +214,9 @@ import { deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSpawnSessionId
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { activeWorkflowRunStates, isWorkflowRunHeldByMachine } from '@/app/workflows/workflowRunHeldByMachine';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
-import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, CREW_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROFILE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/profiles/profileActionIdsV1';
+import { buildProfileArtifactReferenceRecordV1, PROFILE_RECORDS_ROUTE_V1, ProfileRowMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, CREW_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { CREW_DELETE_ACTION_ID_V1, isCrewActionIdV1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
@@ -5775,6 +5777,21 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             const request = bindHomeDomainActionHttpRequestV1(verified.effectActionId, slug.data);
             return request.path === proof.path && request.method === proof.method.toUpperCase()
                 && sameManagedInput(request.body, proof.body);
+        }
+        if (verified.effectActionId === PROFILE_CREATE_ACTION_ID_V1) {
+            if (proof.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+            if (proof.method.toUpperCase() !== 'POST' || proof.path !== PROFILE_RECORDS_ROUTE_V1) return false;
+            const parsed = ProfileRowMutationV1Schema.safeParse(proof.body);
+            if (!parsed.success || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, parsed.data)) return false;
+            const { id, operation, content, artifactRevision, referencedSavedSecretIds, savedSecretRevisions } = parsed.data;
+            if (operation !== 'create' || artifactRevision?.artifactId !== id || !content
+                || referencedSavedSecretIds.length || savedSecretRevisions?.length) return false;
+            if (content.t === 'plain' && !sameManagedInput(content.v, buildProfileArtifactReferenceRecordV1(id))) return false;
+            // The row transaction owns revision and reference validation. The signed purpose only
+            // admits registration of a Preset Artifact owned by this requester.
+            const artifact = await db.artifact.findFirst({ where: { id, accountId: verified.binding.accountId, ownerTeamId: null, deletedAt: null },
+                select: { kind: true } });
+            return artifact !== null && decodeArtifactKindV1(artifact.kind).kindHint === LAUNCH_PROFILE_ARTIFACT_KIND_V1;
         }
         return verified.effectActionId === ARTIFACT_CREATE_ACTION_ID_V1 && isOrdinaryArtifactCreateHttpPurpose(proof);
     }
