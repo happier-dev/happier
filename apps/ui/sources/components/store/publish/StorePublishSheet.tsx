@@ -386,9 +386,12 @@ export function StorePublishSheet(
   const coverKey = storeGalleryMetadata(draft.gallery).cover;
   const cover = draft.gallery?.items.find(item => item.key === coverKey);
   const preview = <PublicationCardPreview card={{
-    title, summary, byline, kind: publication.registryKind, newListing: !publishedAs,
+    title, summary, byline, kind: publication.registryKind, newListing: !publishedAs && !toFile,
     coverUri: cover ? storeGalleryImageUri(cover) : undefined,
   }} />;
+
+  // A catalog file is not a listing, so its words speak of the file.
+  const wording = toFile ? 'capabilities.store.community.publish.file' : 'capabilities.store.community.publish';
 
   const { payload } = publication;
   const workflowSetup = React.useMemo(() => readStoreWorkflowSetup(payload), [payload]);
@@ -403,12 +406,13 @@ export function StorePublishSheet(
   const content = isStoreArtifactPayload(payload) || isStoreExactDocumentPayload(payload) || payload.kind === 'asset' ? (
     <View style={styles.section} testID="store.publish.content">
       {payload.kind === 'designTemplate' ? null : <View style={styles.asideHead}>
-        <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.contentTitle')}</Text>
+        <Text variant="label" emphasis="semiBold">{t(`${wording}.contentTitle`)}</Text>
         {publicDraft ? <Text variant="meta" style={styles.quiet}>
           {t('capabilities.store.community.publish.contentHint')}
         </Text> : null}
       </View>}
-      <StorePayloadPreview payload={payload} title={props.name} exact bounded collapseVisual={payload.kind === 'designTemplate'} />
+      <StorePayloadPreview payload={payload} title={props.name} exact bounded collapseVisual={payload.kind === 'designTemplate'}
+        exactLabel={toFile ? t(`${wording}.contentTitle`) : undefined} />
     </View>
   ) : null;
 
@@ -516,7 +520,7 @@ export function StorePublishSheet(
           {/* The same free-text Category My listings edits later; it files the listing in the Store. */}
           <HappierField
             label={t('capabilities.store.community.publish.categoryLabel')}
-            hint={t('capabilities.store.community.publish.categoryHint')}
+            hint={t(`${wording}.categoryHint`)}
             theme={pluginTheme}
           >
             <HappierTextField
@@ -530,7 +534,7 @@ export function StorePublishSheet(
           </HappierField>
           <HappierField
             label={t('capabilities.store.community.publish.summaryLabel')}
-            hint={t('capabilities.store.community.publish.summaryHint')}
+            hint={t(`${wording}.summaryHint`)}
             theme={pluginTheme}
           >
             <HappierTextField
@@ -589,7 +593,7 @@ export function StorePublishSheet(
           </HappierField>}
           <HappierField
             label={t('capabilities.store.community.publish.licenceLabel')}
-            description={t('capabilities.store.community.publish.licenceHint')}
+            description={t(`${wording}.licenceHint`)}
             theme={pluginTheme}
           >
             <HappierRadioChoiceList<StorePublishLicence>
@@ -605,7 +609,7 @@ export function StorePublishSheet(
           </HappierField>
           <HappierField
             label={t('capabilities.store.community.publish.bylineLabel')}
-            hint={t('capabilities.store.community.publish.bylineHint')}
+            hint={t(`${wording}.bylineHint`)}
             theme={pluginTheme}
           >
             <HappierTextField
@@ -623,7 +627,7 @@ export function StorePublishSheet(
           <View style={styles.asideHead}>
             <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.previewTitle')}</Text>
             {publicDraft ? <Text variant="meta" style={styles.quiet}>
-              {t('capabilities.store.community.publish.previewHint')}
+              {t(`${wording}.previewHint`)}
             </Text> : null}
           </View>
           {/* The card fills its parent; here it keeps its own height instead of the column's. */}
@@ -653,7 +657,7 @@ export function StorePublishSheet(
             </View>
             {publication.removed.length === 0 ? (
               <Text variant="meta" style={styles.quiet}>
-                {t('capabilities.store.community.publish.removedNothing')}
+                {t(`${wording}.removedNothing`)}
               </Text>
             ) : (
               publication.removed.map((item) => (

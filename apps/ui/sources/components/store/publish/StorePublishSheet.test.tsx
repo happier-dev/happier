@@ -590,6 +590,7 @@ describe('Publish to Store', () => {
     const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }));
     try {
       const facts = () => screen.getTextContent().split(t('capabilities.store.community.publish.previewHint'))[1];
+      expect(facts()).toContain(t('capabilities.store.community.listing.likes', { count: 0, shown: '0' }));
       expect(facts()).toContain(t('capabilities.store.community.publish.licence'));
       expect(facts()).not.toContain(t('capabilities.store.community.publish.byline'));
       expect(screen.getTextContent()).not.toContain('line-icons');
@@ -623,6 +624,13 @@ describe('Publish to Store', () => {
       undefined, []);
     try {
       expect(screen.findByTestId('store.publish.notice')).toBeNull();
+      // Nothing here is listed in a Store: no likes, and each hint speaks of the file.
+      const shown = screen.getTextContent();
+      expect(shown).not.toContain(t('capabilities.store.community.listing.likes', { count: 0, shown: '0' }));
+      for (const hint of ['previewHint', 'categoryHint', 'summaryHint', 'licenceHint', 'bylineHint', 'contentTitle', 'removedNothing'] as const) {
+        expect(shown).not.toContain(t(`capabilities.store.community.publish.${hint}`));
+        expect(shown).toContain(t(`capabilities.store.community.publish.file.${hint}`));
+      }
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
       screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
       screen.changeTextByTestId('store.publish.category', 'Shapes & icons');
