@@ -30,7 +30,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { logger } from '@/ui/logger';
-import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse, storedDocumentHeaderRow } from '@/testkit/http/artifactHome';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -1174,6 +1174,7 @@ it.each([
         replyTarget: { kind: 'message', messageId: 'other-source-quote' } } })).toBeNull();
       expect(await verifyQuestion({ ...questionRequest, request: { ...questionRequest.request,
         content: sealSessionStoredContent({ ...opinionCrypto, payload: content }) } })).toBeNull();
+      artifacts.set('doc-1', (await storedDocumentHeaderRow({ id: 'doc-1', ownerAccountId: 'owner', mode, credentials })).row);
       for (const operation of ['doc-root', 'doc-proposal'] as const) {
         phase = operation;
         secondKeyResults.length = 0;

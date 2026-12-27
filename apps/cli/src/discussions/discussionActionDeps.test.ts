@@ -61,8 +61,7 @@ import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecove
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { openDiscussionArtifactWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
-import { sealArtifactHeaderForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
-import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { artifactReadResponse, storedDocumentHeaderRow } from '@/testkit/http/artifactHome';
 import { deriveKey } from '@/utils/deriveKey';
 import { openSessionStoredContent, sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -162,19 +161,16 @@ async function discussionCreateFixture(mode: 'plain' | 'e2ee',
 /** What the sharing person's own record names for this Discussion. */
 const sharedWith = (...accountIds: string[]) => setItemShareAudiencesV1(emptyItemSharesV1('discussion'), [{ id: discussionId, audience: { accountIds, teamIds: [], groupIds: [] } }]);
 
-/** The Home serves a Document whose encrypted header names its owner; the header's seal and reader stay real. */
-async function serveCommentedDocument(artifactId: string, ownerAccountId: string) {
-  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
-  if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource');
-  const header = encodeBase64(encryptWithDataKey(sealArtifactHeaderForV1({ kind: 'markdown', title: 'Notes' }, { artifactId, ownerAccountId }), resource.dataKey), 'base64');
+/** The Home serves a plain Document, or one whose encrypted header names its owner; the header's seal and reader stay real. */
+async function serveCommentedDocument(artifactId: string, ownerAccountId: string, mode: 'plain' | 'e2ee' = 'e2ee') {
+  const { row, dataKey } = await storedDocumentHeaderRow({ id: artifactId, ownerAccountId, mode, credentials });
   const postBefore = axiosPost.getMockImplementation();
   onTestFinished(() => { if (postBefore) axiosPost.mockImplementation(postBefore); else axiosPost.mockReset(); });
   axiosPost.mockImplementation(async (url: string, body: unknown) => {
     if (new URL(url).pathname !== '/v1/artifacts/read') throw new Error(`Unexpected request: ${url}`);
-    return artifactReadResponse(body, id => id === artifactId ? { id, header, headerVersion: 1, bodyVersion: 1, dataEncryptionKey: resource.dataEncryptionKey,
-      seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId, access: 'view', encryptionMode: 'e2ee', publicAudience: 'none', kind: null, kindHint: null } : null);
+    return artifactReadResponse(body, id => id === artifactId ? row : null);
   });
-  return resource.dataKey;
+  return dataKey;
 }
 
 /** The Home keeps the opaque record; its seal, version and reader stay real. */
@@ -1319,9 +1315,10 @@ describe('Home Discussion resource transport', () => {
     expect(paths.filter(path => path.endsWith('/data-key/envelopes'))).toHaveLength(0);
   });
 
-  it.each(['plain', 'e2ee'] as const)('composes Doc comments and proposals through the real %s codec and rejoins an uncertain root', async mode => {
-    const { caller, homeId, currentnessResponse } = await discussionCreateFixture(mode);
-    if (mode === 'e2ee') await serveCommentedDocument('doc-1', 'doc-owner');
+  // The comment is stored like its Document, also when the writer's Account is encrypted.
+  it.each([['plain', 'plain'], ['e2ee', 'e2ee'], ['plain', 'e2ee']] as const)('composes %s Doc comments and proposals from a %s Account and rejoins an uncertain root', async (mode, accountMode) => {
+    const { caller, homeId, currentnessResponse } = await discussionCreateFixture(accountMode);
+    await serveCommentedDocument('doc-1', 'doc-owner', mode);
     const passage = { ref: { kind: 'doc' as const, serverId: 'server-1', artifactId: 'doc-1' },
       revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 6 }, quote: 'Secret' };
     const comment = { kind: 'doc_passage_comment', passage, content };
@@ -2270,6 +2267,33 @@ describe('Home Discussion resource transport', () => {
       requestId: authorization.binding.requestId, method: 'GET', path: '/v1/discussions', publicKey: keyPair.publicKey,
       signature: String(request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]),
     })).toBe(true);
+  });
+
+  it('sends a Doc comment signed for somebody else without opening the Doc as this computer\'s owner', async () => {
+    const keyPair = tweetnacl.sign.keyPair();
+    const target = { kind: 'session' as const, sessionId: 'executor-session' };
+    const authorization = { v: 1, token: 'execution-proof', binding: {
+      serverIdentityId: 'server-1', accountId: 'requester', principalId: 'principal-1', credentialId: 'credential-1',
+      grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine-1', actionId: 'discussion.create', requestId: 'request-1',
+      custodianAccountId: 'custodian', installationId: 'installation-1', requestEnvelopeDigest: 'd'.repeat(43), target,
+    } } satisfies ExternalActionExecutionAuthorizationV1;
+    const doc = { ref: { kind: 'doc' as const, serverId: 'server-1', artifactId: 'doc-1' }, revision: { headerVersion: 1, bodyVersion: 1 } };
+    const created: unknown[] = [];
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: unknown }) => {
+      if (readDiscussionCurrentnessFixture(new URL(request.url))) return { status: 200, data: currentness('plain') };
+      if (request.method === 'POST') created.push(DiscussionCreateRequestV1Schema.parse(request.data));
+      return { status: 403, data: { error: 'discussion_post_denied' } };
+    });
+    const custodian = `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
+    expect(await action({ credentials: { token: custodian, encryption: null }, serverIdentityId: 'server-1',
+      externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: 'installation-1',
+    })({ actionId: 'discussion.create', input: { ...createInput, firstMessage: { ...createInput.firstMessage, replyTarget: { kind: 'doc_passage', doc } } },
+      context: { serverId: 'server-1', surface: 'cli', authority: 'account_automation',
+        externalActionCredential: { accountId: 'requester', principalId: 'principal-1', credentialId: 'credential-1', grant: authorization.binding.grant },
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target } }))
+      .toMatchObject({ ok: false, errorCode: 'discussion_post_denied' });
+    expect(created).toMatchObject([{ firstMessage: { content: { t: 'plain' } } }]);
+    expect(axiosPost).not.toHaveBeenCalled();
   });
 
   it('never publishes an Agent result through a human HTTP fallback', async () => {

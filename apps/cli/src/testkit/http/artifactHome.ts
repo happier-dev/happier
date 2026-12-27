@@ -1,3 +1,7 @@
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { sealArtifactHeaderForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactKindCoverageV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 
@@ -14,6 +18,17 @@ export function artifactListResponse<T>(url: string, items: readonly T[]): reado
   const { searchParams } = new URL(url, 'http://home.test');
   return ['kind', 'kinds', 'browserListed', 'approvalStates', 'approvalSessionIds', 'unclassified']
     .some(name => searchParams.has(name)) ? artifactKindListResponse(items) : items;
+}
+
+/** A stored Document as the Home keeps it; its header is sealed, or left plain, by the real codec. */
+export async function storedDocumentHeaderRow(input: Readonly<{ id: string; ownerAccountId: string; mode: 'plain' | 'e2ee'; credentials: Parameters<typeof createResourceDataKey>[0]['credentials'] }>) {
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: input.credentials, mode: input.mode });
+  const title = { kind: 'markdown', title: 'Notes' } as const;
+  const header = resource.mode === 'plain' ? encodePlainArtifactStoredContent(title)
+    : encodeBase64(encryptWithDataKey(sealArtifactHeaderForV1(title, { artifactId: input.id, ownerAccountId: input.ownerAccountId }), resource.dataKey), 'base64');
+  return { dataKey: resource.dataKey, row: { id: input.id, header, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    dataEncryptionKey: resource.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: input.ownerAccountId, access: 'view',
+    encryptionMode: input.mode, publicAudience: 'none', kind: null, kindHint: null } };
 }
 
 type ArtifactRow = Readonly<{ id: string }> & Readonly<Record<string, unknown>>;

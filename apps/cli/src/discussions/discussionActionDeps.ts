@@ -598,7 +598,8 @@ export function createDiscussionActionDeps(options: Readonly<{
         const commentedItem = commentedArtifactId && actsForOwnAccount && args.expectedItemEncryptionMode !== 'plain'
           ? await runWithServerHttpBaseUrl(serverUrl, () => createCredentialedAccountArtifactStore(options.credentials,
             { serverIdentityId: options.serverIdentityId }).openCommentedItem(commentedArtifactId, signal)) : null;
-        if (followsItemMode && !existing && !args.expectedItemEncryptionMode && !commentedItem) return failure('discussion_content_unavailable');
+        // Signed for somebody else, the item can't be read here: their Account's mode applies, and the Home refuses one that doesn't match.
+        if (followsItemMode && actsForOwnAccount && !existing && !args.expectedItemEncryptionMode && !commentedItem) return failure('discussion_content_unavailable');
         let ownerContentPublicKeyFingerprint: string | undefined;
         let taskKey: DiscussionCreateRequestV1['taskKey'] = existing?.taskKey ? { wrappedDiscussionKey: existing.taskKey.wrappedDiscussionKey } : undefined;
         let key: ResourceDataKey;

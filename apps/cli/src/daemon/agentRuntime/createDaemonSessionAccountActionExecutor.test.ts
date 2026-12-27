@@ -691,6 +691,11 @@ describe('daemon Session Account authority', () => {
         data: { session: ownedSessionRecord() } };
       throw new Error(`Unexpected Doc custody GET ${path}`);
     });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => id === artifact.id ? artifact : null);
+      throw new Error(`Unexpected Doc custody POST ${path}`);
+    });
     const http = vi.spyOn(axios, 'request').mockImplementation(async request => {
       const path = new URL(String(request.url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200,

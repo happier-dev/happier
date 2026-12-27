@@ -6,7 +6,7 @@ import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { artifactReadResponse, storedDocumentHeaderRow } from '@/testkit/http/artifactHome';
 import { createDiscussionActionDeps } from './discussionActionDeps';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -99,6 +99,7 @@ it.each([
       machineId: 'synthetic-machine', actionId: 'discussion.create', requestId: 'approved-create', sessionInputSource,
     } });
   const artifacts = new Map<string, { id: string } & Record<string, unknown>>();
+  artifacts.set('design', (await storedDocumentHeaderRow({ id: 'design', ownerAccountId: accountId, mode: 'e2ee', credentials })).row);
   const home = createServer(async (req, res) => {
     const path = req.url?.split('?')[0] ?? '';
     res.setHeader('content-type', 'application/json');
