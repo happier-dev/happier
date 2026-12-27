@@ -1553,7 +1553,7 @@ async function readResumedSpawnCredentialInTx(reader: Tx, binding: ExternalActio
         where: { accountId_tag: { accountId: binding.accountId, tag: deriveRestrictedSpawnSessionCreationTagV1(binding) } },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, encryptionMode: true },
     });
-    if (session?.encryptionMode !== binding.accountEncryptionMode) return null;
+    if (!session || session.encryptionMode !== binding.accountEncryptionMode) return null;
     const place = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(reader, session);
     if (!place || place.homeId !== binding.serverIdentityId || place.machineId !== binding.machineId
         || place.installationId !== binding.installationId) return null;
