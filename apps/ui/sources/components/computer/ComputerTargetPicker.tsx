@@ -3,7 +3,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { computerTargetKeyV1, type ComputerAccessV1 } from '@happier-dev/protocol/computer/v1';
+import { computerTargetKeyV1, type ComputerAccessV1, type ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 import { HappierRadioMark } from '@happier-dev/plugin-ui/presentation';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -263,8 +263,8 @@ function TargetTiles(props: Readonly<{
 
 /**
  * Choose exactly what the agent may use (lab `computer` TP/OG): one window or one whole screen on the
- * machine the request names, from that machine's own list. Nothing is preselected: the person chooses,
- * the picker never does (W7: no auto-selection). When the machine lacks the OS permission the picker
+ * machine the request names, from that machine's own list. A suggested choice still needs the person's Share press.
+ * When the machine lacks the OS permission the picker
  * shows why and opens the settings pane there instead of an empty list.
  *
  * One leaf, two densities. `form` (the first consent and an approval, in a dialog or a sheet): choose,
@@ -313,6 +313,7 @@ export function ComputerTargetPicker(props: Readonly<{
      * chosen and its row says "{agent} suggests"; the person may pick another before approving.
      */
     suggestedKey?: string | null;
+    preferredTargetKind?: ComputerTargetV1['kind'];
     density?: 'form' | 'switcher';
     /** What is shared with the agent right now (the switcher marks it). */
     currentKey?: string | null;
@@ -513,17 +514,18 @@ export function ComputerTargetPicker(props: Readonly<{
 
     // Tiles carry their own selection mark; the rows take the radio or the check.
     const { mark: _mark, ...tileRows } = rows;
+    const windowsGroup = { key: 'window', title: t('computerUse.picker.windows'), entries: windows, iconName: 'browsers', action: refresh } as const;
+    const screensGroup = { key: 'display', title: t('computerUse.picker.screens'), entries: screens, iconName: 'desktop',
+        action: windows.length === 0 ? refresh : undefined } as const;
+    const targetGroups = props.preferredTargetKind === 'display' ? [screensGroup, windowsGroup] : [windowsGroup, screensGroup];
     return (
         <View style={stylesheet.root} testID={`${testID}-ready`}>
-            {props.compact ? <>
-                <TargetRows title={t('computerUse.picker.windows')} entries={windows} iconName="browsers" action={refresh} {...rows} />
-                {displayNotice}
-                <TargetRows title={t('computerUse.picker.screens')} entries={screens} iconName="desktop" action={windows.length === 0 ? refresh : undefined} {...rows} />
-            </> : <>
-                <TargetTiles title={t('computerUse.picker.windows')} entries={windows} iconName="browsers" action={refresh} {...tileRows} />
-                {displayNotice}
-                <TargetTiles title={t('computerUse.picker.screens')} entries={screens} iconName="desktop" action={windows.length === 0 ? refresh : undefined} {...tileRows} />
-            </>}
+            {targetGroups.map(({ key, ...group }) => (
+                <React.Fragment key={key}>
+                    {key === 'display' ? displayNotice : null}
+                    {props.compact ? <TargetRows {...group} {...rows} /> : <TargetTiles {...group} {...tileRows} />}
+                </React.Fragment>
+            ))}
             {notice}
             {accessChoice}
             {chosenDisplay ? (

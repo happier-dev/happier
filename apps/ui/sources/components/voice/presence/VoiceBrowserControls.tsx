@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 
 import { BrowserRecordingCapsule } from '@/components/browser/recording/BrowserRecordingCapsule';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -127,14 +128,14 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
     if (!mounted) return null;
     const summonShare = scope ? readVoiceVisualPreferences(scope).summonShare : 'none';
     if (summonShare === 'front_window' || summonShare === 'whole_display') {
-        return <ComputerSummon serverId={scope?.serverId ?? null} />;
+        return <ComputerSummon serverId={scope?.serverId ?? null} targetKind={summonShare === 'front_window' ? 'window' : 'display'} />;
     }
     return canUseBrowserTools || getLocalVoiceVisualSessionAddress()
         ? <BrowserSharing {...mounted} attemptId={attemptId} processor={processor} canUseBrowserTools={canUseBrowserTools} /> : null;
 }
 
 /** Global Voice hands Computer selection to the Machine page's existing picker and share disclosure. */
-function ComputerSummon({ serverId }: Readonly<{ serverId: string | null }>) {
+function ComputerSummon({ serverId, targetKind }: Readonly<{ serverId: string | null; targetKind: ComputerTargetV1['kind'] }>) {
     const router = useRouter();
     const machines = useMachineListForServerSelection(serverId, selectMachines);
     const [open, setOpen] = React.useState(true);
@@ -152,8 +153,8 @@ function ComputerSummon({ serverId }: Readonly<{ serverId: string | null }>) {
         onSelect={machineId => {
             if (!serverId || !machines.some(machine => machine.id === machineId)) return;
             setOpen(false);
-            const href = machinePageHref({ door: 'rail', target: { machineId, serverId }, page: 'computer' });
-            router.push(`${href}${href.includes('?') ? '&' : '?'}voiceSummon=1` as never);
+            const href = machinePageHref({ door: 'rail', target: { machineId, serverId }, page: 'computer', voiceSummon: targetKind });
+            router.push(href as never);
         }}
         trigger={({ toggle }) => <RoundButton size="small" display="secondary"
             title={t('computerUse.picker.titleMachine')} onPress={toggle} />}

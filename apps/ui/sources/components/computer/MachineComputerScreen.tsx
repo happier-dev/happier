@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -16,6 +17,7 @@ import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoic
 
 import { ComputerScreenViewer, computerCaptureNeedsPermission } from './ComputerScreenViewer';
 import { MachineComputerRecordingReview } from './MachineComputerRecordingReview';
+import { showComputerTargetPicker } from './showComputerTargetPicker';
 import { useMachineComputerScreen } from './useComputerScreen';
 import { useMachineComputerVoiceShare } from './useMachineComputerVoiceShare';
 import { useSessionComputerRecording } from './useSessionComputerRecording';
@@ -27,7 +29,7 @@ const styles = StyleSheet.create(() => ({
 }));
 
 /** The Machine page binds the same Computer owner to its signed-in person, without an agent Session. */
-export function MachineComputerScreen(props: Readonly<{ serverId: string; machineId: string; autoPickForVoice?: boolean }>) {
+export function MachineComputerScreen(props: Readonly<{ serverId: string; machineId: string; voiceTargetKind?: ComputerTargetV1['kind'] }>) {
     const { binding, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
     const scope = React.useMemo<ComputerMachinePersonScope | null>(() => binding ? {
         serverId: props.serverId, machineId: props.machineId,
@@ -36,7 +38,7 @@ export function MachineComputerScreen(props: Readonly<{ serverId: string; machin
     return (
         <ItemGroup surface="none">
             {scope && binding ? <MachineComputerScreenBody key={serverAccountScopedResourceKey(binding.scope, scope.machineId)}
-                scope={scope} accountLifetime={binding} autoPickForVoice={props.autoPickForVoice === true} /> : (
+                scope={scope} accountLifetime={binding} voiceTargetKind={props.voiceTargetKind} /> : (
                 <View style={styles.unavailable}>
                     <SurfaceStateCard testID="machine-computer-screen-binding" kind={resolution.kind === 'resolving' ? 'loading' : 'unavailable'}
                         title={t(resolution.kind === 'resolving' ? 'common.loading' : 'computerUse.presentation.tabFallback')} />
@@ -45,16 +47,26 @@ export function MachineComputerScreen(props: Readonly<{ serverId: string; machin
         </ItemGroup>
     );
 }
-function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePersonScope; accountLifetime: ServerCredentialAccountScopeBinding; autoPickForVoice: boolean }>) {
+function MachineComputerScreenBody(props: Readonly<{
+    scope: ComputerMachinePersonScope;
+    accountLifetime: ServerCredentialAccountScopeBinding;
+    voiceTargetKind?: ComputerTargetV1['kind'];
+}>) {
+    const { voiceTargetKind } = props;
     const { resolveChooseWindow, selection, ...model } = useMachineComputerScreen(props);
-    const pickerOpened = React.useRef(false);
+    const pickerOpened = React.useRef<ComputerTargetV1['kind'] | undefined>(undefined);
+    const { selectionPending } = model;
     React.useEffect(() => {
-        if (!props.autoPickForVoice || pickerOpened.current || selection) return;
+        if (!voiceTargetKind) {
+            pickerOpened.current = undefined;
+            return;
+        }
+        if (pickerOpened.current === voiceTargetKind || selectionPending) return;
         const request = resolveChooseWindow();
         if (!request) return;
-        pickerOpened.current = true;
-        model.onChooseWindow();
-    }, [model.onChooseWindow, props.autoPickForVoice, resolveChooseWindow, selection]);
+        pickerOpened.current = voiceTargetKind;
+        showComputerTargetPicker({ ...request, preferredTargetKind: voiceTargetKind });
+    }, [resolveChooseWindow, selectionPending, voiceTargetKind]);
     const compact = useDeviceType() === 'phone';
     const mounted = useMountedActionExecution(props.accountLifetime.scope, { accountLifetime: props.accountLifetime, retainInvocation: true });
     const executeVoiceAction = React.useMemo(() => {

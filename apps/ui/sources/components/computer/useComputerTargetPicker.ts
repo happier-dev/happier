@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ComputerAccessV1, ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
+import type { ComputerAccessV1, ComputerSelectedTargetResponseV1, ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 import { computerTargetKeyV1 } from '@happier-dev/protocol/computer/v1';
 
 import { createComputerControlClient, type ComputerActionExecute, type ComputerScope } from '@/sync/domains/computer/computerControlClient';
@@ -13,6 +13,7 @@ export type ComputerTargetPickerInput = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     currentTargetKey: string | null;
     access?: ComputerAccessV1;
+    preferredTargetKind?: ComputerTargetV1['kind'];
     requestedTarget?: string | null;
     refusalCode?: string;
     onChosen?: (entry: ComputerTargetEntry, access: ComputerAccessV1) => void;
@@ -22,7 +23,7 @@ export type ComputerTargetPickerInput = Readonly<{
 
 /** The picker has one data owner; each intent uses the ordinary Machine's Computer Actions. */
 export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
-    const { execute, onChosen, onClose, onSelected } = input;
+    const { execute, onChosen, onClose, onSelected, preferredTargetKind } = input;
     const { serverId, sessionId, machineId } = input.scope;
     const personId = 'source' in input.scope ? input.scope.source.personId : null;
     const accountLifetime = input.accountLifetime;
@@ -31,7 +32,9 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
         [accountLifetime, execute, machineId, personId, serverId, sessionId]);
     const [state, setState] = React.useState<ComputerTargetPickerState>(
         input.refusalCode ? { kind: 'failed', code: input.refusalCode } : { kind: 'loading' });
-    const [selectedKey, setSelectedKey] = React.useState<string | null>(input.currentTargetKey);
+    const initialKey = preferredTargetKind ? null : input.currentTargetKey;
+    const preferredCurrentKey = preferredTargetKind ? input.currentTargetKey : null;
+    const [selectedKey, setSelectedKey] = React.useState(initialKey);
     // Opens on the current share's access, or See it when nothing is shared: widening is an explicit choice.
     const [access, setAccess] = React.useState<ComputerAccessV1>(input.access ?? 'see');
     const [suggestedKey, setSuggestedKey] = React.useState<string | null>(null);
@@ -49,7 +52,7 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
     React.useEffect(() => {
         currentClient.current = client;
         choiceResolved.current = false;
-        setSelectedKey(input.currentTargetKey);
+        setSelectedKey(initialKey);
         setAccess(input.access ?? 'see');
         setSuggestedKey(null);
         setSharing(false);
@@ -79,21 +82,25 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
             setState(result.ok ? { kind: 'ready', targets: result.value.targets, grants: result.value.grants, displays: result.value.displays }
                 : { kind: 'failed', code: result.code, actionFailure: result.actionFailure });
             if (result.ok) {
-                const suggested = resolveSuggestedTargetKey(result.value.targets, requestedTarget);
+                const targets = result.value.targets;
+                const candidates = preferredTargetKind ? targets.filter(entry => entry.target.kind === preferredTargetKind) : targets;
+                const suggested = resolveSuggestedTargetKey(candidates, requestedTarget);
                 setSuggestedKey(suggested);
-                // The agent's suggestion, or the only choice there is (one display, no windows).
-                const only = result.value.targets.length === 1 ? computerTargetKeyV1(result.value.targets[0]!.target) : null;
-                const initialSuggestion = !choiceResolved.current ? suggested ?? only : null;
+                const chooseInitial = !choiceResolved.current;
                 choiceResolved.current = true;
+                const matchingShare = preferredCurrentKey && candidates.some(entry => computerTargetKeyV1(entry.target) === preferredCurrentKey)
+                    ? preferredCurrentKey : null;
+                const only = candidates.length === 1 ? computerTargetKeyV1(candidates[0]!.target) : null;
+                const initialSuggestion = chooseInitial ? matchingShare ?? suggested ?? only : null;
                 setSelectedKey(current => {
-                    if (current && result.value.targets.some(entry => computerTargetKeyV1(entry.target) === current)) return current;
+                    if (current && targets.some(entry => computerTargetKeyV1(entry.target) === current)) return current;
                     // Never replace a source that disappeared with a guessed suggestion.
                     return current ? null : initialSuggestion;
                 });
             }
         });
         return () => { current = false; };
-    }, [attempt, client, refusalCode, requestedTarget]);
+    }, [attempt, client, preferredCurrentKey, preferredTargetKind, refusalCode, requestedTarget]);
     const retry = React.useCallback(() => setAttempt(value => value + 1), []);
     const share = React.useCallback((choice?: Readonly<{ key: string; access: ComputerAccessV1 }>) => {
         // The leaf may decide the target and its access at the press (a switcher row, the display consent).

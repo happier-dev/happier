@@ -17638,7 +17638,7 @@ const enSettingsVoice = {
     live_watch: "Live Watch",
     wholeDisplayNote: "Everything on that display, including notifications, becomes visible when you share it. Choose the display in Computer Control.",
     frontWindowNote: "Choose the window in Computer Control.",
-    seeNote: "In a Browser tab, Happier asks before it clicks or types, unless you allowed that action. A window or display it only looks at.",
+    seeNote: "Happier can read a browser tab or look at a window or screen. If you ask it to click or type, it offers to switch to See and use.",
     useNote: "Happier can also click and type. Take control back any time.",
     autoNote: "Reads the page where it can, takes a picture when it must",
     liveWatchNote: "Continuous visual observation is unavailable. You can still share a picture.",

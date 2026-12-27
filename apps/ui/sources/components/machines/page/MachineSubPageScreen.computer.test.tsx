@@ -3,23 +3,24 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
-const probe = vi.hoisted(() => ({ rpc: vi.fn() }));
+const probe = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn(), query: {} as Record<string, string>, width: 1440 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    params: { id: 'navigation-machine', serverId: 'srv_machine_navigation', page: 'computer' },
+    params: () => ({ id: 'navigation-machine', serverId: 'srv_machine_navigation', page: 'computer', ...probe.query }),
+    router: { push: probe.push },
 }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
-    useWindowDimensions: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
-    Dimensions: { get: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
+    useWindowDimensions: () => ({ width: probe.width, height: 1000, scale: 1, fontScale: 1 }),
+    Dimensions: { get: () => ({ width: probe.width, height: 1000, scale: 1, fontScale: 1 }),
         addEventListener: () => ({ remove: () => {} }) },
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
     (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(probe.rpc));
 installDisconnectedServerSocketBoundary();
@@ -32,9 +33,21 @@ const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/m
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { Modal, ModalProvider } = await import('@/modal');
+const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
 
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
-afterEach(() => { standardCleanup(); vi.restoreAllMocks(); probe.rpc.mockReset(); });
+afterEach(() => {
+    Modal.hideAll();
+    standardCleanup();
+    vi.restoreAllMocks();
+    probe.rpc.mockReset();
+    probe.push.mockReset();
+    probe.query = {};
+    probe.width = 1440;
+});
 
 it('names the offline Machine in the page header and uses its canonical reachability cause in the viewer', async () => {
     const serverId = 'srv_machine_navigation';
@@ -84,4 +97,80 @@ it.each(['owner', 'manage', 'use'] as const)('opens Computer from the Machine pa
         payload: { actionId: 'computer.target.get', input: { machineId: machine.id } } });
     expect(computer[0].payload.sessionId).toBeUndefined();
     expect(screen.findByTestId('machine-computer-screen')).not.toBeNull();
+});
+
+it.each([
+    { summonShare: 'front_window', existing: true, hasWindow: true, initial: 'window', width: 1440 },
+    { summonShare: 'whole_display', existing: false, hasWindow: true, initial: 'display', width: 1440 },
+    { summonShare: 'front_window', existing: false, hasWindow: false, initial: null, width: 390 },
+] as const)('opens Voice’s $summonShare choice with existing share $existing and window available $hasWindow at $width px', async ({ summonShare, existing, hasWindow, initial, width }) => {
+    probe.width = width;
+    const serverId = 'srv_machine_navigation';
+    await prepareSessionDraftPersistenceStorage();
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-navigation.example.test', serverIdentityId: serverId, accountId: 'owner' });
+    const scope = { serverId: connection.serverId, accountId: 'owner' };
+    const { settings, settingsScope } = storage.getState();
+    onTestFinished(async () => {
+        resetVoiceSessionStoreForTests();
+        storage.setState({ settings, settingsScope });
+        await connection.dispose();
+    });
+    const machine = createMachineFixture({ id: 'navigation-machine', active: true, activeAt: Date.now(), storageMode: 'plain' });
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true, machines: { [machine.id]: machine },
+        machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' },
+        settingsScope: scope, settings: { ...settings, voice: { ...settings.voice, visual: { ...settings.voice.visual, summonShare } } },
+    });
+    await publishMachineInventoryForTest(scope, [machine]);
+    const display = { kind: 'display', displayId: ':77' } as const;
+    const window = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
+    const grants = { capture: 'granted', input: 'granted' };
+    const selected = { consentGranted: true, access: 'see', selectedTarget: display, sourceId: 'computer:1',
+        approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: false, target: { kind: 'display', title: 'Desk' } } };
+    probe.rpc.mockImplementation(async ({ payload }) => {
+        switch (payload?.actionId) {
+            case 'computer.target.get': return { protocolVersion: 1, result: existing ? selected
+                : { consentGranted: false, approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: true } } };
+            case 'computer.targets.list': return { protocolVersion: 1, result: { grants, targets: [
+                { target: display, title: 'Desk' }, ...(hasWindow ? [{ target: window, title: 'Editor' }] : []),
+            ] } };
+            case 'computer.control.status': return { protocolVersion: 1, result: { target: display, sourceId: selected.sourceId,
+                controller: 'idle', controlEpoch: 1, stopping: false, uncertain: false, grants } };
+            case 'computer.target.select': return { protocolVersion: 1, result: selected };
+            default: return new Promise(() => {});
+        }
+    });
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },
+        null, { accountScope: scope, conversationScope: null });
+    const voice = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
+        <VoiceVisualControls canUseBrowserTools={false} processor="Local" />
+    </AuthProvider>);
+    try {
+        await vi.waitFor(() => expect(voice.root.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: machine.id })])));
+        await act(async () => voice.root.findByType(DropdownMenu).props.onSelect(machine.id));
+        expect(probe.push).toHaveBeenCalledOnce();
+        const href = new URL(probe.push.mock.calls[0]![0], 'https://app.example.test');
+        expect(href.pathname).toBe(`/machines/${machine.id}/computer`);
+        probe.query = Object.fromEntries(href.searchParams);
+    } finally { await voice.unmount(); }
+
+    // A fresh screen gets only the navigated URL and the Machine’s own answers.
+    const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
+        <ModalProvider><MachineSubPageScreen /></ModalProvider>
+    </AuthProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('computer-target-picker-ready')).not.toBeNull());
+        const share = () => screen.findByTestId('computer-target-picker-share')!;
+        expect(screen.findByTestId('computer-target-picker-display-exposure') !== null).toBe(initial === 'display');
+        expect(Boolean(share().props.disabled)).toBe(initial === null);
+        expect(probe.rpc.mock.calls.some(([request]) => request.payload?.actionId === 'computer.target.select')).toBe(false);
+        if (existing) expect(screen.findByTestId('computer-target-picker-stop-sharing')).not.toBeNull();
+        if (initial === null) {
+            await act(async () => screen.findByTestId('computer-target-picker-target:display')!.props.onPress());
+            expect(screen.findByTestId('computer-target-picker-display-exposure')).not.toBeNull();
+            await act(async () => share().props.onPress());
+            await vi.waitFor(() => expect(probe.rpc).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({
+                actionId: 'computer.target.select', input: expect.objectContaining({ target: display, access: 'see' }),
+            }) })));
+        }
+    } finally { await screen.unmount(); }
 });

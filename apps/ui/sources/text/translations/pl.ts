@@ -15845,7 +15845,7 @@ settingsSession: {
       live_watch: "Obserwacja na żywo",
       wholeDisplayNote: "Po udostępnieniu widać wszystko na tym ekranie, w tym powiadomienia. Wybierz ekran w panelu sterowania komputerem.",
       frontWindowNote: "Wybierz okno w panelu sterowania komputerem.",
-      seeNote: "W karcie przeglądarki Happier pyta o zgodę przed kliknięciem lub wpisaniem tekstu, chyba że ta akcja jest już dozwolona. Okno lub ekran tylko ogląda.",
+      seeNote: "Happier może odczytać kartę przeglądarki albo obejrzeć okno lub ekran. Jeśli poprosisz o kliknięcie lub wpisanie tekstu, zaproponuje przełączenie na „Podgląd i sterowanie”.",
       useNote: "Happier może również klikać i wpisywać tekst. Możesz w każdej chwili przejąć sterowanie.",
       autoNote: "Odczytuje stronę, kiedy może, a w razie potrzeby robi zrzut ekranu",
       liveWatchNote: "Ciągła obserwacja jest niedostępna. Nadal możesz udostępnić obraz.",

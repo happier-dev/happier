@@ -13578,7 +13578,7 @@ settingsSession: {
       live_watch: "即時觀察",
       wholeDisplayNote: "分享後，Happier 可以看到該顯示器上的所有內容，包括通知。請在電腦控制中選擇顯示器。",
       frontWindowNote: "請在電腦控制中選擇視窗。",
-      seeNote: "在瀏覽器分頁中，除非你已允許該操作，否則 Happier 會在點擊或輸入前先詢問。視窗或顯示器則只檢視。",
+      seeNote: "Happier 可以讀取瀏覽器分頁，也可以檢視視窗或螢幕。如果你請它點擊或輸入，它會建議切換到「檢視與操作」。",
       useNote: "Happier 也可以點擊和輸入。你可以隨時取回控制權。",
       autoNote: "盡可能讀取頁面，必要時擷取畫面",
       liveWatchNote: "目前無法持續進行視覺觀察。你仍然可以分享截圖。",

@@ -28,7 +28,7 @@ import {
     ComputerTargetPicker,
     type ComputerTargetEntry,
 } from './ComputerTargetPicker';
-import { useComputerTargetPicker } from './useComputerTargetPicker';
+import { useComputerTargetPicker, type ComputerTargetPickerInput } from './useComputerTargetPicker';
 import { useComputerDriverRepair } from './useComputerDriverRepair';
 import { resolveComputerOwnDesktopOnly } from '@/sync/domains/computer/actions/machineRpc';
 
@@ -79,7 +79,7 @@ export function computerTargetPickerChrome(params: Readonly<{ agentName: string;
     };
 }
 
-export type PickerModalProps = CustomModalInjectedProps & Readonly<{
+export type PickerModalProps = CustomModalInjectedProps & Pick<ComputerTargetPickerInput, 'preferredTargetKind'> & Readonly<{
     scope: ComputerScope;
     accountLifetime?: ServerAccountScopeLifetime | null;
     agentName: string;
@@ -165,6 +165,7 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
             onChangePolicy={changePolicy}
             compact={compact}
             suggestedKey={picker.suggestedKey}
+            preferredTargetKind={props.preferredTargetKind}
             density={props.density}
             currentKey={props.currentTargetKey}
             ownDesktop={ownDesktop}
@@ -172,7 +173,7 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
     );
 }
 
-export type ComputerTargetPickerRequest = Readonly<{
+export type ComputerTargetPickerRequest = Pick<ComputerTargetPickerInput, 'preferredTargetKind'> & Readonly<{
     scope: ComputerScope;
     accountLifetime?: ServerAccountScopeLifetime | null;
     commandBridge?: React.ComponentType<ModalCommandBridgeProps>;
@@ -202,6 +203,7 @@ export function computerTargetPickerProps(params: ComputerTargetPickerRequest): 
         machineName: params.machineName,
         currentTargetKey: params.currentTargetKey ?? null,
         access: params.access,
+        preferredTargetKind: params.preferredTargetKind,
         ...(params.refusalCode ? { refusalCode: params.refusalCode } : {}),
         ...(params.requestedTarget ? { requestedTarget: params.requestedTarget } : {}),
         ...(params.onChosen ? { onChosen: params.onChosen } : {}),
