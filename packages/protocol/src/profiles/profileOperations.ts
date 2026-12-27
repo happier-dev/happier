@@ -520,7 +520,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
         definition: { kind: 'inline', profile }, promptStack: [], skillSeeds: [], secretBindings: draft.secretBindings });
       return ports.writeRecord({ record, expectedRevision: 'absent', operation: 'create' });
     },
-    setEnabled: async (input: Readonly<{ id: string; enabled: boolean; expectedRevision?: number }> | ProfileBuiltinEnabledInputV1): Promise<ProfileOperationResult | ProfileBuiltinEnabledResultV1> => {
+    setEnabled: async (input: Readonly<{ id: string; enabled: boolean; expectedRevision?: number | 'absent' }> | ProfileBuiltinEnabledInputV1): Promise<ProfileOperationResult | ProfileBuiltinEnabledResultV1> => {
       if ('subject' in input) {
         if (!isHistoricalBuiltInAiLaunchProfileIdV1(input.subject.id)) return invalid('invalid-definition', input.subject.id);
         const opened = rowInventory();

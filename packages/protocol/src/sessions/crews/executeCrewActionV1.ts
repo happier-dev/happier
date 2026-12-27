@@ -40,8 +40,10 @@ export async function executeCrewActionV1(
     const refused = readActionFailureEnvelope(result);
     if (refused) return refused;
     const page = ArtifactActionOutputSchemasV1['artifact.list'].parse(result);
+    const lockedArtifactIds = page.items.flatMap(item => item.availability?.kind === 'locked' ? [item.artifactId] : []);
     return { ok: true, result: {
       items: page.items.flatMap(item => {
+        if (item.availability) return [];
         const { artifactId, header } = item;
         const parsed = CrewArtifactHeaderV1Schema.safeParse(header);
         if (!parsed.success) return [];
@@ -54,6 +56,7 @@ export async function executeCrewActionV1(
         }];
       }),
       ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
+      ...(lockedArtifactIds.length ? { lockedArtifactIds } : {}),
     } };
   }
 

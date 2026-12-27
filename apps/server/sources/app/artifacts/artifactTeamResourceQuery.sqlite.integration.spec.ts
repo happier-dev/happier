@@ -130,7 +130,7 @@ describe("Team shared Artifact pages on SQLite", () => {
         const counted = await inReadSnapshot(tx => countTeamSharedArtifactsInTx(tx, {
             actorAccountId: member.id, sharedWithTeamId: team.id,
         }));
-        expect(counted).toEqual({
+        expect(counted).toMatchObject({
             ok: true, counts: { projectDocuments: 0, prompts: 1_050, workflows: 0, reviews: 0, otherArtifacts: 2 },
         });
 

@@ -201,6 +201,12 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
     }
     return admitted;
   };
+  const openBodies = async (items: readonly T[], admit: (items: readonly T[]) => Promise<readonly T[]>) => {
+    const locked = items.filter(item => item.availability?.kind === 'locked');
+    const openable = items.filter(item => !item.availability);
+    const opened = openable.length ? await admit(await params.readBodies!(openable)) : [];
+    return [...locked, ...opened].sort(compare);
+  };
   // The server owns Team bucket membership, including locked and legacy rows.
   // Preserve its structural frontier instead of filling a page from the library.
   if (options?.sharedWithTeamId !== undefined && updatedOrder) {
@@ -217,7 +223,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
       ...(options.includeBody ? { includeBody: !params.readBodies } : {}),
       ...(options.signal ? { signal: options.signal } : {}) });
     const items = await admittedHeaders(page.items, matchesIndexedPage);
-    const selected = options.includeBody && params.readBodies ? await params.readBodies(items) : items;
+    const selected = options.includeBody && params.readBodies ? await openBodies(items, async opened => opened) : items;
     throwIfAborted(options.signal);
     return { ...page, items: selected, coverage: page.coverage ?? 'complete' };
   }
@@ -326,14 +332,10 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   // attaching a new body to the earlier header/revision or disclosing a kind
   // that changed during the read. Continuation uses the structural frontier.
   const shouldReadBodies = !received && options.includeBody === true && params.readBodies !== undefined && pageItems.length > 0;
-  const selected = shouldReadBodies ? await params.readBodies!(pageItems) : pageItems;
+  const items = shouldReadBodies ? await openBodies(pageItems, opened => {
+    if (approvalSelection && coverage !== 'partial' && opened.some(unknownApprovalStateMatches)) coverage = 'partial';
+    return admittedHeaders(opened);
+  }) : pageItems;
   throwIfAborted(options.signal);
-  let items: readonly T[];
-  if (shouldReadBodies) {
-    if (approvalSelection && coverage !== 'partial' && selected.some(unknownApprovalStateMatches)) coverage = 'partial';
-    items = (await admittedHeaders(selected)).sort(compare);
-  } else {
-    items = pageItems;
-  }
   return { items, coverage, ...(kindCoverage ? { kindCoverage } : {}), ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
 }

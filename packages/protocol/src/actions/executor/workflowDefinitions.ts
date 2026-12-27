@@ -26,7 +26,7 @@ import type { WorkflowDefinitionV1, WorkflowIngressContextV1 } from '../../workf
 import type { LockedArtifactDocumentV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import type { WorkflowActionExecuteArgs } from './types.js';
 import type { z } from '../../zodRuntimePolicy.js';
-import { canDeleteArtifactV1, type ArtifactCallerAccessV1 } from '../../artifacts/artifactAccessV1.js';
+import { canDeleteArtifactV1, type ArtifactCallerAccessV1, type ArtifactLockedAvailabilityV1 } from '../../artifacts/artifactAccessV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, type ArtifactListSelectionOptionsV1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
@@ -64,7 +64,7 @@ export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
   ownerDisplayName?: string | null;
   sharedTeamIds?: readonly string[];
-  body?: ArtifactBodyV1 | null; bodyVersion?: number;
+  body?: ArtifactBodyV1 | null; bodyVersion?: number; availability?: ArtifactLockedAvailabilityV1;
   provenance?: ArtifactRevisionProvenanceV1;
 }>;
 

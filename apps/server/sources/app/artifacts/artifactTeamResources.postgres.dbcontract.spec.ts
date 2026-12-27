@@ -121,7 +121,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
             statements.length = 0;
             expect(await observed.$transaction(tx => countTeamSharedArtifactsInTx(tx, {
                 actorAccountId: member.id, sharedWithTeamId: team.id,
-            }))).toEqual({ ok: true, counts: { projectDocuments: 0, prompts: 1, workflows: 1, reviews: 1, otherArtifacts: 4 } });
+            }))).toMatchObject({ ok: true, counts: { projectDocuments: 0, prompts: 1, workflows: 1, reviews: 1, otherArtifacts: 4 } });
             const artifactReads = statements.filter(query => /FROM "(?:public"\.")?(?:Artifact|ArtifactGrant)"/u.test(query));
             expect(artifactReads.filter(query => query.includes('COUNT('))).toHaveLength(1);
             expect(artifactReads.filter(query => /\."(?:header|body|provenance|dataEncryptionKey|provenanceDataEncryptionKey)"/u.test(query))).toEqual([]);
@@ -174,7 +174,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
                 for (const [actorAccountId, count] of [[member.id, 4], [admin.id, 3], [owner.id, 4]] as const) {
                     expect(await captureReadSnapshot(tx => countTeamSharedArtifactsInTx(tx, {
                         actorAccountId, sharedWithTeamId: team.id,
-                    }))).toEqual({ ok: true, counts: { projectDocuments: 0, prompts: 1, workflows: 1, reviews: 1, otherArtifacts: count } });
+                    }))).toMatchObject({ ok: true, counts: { projectDocuments: 0, prompts: 1, workflows: 1, reviews: 1, otherArtifacts: count } });
                 }
                 await db.teamGroupMembership.deleteMany({ where: { teamGroupId: group.id, teamMembershipId: membership.id } });
                 expect(new Set(await read(member.id, 50, false))).toEqual(new Set([legacy.id, coarse.id]));

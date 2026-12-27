@@ -1,5 +1,9 @@
-import { getArtifactTeamResourceStoredKindsV1,
+import { decodeArtifactKindV1, getArtifactTeamResourceStoredKindsV1,
     type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import {
+    readIndexedTeamArtifactResourceKindV1,
+    type TeamExactArtifactResourceKindV1,
+} from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import type { ProjectSourcesFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { Tx } from '@/storage/inTx';
@@ -240,33 +244,35 @@ export async function readTeamArtifactPagePositionsInTx(tx: Tx, scope: TeamArtif
 
 /** Header aggregates retain admitted locked rows and never acquire content keys. */
 export async function countTeamSharedArtifactsInTx(tx: Tx, input: TeamArtifactQuery): Promise<
-    Readonly<{ ok: true; counts: Readonly<Record<ArtifactTeamResourceKindV1, number>> }> | QueryFailure> {
+    Readonly<{ ok: true; counts: Readonly<Record<ArtifactTeamResourceKindV1, number>>;
+        exactCounts: Readonly<Partial<Record<TeamExactArtifactResourceKindV1, number>>> }> | QueryFailure> {
     const documents = await sourceContextDocumentIdsSqlInTx(tx, input);
     if (!documents.ok) return documents;
     const { sql: runtime, identifier: id, mysql } = storageSql();
     const sql = runtime.sql;
     const buckets = artifactTeamBucketSql(documents.ids);
-    type BucketCount = bigint | number | string;
-    const [row] = await tx.$queryRaw<Array<Record<ArtifactTeamResourceKindV1, BucketCount>>>(sql`
-        SELECT
-            COUNT(CASE WHEN ${buckets.projectDocuments} THEN 1 END) AS ${id('projectDocuments')},
-            COUNT(CASE WHEN ${buckets.prompts} THEN 1 END) AS ${id('prompts')},
-            COUNT(CASE WHEN ${buckets.workflows} THEN 1 END) AS ${id('workflows')},
-            COUNT(CASE WHEN ${buckets.reviews} THEN 1 END) AS ${id('reviews')},
-            COUNT(CASE WHEN ${buckets.otherArtifacts} THEN 1 END) AS ${id('otherArtifacts')}
+    const rows = await tx.$queryRaw<Array<{ bucket: ArtifactTeamResourceKindV1; storedKind: string | null; count: bigint | number | string }>>(sql`
+        SELECT CASE
+            WHEN ${buckets.projectDocuments} THEN 'projectDocuments'
+            WHEN ${buckets.prompts} THEN 'prompts'
+            WHEN ${buckets.workflows} THEN 'workflows'
+            WHEN ${buckets.reviews} THEN 'reviews'
+            ELSE 'otherArtifacts'
+        END AS ${id('bucket')}, a.${id('kind')} AS ${id('storedKind')}, COUNT(*) AS ${id('count')}
         FROM ${id('Artifact')} a
         WHERE a.${id('deletedAt')} IS NULL
             AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
             AND a.${id('id')} IN (SELECT ${id('artifactId')} FROM (${teamArtifactCandidatesSql(input)}) candidates)
+        GROUP BY 1, 2
     `);
-    return {
-        ok: true,
-        counts: {
-            projectDocuments: Number(row?.projectDocuments ?? 0),
-            prompts: Number(row?.prompts ?? 0),
-            workflows: Number(row?.workflows ?? 0),
-            reviews: Number(row?.reviews ?? 0),
-            otherArtifacts: Number(row?.otherArtifacts ?? 0),
-        },
-    };
+    const counts = { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 0 };
+    const exactCounts: Partial<Record<TeamExactArtifactResourceKindV1, number>> = {};
+    for (const row of rows) {
+        const count = Number(row.count);
+        counts[row.bucket] += count;
+        const { kindHint } = decodeArtifactKindV1(row.storedKind);
+        const exact = readIndexedTeamArtifactResourceKindV1(row.bucket, kindHint);
+        if (exact) exactCounts[exact] = (exactCounts[exact] ?? 0) + count;
+    }
+    return { ok: true, counts, exactCounts };
 }

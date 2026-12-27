@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { ApprovalProfileArtifactV1Schema } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { LAUNCH_PROFILE_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROMPT_BUNDLE_ARTIFACT_KIND_V2, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import type { TeamSharedResourceSummaryRowV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
@@ -134,50 +134,82 @@ describe('Team overview: Shared with this Team', () => {
     nextCursor: null, hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 },
   });
 
-  it('lists a shared Doc apart from a shared Preset and leaves out the kinds nobody shared', async () => {
+  const artifactReads = () => harness.requests.filter(request => request.path.split('?')[0] === '/v1/artifacts');
+
+  it('lists known counts and opens the remaining bundle row on demand', async () => {
+    detailsPane.available = true;
     const serverId = await addHome([
       { kind: 'sessions', status: 'available', count: 3 },
       { kind: 'workflows', status: 'available', count: 0 },
-      { kind: 'otherArtifacts', status: 'available', count: 3 },
+      { kind: 'prompts', status: 'available', count: 1 },
+      { kind: 'documents', status: 'available', count: 1 },
+      { kind: 'presets', status: 'available', count: 2 },
     ]);
     harness.answer(serverId, '/v1/artifacts', { body: artifactPage([
-      { kind: 'markdown', title: 'Payments runbook' },
-      { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, title: 'Fast' },
-      { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, title: 'Careful' },
+      { kind: PROMPT_BUNDLE_ARTIFACT_KIND_V2, bundleSchemaId: 'skills.skill_md_v1', title: 'Review skill' },
     ]) });
     const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
     await vi.waitFor(() => expect(ids(screen).filter(id => id.startsWith('team-overview-shared:'))).toEqual([
-      'team-overview-shared:sessions', 'team-overview-shared:otherArtifacts', 'team-overview-shared:presets',
+      'team-overview-shared:sessions', 'team-overview-shared:prompts', 'team-overview-shared:documents', 'team-overview-shared:presets',
     ]));
-    const count = (kind: string) => screen.findByTestId(`team-overview-shared:${kind}`)?.props.accessibilityLabel;
-    expect(count('otherArtifacts')).toBe(t('teams.overview.shared.countA11y', { kind: t('teams.overview.shared.kinds.otherArtifacts'), count: 1 }));
-    expect(count('presets')).toBe(t('teams.overview.shared.countA11y', { kind: t('profiles.title'), count: 2 }));
+    expect(artifactReads()).toHaveLength(0);
+    await screen.pressByTestIdAsync('team-overview-shared:prompts');
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-shared-kind-row:artifact-0'));
+    expect(artifactReads()).toHaveLength(1);
     await screen.unmount();
   });
 
-  it('lists a kind that only turns up on a later page', async () => {
-    const serverId = await addHome([{ kind: 'otherArtifacts', status: 'available', count: 102 }]);
-    const cursors: string[] = [];
-    harness.answer(serverId, '/v1/artifacts', { select: (_input, request) => {
-      const query = new URL(request.url).searchParams;
-      const last = cursors.push(query.get('cursor') ?? 'start') > 2;
-      const page = artifactPage(Array.from({ length: last ? 2 : Number(query.get('limit')) },
-        () => ({ kind: last ? ROLE_ARTIFACT_KIND_V1 : LAUNCH_PROFILE_ARTIFACT_KIND_V1, title: 'One' })));
-      const items = page.items.map(item => ({ ...item, id: `${cursors.length}-${item.id}` }));
-      return { body: { ...page, items } };
+  it('opens a coarse-only Role from the residual Team overview row', async () => {
+    detailsPane.available = true;
+    const serverId = await addHome([
+      { kind: 'otherArtifacts', status: 'available', count: 2 },
+      { kind: 'roles', status: 'available', count: 1 },
+    ]);
+    const page = artifactPage([
+      { kind: ROLE_ARTIFACT_KIND_V1, title: 'Legacy reviewer' },
+      { kind: ROLE_ARTIFACT_KIND_V1, title: 'Indexed reviewer' },
+      { title: 'Shared file' },
+    ]);
+    const [legacy, indexed, file] = page.items;
+    const { kindHint: _kindHint, ...coarse } = legacy!;
+    harness.answer(serverId, '/v1/artifacts', { body: {
+      ...page, items: [{ ...coarse, kind: 'other' }, indexed, file],
     } });
+
     const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
-    const label = (kind: string, count: number) => t('teams.overview.shared.countA11y', { kind, count });
-    await vi.waitFor(() => expect(screen.findByTestId('team-overview-shared:roles')?.props.accessibilityLabel).toBe(label(t('roles.rail.label'), 2)));
-    expect(screen.findByTestId('team-overview-shared:presets')?.props.accessibilityLabel).toBe(label(t('profiles.title'), 100));
-    expect(new Set(cursors).size).toBe(3);
-    expect(cursors).toHaveLength(3);
+    const residual = 'team-overview-shared:otherArtifacts';
+    await vi.waitFor(() => expect(ids(screen)).toContain(residual));
+    await screen.pressByTestIdAsync(residual);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-shared-kind-row:artifact-2'));
+    expect(screen.getTextContent()).toContain('Legacy reviewer');
+    expect(ids(screen)).toContain('team-shared-kind-row:artifact-0');
+    expect(ids(screen)).not.toContain('team-shared-kind-row:artifact-1');
+    await screen.unmount();
+  });
+
+  it.each([false, true])('counts a late shared Preset without paging the overview (read fails: %s)', async (fail) => {
+    const serverId = await addHome([
+      { kind: 'roles', status: 'available', count: 119 },
+      { kind: 'presets', status: 'available', count: 1 },
+    ]);
+    if (fail) harness.answer(serverId, SUMMARY.path, { status: 503, body: { error: 'unavailable' } });
+    const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
+    if (fail) {
+      await vi.waitFor(() => expect(ids(screen).some(id => id.startsWith('team-overview-shared-failed'))).toBe(true));
+      expect(ids(screen)).not.toContain('team-overview-shared-empty');
+    } else {
+      const label = (kind: string, count: number) => t('teams.overview.shared.countA11y', { kind, count });
+      await vi.waitFor(() => expect(screen.findByTestId('team-overview-shared:roles')?.props.accessibilityLabel).toBe(label(t('roles.rail.label'), 119)));
+      expect(screen.findByTestId('team-overview-shared:presets')?.props.accessibilityLabel).toBe(label(t('profiles.title'), 1));
+    }
+    expect(artifactReads()).toHaveLength(0);
+    expect(harness.requestsFor(SUMMARY.path)).toHaveLength(1);
     await screen.unmount();
   });
 
   it.each(['page', 'pane'] as const)('opens the shared Roles with the ordinary Team-scoped New action in the %s', async (surface) => {
     detailsPane.available = surface === 'pane';
-    const serverId = await addHome([{ kind: 'otherArtifacts', status: 'available', count: 1 }]);
+    const serverId = await addHome([{ kind: 'roles', status: 'available', count: 1 }]);
     harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
       capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }),
     }) });

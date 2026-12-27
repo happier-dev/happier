@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { getArtifactTeamResourceStoredKindsV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { deriveArtifactStoredKindV1, getArtifactTeamResourceStoredKindsV1, LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, buildPromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { db } from '@/storage/db';
 import * as inTxModule from '@/storage/inTx';
@@ -69,7 +69,7 @@ describe('W17-C Server Artifacts & Prompt Library SQL cost contracts (real SQLit
         const workflowArtifact = await db.artifact.create({ data: { ...base, id: randomUUID(), kind: kinds.workflows[0]! } });
         const reviewArtifact = await db.artifact.create({ data: { ...base, id: randomUUID(), kind: kinds.reviews[0]! } });
         const otherTeamGrant = await db.artifact.create({ data: { ...base, id: randomUUID(), kind: null } });
-        const groupOnly = await db.artifact.create({ data: { ...base, id: randomUUID(), kind: 'v1:other:custom.v1' } });
+        const groupOnly = await db.artifact.create({ data: { ...base, id: randomUUID(), kind: deriveArtifactStoredKindV1({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1 }) } });
         const groupWithDirectAdmin = await db.artifact.create({ data: { ...base, id: randomUUID(), kind: 'v1:other:custom.v1' } });
         const otherTeamOnly = await db.artifact.create({ data: { ...base, id: randomUUID(), kind: kinds.prompts[0]! } });
 
@@ -100,6 +100,7 @@ describe('W17-C Server Artifacts & Prompt Library SQL cost contracts (real SQLit
             expect(memberCounts).toEqual({
                 ok: true,
                 counts: { projectDocuments: 0, prompts: 1, workflows: 1, reviews: 1, otherArtifacts: 3 },
+                exactCounts: { documents: 1, presets: 1 },
             });
             const grantSelects = statements.filter(q => /FROM\s+(?:["`]\w+["`]\.)?["`]?ArtifactGrant["`]?/i.test(q));
             const artifactCountSelects = statements.filter(q => /FROM\s+(?:["`]\w+["`]\.)?["`]?Artifact["`]?\b/i.test(q) && /COUNT\(/i.test(q));
@@ -113,6 +114,7 @@ describe('W17-C Server Artifacts & Prompt Library SQL cost contracts (real SQLit
             expect(adminCounts).toEqual({
                 ok: true,
                 counts: { projectDocuments: 0, prompts: 1, workflows: 1, reviews: 1, otherArtifacts: 2 },
+                exactCounts: { documents: 1 },
             });
 
             const memberPage = await observed.$transaction(tx => listArtifactHeadersForCallerInTx(tx, {

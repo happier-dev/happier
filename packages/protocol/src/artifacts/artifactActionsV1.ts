@@ -409,7 +409,10 @@ export const ArtifactActionOutputSchemasV1 = {
     z.strictObject({ exported: z.literal(true), fileName: z.string().check(z.minLength(1)) }),
   ])),
   // Loading the shared folder contract first reaches this module before that contract exists.
-  'artifact.list': lazyZodSchema(() => z.strictObject({ items: z.array(ArtifactHeaderV1Schema), nextCursor: z.optional(z.string().check(z.minLength(1))),
+  'artifact.list': lazyZodSchema(() => z.strictObject({
+    // A Team bucket list can carry the kind stored by the Home beside the opened header.
+    items: z.array(z.strictObject({ ...ArtifactHeaderV1Schema.shape, kindHint: ArtifactHttpReadV1Schema.shape.kindHint })),
+    nextCursor: z.optional(z.string().check(z.minLength(1))),
     sharedFolder: z.optional(z.strictObject({ id: ArtifactSharedFolderV1Schema.shape.id, coverage: z.enum(['complete', 'partial']) })) })),
   'artifact.update': acknowledgement,
   'artifact.delete': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { deleted: z.literal(true) })),

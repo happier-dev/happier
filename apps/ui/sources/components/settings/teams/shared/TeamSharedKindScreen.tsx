@@ -8,6 +8,7 @@ import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugin
 import { projectPluginUiOpenSurfaceFailureCauseV1 } from '@happier-dev/protocol/plugins/ui/client';
 import {
   TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1,
+  readIndexedTeamArtifactResourceKindV1,
   type TeamSharedResourceCollectionRefV1,
   type TeamSharedResourceSummaryRowV1,
 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
@@ -69,7 +70,6 @@ import {
   TEAM_SHARED_KIND_PRESENTATION,
   TEAM_SHARED_LIST_KINDS,
   TEAM_SHARED_PAGE_SIZE as PAGE_SIZE,
-  readExactTeamSharedKind,
   type TeamSharedListKind,
 } from './teamSharedKindPresentation';
 
@@ -607,8 +607,8 @@ function ArtifactsList({
     const now = Date.now();
     // Locked rows do not expose the private header fields needed to identify a bundle subtype.
     const matches = kinds === undefined
-      // A bucket's own list holds what no exact kind's list shows (an ordinary Doc or file).
-      ? list.rows.filter(row => readExactTeamSharedKind(kind, row) === null)
+      // Keep the rows the Home counted in the residual bucket.
+      ? list.rows.filter(row => readIndexedTeamArtifactResourceKindV1(kind, row.kindHint) === null)
       : openedCoarseKind === undefined ? list.rows : list.rows.filter(row =>
         row.availability?.kind === 'locked' || deriveArtifactCoarseKindV1(row.header) === openedCoarseKind);
     return matches.map((row): KindRow => {

@@ -1,6 +1,7 @@
 import { ArtifactTeamResourceKindV1Schema, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { TeamErrorCodeV1 } from '@happier-dev/protocol/teams/errors';
-import { TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1, type TeamShareableResourceKindV1,
+import { TEAM_EXACT_ARTIFACT_RESOURCE_KINDS_V1, TEAM_EXACT_ARTIFACT_RESOURCE_KIND_NAMES_V1,
+    TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1, type TeamExactArtifactResourceKindV1, type TeamShareableResourceKindV1,
     type TeamSharedResourceSummaryRowV1, type TeamSharedResourcesSummaryV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import type { Tx } from '@/storage/inTx';
 import { countScopedTeamMachinesInTx } from '@/app/machines/machineAccess';
@@ -17,7 +18,7 @@ import { countTeamCredentialResourcesInTx } from './credentials/resourceRead';
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from './actorContext';
 
 type Count = Readonly<{ ok: true; count: number }> | Readonly<{ ok: false; error: string }>;
-type NamedKind = Exclude<TeamShareableResourceKindV1, ArtifactTeamResourceKindV1 | typeof TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1>;
+type NamedKind = Exclude<TeamShareableResourceKindV1, ArtifactTeamResourceKindV1 | TeamExactArtifactResourceKindV1 | typeof TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1>;
 
 /** A demanded summary invokes each count owner once; it never opens resource bodies. */
 export async function readTeamSharedResourcesSummaryInTx(tx: Tx, input: Readonly<{
@@ -48,9 +49,23 @@ export async function readTeamSharedResourcesSummaryInTx(tx: Tx, input: Readonly
         countTeamSharedArtifactsInTx(tx, scoped),
         countTeamSharedCollectionsInTx(tx, scoped),
     ]);
-    const artifactRows: TeamSharedResourceSummaryRowV1[] = ArtifactTeamResourceKindV1Schema.options.map(kind => artifacts.ok
-        ? { kind, status: 'available', count: artifacts.counts[kind] }
-        : { kind, status: 'unavailable', count: null, reason: artifacts.error });
+    const artifactRows: TeamSharedResourceSummaryRowV1[] = [];
+    if (artifacts.ok) {
+        const residual = { ...artifacts.counts };
+        for (const kind of TEAM_EXACT_ARTIFACT_RESOURCE_KIND_NAMES_V1) {
+            const count = artifacts.exactCounts[kind];
+            if (count === undefined) continue;
+            residual[TEAM_EXACT_ARTIFACT_RESOURCE_KINDS_V1[kind].teamResourceKind] -= count;
+            artifactRows.push({ kind, status: 'available', count });
+        }
+        for (const kind of ArtifactTeamResourceKindV1Schema.options) {
+            artifactRows.push({ kind, status: 'available', count: residual[kind] });
+        }
+    } else {
+        for (const kind of ArtifactTeamResourceKindV1Schema.options) {
+            artifactRows.push({ kind, status: 'unavailable', count: null, reason: artifacts.error });
+        }
+    }
     const collectionRows: TeamSharedResourceSummaryRowV1[] = collections.collections.map(row => ({
         kind: TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1, collection: row.collection, status: 'available', count: row.count,
     }));

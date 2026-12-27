@@ -824,6 +824,36 @@ describe('Profile editor acknowledged save', () => {
         expect(reads).toBe(before);
     });
 
+    it('hides a Team Preset privately for a member who cannot edit it', async () => {
+        const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team' });
+        const artifacts = teamPresetArtifactBoundary(team, []);
+        const shared = { ...createEmptyCustomProfile(), name: 'Team setup' };
+        const content = { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: shared, secretBindings: {} } as const;
+        const header = buildLaunchProfileArtifactHeaderV1(content);
+        const { ownerAccountId: _ownerAccountId, ...stored } = createPlainArtifactHttpFixture({
+            id: 'release-team-preset', header: { title: shared.name, ...header }, rawHeader: header, title: shared.name,
+            body: JSON.stringify(content), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'another-member');
+        artifacts.replaceStoredRow({ ...stored, owner: { kind: 'team', teamId: team.id }, ownerDisplayName: team.name,
+            access: 'view', canManageGrants: false, canDelete: false, sharedTeamIds: [team.id], sharedWithTeamScope: 'team' });
+        artifacts.seedAccountGrant(stored.id, 'alice', 'view');
+        const save = await setupAcknowledgedSave({ teams: true, artifacts });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: shared.id }} />);
+        const readEnablement = () => {
+            const actions: React.ComponentProps<typeof PageHeaderMenu>['actions'] = screen.findByType(PageHeaderMenu).props.actions;
+            return actions.find(action => action.id === 'enabled');
+        };
+        expect(readEnablement()?.title).toBe(t('profilesPage.hideFromPickers'));
+        let pending: Promise<unknown> | undefined;
+        await act(async () => { pending = Promise.resolve(readEnablement()!.onSelect()); });
+        await vi.waitFor(() => expect(save.writtenRecord()).toMatchObject({
+            id: shared.id, enabled: false, definition: { kind: 'artifact', artifactId: stored.id },
+        }));
+        await act(async () => { save.acknowledge(); await pending; });
+        expect(readEnablement()?.title).toBe(t('profilesPage.showInPickers'));
+        expect(JSON.parse(artifacts.readPlainBody(stored.id)!)).toEqual(content);
+    });
+
     it('saves a named secret requirement and deletes the reviewed Team Preset without a private row', async () => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team' });
         const artifacts = teamPresetArtifactBoundary(team, []);

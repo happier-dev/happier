@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { CREW_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -18,10 +19,15 @@ import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixt
 import { Modal } from '@/modal';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createLockedArtifactHttpHandler } from '@/dev/testkit/harness/lockedArtifactBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { t } from '@/text';
 
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { buildRoleArtifactHeaderV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { RoleCollectionRail } from '@/components/settings/roles/RoleCollectionRail';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { CrewMark } from '@/agents/presentation/CrewMark';
 import { CrewCollectionRail, CrewSettingsHome } from './CrewSettingsHome';
 import { CrewDetailScreen } from './CrewDetailScreen';
@@ -29,7 +35,12 @@ import { CrewRosterRow } from './CrewRosterRow';
 import { CrewCollectionContext, useCrewCatalog, useScopedCrewActions } from './useCrewCollection';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native', async () => {
+    const { createCapturingSectionListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+        SectionList: createCapturingSectionListMock().module.SectionList,
+    });
+});
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
 
@@ -46,7 +57,7 @@ function Crews({ serverId, children }: React.PropsWithChildren<{ serverId: strin
 }
 
 async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' | 'view'; crew: CrewArtifactV1 }>[], onNew = () => {}, teams = false,
-    presets: readonly LaunchProfileV2[] = []) {
+    presets: readonly LaunchProfileV2[] = [], lockedItem?: Readonly<{ id: string; kindHint: string }>) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
     rows.forEach(({ id, access, crew }, index) => store.replaceStoredRow({
@@ -56,6 +67,8 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
         seq: index + 1, createdAt: index + 1, updatedAt: index + 1,
     }));
     const promptLibrary = createPromptLibraryCatalogBoundary();
+    const locked = lockedItem && createLockedArtifactHttpHandler(lockedItem);
+    let waitingForKey = Boolean(locked);
     // While `held`, the Home does not answer a list of documents: the App only knows what it read or wrote before.
     let release = () => {};
     const lists: { held: Promise<void> | null } = { held: null };
@@ -83,6 +96,15 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
             }
             if (teams && request.path === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
             const init = { method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) };
+            if (waitingForKey && locked && lockedItem) {
+                if (request.method === 'GET' && request.path === '/v1/artifacts'
+                    && request.url.searchParams.get('kinds') === JSON.stringify([lockedItem.kindHint])) {
+                    return Response.json({ items: [locked.row], nextCursor: null, hasUnclassified: false,
+                        coverage: { status: 'complete', unclassifiedCount: 0 } });
+                }
+                const answer = locked.handle(request.path, init);
+                if (answer) return answer;
+            }
             const response = await (createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search, init));
             if (!teams || !response?.ok || request.method !== 'POST' || request.path !== '/v1/artifacts') return response ?? undefined;
             const requestedOwner = request.body && typeof request.body === 'object' && 'owner' in request.body
@@ -100,11 +122,48 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
     onTestFinished(served.dispose);
     const serverId = served.homes.home!.id;
     const screen = await renderScreen(<Crews serverId={serverId}><CrewSettingsHome /><CrewCollectionRail selectedId={null} onOpen={() => {}} onNew={onNew} /></Crews>);
-    return { screen, serverId, store, requests: served.requests, holdLists };
+    return { screen, serverId, store, requests: served.requests, holdLists,
+        receiveKey: () => { waitingForKey = false; } };
 }
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
 const shelf = (screen: Screen, group: string) => screen.findAllByType(RegistryShelf).find(node => node.props.testID === `settings.crews.group.${group}`);
+
+it.each([
+    { kindHint: ROLE_ARTIFACT_KIND_V1, prefix: 'settings.roles.row', title: 'Release reviewer' },
+    { kindHint: CREW_ARTIFACT_KIND_V1, prefix: 'settings.crews.rail', title: 'Release crew' },
+])('shows a locked $kindHint in Settings until the Home opens it', async ({ kindHint, prefix, title }) => {
+    const id = 'shared-item-awaiting-access';
+    const { screen, serverId, store, receiveKey, requests } = await openCrews([], undefined, true, [], { id, kindHint });
+    const roles = kindHint === ROLE_ARTIFACT_KIND_V1;
+    const list = roles ? await renderScreen(<RoleCollectionRail />) : screen;
+    const row = `${prefix}.${id}`;
+    await vi.waitFor(() => {
+        expect(requests.some(request => request.path === '/v1/artifacts'
+            && request.url.searchParams.get('kinds') === JSON.stringify([kindHint]))).toBe(true);
+        expect(list.findHostByTestId(row)).not.toBeNull();
+        expect(list.getTextContent()).toContain(t('artifacts.browser.locked.plainTitle'));
+    });
+    const crew = { name: title, lead, members: [] };
+    const role = { ...BUILT_IN_ROLES_V1.reviewer, name: title };
+    store.replaceStoredRow({
+        id, owner: { kind: 'team', teamId: team.id }, ownerDisplayName: team.name, access: 'view', publicAudience: 'none',
+        encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent(roles ? buildRoleArtifactHeaderV1(role) : buildCrewArtifactHeaderV1(crew)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(roles ? role : crew) }),
+        kind: 'other', kindHint, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    store.seedAccountGrant(id, 'account', 'view');
+    receiveKey();
+    await act(async () => publishHomeAccountChange(serverId, [id], { changeKinds: ['artifact'], artifactKinds: [kindHint] }));
+    await vi.waitFor(() => {
+        expect(list.findHostByTestId(row)).not.toBeNull();
+        expect(list.getTextContent()).toContain(title);
+        expect(list.getTextContent()).not.toContain(t('artifacts.browser.locked.plainTitle'));
+    });
+    await list.unmount();
+    if (roles) await screen.unmount();
+});
 
 it('creates and copies a Crew for a Team, then filters the already loaded owner groups', async () => {
     const { screen, serverId, store, requests } = await openCrews([

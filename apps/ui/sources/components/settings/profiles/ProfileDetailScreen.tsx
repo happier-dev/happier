@@ -521,7 +521,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         const favorite = collection.isFavorite(profile.id);
         const offered = collection.isEnabled(profile as AIBackendProfile);
         return [
-            ...(!viewOnly ? [{
+            ...(!viewOnly || storedArtifact?.owner?.kind === 'team' ? [{
                 // Whether pickers offer this profile: a rare operation, so it lives here, and the
                 // header's meta says "Disabled" while it is hidden.
                 id: 'enabled',

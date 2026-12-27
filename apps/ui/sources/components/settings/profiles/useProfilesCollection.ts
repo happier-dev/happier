@@ -136,10 +136,9 @@ export function useProfilesCollection(): ProfilesCollection {
                     enabled, expectedSettingsVersion: settingsVersion } })));
             return;
         }
-        if (source?.profileRecordRevision === undefined) throw new Error('profile_review_unavailable');
         requireUpdatedProfileOperation(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.enabled.set'].parse(
             await execute({ actionId: 'launch_profiles.enabled.set', input: { id: profile.id, enabled,
-                expectedRevision: source.profileRecordRevision } })));
+                expectedRevision: source?.profileRecordRevision ?? 'absent' } })));
     }, [launchProfiles, execute]);
 
     const isFavorite = React.useCallback(

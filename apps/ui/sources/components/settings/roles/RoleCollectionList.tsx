@@ -5,7 +5,10 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
 import { useDescribeRoleRow } from '@/components/roles/catalog/rolePresentation';
-import { invalidateRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { invalidateRoleCatalog, useLockedRoleArtifactIds } from '@/components/roles/catalog/useRoleCatalog';
+import { useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferences';
+import { Icon } from '@/components/ui/icons/Icon';
+import { CollectionNavigationRow, CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -42,6 +45,8 @@ function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ sc
     const execution = useMountedActionExecution(props.scope);
     const roleMark = useRoleMark();
     const describe = useDescribeRoleRow();
+    const lockedIds = useLockedRoleArtifactIds(props.scope);
+    const locked = useProjectCrewReferences(props.scope, lockedIds);
     const [busy, setBusy] = React.useState(false);
     const [outcomes, setOutcomes] = React.useState<ReadonlyMap<string, ActionExecuteResult>>(new Map());
     const sections = React.useMemo(() => props.groups.map(group => ({ key: group.id, title: group.title, data: group.entries })), [props.groups]);
@@ -105,6 +110,13 @@ function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ sc
                 </RoleCollectionRow>;
             }}
             footer={<>
+                {lockedIds.length ? <CollectionRows>{lockedIds.map(id => {
+                    const row = locked.get(id);
+                    return row?.kind === 'locked' ? <CollectionNavigationRow key={id} surface="page"
+                        testID={`${props.presentation === 'rail' ? 'settings.roles.row' : 'settings.roles.page.row'}.${id}`}
+                        title={row.title} subtitle={row.hint} icon={<Icon name="lock" />} selected={props.selectedRoleId === id}
+                        onPress={() => props.onOpen(id)} /> : null;
+                })}</CollectionRows> : null}
                 {props.footer}
                 <List.SelectionActionBar testID="settings.roles.bulk.bar" actions={[{
                     id: 'remove', label: t('common.delete'), glyph: 'delete', tone: 'danger', busy, disabled: busy || !execution.ready, testID: 'settings.roles.bulk.remove',

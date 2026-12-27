@@ -63,6 +63,7 @@ export type RoleSourceInventoryV1 = Readonly<{
   status: 'ready' | 'partial';
   entries: readonly RoleActionEntryV1[];
   diagnostics: readonly RoleSourceDiagnosticV1[];
+  lockedArtifactIds?: readonly string[];
   /** Roles that stayed behind when this person's Roles went to another computer. */
   leftOut?: readonly RoleLeftOutV1[];
 }>;
@@ -169,6 +170,7 @@ export function createRoleSourceReaderV1(params: RoleSourceReaderParamsV1): Role
       .filter(roleId => !Object.hasOwn(BUILT_IN_ROLES_V1, roleId) && !roleId.startsWith('plugin:')) : undefined;
     const artifactEntries: RoleActionEntryV1[] = [];
     const diagnostics: RoleSourceDiagnosticV1[] = [];
+    const lockedArtifactIds: string[] = [];
     let artifactCoveragePartial = false;
     let legacyUnavailable = false;
     const appendArtifact = (artifact: Readonly<{
@@ -205,6 +207,10 @@ export function createRoleSourceReaderV1(params: RoleSourceReaderParamsV1): Role
           ...(cursor ? { cursor } : {}), ...(signal ? { signal } : {}) });
         if (page.coverage === 'partial') artifactCoveragePartial = true;
         for (const header of page.items) {
+          if (header.availability?.kind === 'locked') {
+            lockedArtifactIds.push(header.artifactId);
+            continue;
+          }
           // The Artifact page owns the matching header/body revision and opens
           // their envelopes in a batch. Per-role rereads add latency and can
           // observe a different revision from the listed document.
@@ -251,7 +257,8 @@ export function createRoleSourceReaderV1(params: RoleSourceReaderParamsV1): Role
     }
     signal?.throwIfAborted();
     return { status: diagnostics.length || artifactCoveragePartial ? 'partial' : 'ready',
-      entries: selectedRoleIds ? entries.filter(entry => selectedRoleIds.has(entry.roleId)) : entries, diagnostics };
+      entries: selectedRoleIds ? entries.filter(entry => selectedRoleIds.has(entry.roleId)) : entries, diagnostics,
+      ...(lockedArtifactIds.length ? { lockedArtifactIds } : {}) };
   };
 }
 
@@ -333,7 +340,10 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
   return async ({ actionId, input, context }) => {
     context.signal?.throwIfAborted();
     RoleActionInputSchemasV1[actionId].parse(input);
-    if (actionId === 'roles.list') { const source = await readWithOverrides(context.signal); return { items: source.entries, diagnostics: source.diagnostics }; }
+    if (actionId === 'roles.list') {
+      const { entries, diagnostics, lockedArtifactIds } = await readWithOverrides(context.signal);
+      return { items: entries, diagnostics, ...(lockedArtifactIds ? { lockedArtifactIds } : {}) };
+    }
     if (actionId === 'roles.get') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
       const source = await readWithOverrides(context.signal, { roleIds: [request.roleId] });

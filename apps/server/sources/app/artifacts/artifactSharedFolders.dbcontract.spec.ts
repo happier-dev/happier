@@ -4,7 +4,7 @@ import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1, LAUNCH_PROFILE_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { readArtifactAudienceFactsV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -45,6 +45,29 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
     }, 180_000);
 
     afterAll(async () => { if (database) await database.close(); });
+
+    it('counts exact Team kinds from stored hints with a late Preset', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Shared kinds', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' },
+        ] } } });
+        const rows = Array.from({ length: 120 }, (_, index) => ({
+            id: randomUUID(), accountId: owner.id,
+            kind: deriveArtifactStoredKindV1({ kind: index === 119 ? LAUNCH_PROFILE_ARTIFACT_KIND_V1 : ROLE_ARTIFACT_KIND_V1 }),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Shared item' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            headerVersion: 1, bodyVersion: 1, updatedAt: new Date(120_000 - index * 1000),
+        }));
+        await db.artifact.createMany({ data: rows });
+        await db.artifactGrant.createMany({ data: rows.map(({ id }) => ({
+            artifactId: id, principalKind: 'team', teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id,
+        })) });
+        expect(await inReadSnapshot(tx => countTeamSharedArtifactsInTx(tx, {
+            actorAccountId: member.id, sharedWithTeamId: team.id,
+        }))).toMatchObject({ ok: true, counts: { otherArtifacts: 120 }, exactCounts: { roles: 119, presets: 1 } });
+    });
 
     it('applies ancestor grants across projections and withdraws them after a move or revocation', async () => {
         const account = () => db.account.create({ data: { encryptionMode: 'plain' } });

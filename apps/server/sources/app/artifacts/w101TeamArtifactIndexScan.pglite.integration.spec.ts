@@ -210,7 +210,7 @@ describe('W101-2 Team Artifact candidate PostgreSQL EXPLAIN (FORMAT JSON) & pari
                 actorAccountId: folderReader.id,
                 sharedWithTeamId: team.id,
             }));
-            expect(folderCount).toEqual({
+            expect(folderCount).toMatchObject({
                 ok: true,
                 counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 2 },
             });
@@ -284,7 +284,7 @@ describe('W101-2 Team Artifact candidate PostgreSQL EXPLAIN (FORMAT JSON) & pari
         expect(await db.$transaction(tx => countTeamSharedArtifactsInTx(tx, {
             actorAccountId: outsider.id,
             sharedWithTeamId: team.id,
-        }))).toEqual({
+        }))).toMatchObject({
             ok: true,
             counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 0 },
         });

@@ -246,7 +246,7 @@ describe('W101-2 Team Artifact candidate index plans and authorization parity (S
                         actorAccountId: folderReader.id,
                         sharedWithTeamId: team.id,
                     }));
-                    expect(counted, `${phase}: folderReader count`).toEqual({
+                    expect(counted, `${phase}: folderReader count`).toMatchObject({
                         ok: true,
                         counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 2 },
                     });
@@ -326,7 +326,7 @@ describe('W101-2 Team Artifact candidate index plans and authorization parity (S
             { id: teamAndGroup.id, scope: 'team' },
             { id: teamOnly.id, scope: 'team' },
         ]);
-        expect(await countFor(teamMember.id)).toEqual({
+        expect(await countFor(teamMember.id)).toMatchObject({
             ok: true,
             counts: { projectDocuments: 0, prompts: 2, workflows: 0, reviews: 0, otherArtifacts: 1 },
         });
@@ -341,7 +341,7 @@ describe('W101-2 Team Artifact candidate index plans and authorization parity (S
             { id: groupOnly.id, scope: 'group' },
             { id: teamOnly.id, scope: 'team' },
         ]);
-        expect(await countFor(groupMember.id)).toEqual({
+        expect(await countFor(groupMember.id)).toMatchObject({
             ok: true,
             counts: { projectDocuments: 0, prompts: 3, workflows: 0, reviews: 0, otherArtifacts: 3 },
         });
@@ -353,7 +353,7 @@ describe('W101-2 Team Artifact candidate index plans and authorization parity (S
             { id: groupInSharedFolder.id, scope: 'group' },
             { id: teamInSharedFolder.id, scope: 'team' },
         ]);
-        expect(await countFor(folderReader.id)).toEqual({
+        expect(await countFor(folderReader.id)).toMatchObject({
             ok: true,
             counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 2 },
         });
@@ -363,7 +363,7 @@ describe('W101-2 Team Artifact candidate index plans and authorization parity (S
         expect(directPage.items.map(item => ({ id: item.id, scope: item.sharedWithTeamScope }))).toEqual([
             { id: groupWithDirectReader.id, scope: 'group' },
         ]);
-        expect(await countFor(directReader.id)).toEqual({
+        expect(await countFor(directReader.id)).toMatchObject({
             ok: true,
             counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 1 },
         });
@@ -382,7 +382,7 @@ describe('W101-2 Team Artifact candidate index plans and authorization parity (S
 
         // Cross-Team isolation: otherTeamOnlyMember gets zero rows for target team, and sees only otherTeamItem in otherTeam.
         expect((await pageFor(otherTeamOnlyMember.id, team.id)).items).toEqual([]);
-        expect(await countFor(otherTeamOnlyMember.id, team.id)).toEqual({
+        expect(await countFor(otherTeamOnlyMember.id, team.id)).toMatchObject({
             ok: true,
             counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 0 },
         });
@@ -390,7 +390,7 @@ describe('W101-2 Team Artifact candidate index plans and authorization parity (S
 
         // Cross-Account / non-member outsider refusal.
         expect((await pageFor(outsider.id, team.id)).items).toEqual([]);
-        expect(await countFor(outsider.id, team.id)).toEqual({
+        expect(await countFor(outsider.id, team.id)).toMatchObject({
             ok: true,
             counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 0 },
         });
@@ -411,7 +411,7 @@ describe('W101-2 Team Artifact candidate index plans and authorization parity (S
             data: { status: 'suspended' },
         });
         expect((await pageFor(revocableMember.id)).items).toEqual([]);
-        expect(await countFor(revocableMember.id)).toEqual({
+        expect(await countFor(revocableMember.id)).toMatchObject({
             ok: true,
             counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 0 },
         });

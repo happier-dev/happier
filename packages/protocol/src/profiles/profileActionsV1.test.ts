@@ -290,7 +290,45 @@ describe('Profile Action host demand', () => {
     expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.duplicate']
       .safeParse({ ...absentRow, newProfileId: 'copy', name: 'Copy', now: 2 }).success).toBe(true);
     expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.delete'].safeParse(absentRow).success).toBe(false);
-    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.enabled.set'].safeParse({ ...absentRow, enabled: false }).success).toBe(false);
+    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.enabled.set'].safeParse({ ...absentRow, enabled: false }).success).toBe(true);
+  });
+
+  it('hides and shows the shared Preset only in the acting member inventory', async () => {
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release-preset', name: 'Release', createdAt: 1, updatedAt: 1 });
+    const artifact: ArtifactSharingResourceV1 = { artifactId: 'team-preset', access: 'view',
+      header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
+      body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }),
+      revision: { headerVersion: 1, bodyVersion: 1 } };
+    const member = () => {
+      const records: { record: ProfileRecordV1; revision: number }[] = [];
+      const operations = createProfileOperations({
+        readCatalog: () => ({ ...activeAuthority, status: 'ready', records, diagnostics: [], referenceGuardRevision: 1 }),
+        artifactsById: () => new Map([[artifact.artifactId, artifact]]),
+        writeRecord: async ({ record, expectedRevision }) => {
+          expect(expectedRevision).toBe(records[0]?.revision ?? 'absent');
+          const revision = (records[0]?.revision ?? 0) + 1;
+          records[0] = { record, revision };
+          return { status: 'updated', id: record.id, revision };
+        },
+        deleteRecord: async () => { throw new Error('Unexpected deletion'); },
+      });
+      return {
+        execute: createProfileActionExecuteV1({ operations }),
+        isOffered: () => readAiLaunchProfileRecords(records.map(row => row.record), {
+          artifactsById: new Map([[artifact.artifactId, artifact]]), includeShared: true,
+        }).entries.some(entry => entry.kind !== 'opaque' && entry.profile.id === profile.id && entry.profile.enabled !== false),
+      };
+    };
+    const first = member();
+    const second = member();
+    expect(first.isOffered()).toBe(true);
+    for (const [expectedRevision, enabled] of [['absent', false], [1, true]] as const) {
+      expect(await first.execute(parseProfileActionRequestV1('launch_profiles.enabled.set', {
+        id: profile.id, expectedRevision, enabled,
+      }), {})).toMatchObject({ ok: true, result: { status: 'updated' } });
+      expect(first.isOffered()).toBe(enabled);
+      expect(second.isOffered()).toBe(true);
+    }
   });
 
   it('changes builtin enablement through the captured preference version without requiring a Profile binding row', async () => {

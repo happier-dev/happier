@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useCrewMarkIds } from './crewMarks';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -23,12 +24,14 @@ export function useScopedCrewActions(serverId?: string | null, enabled = true) {
 type Page = Awaited<ReturnType<CrewEditorActions['list']>>;
 type Catalog = Readonly<{
     items: readonly CrewSummary[];
+    lockedArtifactIds?: readonly string[];
     cursor?: string;
     pending: boolean;
     failure?: Extract<Page, { ok: false }>;
 }>;
 
 const emptyCatalog: Catalog = { items: [], pending: true };
+const NO_LOCKED_ARTIFACTS: readonly string[] = [];
 
 export function useCrewCollection(api: CrewEditorActions, enabled: boolean) {
     const [loaded, setLoaded] = React.useState<{ api: CrewEditorActions; page: Catalog } | null>(null);
@@ -43,8 +46,9 @@ export function useCrewCollection(api: CrewEditorActions, enabled: boolean) {
         // Crews on screen stay there when reading them again fails.
         const settle = (result: Page) => {
             if (active) setLoaded(previous => ({ api, page: result.ok
-                ? { items: result.value.items, cursor: result.value.nextCursor ?? undefined, pending: false }
-                : previous?.api === api && previous.page.items.length > 0 ? { ...previous.page, pending: false }
+                ? { items: result.value.items, lockedArtifactIds: result.value.lockedArtifactIds,
+                    cursor: result.value.nextCursor ?? undefined, pending: false }
+                : previous?.api === api && (previous.page.items.length > 0 || previous.page.lockedArtifactIds?.length) ? { ...previous.page, pending: false }
                     : { items: [], pending: false, failure: result } }));
         };
         void api.list().then(settle, error => settle({ ok: false, errorCode: 'action_failed', error: String(error) }));
@@ -57,7 +61,9 @@ export function useCrewCollection(api: CrewEditorActions, enabled: boolean) {
         const complete = (next: Catalog) => setLoaded(current => current === loading ? { api, page: next } : current);
         try {
             const result = await api.list({ cursor: page.cursor });
-            complete(result.ok ? { items: [...page.items, ...result.value.items], cursor: result.value.nextCursor ?? undefined, pending: false }
+            complete(result.ok ? { items: [...page.items, ...result.value.items],
+                lockedArtifactIds: [...(page.lockedArtifactIds ?? []), ...(result.value.lockedArtifactIds ?? [])],
+                cursor: result.value.nextCursor ?? undefined, pending: false }
                 : { ...page, pending: false, failure: result });
         } catch (error) {
             complete({ ...page, pending: false, failure: { ok: false, errorCode: 'action_failed', error: String(error) } });
@@ -87,11 +93,12 @@ export function useCrewCatalog({ api, ready, binding, execute }: ReturnType<type
     const roles = useRoleCatalog(serverId);
     const presets = useHomeAiLaunchProfileCatalog(binding?.scope ?? null);
     const collection = useCrewCollection(api, ready);
+    const locked = useProjectCrewReferences(binding?.scope ?? null, collection.lockedArtifactIds ?? NO_LOCKED_ARTIFACTS);
     useCrewChanges({ binding, ready }, collection.refresh);
     const roleById = React.useMemo(() => new Map(roles.entries.map(role => [role.roleId, role])), [roles.entries]);
     const rowTitle = React.useCallback((mark: CrewSummary['marks'][number]) =>
         crewRowTitle(mark, mark.roleId ? roleById.get(mark.roleId) : undefined, roles.status), [roleById, roles.status]);
-    return { ...collection, serverId, binding, start, markId: useCrewMarkIds(roles.entries, presets.profiles), rowTitle,
+    return { ...collection, locked, serverId, binding, start, markId: useCrewMarkIds(roles.entries, presets.profiles), rowTitle,
         leadProblem: useCrewLeadProblem(presets, roles) };
 }
 export const CrewCollectionContext = React.createContext<ReturnType<typeof useCrewCatalog> | null>(null);

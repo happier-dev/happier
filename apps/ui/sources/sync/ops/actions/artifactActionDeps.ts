@@ -564,8 +564,12 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     // Native document lists also carry retained body metadata. The ordinary
                     // Action publishes only its existing strict header projection.
                     // A locked row's kind is a fact the Home serves beside it; its name and contents stay hidden.
-                    const items = page.items.map(item => projectArtifactHeaderV1(item.availability && item.kindHint
-                        ? { ...item, header: { kind: item.kindHint } } : item));
+                    const teamBucket = args.teamResourceKind !== undefined && args.kind === undefined && args.kinds === undefined;
+                    const items = page.items.map(item => {
+                        const header = projectArtifactHeaderV1(item.availability && item.kindHint
+                            ? { ...item, header: { kind: item.kindHint } } : item);
+                        return teamBucket && item.kindHint !== undefined ? { ...header, kindHint: item.kindHint } : header;
+                    });
                     return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
                         ...(args.sharedFolderId === undefined ? {} : { sharedFolder: { id: args.sharedFolderId, coverage: page.coverage } }) };
                 }

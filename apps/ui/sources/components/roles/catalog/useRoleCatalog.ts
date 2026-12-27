@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { roleArtifactSharingAdapterV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactSharingV1';
 
@@ -24,10 +25,11 @@ export type RoleCatalogState = Readonly<{
     refresh: () => void;
 }>;
 
-type ScopeSnapshot = Readonly<{ items: ReadonlyArray<RolesListItem> | null; failed: boolean }>;
+type ScopeSnapshot = Readonly<{ items: ReadonlyArray<RolesListItem> | null; lockedArtifactIds?: readonly string[]; failed: boolean }>;
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; lifetime?: ServerAccountScopeLifetime }>;
 
 const EMPTY_ENTRIES: ReadonlyArray<RoleCatalogEntry> = Object.freeze([]);
+const NO_LOCKED_ARTIFACTS: readonly string[] = [];
 const roleArtifactKinds = [roleArtifactSharingAdapterV1.kind];
 type ScopeCell = { scope: ServerAccountScope; snapshot: ScopeSnapshot; project: ReturnType<typeof createRoleCatalogProjection>; stale: boolean };
 const lastKnownByScope = new Map<string, ScopeCell>();
@@ -77,7 +79,11 @@ const loader = createScopedSnapshotLoader<Target>({
         if (!lifetime.isCurrent() || !isCurrent()) return;
         const items = result?.ok ? parseRolesListOutput(result.result) : null;
         cell.stale = items === null;
-        publish(cell, items === null ? { items: cell.snapshot.items, failed: true } : { items, failed: false });
+        const payload = result?.ok ? result.result as { lockedArtifactIds?: unknown } | null : null;
+        const locked = RoleActionOutputSchemasV1['roles.list'].shape.lockedArtifactIds.safeParse(payload?.lockedArtifactIds);
+        publish(cell, items === null ? { ...cell.snapshot, failed: true } : {
+            items, ...(locked.success && locked.data?.length ? { lockedArtifactIds: locked.data } : {}), failed: false,
+        });
     },
 });
 
@@ -116,6 +122,12 @@ function useRoleCatalogSubscription(scope: ServerAccountScope | null, active: bo
     }, [active, scope]);
 }
 const selectEntries = (entries: ReadonlyArray<RoleCatalogEntry>) => entries;
+
+export function useLockedRoleArtifactIds(scope: ServerAccountScope | null): readonly string[] {
+    const subscribe = useRoleCatalogSubscription(scope, scope !== null);
+    const read = () => (scope && lastKnownByScope.get(serverAccountScopeKeySuffix(scope))?.snapshot.lockedArtifactIds) || NO_LOCKED_ARTIFACTS;
+    return React.useSyncExternalStore(subscribe, read, read);
+}
 
 function useRoleCatalogSelectionValue<T>(select: (entries: ReadonlyArray<RoleCatalogEntry>) => T, refreshOnMount = true,
     serverId?: string | null, active = true, addressed?: ServerAccountScopeLifetime) {

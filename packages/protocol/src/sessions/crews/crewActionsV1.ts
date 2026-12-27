@@ -49,6 +49,7 @@ export const CrewActionInputSchemasV1 = {
 export const CrewActionOutputSchemasV1 = {
   'crews.list': lazyZodSchema(() => z.strictObject({
     items: z.array(CrewActionSummaryV1Schema), nextCursor: ArtifactListInputV1Schema.shape.cursor,
+    lockedArtifactIds: z.optional(z.array(ArtifactHeaderV1Schema.shape.artifactId)),
   })),
   'crews.get': lazyZodSchema(() => z.strictObject({
     ...saved, crew: CrewArtifactV1Schema, ...readOwnership(),

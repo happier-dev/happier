@@ -65,7 +65,7 @@ export function CrewSettingsHome() {
     // A starter opens as an unsaved crew of your own; nothing is written until Create.
     const makeOwn = (starter: Starter) => { if (binding) openDraft(preparePortableCrewDraft(starter.copy, binding.scope), binding.scope); };
     const failure = catalog.failure ? presentActionExecutionFailure(catalog.failure, t('crews.loadFailed')) : null;
-    const empty = !catalog.pending && !failure && catalog.items.length === 0;
+    const empty = !catalog.pending && !failure && catalog.items.length === 0 && !catalog.lockedArtifactIds?.length;
     // The card's own action target (never the relationship preview slot): Start session on a crew you can start.
     const startControl = (item: CrewSummary) => item.startable && !leadProblem(item)
         ? <RoundButton testID={`settings.crews.${item.crewId}.start`} size="small" display="secondary"
@@ -93,6 +93,8 @@ export function CrewSettingsHome() {
             browseAll={group.key === 'yours' && !allYours && group.items.length > YOURS_SHOWN ? {
                 label: t('crews.showAllCrews', { count: group.items.length }), onPress: () => setAllYours(true),
             } : undefined} />)}
+        {!owner ? renderLockedCrewRows(catalog, 'settings.crews.row', null,
+            id => router.push(crewSettingsHref(crewRoute(id), catalog.serverId))) : null}
         {catalog.cursor ? <ItemAddRow testID="settings.crews.more" title={t('crews.more')} onPress={() => { void catalog.more(); }} /> : null}
         {binding && phone ? <>
             <CollectionListGroupLabel title={t('crews.fromHappier')} />
@@ -116,6 +118,18 @@ export function CrewSettingsHome() {
                 display="secondary" title={t('crews.makeMyOwn')} onPress={() => makeOwn(starter)} />}
             browseAll={browse ? { label: t('crews.browseStore'), onPress: browse } : undefined} /> : null}
     </ItemList>;
+}
+
+function renderLockedCrewRows(catalog: NonNullable<ReturnType<typeof useCrewSettingsCollection>>, testID: string,
+    selectedId: string | null, onOpen: (crewId: string) => void) {
+    if (!catalog.lockedArtifactIds?.length) return null;
+    return <CollectionRows>{catalog.lockedArtifactIds.map(id => {
+        const row = catalog.locked.get(id);
+        return row?.kind === 'locked' ? <CollectionNavigationRow key={id} surface="page" testID={`${testID}.${id}`}
+            title={row.title} subtitle={row.hint} selected={selectedId === id}
+            icon={<HappierCollectionListMark><Icon name="lock" size={20} /></HappierCollectionListMark>}
+            onPress={() => onOpen(id)} /> : null;
+    })}</CollectionRows>;
 }
 
 const NO_CREWS: readonly CrewSummary[] = Object.freeze([]);
@@ -166,7 +180,8 @@ export function CrewCollectionRail(props: Readonly<{ selectedId: string | null; 
     });
     if (!catalog) return null;
     return <CollectionList testID="settings.crews.rail" title={t('crews.title')}
-        count={catalog.pending && items.length === 0 ? undefined : items.length}
+        count={catalog.pending && items.length === 0 && !catalog.lockedArtifactIds?.length
+            ? undefined : items.length + (catalog.lockedArtifactIds?.length ?? 0)}
         headerAction={<CrewAddMenu onNew={props.onNew} />}
         search={searchable ? { value: query, onChangeText: setQuery, placeholder: t('crews.searchPlaceholder'),
             testID: 'settings.crews.rail.search' } : null}>
@@ -178,5 +193,6 @@ export function CrewCollectionRail(props: Readonly<{ selectedId: string | null; 
             layout="line" title={t('common.noMatches')} /> : null}
         <CrewGroupRows groups={groups} markId={catalog.markId} roster={item => crewRosterNames(item.marks.map(catalog.rowTitle), item.startable) || null} selectedId={props.selectedId} testID="settings.crews.rail"
             onOpen={item => props.onOpen(item.crewId)} />
+        {!owner && !needle ? renderLockedCrewRows(catalog, 'settings.crews.rail', props.selectedId, props.onOpen) : null}
     </CollectionList>;
 }

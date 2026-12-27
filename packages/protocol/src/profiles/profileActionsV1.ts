@@ -155,7 +155,7 @@ export const PROFILE_ACTION_INPUT_SCHEMAS_V1 = {
     now: z.number().check(z.nonnegative()),
   }))),
   'launch_profiles.enabled.set': lazyZodSchema(() => z.union([
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(EditAddress, { enabled: z.boolean() })),
+    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, { enabled: z.boolean() })),
     z.strictObject({ subject: z.strictObject({ kind: z.literal('builtin'),
       id: ProfileRecordIdV1Schema.check(z.refine(isHistoricalBuiltInAiLaunchProfileIdV1, 'Subject must be an incumbent builtin Profile')),
     }), expectedSettingsVersion: ProfileRowRevisionV1Schema, enabled: z.boolean() }),
