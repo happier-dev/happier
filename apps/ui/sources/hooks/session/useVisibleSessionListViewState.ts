@@ -927,7 +927,7 @@ export function useVisibleSessionListViewState(
     const previousOrganizationServerIdsRef = React.useRef<readonly string[]>(EMPTY_SERVER_IDS);
     const organizationServerIds = React.useMemo(() => {
         const next = resolveSessionListOrganizationServerIds({
-            queryHomeServerIds: options.queryHomes?.map((home) => home.serverId),
+            queryHomeServerIds: options.queryHomes?.filter(home => home.mounted !== false).map(home => home.serverId),
             allowedServerIds: selection.allowedServerIds,
             activeServerId: selection.activeServerId,
         });

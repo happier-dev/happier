@@ -40,6 +40,7 @@ import {
 import {
     createSessionListQueryHomeController,
     projectSessionListQueryIdentityRefusal,
+    projectUnmountedSessionListQueryHome,
     type SessionListOrdinaryPageAdapter,
     type SessionListPageSelection,
     type SessionListQueryHomeController,
@@ -76,6 +77,8 @@ export type SessionListQueryHomeInput = Readonly<{
      */
     queryKey?: string;
     query: SessionListQueryV1;
+    /** A selected Home outside the mounted group contributes coverage only. */
+    mounted?: false;
     /** Keep the selected corpus and its retained rows while the surface holds page reads. */
     deferRead?: boolean;
     /** Apply only exhausted relations for consumers that need the whole corpus. */
@@ -296,17 +299,23 @@ export function useSessionListQueryHomeSupportByServerId(
 
 const NO_QUERY_HOMES: readonly NormalizedQueryHome[] = Object.freeze([]);
 
-function normalizeHomes(homes: readonly SessionListQueryHomeInput[]): readonly NormalizedQueryHome[] {
+function normalizeHomes(homes: readonly SessionListQueryHomeInput[]) {
     const normalized: NormalizedQueryHome[] = [];
+    const unmountedStates: Record<string, SessionListQueryHomeState> = {};
     const seen = new Set<string>();
     for (const home of homes) {
         const serverId = home.serverId.trim();
         if (!serverId || seen.has(serverId)) continue;
         seen.add(serverId);
+        const queryKey = buildSessionListQueryKey(serverId, home.query);
+        if (home.mounted === false) {
+            unmountedStates[serverId] = projectUnmountedSessionListQueryHome(queryKey);
+            continue;
+        }
         normalized.push({
             serverId,
             query: home.query,
-            queryKey: buildSessionListQueryKey(serverId, home.query),
+            queryKey,
             deferRead: home.deferRead === true,
             readMode: home.readMode,
             selectSession: home.selectSession,
@@ -315,7 +324,7 @@ function normalizeHomes(homes: readonly SessionListQueryHomeInput[]): readonly N
             ordinaryAdapter: home.ordinaryAdapter ?? null,
         });
     }
-    return normalized.length === 0 ? NO_QUERY_HOMES : normalized;
+    return { homes: normalized.length === 0 ? NO_QUERY_HOMES : normalized, unmountedStates };
 }
 
 export function buildSessionListQueryHomeIndex(input: Readonly<{
@@ -480,7 +489,7 @@ function releaseParkedSessionListQueryController(key: string, expected?: Session
 }
 
 function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): SessionListQueryHomeStatesLayer {
-    const homes = React.useMemo(() => normalizeHomes(input.homes), [input.homes]);
+    const { homes, unmountedStates } = React.useMemo(() => normalizeHomes(input.homes), [input.homes]);
     const readableHomes = React.useMemo(() => homes.filter((home) => !home.deferRead), [homes]);
     const homeServerIds = React.useMemo(() => homes.map((home) => home.serverId), [homes]);
     const queriesByServerId = React.useMemo(() => new Map(homes.map(home => [home.serverId, home.query])), [homes]);
@@ -775,12 +784,12 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     const previousStatesRef = React.useRef<Readonly<Record<string, SessionListQueryHomeState | undefined>> | null>(null);
     const previousMembershipRef = React.useRef<Readonly<Record<string, readonly SessionAddress[] | null>> | null>(null);
     const layer = React.useMemo(() => {
-        const nextStates: Record<string, SessionListQueryHomeState | undefined> = {};
+        const nextStates: Record<string, SessionListQueryHomeState | undefined> = { ...unmountedStates };
         const statusByServerId: Record<string, SessionListQueryHomeStatus> = {};
         const renderMembershipByServerId: Record<string, SessionListQueryRenderMembership | null> = {};
         let hasReadySource = false;
         let hasPendingSource = false;
-        let coverageComplete = true;
+        let coverageComplete = Object.keys(unmountedStates).length === 0;
         let hasContinuation = false;
         for (const home of homes) {
             const state = readHomeState(home);
@@ -818,9 +827,10 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         }
         // Keep the record when every Home's state object is the one already published.
         const previousStates = previousStatesRef.current;
+        const stateServerIds = Object.keys(nextStates);
         const statesByServerId = previousStates
-            && Object.keys(previousStates).length === homes.length
-            && homes.every((home) => home.serverId in previousStates && previousStates[home.serverId] === nextStates[home.serverId])
+            && Object.keys(previousStates).length === stateServerIds.length
+            && stateServerIds.every(serverId => serverId in previousStates && previousStates[serverId] === nextStates[serverId])
             ? previousStates
             : nextStates;
         const nextMembership: Record<string, readonly SessionAddress[] | null> = {};
@@ -840,7 +850,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             renderMembershipByServerId,
             hasReadySource,
             hasPendingSource,
-            coverageComplete: homes.length === 0
+            coverageComplete: stateServerIds.length === 0
                 ? resolveEmptySessionListQueryCoverage({
                     enabled: input.enabled,
                     homeCount: homes.length,
@@ -869,6 +879,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         retry,
         supportByServerId,
         appliedSocketOnline,
+        unmountedStates,
     ]);
     // Remember only what was committed; an abandoned render must not become the reference point.
     React.useLayoutEffect(() => {

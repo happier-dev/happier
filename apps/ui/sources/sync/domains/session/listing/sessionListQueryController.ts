@@ -93,6 +93,10 @@ const EMPTY_QUERY_HOME_STATE: SessionListQueryHomeState = {
     appliedSourceKind: null,
 };
 
+export function projectUnmountedSessionListQueryHome(requestedQueryKey: string): SessionListQueryHomeState {
+    return { ...EMPTY_QUERY_HOME_STATE, requestedQueryKey, phase: 'not_selected' };
+}
+
 export function projectSessionListQueryIdentityRefusal(requestedQueryKey: string): SessionListQueryHomeState {
     return {
         ...EMPTY_QUERY_HOME_STATE,

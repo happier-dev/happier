@@ -29,6 +29,8 @@ import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccount
 import { useSessionListQuerySourceState } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { useVisibleSessionListSourceState } from '@/hooks/session/useVisibleSessionListSourceState';
 import { useVisibleSessionListViewState } from '@/hooks/session/useVisibleSessionListViewState';
+import { retainSessionListPaneState, resetSessionListPaneRetentionForTests } from '../sessionListPaneRetention';
+import { resolveVoiceActionSessionReferenceFromAdmittedCorpus } from '@/voice/tools/actionImpl/resolveVoiceActionSessionReference';
 import { useVisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { useSessionListViewFilterController } from './useSessionListViewFilterController';
 import { useSessionListSpaceNavigation } from './useSessionListSpaceNavigation';
@@ -459,6 +461,58 @@ describe('saved Session spaces through the mounted query transport', () => {
                 expect(pane.getCurrent().state.showEmptyState).toBe(false);
             } finally { await pane.unmount(); }
         } finally { release(); releaseNext(); await boundary.dispose(); }
+    });
+
+    it('names a selected Home missing from the group without requesting it or certifying absence to Voice', async () => {
+        const boundary = await createSessionListQuerySourceHarness();
+        const [home, peer] = boundary.serverIds as [string, string, ...string[]];
+        await boundary.http.selectHomes([home]);
+        const pane = await renderHook(() => {
+            const controller = useSessionListViewFilterController();
+            return { controller, state: useVisibleSessionListPaneState('all', {
+                queryHomes: controller.pagingHomes, emptyQuerySelectionComplete: controller.emptyQuerySelectionComplete,
+                workFilter: controller.displayFilters,
+            }) };
+        });
+        const partial = { kind: 'partial', unavailableHomes: [{ serverId: peer, reason: 'not_selected' }] };
+        const select = async (serverIds: string[]) => act(async () => {
+            pane.getCurrent().controller.updateFilters(current => ({ ...current, homeServerIds: serverIds, show: ['sessions'] }));
+        });
+        try {
+            await waitForSessionListQueryState(() => expect(pane.getCurrent().controller.filters.homeServerIds).toEqual([home]));
+            const baseline = boundary.http.requests.length;
+            await select([peer]);
+            expect(pane.getCurrent().state.queryPresentation).toEqual(partial);
+            retainSessionListPaneState({
+                storageKind: 'all', pathname: '/', sourceScopeKey: 'missing-home',
+                paneState: pane.getCurrent().state, referenceCorpusActive: true, queryMembershipActive: true,
+            });
+            await expect(resolveVoiceActionSessionReferenceFromAdmittedCorpus({ sessionTitle: 'Release notes' }))
+                .resolves.toEqual({ kind: 'incomplete' });
+            await select([home, peer]);
+            await waitForSessionListQueryState(() => expect(pane.getCurrent().state.queryPresentation).toEqual(partial));
+            expect(boundary.http.requests.slice(baseline).filter(request => request.serverId === peer)).toEqual([]);
+
+            await act(async () => { await boundary.http.selectHomes([home, peer]); });
+            await waitForSessionListQueryState(() => expect(pane.getCurrent().state.query?.statesByServerId[peer]?.phase).toBe('ready'));
+            await act(async () => { await boundary.http.selectHomes([home]); });
+            await waitForSessionListQueryState(() => expect(pane.getCurrent().state.queryPresentation).toEqual(partial));
+
+            for (const facet of [
+                { audiences: { include: [{ kind: 'team' as const, serverId: home, teamId: 'team-a' }], exclude: [] } },
+                { tagIds: { include: [{ serverId: home, tagId: 'tag-a' }], exclude: [] } },
+            ]) {
+                await act(async () => pane.getCurrent().controller.updateFilters(current => ({
+                    ...current, homeServerIds: [peer], ...facet,
+                    ...('tagIds' in facet ? { audiences: { include: [], exclude: [] } } : {}),
+                })));
+                expect(pane.getCurrent().state.queryPresentation).toEqual({ kind: 'ready', complete: true });
+            }
+        } finally {
+            resetSessionListPaneRetentionForTests();
+            await pane.unmount();
+            await boundary.dispose();
+        }
     });
 
     it('retains recovery controls for narrowed results while allowing default and all-accessible empty guidance', async () => {
