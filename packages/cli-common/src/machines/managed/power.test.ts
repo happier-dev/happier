@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { executeManagedMachinePowerIntent } from './power.js';
+import { assertManagedPowerIntentConfirmed, executeManagedMachinePowerIntent } from './power.js';
+import { settleManagedNativeIntent } from './reconcile.js';
 import { installVersionedPayload } from '../../firstPartyRuntime/installVersionedPayload.js';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 
@@ -20,6 +21,36 @@ const machine = ManagedMachineFullV1Schema.parse({
 });
 
 describe('shared admitted native power', () => {
+    it.each<{ desired: 'stop' | 'suspend'; observation: JsonValue; off: boolean }>([
+        { desired: 'stop', observation: { observedAt: 5, availability: 'unavailable', reason: 'native_options_changed' }, off: false },
+        { desired: 'suspend', observation: { observedAt: 5, availability: 'present', power: 'unknown' }, off: false },
+        { desired: 'stop', observation: { observedAt: 5, availability: 'present', power: 'stopped' }, off: true },
+        { desired: 'suspend', observation: { observedAt: 5, availability: 'present', power: 'suspended' }, off: true },
+        { desired: 'stop', observation: { observedAt: 5, availability: 'absent' }, off: true },
+    ])('settles $desired only on definite off evidence ($observation)', async ({ desired, observation, off }) => {
+        const target = { ...machine, desired };
+        const calls: string[] = [];
+        const reports: unknown[] = [];
+        const outcome = await settleManagedNativeIntent({
+            invoke: () => executeManagedMachinePowerIntent({
+                machine: target,
+                invoke: async role => {
+                    calls.push(role);
+                    return role === 'power' ? { kind: 'confirmed' } : observation;
+                },
+            }),
+            report: async report => {
+                reports.push(report);
+            },
+            onReportFailure: error => { throw error; },
+        });
+        expect(reports).toEqual([{ result: { kind: 'confirmed' }, observation }]);
+        const confirm = () => assertManagedPowerIntentConfirmed(target, outcome);
+        if (off) expect(confirm).not.toThrow();
+        else expect(confirm).toThrow(expect.objectContaining({ code: 'native_intent_unconfirmed' }));
+        expect(calls).toEqual(['power', 'inspect']);
+    });
+
     it.each(['start', 'resume'] as const)('observes vendor power before %s and never wakes already running compute', async desired => {
         const calls: string[] = [];
         const observation = { observedAt: 5, availability: 'present' as const, power: 'running' as const, storage: 'retained' as const };

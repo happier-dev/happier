@@ -11,9 +11,14 @@ import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 /** A provider acknowledgement alone cannot complete a foreground Power Action. */
 export function assertManagedPowerIntentConfirmed(machine: ManagedMachineFullV1,
     { result, observation }: Awaited<ReturnType<typeof executeManagedMachinePowerIntent>>): void {
-    if (result.kind === 'confirmed' && observation
-        && (machine.desired !== 'start' && machine.desired !== 'resume'
-            || observation.availability === 'present' && observation.storage !== 'lost' && observation.power === 'running')) return;
+    if (result.kind === 'confirmed' && observation) {
+        if (machine.desired === 'start' || machine.desired === 'resume') {
+            if (observation.availability === 'present' && observation.storage !== 'lost' && observation.power === 'running') return;
+        } else if (machine.desired === 'stop' || machine.desired === 'suspend') {
+            if (observation.availability === 'absent'
+                || observation.availability === 'present' && (observation.power === 'stopped' || observation.power === 'suspended')) return;
+        }
+    }
     throw ManagedMachineControllerError.fromUnknownNativeResult(result)
         ?? new ManagedMachineControllerError('code' in result ? result.code ?? 'native_intent_unconfirmed' : 'native_intent_unconfirmed');
 }
