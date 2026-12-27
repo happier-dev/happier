@@ -79,14 +79,17 @@ export function useTranscriptRootRollbackActions(params: Readonly<{
     }), [messageIdsOldestFirst, messagesById]);
     const turnChangeSetsCacheRef = React.useRef<Readonly<{
         sourceMessages: readonly TurnChangeToolMessage[];
+        sessionTurns?: typeof session.sessionTurns;
         turnChangeSets: ReturnType<typeof deriveTurnChangeSetsFromMessages>;
     }>>({ sourceMessages: [], turnChangeSets: [] });
     const turnChangeToolMessages = React.useMemo(() => listTurnChangeToolMessages({ messageIdsOldestFirst, messagesById }),
         [messageIdsOldestFirst, messagesById]);
-    if (!areSameMessages(turnChangeSetsCacheRef.current.sourceMessages, turnChangeToolMessages)) {
+    if (turnChangeSetsCacheRef.current.sessionTurns !== session.sessionTurns
+        || !areSameMessages(turnChangeSetsCacheRef.current.sourceMessages, turnChangeToolMessages)) {
         turnChangeSetsCacheRef.current = {
             sourceMessages: turnChangeToolMessages,
-            turnChangeSets: deriveTurnChangeSetsFromMessages(turnChangeToolMessages),
+            sessionTurns: session.sessionTurns,
+            turnChangeSets: deriveTurnChangeSetsFromMessages(turnChangeToolMessages, null, session.sessionTurns),
         };
     }
     const turnChangeSets = turnChangeSetsCacheRef.current.turnChangeSets;

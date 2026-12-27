@@ -3,10 +3,15 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Message } from "@happier-dev/session-core/messages";
 import { mergeTurnChangeSets } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
+import { listUnreviewedSessionChangedFilesV1 } from '@happier-dev/protocol/reviews/reviewSessionCoverageV1';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { resolveCheckpointRollbackEvidence } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 
 import { buildTurnChangeSetDiffInput } from '../../../../../../../cli/src/agent/tools/diff/buildTurnChangeSetDiffInput';
 import { projectRepositoryCheckpointTurnChangeSet } from '../../../../../../../cli/src/scm/checkpoints/projection';
 
+import { NormalizedToolTurnChangeTracker } from '../../../../../../../cli/src/agent/tools/diff/normalizedToolTurnChangeTracker';
+import { deriveSessionChangeSet } from '../derivation/deriveSessionChangeSet';
 import { deriveTurnChangeSetsFromMessages } from '../derivation/deriveTurnChangeSetsFromMessages';
 
 function makeDiffMessage(): Message {
@@ -99,7 +104,151 @@ function makePatchMessage(): Message {
     };
 }
 
+function makeResumedChangeScenario() {
+    const sessionId = 'session-resumed';
+    const change = (turnId: string, start: number, end: number, before: string, after: string,
+        provider: 'codex' | 'claude' | 'opencode' = 'codex') => {
+        // Each resumed runtime starts a fresh event sequence. The host tracker records those
+        // event positions in the Diff recap, independently of the committed transcript rows.
+        const tracker = new NormalizedToolTurnChangeTracker({ provider });
+        tracker.beginTurn({ turnId, sequence: start });
+        tracker.observeFileEdit({ editId: turnId, filePath: 'file.txt', oldContent: before, newContent: after });
+        const changeSet = tracker.completeTurn({ sessionId, turnId, sequence: end, status: 'completed' });
+        if (!changeSet) throw new Error('Expected a change set');
+        const scopeId = sessionId + ':/repo';
+        const startRef = 'refs/happier/start/' + turnId;
+        const finalRef = 'refs/happier/final/' + turnId;
+        const projected = projectRepositoryCheckpointTurnChangeSet({
+            providerTurnChangeSet: changeSet,
+            checkpointDiff: {
+                success: true,
+                baseRef: { scopeId, encodedScope: sessionId, phase: 'turn-start', checkpointId: turnId, ref: startRef },
+                finalRef: { scopeId, encodedScope: sessionId, phase: 'turn-final', checkpointId: turnId, ref: finalRef },
+                baseRefSource: 'turn_start',
+                contentConfidence: 'exact',
+                attributionScope: 'shared_worktree',
+                receipts: [{ id: 'checkpoint.diff_computed' }],
+                files: [],
+            },
+            repoRootPath: '/repo',
+            scopeId,
+            startRef,
+            finalRef,
+        });
+        const message = makeDiffMessage();
+        if (message.kind !== 'tool-call') throw new Error('Expected a tool call');
+        message.id = turnId;
+        message.tool.input = buildTurnChangeSetDiffInput({
+            turnChangeSet: projected,
+            source: { protocol: 'native', agent: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[provider] },
+            rawToolName: 'RepositoryCheckpointDiff',
+        });
+        return message;
+    };
+    const beforeResume = change('original', 21, 28, 'a\n', 'b\n');
+    const afterResume = change('resumed', 2, 5, 'b\n', 'c\n');
+    const afterSecondResume = change('resumed-again', 2, 5, 'c\n', 'd\n');
+    const messages = [beforeResume, afterResume, afterSecondResume];
+
+    // Home stores the acknowledged user-to-terminal row range with each Session turn.
+    const turn = (turnId: string, start: number, end: number): SessionTurnV1 => ({
+        turnId, status: 'completed', startedAt: start, updatedAt: end,
+        transcriptAnchors: { startUserMessageSeq: start, startSeqInclusive: start, endSeqInclusive: end },
+    });
+    const turnRows = [turn('original', 31, 39), turn('resumed', 46, 52), turn('resumed-again', 60, 67)];
+    // Review records Home's current Session sequence at the start of the round.
+    const reviews = [{ state: 'completed' as const, sourceSessionId: sessionId, sourceSessionSeq: 43 }];
+    const derive = (rows: readonly SessionTurnV1[]) => deriveTurnChangeSetsFromMessages(messages, null, { sessionId, turns: rows });
+    return { sessionId, change, messages, turn, turnRows, reviews, derive };
+}
+
 describe('deriveTurnChangeSetsFromMessages', () => {
+    it('keeps the original range for older rows without complete committed anchors', () => {
+        const { sessionId, messages, turnRows, derive } = makeResumedChangeScenario();
+        const fallback = deriveTurnChangeSetsFromMessages(messages);
+        expect(fallback.map(({ seqRange }) => [seqRange.startSeqInclusive, seqRange.endSeqInclusive]))
+            .toEqual([[21, 28], [2, 5], [2, 5]]);
+        expect(derive([{ ...turnRows[1], transcriptAnchors: { startSeqInclusive: 46, endSeqInclusive: null } }]))
+            .toEqual(fallback);
+        expect(deriveTurnChangeSetsFromMessages(messages, null, { sessionId: 'other-session', turns: turnRows }))
+            .toEqual(fallback);
+    });
+
+    it('preserves already committed positions for Claude and OpenCode', () => {
+        const { sessionId, change, turn } = makeResumedChangeScenario();
+        for (const provider of ['claude', 'opencode'] as const) {
+            const alreadyCommitted = [change(provider, 31, 39, 'a\n', 'b\n', provider)];
+            const projection = { sessionId, turns: [turn(provider, 31, 39)] };
+            expect(deriveTurnChangeSetsFromMessages(alreadyCommitted, null, projection))
+                .toEqual(deriveTurnChangeSetsFromMessages(alreadyCommitted));
+        }
+    });
+
+    it('visits each transcript row and each committed Turn anchor once as input doubles', () => {
+        const { sessionId, messages, turnRows } = makeResumedChangeScenario();
+        function countReads<T>(rows: readonly T[], onRow: () => void): readonly T[] {
+            return new Proxy(rows, {
+                get(target, property, receiver) {
+                    if (typeof property === 'string' && /^\d+$/.test(property)) onRow();
+                    return Reflect.get(target, property, receiver);
+                },
+            });
+        }
+        for (const copies of [1, 2]) {
+            const toolRows = Array.from({ length: copies }, () => messages).flat();
+            const anchorRows = Array.from({ length: copies }, (_, index) => turnRows.map((row) =>
+                index === 0 ? row : { ...row, turnId: 'more-' + row.turnId },
+            )).flat();
+            let messageReads = 0;
+            let anchorReads = 0;
+            const countedMessages = countReads(toolRows, () => messageReads++);
+            deriveTurnChangeSetsFromMessages(countedMessages);
+            expect(messageReads).toBe(toolRows.length);
+            messageReads = 0;
+            deriveTurnChangeSetsFromMessages(countedMessages, null, {
+                sessionId, turns: countReads(anchorRows, () => anchorReads++),
+            });
+            expect(messageReads).toBe(toolRows.length);
+            expect(anchorReads).toBe(anchorRows.length);
+        }
+    });
+
+    it('orders Changes by committed positions across two Codex resumes', () => {
+        const { sessionId, turnRows, derive } = makeResumedChangeScenario();
+        const changeSet = mergeTurnChangeSets({ sessionId, turns: derive(turnRows) });
+        expect(changeSet.turns.map(({ turnId }) => turnId)).toEqual(['original', 'resumed', 'resumed-again']);
+    });
+
+    it('shows the same-file edits after both Codex resumes as uncovered by Review', () => {
+        const { sessionId, turnRows, reviews, derive } = makeResumedChangeScenario();
+        const changeSet = mergeTurnChangeSets({ sessionId, turns: derive(turnRows) });
+        expect(listUnreviewedSessionChangedFilesV1({ sessionId, changeSet, reviews }).map(({ filePath }) => filePath))
+            .toEqual(['file.txt']);
+    });
+
+    it('resolves and excludes the resumed Codex turns when rewinding', () => {
+        const { sessionId, turnRows, reviews, derive } = makeResumedChangeScenario();
+        const turns = derive(turnRows);
+        const evidence = resolveCheckpointRollbackEvidence({
+            sessionId, turnChangeSets: turns, conversationRollbackSupported: true, messageSeq: 46,
+        });
+        const afterRewind = deriveSessionChangeSet({
+            sessionId,
+            turnChangeSets: turns,
+            metadata: { sessionRollbackRangesV1: { v: 1, updatedAt: 1, ranges: [{
+                target: { type: 'before_user_message', userMessageSeq: 46 },
+                startSeqInclusive: 46, endSeqInclusive: 67, rolledBackAt: 1,
+            }] } },
+        });
+        if (!afterRewind) throw new Error('Expected the original change to remain after rewind');
+        expect({
+            target: evidence?.turnId,
+            visible: afterRewind.turns.map(({ turnId }) => turnId),
+            removed: afterRewind.rolledBackTurnIds,
+            unreviewed: listUnreviewedSessionChangedFilesV1({ sessionId, changeSet: afterRewind, reviews }),
+        }).toEqual({ target: 'resumed', visible: ['original'], removed: ['resumed', 'resumed-again'], unreviewed: [] });
+    });
+
     it('composes the CLI provider/checkpoint projection through transcript parsing and the Protocol Session combiner', () => {
         const projected = projectRepositoryCheckpointTurnChangeSet({
             providerTurnChangeSet: {

@@ -1,5 +1,6 @@
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall, type TurnChangeToolMetadata } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import type { FileChangeEvidence, TurnChangeSet } from '@happier-dev/protocol/sessions/changes/types';
+import type { SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { deriveCanonicalPatchFileDiffs } from '@happier-dev/protocol/tools/v2';
 
 import type { Message } from '@happier-dev/session-core/messages';
@@ -86,7 +87,11 @@ function mergePatchChangeSet(current: TurnChangeSet | null, next: TurnChangeSet)
     return current ? reconcileTurnChangeSet(current, next) : next;
 }
 
-export function deriveTurnChangeSetsFromMessages(messages: readonly Message[], presentedTurnId?: string | null): TurnChangeSet[] {
+export function deriveTurnChangeSetsFromMessages(
+    messages: readonly Message[],
+    presentedTurnId?: string | null,
+    sessionTurns?: Pick<SessionTurnsProjectionV1, 'sessionId' | 'turns'> | null,
+): TurnChangeSet[] {
     const groups = new Map<string, TurnChangeSetGroup>();
 
     messages.forEach((message, messageIndex) => {
@@ -112,6 +117,20 @@ export function deriveTurnChangeSetsFromMessages(messages: readonly Message[], p
         groups.set(candidate.changeSet.turnId, group);
     });
 
+    if (groups.size === 0) return [];
+    // Native event sequences can restart on resume. A complete committed range uses the same
+    // Session positions as Review and rewind. Older rows fall back to their original range.
+    const committedRanges = new Map<string, TurnChangeSet['seqRange']>();
+    for (const turn of sessionTurns?.turns ?? []) {
+        const anchors = turn.transcriptAnchors;
+        if (anchors?.startSeqInclusive == null || anchors.endSeqInclusive == null
+            || anchors.endSeqInclusive < anchors.startSeqInclusive) continue;
+        committedRanges.set(turn.turnId, {
+            startSeqInclusive: anchors.startSeqInclusive,
+            endSeqInclusive: anchors.endSeqInclusive,
+        });
+    }
+
     return [...groups.values()]
         .flatMap((group): TurnChangeSetCandidate[] => {
             if (group.diff) {
@@ -121,5 +140,10 @@ export function deriveTurnChangeSetsFromMessages(messages: readonly Message[], p
             return [{ kind: 'patch', messageIndex: group.patchIndex, changeSet: group.patch }];
         })
         .sort((left, right) => left.messageIndex - right.messageIndex)
-        .map((candidate) => candidate.changeSet);
+        .map(({ changeSet }) => {
+            const seqRange = changeSet.sessionId === sessionTurns?.sessionId ? committedRanges.get(changeSet.turnId) : undefined;
+            if (!seqRange || (seqRange.startSeqInclusive === changeSet.seqRange.startSeqInclusive
+                && seqRange.endSeqInclusive === changeSet.seqRange.endSeqInclusive)) return changeSet;
+            return { ...changeSet, seqRange };
+        });
 }
