@@ -179,7 +179,7 @@ export const RequesterCodeCard = React.memo(function RequesterCodeCard(
         testID={props.link === null ? 'restore-requester-qr-pending' : 'restore-requester-qr'}
         accessible={hasQrCode ? true : undefined}
         accessibilityRole={hasQrCode ? 'image' : undefined}
-        accessibilityLabel={props.link === null ? props.pendingLabel ?? t('common.loading') : hasQrCode ? t('connect.qrTitle') : undefined}
+        accessibilityLabel={props.link === null ? props.pendingLabel ?? t('common.loading') : hasQrCode ? t('connect.addPhonePage.qrTitle') : undefined}
         style={styles.codeFrame}
       >
         {props.link === null ? <ActivitySpinner size="small" /> : hasQrCode ? (
