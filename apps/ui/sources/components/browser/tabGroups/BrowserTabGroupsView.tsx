@@ -35,15 +35,20 @@ export function BrowserTabGroupsView(props: Readonly<{
     /** The groups Chrome has, or while it is away the last ones it had. */
     groups: readonly BrowserBridgeTabGroupSummaryV1[];
     renderGroup: (group: BrowserBridgeTabGroupSummaryV1) => React.ReactNode;
+    /** The page around it already has its own head (the Machine page's): which Chrome this is then leads the column. */
+    underPageHead?: boolean;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const { bridge, groups, machineName: machine, presentation } = props;
     const offline = presentation.kind !== 'connected';
     const skipped = offline ? undefined : groups.flatMap(group => group.skippedTabs ?? [])[0];
     const recovery = presentation.recovery;
-    const action = recovery?.kind === 'install'
-        ? { label: presentation.label, onPress: recovery.onPress, testID: 'browser-tab-groups-connect' }
-        : recovery ? { label: t('common.retry'), onPress: recovery.onPress, testID: 'browser-tab-groups-retry' } : undefined;
+    const action = recovery ? {
+        label: recovery.label, onPress: recovery.onPress,
+        testID: recovery.kind === 'install' ? 'browser-tab-groups-connect' : 'browser-tab-groups-retry',
+        // Connecting for the first time is the page's one step; every other way forward stays quiet.
+        invitation: presentation.kind === 'not_installed',
+    } : undefined;
 
     let body: React.ReactNode;
     if (groups.length > 0) {
@@ -76,16 +81,19 @@ export function BrowserTabGroupsView(props: Readonly<{
             : null;
     }
 
-    const source: readonly PageHeaderMetaFact[] | undefined = bridge ? [{
+    const source: PageHeaderMetaFact | null = bridge ? {
         key: 'source',
         testID: 'browser-tab-groups-source',
         mark: <StatusDot color={offline ? theme.colors.text.tertiary : theme.colors.state.success.foreground} />,
         text: t('browserPresence.tabGroups.pageIn', { browser: bridge.browserName ?? 'Chrome', machine }),
-    }] : undefined;
+    } : null;
 
     return <>
-        <PageHeader title={t('browserPresence.tabGroups.title')} meta={source} alwaysShowBack />
+        {props.underPageHead ? null : <PageHeader title={t('browserPresence.tabGroups.title')} meta={source ? [source] : undefined} alwaysShowBack />}
         <ItemGroup surface="none"><View style={styles.column}>
+            {props.underPageHead && source && !offline ? <View style={styles.source}>
+                {source.mark}<Text style={styles.noteText} testID={source.testID}>{source.text}</Text>
+            </View> : null}
             {!offline && !props.automationAvailable
                 ? <Text style={styles.noteText} testID="browser-tab-groups-capture-only">{t('browserSurface.targetSwitcher.captureOnly')}</Text>
                 : null}
@@ -156,6 +164,7 @@ function TabGroupStatusWord(props: Readonly<{ status: BrowserTabGroupStatus; ski
 
 const styles = StyleSheet.create((theme) => ({
     column: { gap: theme.space.s12 },
+    source: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s4 },
     card: { borderRadius: theme.borderRadius.xl, overflow: 'hidden', borderWidth: 1, borderColor: theme.colors.border.default },
     cardBody: { gap: theme.space.s8, padding: theme.space.s10 },
     pressed: { opacity: 0.8 },

@@ -11,6 +11,7 @@ import {
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -23,7 +24,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
 // Settings renders the real catalog (no text mock): a mis-nested key shows as its raw path, which this test reads.
-const probe = vi.hoisted(() => ({ rpc: vi.fn() }));
+const probe = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn() }));
 vi.mock(
   'expo-router',
   async () =>
@@ -33,6 +34,7 @@ vi.mock(
         serverId: 'srv_machine_settings',
         tab: 'settings',
       },
+      router: { push: probe.push },
     }).module,
 );
 vi.mock('react-native', async () =>
@@ -89,15 +91,16 @@ afterEach(() => {
   standardCleanup();
   vi.restoreAllMocks();
   probe.rpc.mockReset();
+  probe.push.mockReset();
 });
 
-async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0] }> = {}) {
+async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0]; shared?: boolean }> = {}) {
   const serverId = 'srv_machine_settings';
   await prepareSessionDraftPersistenceStorage();
   const machine = createHydratedPlainMachineFixture({
     id: 'settings-machine',
     accountId: 'account-a',
-    machine: { active: true, activeAt: Date.now(), isShared: false,
+    machine: { active: true, activeAt: Date.now(), isShared: options.shared === true,
       ...(options.metadata ? { metadata: createMachineMetadataFixture(options.metadata) } : {}) },
   });
   const row = createPlainMachineRowFixture({
@@ -119,6 +122,8 @@ async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof cr
         return Response.json({ mode: 'plain', updatedAt: 1 });
       if (path === '/v1/account/encryption/currentness')
         return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      if (path === '/v1/features' || path === '/v1/features/authenticated')
+        return Response.json(createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } } }));
       const settingsResponse = settingsHttp.handle(url, init);
       if (settingsResponse) return settingsResponse;
       if (path === '/v1/machines') return Response.json([row]);
@@ -176,6 +181,21 @@ it('Settings Share says who the authoritative grants share an owned machine with
   await vi.waitFor(() => expect(screen.findAllByType(SettingCard)
     .find(card => card.props.testID === 'machine-settings-share')?.props.value)
     .toBe(t('machineDetailPage.summaries.sharedWithCount', { count: 1 })));
+});
+
+it('Settings leads to the browser on this Machine, without asking the Machine anything for its row', async () => {
+  const screen = await mountSettings();
+  await vi.waitFor(() => expect(screen.findByTestId('machine-settings-browser')).not.toBeNull());
+  expect(screen.findAllByType(SettingCard).find(card => card.props.testID === 'machine-settings-browser')?.props.value).toBeUndefined();
+  await screen.pressByTestIdAsync('machine-settings-browser');
+  expect(new URL(probe.push.mock.calls.at(-1)![0], 'https://app.example.test').pathname).toBe('/settings/machines/settings-machine/browser');
+  expect(JSON.stringify(probe.rpc.mock.calls)).not.toContain('browser.bridge');
+});
+
+it('Settings offers no browser on a Machine somebody else shares: only its owner’s browser connects there', async () => {
+  const screen = await mountSettings({ shared: true });
+  await vi.waitFor(() => expect(screen.findByTestId('machine-settings-details')).not.toBeNull());
+  expect(screen.findByTestId('machine-settings-browser')).toBeNull();
 });
 
 function updatesLabel(screen: Awaited<ReturnType<typeof mountSettings>>): unknown {

@@ -15164,8 +15164,10 @@ const enBrowserSurface = {
       'Happier only sees tabs inside its group or tabs you explicitly send.',
     extensionDisconnected: 'Extension disconnected',
     menuTitle: 'Where the agent browses',
-    installHostTitle: 'Install native host',
-    installHostConsequence: 'Connect your signed-in browser extension to this Machine.',
+    installHostTitle: 'Connect your browser',
+    installHostConsequence: 'Adds a small helper to this machine so the Happier extension can reach it.',
+    installHostAgain: 'Set up again',
+    installHostAgainConsequence: 'For a browser you added later, or one that won’t connect.',
   },
 };
 

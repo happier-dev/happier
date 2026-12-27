@@ -14459,8 +14459,10 @@ localTailscale: {
         'Happier はグループ内のタブまたは明示的に送信したタブのみを参照します。',
       extensionDisconnected: '拡張機能が未接続',
       menuTitle: 'エージェントが閲覧する場所',
-      installHostTitle: 'ネイティブホストをインストール',
-      installHostConsequence: 'サインイン済みのブラウザ拡張機能をこのマシンに接続します。',
+      installHostTitle: 'ブラウザーを接続',
+      installHostConsequence: 'このマシンに小さな補助プログラムを追加し、Happier 拡張機能から接続できるようにします。',
+      installHostAgain: 'もう一度設定',
+      installHostAgainConsequence: '後から追加したブラウザーや、接続できないブラウザー向けです。',
     },
   },
 

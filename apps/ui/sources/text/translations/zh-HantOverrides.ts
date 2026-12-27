@@ -11816,8 +11816,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 'Happier 僅能看到其群組內的分頁或你明確傳送的分頁。',
             extensionDisconnected: '擴充功能已中斷連線',
             menuTitle: '代理程式瀏覽的位置',
-            installHostTitle: '安裝原生主機',
-            installHostConsequence: '將已登入的瀏覽器擴充功能連線到這台機器。',
+            installHostTitle: '連接你的瀏覽器',
+            installHostConsequence: '在這台機器上新增一個小型輔助程式，讓 Happier 擴充功能可以連線到它。',
+            installHostAgain: '重新設定',
+            installHostAgainConsequence: '適用於之後新增的瀏覽器，或無法連線的瀏覽器。',
         },
     },
 

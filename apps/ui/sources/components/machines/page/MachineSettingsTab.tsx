@@ -26,6 +26,7 @@ import {
   SettingCard,
   SettingCardState,
 } from '@/components/ui/lists/SettingCard';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useMachineIsolationPolicy } from '@/hooks/machine/useMachineIsolationPolicy';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { isMachineGuardOn } from '@/sync/domains/machines/guard/useMachineGuardView';
@@ -125,6 +126,7 @@ function MachineSettingsBody(
     onOpenApproval: (artifactId) =>
       router.push(`/approvals/${encodeURIComponent(artifactId)}` as never),
   });
+  const browserEnabled = useFeatureDecision('browser', { scopeKind: 'spawn', serverId })?.state === 'enabled';
   const runAsChoices = agentsRunAsChoices();
   const runAsLabel = runAsChoices.find(
     (choice) => choice.id === runAs.value,
@@ -237,6 +239,16 @@ function MachineSettingsBody(
           online={online}
           onOpen={() => open('computer')}
         />
+        {/* The Machine only ever connects its owner's browser, so nobody it is shared with is led there. */}
+        {browserEnabled && machine.isShared !== true ? (
+          <SettingCard
+            testID="machine-settings-browser"
+            icon="browsers"
+            title={t(MACHINE_SUB_PAGE_TITLE_KEYS.browser)}
+            subtitle={t(`${s}.browser`)}
+            onPress={() => open('browser')}
+          />
+        ) : null}
         <MachineFreshCopiesCard
           serverId={serverId}
           machineId={machineId}

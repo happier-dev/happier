@@ -160,7 +160,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     expect(screen.getTextContent()).toContain('happier · Checkout · 1 tab · Chrome');
   });
 
-  it('exposes native host installation only before registration and guides the person to Chrome after install', async () => {
+  it('connects the browser on request, then guides the person to Chrome and keeps setting it up again in reach', async () => {
     let installed = false;
     const executeAction = vi.fn(async (actionId: string) => {
       if (actionId === 'browser.bridge.status') {
@@ -219,7 +219,8 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     });
     await act(async () => { await pressTestInstance(trigger!); });
     expect(screen.getTextContent()).toContain(t('browserPresence.chromeEnd.offlineDetailUnnamed'));
-    expect(screen.findByTestId('browser-target-install-host')).toBeNull();
+    expect(screen.findByTestId('browser-target-install-host')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.installHostAgain'));
     // Status fetched once on mount + once after install = 2 status calls total
     expect(executeAction.mock.calls.filter(([id]) => id === 'browser.bridge.status')).toHaveLength(2);
   });

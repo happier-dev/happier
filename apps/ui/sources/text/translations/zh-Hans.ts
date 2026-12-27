@@ -13799,8 +13799,10 @@ export const zhHans: TranslationStructure = {
         'Happier 只能看到其分组内的标签页或你明确发送的标签页。',
       extensionDisconnected: '扩展程序未连接',
       menuTitle: '代理浏览的位置',
-      installHostTitle: '安装原生主机',
-      installHostConsequence: '将已登录的浏览器扩展程序连接到这台机器。',
+      installHostTitle: '连接你的浏览器',
+      installHostConsequence: '在这台机器上添加一个小助手程序，让 Happier 扩展程序可以连接到它。',
+      installHostAgain: '重新设置',
+      installHostAgainConsequence: '适用于之后添加的浏览器，或无法连接的浏览器。',
     },
   },
 

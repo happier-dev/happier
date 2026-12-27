@@ -50,7 +50,7 @@ export function useMachineThisMachineSummaries(props: Readonly<{
 
     // Plan 10 MPG-10: a summary is a fact already held (cached or in settings), never a description. A row with no
     // fact yet is its title alone, and the line appears when the cache has state; nothing here fetches.
-    const summaries: Readonly<Record<Exclude<MachineThisMachinePageId, 'terminal'>, string | undefined>> = {
+    const summaries: Readonly<Record<Exclude<MachineThisMachinePageId, 'terminal' | 'browser'>, string | undefined>> = {
         agents: agentsReady ?? undefined,
         computer: describeMachineComputerUse(computerUse) ?? undefined,
         connection,

@@ -20,22 +20,34 @@ import { useBrowserBridgeStatus, type BrowserBridgeActionExecutor } from './useB
 
 const EMPTY_GROUPS: readonly BrowserBridgeTabGroupSummaryV1[] = [];
 
+type BrowserTabGroupsSource = Readonly<{
+    serverId: string | null;
+    machineId: string | null;
+    machineName: string;
+    executeAction?: BrowserBridgeActionExecutor;
+}>;
+
+/** The Session's own Tab groups page: the shared body under this page's title. */
+export function BrowserTabGroupsPage(props: BrowserTabGroupsSource & Readonly<{
+    /** The Session whose browser opened this page. */
+    sessionId: string;
+}>): React.ReactElement {
+    useDestinationPageTitle(t('browserPresence.tabGroups.title'));
+    return <ItemList testID="browser-tab-groups"><BrowserTabGroupsBody {...props} /></ItemList>;
+}
+
 /**
- * A phone's view of the person's Chrome on one Machine (lab 1208): every Happier tab group with its live page, the
+ * The person's Chrome on one Machine (lab 1208): every Happier tab group with its live page, the
  * facts the extension popup shows on the computer, and the way into each group's Session.
  *
  * The bridge supplies the groups and each card's page stream supplies its live picture.
  * While Chrome is away the page keeps the groups and the last pictures it already has, and says how old they are.
  */
-export function BrowserTabGroupsPage(props: Readonly<{
-    /** The Session whose browser opened this page. */
-    sessionId: string;
-    serverId: string | null;
-    machineId: string | null;
-    machineName: string;
-    executeAction?: BrowserBridgeActionExecutor;
+export function BrowserTabGroupsBody(props: BrowserTabGroupsSource & Readonly<{
+    /** Opened from a Session; the Machine page has none. */
+    sessionId?: string;
+    underPageHead?: boolean;
 }>): React.ReactElement {
-    useDestinationPageTitle(t('browserPresence.tabGroups.title'));
     const presented = useLayoutPresentationActive();
     const viewed = useHostActivelyViewed();
     const { bridge, automationAvailable, presentation, lastConnected } = useBrowserBridgeStatus({
@@ -46,11 +58,10 @@ export function BrowserTabGroupsPage(props: Readonly<{
     const groups = lastConnected?.groups ?? EMPTY_GROUPS;
     const seenAtMs = connected ? null : lastConnected?.atMs ?? null;
 
-    return <ItemList testID="browser-tab-groups">
-        <BrowserTabGroupsView bridge={bridge} automationAvailable={automationAvailable} presentation={presentation} machineName={props.machineName} groups={groups}
-            renderGroup={group => <TabGroupCard group={group} serverId={props.serverId} machineId={props.machineId}
-                seenAtMs={seenAtMs} />} />
-    </ItemList>;
+    return <BrowserTabGroupsView bridge={bridge} automationAvailable={automationAvailable} presentation={presentation} machineName={props.machineName} groups={groups}
+        underPageHead={props.underPageHead}
+        renderGroup={group => <TabGroupCard group={group} serverId={props.serverId} machineId={props.machineId}
+            seenAtMs={seenAtMs} />} />;
 }
 
 type TabGroupPageInput = Readonly<{

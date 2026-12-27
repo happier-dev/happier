@@ -16,6 +16,7 @@ import { MachineDetailsSection } from '@/components/machines/details/MachineDeta
 import { MachineDoctorPageBody } from '@/components/machines/doctorSnapshot/MachineDoctorPageBody';
 import { MachineTerminalPageBody } from '@/components/machines/terminal/MachineTerminalPageBody';
 import { MachineComputerUseSection } from '@/components/machines/computer/MachineComputerUseSection';
+import { BrowserTabGroupsBody } from '@/components/browser/tabGroups/BrowserTabGroupsPage';
 import { MachineComputerScreen } from '@/components/computer/MachineComputerScreen';
 import { MachineAlertsPage } from '@/components/machines/vitals/MachineAlertsPage';
 import { MachineDirectConnectionSection } from '@/components/settings/connections/DirectConnectionSettings';
@@ -110,7 +111,8 @@ export function MachineSubPageScreen() {
                 title={t(MACHINE_SUB_PAGE_TITLE_KEYS[page])}
                 back={!pageHref ? null : { label: backLabel, onPress: goBack, testID: `machine-sub-page-back-${page}` }}
                 description={page === 'agents' ? t('machineAgents.sectionDescription')
-                    : target.machine && page === 'computer' ? t('computerUse.providers.pageDescription', { machine: target.machineSentenceName }) : null}
+                    : target.machine && page === 'computer' ? t('computerUse.providers.pageDescription', { machine: target.machineSentenceName })
+                    : target.machine && page === 'browser' ? t('browserPresence.tabGroups.pageDescription', { machine: target.machineSentenceName }) : null}
             />
             {target.machine ? (
                 <MachineSubPageBody page={page} target={target} machine={target.machine} refreshKey={refreshKey} />
@@ -156,6 +158,8 @@ function MachineSubPageBody(props: Readonly<{
                     voiceTargetKind={voiceSummon === 'window' || voiceSummon === 'display' ? voiceSummon : undefined} />
                 <MachineComputerUseSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} online={target.online === true} />
             </>;
+        case 'browser':
+            return <BrowserTabGroupsBody underPageHead serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} />;
         case 'connection':
             return <MachineDirectConnectionSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} />;
         case 'doctor':

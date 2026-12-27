@@ -61,7 +61,8 @@ describe('BrowserTargetSwitcher', () => {
   it('offers Connect Chrome instead of a browser it cannot reach', async () => {
     const onInstallHost = vi.fn();
     const { screen, trigger } = await open({ extensionConnected: false, extensionAutomationAvailable: false, bridgePresentation: presentBrowserBridgeStatus('not_installed', null, onInstallHost) });
-    expect(trigger).toContain(t('browserSurface.targetSwitcher.installHostTitle'));
+    expect(trigger).toContain(t('browserPresence.tabGroups.offlineTitle'));
+    expect(screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.installHostTitle'));
     expect(screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
     await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-install-host')!); });
     expect(onInstallHost).toHaveBeenCalledOnce();

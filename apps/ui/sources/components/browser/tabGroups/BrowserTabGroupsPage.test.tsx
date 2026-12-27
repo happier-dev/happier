@@ -244,7 +244,9 @@ describe('BrowserTabGroupsPage', () => {
             expect(away.executeAction).toHaveBeenCalledWith('browser.bridge.installHost', { machineId: 'machine_1' }, expect.anything());
             await flushHookEffects({ cycles: 3, turns: 3 });
             expect(away.screen.getTextContent()).toContain(t('browserPresence.tabGroups.offlineBody', { machine: 'MacBook Pro' }));
-            expect(away.screen.findByTestId('browser-tab-groups-connect')).toBeNull();
+            // Set up once, for one browser: the same installer stays in reach for the next one.
+            await away.screen.pressByTestIdAsync('browser-tab-groups-connect');
+            expect(away.executeAction.mock.calls.filter(([id]) => id === 'browser.bridge.installHost')).toHaveLength(2);
         } finally { await away.screen.unmount(); }
     });
 });

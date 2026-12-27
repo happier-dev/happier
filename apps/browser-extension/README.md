@@ -22,7 +22,7 @@ The daemon, active-tab capture and native WebView presence check use the field r
 
 ### Chromium (Chrome, Edge, Brave, Vivaldi, Arc, Chromium)
 1. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** pointing to `apps/browser-extension/`. The `key` in its manifest gives it the same ID on every computer.
-2. Press **Connect** on the app's tab groups page, or paste the popup's setup command in a terminal.
+2. In the app, open the computer's **Settings** tab, then **Your browser**, and press **Connect your browser**, or paste the popup's setup command in a terminal.
 
 ### Firefox (Capture-Only Mode)
 1. Copy `manifest.firefox.json` over `manifest.json` in a temporary packaging directory.

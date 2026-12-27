@@ -106,6 +106,7 @@ export type BrowserPresenceTranslations = Readonly<{
         emptyBody: (params: Readonly<{ machine: string }>) => string;
         offlineTitle: string;
         offlineBody: (params: Readonly<{ machine: string }>) => string;
+        pageDescription: (params: Readonly<{ machine: string }>) => string;
         offlineLastSeen: (params: Readonly<{ machine: string }>) => string;
         skippedTitle: (params: Readonly<{ tab: string }>) => string;
         skippedPage: string;
@@ -252,7 +253,8 @@ export const browserPresenceTranslationsEnglish = { en: {
             emptyTitle: 'No tab groups yet',
             emptyBody: ({ machine }) => `When a session needs your signed-in browser on ${machine}, its tab group shows up here.`,
             offlineTitle: 'Chrome isn’t connected',
-            offlineBody: ({ machine }) => `Open Chrome on ${machine}, with the Happier extension, to see its tab groups.`,
+            offlineBody: ({ machine }) => `Open Chrome on ${machine} and press the Happier extension.`,
+            pageDescription: ({ machine }) => `Agents can work in tabs of your own Chrome on ${machine}, with your sign-ins.`,
             offlineLastSeen: ({ machine }) => `Open Chrome on ${machine}. These are the last pictures it sent.`,
             skippedTitle: ({ tab }) => `Can’t control the ${tab} tab`,
             skippedPage: 'Chrome keeps its own pages off-limits. The agent skipped it.',
