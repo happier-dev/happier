@@ -57,6 +57,9 @@ import { createConnectedAccountCredentialSettlement } from "../../../../../../pa
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
 import { startTeamCredentialActionSocketPresence } from "@/testkit/teamCredentialActionSocketPresence.testkit";
 import { registerManagedPluginWebhookForEndpoint } from "./registerManagedPluginWebhookForEndpoint";
+import { settleManagedWebhookSaves } from "./settleManagedRepositoryWebhookSaves";
+import { getAutomation } from "@/app/automations/automationCrudService";
+import { toAutomationTriggerSummaryProjection } from "@/app/automations/automationApiProjection";
 import { removeUnusedManagedRepositoryWebhook } from "./removeUnusedManagedRepositoryWebhook";
 import { sweepSep3415WebhookSubscriptionRenewalsV1 } from "./sep3415WebhookIngress";
 
@@ -1502,24 +1505,30 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         // Account ids and ordinary PR-event Automations cannot change it.
         const previewId = 'preview-workflow';
         const previewTrigger = AutomationTriggerIdSchema.parse('preview-trigger');
-        const previewSelector = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
-        const previewEventRef = { ...eventRef, localId: PREVIEW_LIFECYCLE_EVENT };
-        const previewEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            mode: 'plain',
-            binding: { v: 1, automationId: previewId, triggerId: previewTrigger, triggerRevision: 0, triggerKind: 'pluginEvent',
-                eventRef: previewEventRef, sourceSelectorId: previewSelector },
-            definition: { v: 1, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID, sourceConfig, displayLabel: repository.full_name,
-                filter: null, maximumObservationAgeMs: null },
-        });
-        await db.automation.create({ data: {
-            id: previewId, accountId, name: 'Preview PR', enabled: true, templateCiphertext: '{}',
-            triggers: { create: { id: previewTrigger, kind: 'pluginEvent', enabled: true, revision: 0,
-                sourceSelectorId: previewSelector, sourceContractVersion: 1, eventPluginId: previewEventRef.pluginId,
-                eventLocalId: previewEventRef.localId, observationTransport: 'checkpointedPull',
-                watcherMachineId: MACHINE_ID, watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
-                watcherMaterializationId: MATERIALIZATION_ID, watcherPluginId: MANIFEST.pluginId,
-                webhookEndpointId: null, observationStartsAt: null, definitionEnvelope: JSON.stringify(previewEnvelope) } },
-        } });
+        const secondPushId = 'second-push-workflow';
+        const secondPushTrigger = AutomationTriggerIdSchema.parse('second-push-trigger');
+        const seedPollingConsumer = async (id: string, consumerTriggerId: typeof triggerId, localId: string) => {
+            const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+            const consumerEventRef = { ...eventRef, localId };
+            const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'plain',
+                binding: { v: 1, automationId: id, triggerId: consumerTriggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+                    eventRef: consumerEventRef, sourceSelectorId },
+                definition: { v: 1, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID, sourceConfig, displayLabel: repository.full_name,
+                    filter: null, maximumObservationAgeMs: null },
+            });
+            await db.automation.create({ data: {
+                id, accountId, name: id, enabled: true, templateCiphertext: '{}',
+                triggers: { create: { id: consumerTriggerId, kind: 'pluginEvent', enabled: true, revision: 0,
+                    sourceSelectorId, sourceContractVersion: 1, eventPluginId: consumerEventRef.pluginId,
+                    eventLocalId: localId, observationTransport: 'checkpointedPull',
+                    watcherMachineId: MACHINE_ID, watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
+                    watcherMaterializationId: MATERIALIZATION_ID, watcherPluginId: MANIFEST.pluginId,
+                    definitionEnvelope: JSON.stringify(envelope) } },
+            } });
+        };
+        await seedPollingConsumer(secondPushId, secondPushTrigger, eventRef.localId);
+        await seedPollingConsumer(previewId, previewTrigger, PREVIEW_LIFECYCLE_EVENT);
         const previewSetup = { ...setup, automationId: previewId, triggerId: previewTrigger };
         await expect(registerManagedPluginWebhookForEndpoint(previewSetup)).resolves.toMatchObject({ kind: 'polling' });
         await db.automation.update({ where: { id: previewId }, data: { deploymentPreviewRole: 'preview_admission' } });
@@ -1528,9 +1537,26 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             .resolves.toMatchObject({ kind: 'polling' });
         await expect(registerManagedPluginWebhookForEndpoint(setup)).resolves.toEqual({ kind: 'webhook' });
         expect(writes).toEqual(['POST', 'POST']);
-        await expect(registerManagedPluginWebhookForEndpoint(previewSetup)).resolves.toEqual({ kind: 'webhook' });
-        expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: previewTrigger } }))
-            .toMatchObject({ observationTransport: 'durablePush', webhookEndpointId: trigger.webhookEndpointId });
+        for (const [id, consumerTriggerId] of [[secondPushId, secondPushTrigger], [previewId, previewTrigger]] as const) {
+            const saved = await getAutomation({ accountId, automationId: id });
+            if (!saved) throw new Error('Expected the just-saved Automation');
+            expect(saved.triggers[0]?.observationTransport).toBe('checkpointedPull');
+            const settled = await settleManagedWebhookSaves({
+                request: {}, publicBaseUrl: PUBLIC_SERVER_URL, accountId, accountMode: 'plain',
+                automation: saved, mutations: [{ triggerId: consumerTriggerId, managedGithubRepositoryId: repositoryId }], forward,
+            });
+            expect(settled.webhookSaves).toEqual({ managedGithubRepositoryHooks: [{ triggerId: consumerTriggerId, result: { kind: 'webhook' } }] });
+            const committed = await getAutomation({ accountId, automationId: id });
+            const committedTrigger = committed?.triggers[0];
+            const responseTrigger = settled.automation.triggers[0];
+            if (!committedTrigger || !responseTrigger) throw new Error('Expected the saved trigger');
+            const project = (item: typeof responseTrigger) => toAutomationTriggerSummaryProjection(item, new Map(), new Map());
+            const expected = project(committedTrigger);
+            expect(expected).toMatchObject({ observation: { kind: 'durablePush', webhookEndpointId: trigger.webhookEndpointId,
+                observationStartsAt: expect.any(Number) } });
+            expect.soft(project(responseTrigger)).toEqual(expected);
+        }
+        await db.automationTrigger.delete({ where: { id: secondPushTrigger } });
         const previewConsumer = await db.automationTrigger.delete({ where: { id: previewTrigger } });
         await expect(removeUnusedManagedRepositoryWebhook({ accountId, consumer: previewConsumer, forward }))
             .resolves.toEqual({ kind: 'retained' });
