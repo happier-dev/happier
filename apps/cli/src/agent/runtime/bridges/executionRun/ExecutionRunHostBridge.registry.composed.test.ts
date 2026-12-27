@@ -17,7 +17,7 @@ import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessi
 
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -37,8 +37,9 @@ import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { projectExecutionRunGetResponse } from './publicState';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { runWithScmAccountScope } from '@/scm/accountScope';
-import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import type {
@@ -69,6 +70,69 @@ const rawStart = (fixture: AdmittedSessionRunFixture, input: Record<string, unkn
   }, presentUser);
 
 describe('ExecutionRunHostBridge admitted registry integration', () => {
+  it('starts another round and sends a follow-up on the kept Review after the daemon is replaced', async () => {
+    const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'kept-review' });
+    const records = createInMemoryReviewRecordPortV1();
+    const reviewComments = createReviewRunCommentService({ cwd: repo.rootPath,
+      scope: { workspace: { machineId: 'fixture-machine', path: repo.rootPath } }, reviewRecords: records,
+      execute: async actionId => {
+        if (actionId === 'reviews.comments.list') return { items: [] };
+        throw new Error('Unexpected review comment operation');
+      },
+    });
+    try {
+      await writeFile(join(repo.rootPath, repo.trackedPath), 'first round evidence\n');
+      await withAdmittedSessionRun({ directOwner: true, resume: true, sessionDirectory: repo.rootPath,
+        runtimePluginIds: ['happier.scm.backend.git'], reviewComments, run: async fixture => {
+          const native = createNativeSessionBoundary();
+          fixture.nativeOpen.mockImplementation(native.open);
+          const comparison = await runWithScmAccountScope(fixture.requesterWorkAttributionV1.accountId, () => captureScmComparison({
+            cwd: repo.rootPath, sessionId: fixture.session.sessionId, source: { kind: 'workingTree' },
+          }));
+          const { reviewRound } = await records.start({ reviewId: 'kept-review', title: 'Review', subjectKind: 'comparison',
+            sourceKind: 'direct', reviewerIds: ['reviewer-1'], comparisonId: comparison.comparison.id, startedAt: 1 });
+          const started = await fixture.start({ intent: 'review', cwd: repo.rootPath, retentionPolicy: 'resumable',
+            runClass: 'long_lived', ioMode: 'request_response', initialInput: { kind: 'deferred_session_pending' },
+            requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
+            intentInput: ReviewStartInputSchema.parse({ sessionId: fixture.session.sessionId, cwd: repo.rootPath,
+              scope: 'changes', changeType: 'uncommitted', reviewers: [{ kind: 'engine', engineId: 'fixture' }],
+              instructions: 'Review the changes.', reviewRound, reviewReviewerId: 'reviewer-1',
+              comparisonId: comparison.comparison.id }) });
+          const idle = async () => vi.waitFor(async () => expect(await readRun(fixture, started.runId))
+            .toMatchObject({ status: 'running', turnInFlight: false }));
+          const complete = () => native.complete(JSON.stringify({ summary: 'Reviewed.', findings: [] }));
+          await vi.waitFor(async () => expect([native.opens.length, (await readRun(fixture, started.runId)).error])
+            .toEqual([1, undefined]));
+          await idle();
+          await expect(send(fixture, started.runId, 'Review the first change.')).resolves.toMatchObject({ ok: true });
+          await native.waitForInputs(1);
+          complete();
+          await idle();
+          await fixture.restartDaemon();
+          const replacementRequests = fixture.daemonObservations.length;
+          await expect(send(fixture, started.runId, 'Which file did you review?'))
+            .resolves.toMatchObject({ ok: true });
+          await native.waitForInputs(2);
+          expect(native.opens).toHaveLength(1);
+          complete();
+          await idle();
+
+          await writeFile(join(repo.rootPath, repo.trackedPath), 'second round evidence\n');
+          const result = await fixture.bridge!.applyAction(started.runId, { actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: {} });
+          expect(result).toMatchObject({ ok: true, result: { reviewRound: expect.any(Object), runId: expect.any(String) } });
+          await stop(fixture, started.runId);
+          await wait(fixture, started.runId);
+          expect(fixture.daemonObservations.slice(replacementRequests)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ operation: 'execution_run.snapshot.acquire_v1', status: 200 }),
+            expect.objectContaining({ operation: 'execution_run.review_scm_scope.resolve_v1', status: 200 }),
+            expect.objectContaining({ operation: 'execution_run.snapshot.release_v1', status: 200 }),
+          ]));
+        } });
+    } finally {
+      await rm(repo.rootPath, { recursive: true, force: true });
+    }
+  });
+
   it('starts a committed Review with fresh evidence in the shared Session requester Account', async () => {
     const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-session' });
     const computerOwnerAccountId = 'installed-account';

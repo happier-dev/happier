@@ -244,7 +244,7 @@ type RunnerDaemonDispatchAuthority = Readonly<{
   httpPort?: number;
 }>;
 
-function runnerDaemonDispatchAuthorityChanged(
+export function runnerDaemonDispatchAuthorityChanged(
   current: RunnerDaemonDispatchAuthority,
   observed: RunnerDaemonDispatchAuthority,
 ): boolean {
@@ -1100,7 +1100,8 @@ export async function dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner(
   }, authority);
 }
 
-function dispatchResolvedAuthority(
+/** Dispatch against the document already verified by the caller. */
+export function dispatchResolvedAuthority(
   input: DaemonServiceDispatchInput,
   authority: AgentRuntimeDaemonServiceAuthorityDocumentV2,
 ): Promise<AgentRuntimeDaemonServiceResponseV1> {
@@ -1124,9 +1125,10 @@ async function dispatchAtAuthority(
   allowAttachmentWait: boolean,
 ): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const issuedRequest = input.createRequest(authority.capability, authority.httpPort);
+  const runSnapshot = input.authority.executionRunSnapshotId;
+  const executionRunSnapshotId = typeof runSnapshot === 'function' ? await runSnapshot(authority, signal) : runSnapshot;
   const request = AgentRuntimeDaemonServiceRequestV1Schema.parse({ ...issuedRequest,
-    context: { ...issuedRequest.context, ...(input.authority.executionRunSnapshotId
-      ? { executionRunSnapshotId: input.authority.executionRunSnapshotId } : {}) },
+    context: { ...issuedRequest.context, ...(executionRunSnapshotId ? { executionRunSnapshotId } : {}) },
   });
   if (request.context.token !== authority.capability) {
     return unavailableResponse();
@@ -1134,7 +1136,7 @@ async function dispatchAtAuthority(
 
   const operation = request.operation;
   if ('witness' in operation && operation.kind !== 'turn.admission.authorize') await runningTurnAdmissions.get(input.authority.path);
-  const waitForAttachment = allowAttachmentWait && input.signal && !input.authority.executionRunSnapshotId
+  const waitForAttachment = allowAttachmentWait && input.signal && !executionRunSnapshotId
     && (isTurnPreparationOperation(operation)
       || (operation.kind === 'plugin_services.managed_provider.read_shared_gateway_access_v1' && !operation.outage));
 

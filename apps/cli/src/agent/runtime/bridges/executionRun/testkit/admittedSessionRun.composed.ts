@@ -736,7 +736,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   skillStore = skillsScenario ? createSkillStore({ happyHomeDir: directory }) : undefined;
   const tracked: TrackedSession[] = [];
-  runnerSnapshots = createRunnerExecutionRunSnapshots({ controller: pluginReloadController,
+  const createSnapshots = () => createRunnerExecutionRunSnapshots({ controller: pluginReloadController,
     custodianAccountId: options?.computerOwnerAccountId ?? accountId,
     withNativeModelAccount: async (_context, read) => read({
       accountSettings: getActiveAccountSettingsSnapshot()?.rawSettings ?? null, promptCredentials: credentials,
@@ -746,7 +746,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       happyHomeDir: configuration.happyHomeDir, accountSettingsSnapshot: getActiveAccountSettingsSnapshot(),
       readAccountSettingsSnapshot: getActiveAccountSettingsSnapshot, featureEnabled: true, readCurrentnessRefusal: async () => null }) } : {}),
   });
-  const snapshots = runnerSnapshots;
+  let snapshots = runnerSnapshots = createSnapshots();
   runnerServices = createRunnerDaemonPluginServicesHost({ createInvocation: async input => {
     const parent = tracked.find(session => session.happySessionId === input.sessionId);
     const retained = input.executionRunSnapshotId && input.runnerRetainedAgent
@@ -1337,6 +1337,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           // The old daemon's process is gone, and with it every answer somebody still waited for.
           daemon?.server.closeAllConnections();
           await daemon?.close();
+          await snapshots.dispose();
+          snapshots = runnerSnapshots = createSnapshots();
           const httpPort = await startDaemon();
           const replacement = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,
             sessionId: session.sessionId, runner, retainedAgent: binding, httpPort });

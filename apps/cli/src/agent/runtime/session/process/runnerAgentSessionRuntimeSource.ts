@@ -825,6 +825,10 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
     runtimeAuthority?: PluginRuntimeAuthoritySnapshotV1;
     bootstrapAgentDeclaration?: z.infer<typeof AgentRuntimeDaemonSessionDescriptorV1Schema>['agentDeclaration'];
     executionRunSnapshot?: import('./executionRunSnapshotProtocol').RunnerExecutionRunSnapshotV1;
+    resolveExecutionRunSnapshotId?: (
+        endpoint: import('@/daemon/agentRuntime/sessionBridgeAuthorization').AgentRuntimeDaemonServiceAuthorityDocumentV2,
+        signal?: AbortSignal,
+    ) => Promise<string>;
 }>): Promise<RunnerAgentSessionRuntimeSource | null> {
     const authority =
         await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
@@ -882,7 +886,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
         sessionId: authority.sessionId,
         runner: authority.runner,
         retainedAgent: authority.retainedAgent,
-        ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}),
+        ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.resolveExecutionRunSnapshotId ?? input.executionRunSnapshot.snapshotId } : {}),
     });
     const placement = input.executionRunSnapshot ? null : readSessionTargetPlacement(sessionProcessEnvironment());
     const publishGitTurn = placement && createSessionTargetGitTurn(placement, gitTurnIdentityFile(authority.sessionId));
@@ -1165,8 +1169,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
     const pluginMcp = createRunnerPluginMcpPort({ sessionId: expectedAuthority.sessionId, signal: lifetime.signal,
         dispatch: (operation, signal) => dispatchCurrentAgentRuntimeDaemonServiceRequest({
             authority: expectedAuthority,
-            createRequest: token => ({ v: 1, context: { token, sessionId: expectedAuthority.sessionId,
-                ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}) }, operation }),
+            createRequest: token => ({ v: 1, context: { token, sessionId: expectedAuthority.sessionId }, operation }),
             ...(signal ? { signal } : {}),
         }),
     });
@@ -1244,8 +1247,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
                         authority: expectedAuthority,
                         createRequest: token => ({ v: 1,
-                            context: { token, sessionId: expectedAuthority.sessionId,
-                                ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}) },
+                            context: { token, sessionId: expectedAuthority.sessionId },
                             operation: { kind: 'connected_account.identity.observe', observation } }),
                         signal: options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal,
                     });
@@ -1258,8 +1260,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
                         authority: expectedAuthority,
                         createRequest: token => ({ v: 1,
-                            context: { token, sessionId: expectedAuthority.sessionId,
-                                ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}) },
+                            context: { token, sessionId: expectedAuthority.sessionId },
                             operation: { kind: 'workflow_origin.delivery', demand } }),
                         signal: AbortSignal.any([lifetime.signal, signal]),
                     });
@@ -1273,8 +1274,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
                         authority: expectedAuthority,
                         createRequest: token => ({ v: 1,
-                            context: { token, sessionId: expectedAuthority.sessionId,
-                                ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}) },
+                            context: { token, sessionId: expectedAuthority.sessionId },
                             operation: { kind: 'admitted_facts.read', demand } }),
                         signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal,
                     });
@@ -1295,8 +1295,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
                         authority: expectedAuthority,
                         createRequest: token => ({ v: 1,
-                            context: { token, sessionId: expectedAuthority.sessionId,
-                                ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}) },
+                            context: { token, sessionId: expectedAuthority.sessionId },
                             operation: { kind: 'admitted_facts.release', demand } }),
                         signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal,
                     });
