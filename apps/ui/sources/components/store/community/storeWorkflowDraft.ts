@@ -1,5 +1,4 @@
-import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1, type RegistryItemPointerV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
-import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows';
+import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1, readRegistryWorkflowSetupV1, type RegistryItemPointerV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
@@ -12,10 +11,7 @@ export const STORE_WORKFLOW_SETUP_MESSAGE = {
 
 /** Whether the frozen Workflow can be added as-is or finished in one recipient draft. */
 export function readStoreWorkflowSetup(payload: RegistryItemV1['payload']): keyof typeof STORE_WORKFLOW_SETUP_MESSAGE {
-  if (payload.kind !== 'workflow' || !('format' in payload)) return 'ready';
-  if (validateWorkflowDefinition(payload.definition).valid
-      && !(payload.members ?? []).some(member => !validateWorkflowDefinition(member.definition).valid)) return 'ready';
-  return payload.members?.length || payload.prompts?.length ? 'unavailable' : 'draft';
+  return payload.kind === 'workflow' && 'format' in payload ? readRegistryWorkflowSetupV1(payload) : 'ready';
 }
 
 /** Open the unsaved copy after the setup decision selects a recipient draft. */

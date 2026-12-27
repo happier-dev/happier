@@ -438,6 +438,38 @@ describe('Community Index through the server API', () => {
             const foreignPreview = await readPublisherAction(publisherPreview, { slug }, otherNative);
             expect(foreignPreview.statusCode).toBe(404);
             expect(foreignPreview.json()).toEqual({ error: 'not_found' });
+            const recipientVersion = (slug: string, version: string) => app.inject({ method: 'GET',
+                url: `/v1/community-index/listings/${slug}/versions/${version}`, headers: bearer(otherNative) });
+            const portable = await recipientVersion(slug, '2');
+            expect(portable.statusCode).toBe(200);
+            expect(portable.json().payload).toEqual(firstEdit.payload);
+
+            const localAgentBundle = (version: string) => {
+                const payload = freezeRegistryWorkflowV1({
+                    version,
+                    definition: { version: 1, inputs: [], defaults: {},
+                        blocks: [{ kind: 'workflow', id: 'release-member', workflowRef: memberRef, input: {} }] },
+                    members: [{ sourceRef: memberRef, key: memberKey, title: 'Local Agent member', definition: {
+                        version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'release',
+                            document: { text: 'Write release notes', references: [], attachments: [] },
+                            input: [], result: { kind: 'text' }, execution: { agentTarget: { kind: 'agent',
+                                identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'publisher-local' } },
+                        }],
+                    } }],
+                });
+                if (!payload) throw new Error('Missing frozen workflow fixture');
+                return { version, payload };
+            };
+            const separateSlug = 'local-agent-bundle';
+            const refusedCreate = await publish('/v1/community-index/listings', { ...metadata, slug: separateSlug, ...localAgentBundle('1') });
+            const refusedAppend = await publish(`${listing}/versions`, { ...localAgentBundle('3'), expectedWorkflowVersion: '2' });
+            for (const response of [refusedCreate, refusedAppend]) {
+                expect.soft(response.statusCode).toBe(400);
+                expect.soft(response.json()).toEqual({ error: 'invalid_payload' });
+            }
+            expect((await recipientVersion(separateSlug, '1')).statusCode).toBe(404);
+            expect((await recipientVersion(slug, '3')).statusCode).toBe(404);
+
             const reopened = await publish(`${listing}/versions`, { ...firstEdit, expectedWorkflowVersion: '2' });
             expect(reopened.statusCode).toBe(201);
             expect(reopened.json()).toEqual({ slug, version: '2', status: 'live' });

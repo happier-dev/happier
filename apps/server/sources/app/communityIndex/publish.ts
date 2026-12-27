@@ -9,6 +9,7 @@ import {
     CommunityIndexMineV1Schema,
     CommunityIndexVersionV1Schema,
     projectRegistryAssetPackListingV1,
+    readRegistryWorkflowSetupV1,
     type CommunityIndexGalleryMediaV1,
     type CommunityIndexMetadataPatchV1,
     type CommunityIndexPublishInputV1,
@@ -100,7 +101,7 @@ function prepareVersion(input: CommunityIndexVersionInputV1, version = input.ver
     if (!isStorePublishAllowedRegistryKindV1(payload.kind)) return null;
     if (!('version' in payload) || payload.version !== input.version) return null;
     // Generic catalogs also support executable documents with local operands.
-    if (payload.kind === 'workflow' && !('format' in payload)) return null;
+    if (payload.kind === 'workflow' && (!('format' in payload) || readRegistryWorkflowSetupV1(payload) === 'unavailable')) return null;
     if (payload.kind === 'designTemplate' || payload.kind === 'designSystem') {
         try {
             decodePublishedDesignContentV1(payload.kind, Buffer.from(payload.contentBase64, 'base64'));
