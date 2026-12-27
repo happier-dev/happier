@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -14,6 +14,7 @@ import { registerHomeReachabilityRoutes } from '@/app/api/routes/home/homeReacha
 import { auth } from '@/app/auth/auth';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { readCommittedHomeConnectionDescriptor, resetHomeConnectionDescriptorRevisionOwnerForTests } from '@/app/features/homeConnectionDescriptorPublication';
+import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { resolveBoundServerListener } from '@/app/runtime/startupReceipt';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -26,6 +27,7 @@ import { installHomeIrohIngress } from '@/app/api/irohIngress';
 import { registerMtlsAuthRoutes } from '@/app/auth/providers/mtls/registerMtlsAuthRoutes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { admitCertificateGatewayRequest } from '@/app/net/requestIngress';
+import { resolveHomeIrohEndpointKeyPath } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { HomeReachabilityV1Schema } from '@happier-dev/protocol/home/governance';
 
 import { prepareHomeIrohStartup } from './startup';
@@ -288,6 +290,100 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
             expect((await fetch(`${origin}/v1/auth/challenge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
         } finally { await app.close(); }
     });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each(['live retry', 'restart'])(
+        'finishes a pending Home retirement on %s and accepts a fresh endpoint', async (recovery) => {
+            process.env.HAPPIER_SERVER_LIGHT_DATA_DIR = join(harness.baseDir, `pending-retirement-${recovery === 'restart' ? 'restart' : 'live'}`);
+            process.env.HAPPIER_PUBLIC_SERVER_URL = 'https://ingress.example.test';
+            const keyPath = resolveHomeIrohEndpointKeyPath({ env: process.env });
+            const keyDir = dirname(keyPath);
+            const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
+            if (!continuityStore) throw new Error('Expected durable Home continuity');
+            const account = await db.account.create({ data: { publicKey: 'iroh-pending-retirement', encryptionMode: 'plain', homeRole: 'owner' } });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+
+            const rawApp = Fastify({ logger: false });
+            enableSchemaValidation(rawApp);
+            const app = rawApp.withTypeProvider<ZodTypeProvider>();
+            const ingress = installHomeIrohIngress(app);
+            enableAuthentication(app as AppFastify);
+            registerHomeReachabilityRoutes(app as AppFastify);
+            const post = (url: string, payload: object) => app.inject({ method: 'POST', url, payload, headers: { authorization: `Bearer ${token}` } });
+            const setMode = (mode: 'enabled' | 'disabled') => post('/v1/home/reachability/iroh/set', { mode });
+            let freshEndpointId = ENDPOINT_ID;
+            const createEndpoint = native.createEndpoint;
+            const createEndpointImplementation = vi.mocked(createEndpoint).getMockImplementation()!;
+            const endpointStatusImplementation = vi.mocked(native.getEndpointStatus).getMockImplementation()!;
+            vi.mocked(createEndpoint).mockImplementation(async (request) => ({
+                ...await createEndpointImplementation(request), endpointId: freshEndpointId,
+            }));
+            vi.mocked(native.getEndpointStatus).mockImplementation(async (request) => {
+                const status = await endpointStatusImplementation(request);
+                return status && { ...status, endpointId: freshEndpointId };
+            });
+
+            try {
+                await app.listen({ host: '127.0.0.1', port: 0 });
+                const listener = resolveBoundServerListener(app);
+                const ingressPort = await ingress.listen();
+                const start = async () => await prepareHomeIrohStartup(await readHomeConfigEnv())({
+                    listener, ingressPort, continuityStore,
+                });
+                const restart = async () => {
+                    await resetHomeIrohEndpointStateForTests();
+                    resetHomeConnectionDescriptorRevisionOwnerForTests();
+                    await start();
+                };
+                await start();
+                await expect(continuityStore.read()).resolves.toMatchObject({ irohEndpointId: ENDPOINT_ID });
+                await chmod(keyDir, 0o500);
+
+                expect((await setMode('disabled')).statusCode).toBe(200);
+                const pending = await continuityStore.read();
+                expect(pending).toMatchObject({ irohEndpointId: ENDPOINT_ID });
+                if (recovery === 'restart') await restart();
+
+                const status = await post('/v1/home/reachability/get', {});
+                expect(status.statusCode).toBe(200);
+                expect(HomeReachabilityV1Schema.parse(status.json()).iroh).toMatchObject({
+                    mode: 'disabled', state: 'failed', failureReason: 'endpoint_cleanup_pending', endpointId: null,
+                });
+                await expect(stat(keyPath)).resolves.toBeDefined();
+                await expect(continuityStore.read()).resolves.toEqual(pending);
+
+                await chmod(keyDir, 0o700);
+                if (recovery === 'restart') await restart();
+                else expect((await setMode('disabled')).statusCode).toBe(200);
+
+                const retired = await post('/v1/home/reachability/get', {});
+                expect(retired.statusCode).toBe(200);
+                expect(HomeReachabilityV1Schema.parse(retired.json()).iroh).toMatchObject({
+                    mode: 'disabled', state: 'retired', failureReason: null, endpointId: null,
+                });
+                await expect(stat(keyPath)).rejects.toMatchObject({ code: 'ENOENT' });
+                const reopenedStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env)!;
+                const withoutIroh = await reopenedStore.read();
+                expect(withoutIroh).toMatchObject({ revision: pending!.revision + 1 });
+                expect(withoutIroh).not.toHaveProperty('irohEndpointId');
+
+                freshEndpointId = 'b'.repeat(64);
+                const renewed = await setMode('enabled');
+                expect(renewed.statusCode).toBe(200);
+                expect(HomeReachabilityV1Schema.parse(renewed.json()).iroh).toMatchObject({
+                    mode: 'enabled', state: 'active', endpointId: freshEndpointId,
+                });
+                await expect(reopenedStore.read()).resolves.toMatchObject({
+                    revision: withoutIroh!.revision + 1, irohEndpointId: freshEndpointId,
+                });
+            } finally {
+                await chmod(keyDir, 0o700).catch(() => undefined);
+                vi.mocked(createEndpoint).mockImplementation(createEndpointImplementation);
+                vi.mocked(native.getEndpointStatus).mockImplementation(endpointStatusImplementation);
+                await app.close();
+            }
+        },
+    );
 
     it('republishes and avoids transient public descriptor omission when active endpoint directAddresses change in place', async () => {
         process.env.HAPPIER_SERVER_LIGHT_DATA_DIR = join(harness.baseDir, 'direct-addresses-republish');

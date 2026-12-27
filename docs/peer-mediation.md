@@ -114,7 +114,11 @@ and rejects an identity mismatch or equal-revision conflict instead of creating 
 authority. Links the Home writes (invitation, sign-in, password) carry the public shape too; they keep direct
 hints only when neither a relay nor a non-loopback HTTPS address reaches the Home. The server
 persists one outer `{ revision, contentKey }` continuity fact so an
-Iroh-to-HTTPS-only transition cannot regress across restart.
+Iroh-to-HTTPS-only transition cannot regress across restart. If retiring Iroh
+from Home settings leaves its key cleanup pending, the eligible holder retries
+at startup and keeps the EndpointId pinned until cleanup succeeds. Clearing
+that pin advances the descriptor revision even when it already advertises HTTPS
+alone.
 
 Before a descriptor is committed, public discovery may legitimately omit it. In 0.3
 development, terminal enrollment can still make first contact using its trusted selected

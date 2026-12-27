@@ -170,21 +170,23 @@ function contentKeyCarriesIrohEndpoint(contentKey: string | undefined): boolean 
 /**
  * Monotonic outer revision calculation. Production primes the in-process
  * state from the durable outer continuity fact before composing a descriptor.
- * Effective endpoint-set changes publish a strictly greater revision. Only
+ * Effective endpoint-set and pinned-identity changes publish a strictly greater revision. Only
  * an explicit relocation or legacy storage-transfer floor may raise the canonical outer frontier.
  */
 function nextMonotonicOuterRevision(params: Readonly<{
     contentKey: string;
+    irohEndpointId: string | undefined;
     minimumOuterRevisionExclusive: number | null;
 }>): number | null {
     const lastRevision = revisionOwner?.revision ?? 0;
-    const contentChanged = revisionOwner?.contentKey !== params.contentKey;
-    let revision = revisionOwner === null || contentChanged
+    const continuityChanged = revisionOwner?.contentKey !== params.contentKey
+        || (revisionOwner?.irohEndpointId !== undefined && params.irohEndpointId === undefined);
+    let revision = revisionOwner === null || continuityChanged
         ? lastRevision + 1
         : lastRevision;
     const floor = params.minimumOuterRevisionExclusive ?? 0;
     if (revision <= floor) revision = floor + 1;
-    if (contentChanged && revision <= lastRevision) revision = lastRevision + 1;
+    if (continuityChanged && revision <= lastRevision) revision = lastRevision + 1;
     return Number.isSafeInteger(revision) && revision > 0 ? revision : null;
 }
 
@@ -257,8 +259,11 @@ export function composeHomeConnectionDescriptor(
         endpoints,
         ...(machineRelayUrls ? { machineRelayUrls } : {}),
     });
+    // Only retirement withdraws an existing pin. A settled startup or cleanup failure retains it.
+    const irohEndpointId = facts.iroh.status === "retired" ? undefined : iroh?.endpoint.endpointId ?? priorEndpointId;
     const revision = nextMonotonicOuterRevision({
         contentKey,
+        irohEndpointId,
         minimumOuterRevisionExclusive: facts.minimumOuterRevisionExclusive,
     });
     if (revision === null) return undefined;
@@ -271,18 +276,7 @@ export function composeHomeConnectionDescriptor(
         ...(machineRelayUrls ? { machineRelayUrls } : {}),
     });
     if (!parsed.success) return undefined;
-    // An explicit retirement retires the identity with the endpoint: it is never published again,
-    // so the pinned EndpointId (kept for key-loss and drift detection) is dropped with it and a
-    // later composition may present a new identity (plan 2026-09-26-home-owner-console §3.2, AM-2).
-    revisionOwner = {
-        revision,
-        contentKey,
-        ...(iroh
-            ? { irohEndpointId: iroh.endpoint.endpointId }
-            : priorEndpointId && facts.iroh.status !== "retired"
-                ? { irohEndpointId: priorEndpointId }
-                : {}),
-    };
+    revisionOwner = { revision, contentKey, ...(irohEndpointId ? { irohEndpointId } : {}) };
     return parsed.data;
 }
 

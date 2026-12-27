@@ -198,7 +198,9 @@ processes. The marker cannot be changed through Home settings. The startup
 diagnostic `iroh_holder_declared` records the declaration; it does not prove
 that no other holder exists. Existing key-loss and EndpointId-drift checks remain.
 `HAPPIER_HOME_IROH_MODE=disabled` and the authorized Home reachability opt-out
-still disable the holder's endpoint.
+still disable the holder's endpoint. The deployment setting keeps the persisted
+key. Turning it off from Home settings retires the key. If the Home cannot
+remove it, Reach reports cleanup pending and the holder retries on restart.
 
 Without the holder marker, Redis Streams (including its legacy boolean alias)
 keeps Home Iroh unavailable with `iroh_multi_instance_unsupported`; HTTPS remains

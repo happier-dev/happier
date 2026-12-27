@@ -5,6 +5,7 @@ import type { BoundServerListener } from '@/app/runtime/startupReceipt';
 import type { HomeConnectionDescriptorContinuityStore } from '@/app/features/homeConnectionDescriptorContinuity';
 import { readHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
 import { onShutdown } from '@/utils/process/shutdown';
+import { readHomeConfigValueSource } from '@/app/home/settings/homeConfigProvenance';
 import { log } from '@/utils/logging/log';
 
 import {
@@ -15,6 +16,7 @@ import {
     registerHomeIrohComposition,
     readHomeIrohComposition,
     readHomeIrohEndpointLifecycleState,
+    retireHomeIrohEndpoint,
     stopHomeIrohEndpoint,
     subscribeHomeIrohEndpointStateChange,
     type HomeIrohEndpointState,
@@ -85,7 +87,11 @@ export function prepareHomeIrohStartup(env: NodeJS.ProcessEnv) {
                 continuityStore,
             });
             if (retired) {
-                markHomeIrohEndpointRetired();
+                if (readHomeConfigValueSource(env, SERVER_CONFIG.HAPPIER_HOME_IROH_MODE.key) === 'home') {
+                    await retireHomeIrohEndpoint();
+                } else {
+                    markHomeIrohEndpointRetired();
+                }
                 return true;
             }
             const state = await startComposedHomeIrohEndpoint(env);
