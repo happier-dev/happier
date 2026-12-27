@@ -83,7 +83,7 @@ export type AutomationConversationActionResultById = {
         checkpointSafe: false;
     } | {
         kind: 'refused';
-        reason: 'bot_paused' | 'repositoryWriteAccessDenied' | 'repositoryWriteAccessUnknown' | 'scopedTriggerIdentityMismatch' | 'watchCompleted';
+        reason: 'bot_paused' | 'repositoryWriteAccessDenied' | 'repositoryWriteAccessUnknown' | 'scopedTriggerIdentityMismatch' | 'targetUnavailable' | 'watchCompleted';
         checkpointSafe: true;
     } | ActionDtoShape_39c4227db2b73075;
 };
