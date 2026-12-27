@@ -309,7 +309,9 @@ export type SavedSecretCatalogRefreshInputV1 = Readonly<{
   sourceExpectation?: Readonly<{ mode: 'plain' | 'e2ee'; raw: Readonly<Record<string, unknown>>; version: number }>;
 }>;
 
-export function readRequestedSavedSecretOperationReferences(input: SavedSecretCatalogRefreshInputV1): readonly SavedSecretOperationReferenceV1[] {
+export function readRequestedSavedSecretOperationReferences(
+  input: Pick<SavedSecretCatalogRefreshInputV1, 'references' | 'secretReferenceOverlay'>,
+): readonly SavedSecretOperationReferenceV1[] {
   const secretReferenceOverlay = input.secretReferenceOverlay;
   return Object.freeze([
     ...(input.references ?? []),

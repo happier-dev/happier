@@ -150,6 +150,10 @@ type AdmittedSessionRunOptions = Readonly<{
   registerHomeRoutes?: (home: FastifyInstance, owner: Readonly<{ token: string }>) => void;
   /** Account settings returned by the real Home settings boundary. */
   accountSettings?: Readonly<Record<string, unknown>>;
+  sessionSavedSecrets?: Readonly<{
+    resources: (accountId: string) => NonNullable<import('@/settings/accountSettings/activeAccountSettingsSnapshot').ActiveAccountSettingsSnapshot['savedSecretResources']>;
+    sources: NonNullable<ReturnType<typeof createInvocationSavedSecretOperationContextV1>['secretSources']>;
+  }>;
   prepareAccountRoleOverrides?: boolean;
   reviewComments?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['reviewComments'];
   registerArtifactHome?: (home: import('fastify').FastifyInstance, owner: Readonly<{ accountId: string; token: string }>) => void;
@@ -1168,9 +1172,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   let sessionOpenAccountOperation: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;
   // The Session host publishes this reader with its runtime controls. Its Runs
   // read their Account, and the person they run for, through it.
-  const resolveSessionAccountSettingsSnapshot = Object.assign(async () => accountSettings, {
+  const sessionAccountSettings = options?.sessionSavedSecrets ? {
+    ...accountSettings, savedSecretResources: options.sessionSavedSecrets.resources(accountId), savedSecretCatalogState: 'ready' as const,
+  } : accountSettings;
+  const resolveSessionAccountSettingsSnapshot = Object.assign(async () => sessionAccountSettings, {
     readOperationContext: () => sessionOpenAccountOperation ??= createInvocationSavedSecretOperationContextV1({ credentials,
-      snapshot: accountSettings, serverHttpBaseUrl: origin, isCurrent: async () => true }),
+      snapshot: sessionAccountSettings, serverHttpBaseUrl: origin, isCurrent: async () => true,
+      secretSources: options?.sessionSavedSecrets?.sources }),
     readAgentExecutionContext: async () => {
       const identity = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'srv_admitted_home',
         hostAccountAgent: { accountId, custodianAccountId: accountId, machineId: attribution.machineId, installationId } });

@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
+import { createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { LaunchSecretReferenceOverlayError } from '@/settings/secrets/secretReferenceOverlay';
 import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
@@ -380,7 +380,10 @@ type StartExecutionRunArgs = Readonly<{
     start?: ExecutionRunBackendStartContext;
   }) => ExecutionRunHostRuntime;
   /** Resolve the value-free overlay before this owner publishes a Run. */
-  admitSecretReferenceOverlay?: () => Promise<Readonly<Record<string, string>>>;
+  admitSecretReferenceOverlay?: (requester: Readonly<{
+    foreign: boolean;
+    operation?: SavedSecretOperationContextV1;
+  }>) => Promise<Readonly<Record<string, string>>>;
   getNowMs: () => number;
   budgetRegistry: ExecutionBudgetRegistry | null;
   getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider | null;
@@ -825,7 +828,7 @@ async function startAdmittedExecutionRunInWorkspace(
     }
     try {
       initialSecretReferenceEnvironment =
-        await args.admitSecretReferenceOverlay();
+        await args.admitSecretReferenceOverlay({ foreign, operation: requesterOperation });
     } catch (error) {
       if ((error instanceof LaunchSecretReferenceOverlayError || error instanceof SavedSecretOperationAdmissionError)
         && error.reason === 'reference_unavailable'

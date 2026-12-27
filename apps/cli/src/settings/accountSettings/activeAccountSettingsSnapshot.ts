@@ -89,6 +89,8 @@ export type AccountSettingsSnapshotResolver = ((input?: Readonly<{
   /** Detached Run sign-in uses the requester captured by this same reader. */
   openMcpRequestAuth?: import('@/mcp/runtime/mcpRequestAuth').OpenDetachedMcpRequestAuth;
   readOperationContext?: () => import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1 | null;
+  /** Native source reader bound to this Account reader's hosting Session. */
+  savedSecretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').SavedSecretSourceReaderV1;
   /** Whose Account a guest's Session works for. Its process holds no Settings; the daemon compares this with the sign-in it holds. */
   admittedAccountScopeKey?: string;
   /** Protected Session launch facts admitted by the daemon. Child Runs consume

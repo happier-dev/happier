@@ -50,13 +50,7 @@ import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/re
 import { picksAgentSignIn, prepareAgentLaunchEnvironment, resolveNativeAgentLaunchEnvironment, withoutReplacedPresetKeys } from '@/agent/runtime/launchEnvironment';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
-import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
-import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
-import {
-    LaunchSecretReferenceOverlayError,
-    attachLaunchSecretReferenceOverlayProviderError,
-    resolveSecretReferenceOverlayEnvironment,
-} from '@/settings/secrets/secretReferenceOverlay';
+import { readLaunchSecretReferenceOverlayEnvironment } from '@/settings/secrets/secretReferenceOverlay';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
@@ -530,31 +524,15 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             }
             let secretReferenceEnvironment: Readonly<Record<string, string>> =
                 opts.secretReferenceEnvironment ?? {};
-            if (opts.secretReferenceOverlay && !opts.secretReferenceEnvironment) {
+            const overlay = opts.secretReferenceOverlay;
+            if (overlay && !opts.secretReferenceEnvironment) {
                 try {
-                    const snapshot = await trace('secret_reference_snapshot', () => opts.resolveAccountSettingsSnapshot?.({
-                        secretReferenceOverlay: opts.secretReferenceOverlay,
-                    })) ?? null;
-                    if (!snapshot) {
-                        throw new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch');
-                    }
-                    const operationContext = opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
-                    secretReferenceEnvironment = resolveSecretReferenceOverlayEnvironment({
-                        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext }),
-                        accountSettings: snapshot.settings,
-                        settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
-                        ...(snapshot.savedSecretResources
-                            ? { savedSecretResources: snapshot.savedSecretResources }
-                            : {}),
-                        secretReferenceOverlay: opts.secretReferenceOverlay,
-                    });
+                    secretReferenceEnvironment = await trace('secret_reference_snapshot', () => readLaunchSecretReferenceOverlayEnvironment({
+                        resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot,
+                        secretReferenceOverlay: overlay,
+                        signal,
+                    }));
                 } catch (error) {
-                    if (
-                        error instanceof LaunchSecretReferenceOverlayError
-                        || error instanceof SavedSecretOperationAdmissionError
-                    ) {
-                        return await failStartup(attachLaunchSecretReferenceOverlayProviderError(error));
-                    }
                     return await failStartup(error);
                 }
             }

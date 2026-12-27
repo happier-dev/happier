@@ -3183,6 +3183,7 @@ async function runHostedSessionRuntime(
   };
   Object.assign(resolveSessionAccountSettingsSnapshot, {
     readOperationContext: () => readSessionOpenAccountOperation() ?? null,
+    savedSecretSources: daemonTurnContributionsBridge?.secretSources,
     ...(protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
       ? { admittedAccountScopeKey: resolveAccountSettingsScopeKeyForAccount(protectedRequesterLaunch.projection.accountId) } : {}),
     // The daemon selected these facts under the protected requester launch.

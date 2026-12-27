@@ -221,24 +221,17 @@ import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnd
 import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
-import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
 import { ExecutionRunPermissionOfferSchema, ExecutionRunQuestionOfferSchema, isExecutionRunActive,
   type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readExecutionRunAttentionRequestIds } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import {
-  LaunchSecretReferenceOverlayError,
-  attachLaunchSecretReferenceOverlayProviderError,
-  assertRequiredMachineSecrets,
-  resolveSecretReferenceOverlayEnvironment,
-} from '@/settings/secrets/secretReferenceOverlay';
+import { assertRequiredMachineSecrets, readLaunchSecretReferenceOverlayEnvironment } from '@/settings/secrets/secretReferenceOverlay';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { readHeldWorkflowStartEnvironments, selectHeldWorkflowStepProvider, withRunProviderCredentials } from '@/daemon/workflows/heldWorkflowStepSession';
 import { readInstallationIdentityIfExists } from '@/daemon/identity/store';
-import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
-import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { createExecutionRunProjectSetup, createExecutionRunProjectSetupOperationOwner, readExecutionRunProjectSetupSnapshot,
@@ -3831,6 +3824,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const accountSnapshotResolver = capturedAccountSource
       ? capturedAccountSource.resolveAccountSettingsSnapshot
       : this.bindInvocationAccountSettingsSnapshot(request.projectLaunchContext?.ingress);
+    const invocationAccountIsBound = this.resolveAccountSettingsSnapshot?.forInvocation !== undefined;
     const captureAccount = !retained && request.sessionId === null ? accountSnapshotResolver?.captureForDetachedRun : undefined;
     let admittedAccount: Awaited<ReturnType<NonNullable<typeof captureAccount>>> | undefined;
     let daemonAdmission: Promise<void> | undefined;
@@ -4213,7 +4207,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         createRuntime: runtimeSnapshot.createRuntime,
         ...(broughtEnvironment || secretReferenceOverlay || requiredMachineSecretNames?.length
           ? {
-              admitSecretReferenceOverlay: async () => {
+              admitSecretReferenceOverlay: async requester => {
                 if (broughtEnvironment) {
                   assertRequiredMachineSecrets(requiredMachineSecretNames ?? [], broughtEnvironment.values);
                   return broughtEnvironment.values;
@@ -4223,39 +4217,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                   launch: preparedParams.projectLaunchContext, installedAccountId: this.runtimeAccountId,
                 }) === 'installed_account' ? sessionProcessEnvironment() : undefined);
                 if (!secretReferenceOverlay) return {};
-                let snapshot: ActiveAccountSettingsSnapshot | null;
-                try {
-                  snapshot = await accountSnapshotResolver?.({
-                    secretReferenceOverlay,
-                  }) ?? null;
-                } catch (error) {
-                  if (error instanceof SavedSecretOperationAdmissionError) {
-                    attachLaunchSecretReferenceOverlayProviderError(error);
-                  }
-                  throw error;
-                }
-                if (!snapshot) {
-                  throw attachLaunchSecretReferenceOverlayProviderError(
-                    new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch'),
-                  );
-                }
-                try {
-                  const operationContext = accountSnapshotResolver?.readOperationContext?.() ?? undefined;
-                  return resolveSecretReferenceOverlayEnvironment({
-                    savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext }),
-                    accountSettings: snapshot.settings,
-                    settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
-                    ...(snapshot.savedSecretResources
-                      ? { savedSecretResources: snapshot.savedSecretResources }
-                      : {}),
-                    secretReferenceOverlay,
-                  });
-                } catch (error) {
-                  if (error instanceof LaunchSecretReferenceOverlayError) {
-                    attachLaunchSecretReferenceOverlayProviderError(error);
-                  }
-                  throw error;
-                }
+                const useInvocationReader = admittedAccount || invocationAccountIsBound || !requester.foreign;
+                return readLaunchSecretReferenceOverlayEnvironment({
+                  resolveAccountSettingsSnapshot: useInvocationReader ? admittedAccount?.read ?? accountSnapshotResolver : undefined,
+                  requesterOperation: useInvocationReader ? undefined : requester.operation,
+                  secretReferenceOverlay,
+                  signal: preparedParams.signal,
+                });
               },
             }
           : {}),

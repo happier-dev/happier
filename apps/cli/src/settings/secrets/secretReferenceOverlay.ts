@@ -6,6 +6,9 @@ import type { EnvVarRequirement } from '@happier-dev/protocol/profiles/backendPr
 import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { getActiveAccountSettingsSnapshot, type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import { savedSecretOperationAdmissionReason, type SavedSecretCatalogResourceInputV1, type SavedSecretMaterializerV1, type SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
 
 export type LaunchSecretReferenceOverlayFailureReasonV1 = 'undeclared_requirement' | SavedSecretOperationAdmissionFailureReason;
@@ -106,6 +109,58 @@ export function resolveSecretReferenceOverlayEnvironment(params: SecretReference
       exactReference: binding.revision !== undefined, required: true })!;
   }
   return Object.freeze(environment);
+}
+
+/** Materialize just the Preset bindings using the launch's admitted Account and native source. */
+export async function readLaunchSecretReferenceOverlayEnvironment(params: Readonly<{
+  resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
+  requesterOperation?: SavedSecretOperationContextV1;
+  secretReferenceOverlay: SecretReferenceOverlayV1;
+  signal?: AbortSignal;
+}>): Promise<Readonly<Record<string, string>>> {
+  const {
+    acquireSavedSecretMaterializerForOperation,
+    readRequestedSavedSecretOperationReferences,
+    readSavedSecretMaterializerForOperation,
+    SavedSecretOperationAdmissionError,
+  } = await import('./savedSecretCatalogRead');
+  const { resolveAccountSettingsSnapshot, requesterOperation, secretReferenceOverlay, signal } = params;
+  try {
+    let snapshot;
+    let materializer;
+    if (requesterOperation) {
+      const expectedScopeKey = requesterOperation.readSnapshot()?.scopeKey;
+      if (!expectedScopeKey) throw new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch');
+      ({ snapshot, materializer } = await runWithServerHttpBaseUrl(requesterOperation.serverHttpBaseUrl,
+        () => readSavedSecretMaterializerForOperation({
+          expectedScopeKey, operationContext: requesterOperation, secretReferenceOverlay, signal,
+        })));
+    } else {
+      snapshot = await resolveAccountSettingsSnapshot?.({ secretReferenceOverlay, signal });
+      if (!snapshot) throw new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch');
+      const operationContext = resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
+      // Readers that hand back a detached snapshot without Account custody can only open its inline material.
+      const detachedSnapshot = !operationContext && snapshot !== getActiveAccountSettingsSnapshot();
+      materializer = await acquireSavedSecretMaterializerForOperation({
+        snapshot, operationContext, signal,
+        references: readRequestedSavedSecretOperationReferences({ secretReferenceOverlay }),
+        secretSources: operationContext?.secretSources ?? resolveAccountSettingsSnapshot?.savedSecretSources,
+        ...(detachedSnapshot ? { sourceKind: 'inline', isCurrent: () => true } : {}),
+      });
+    }
+    return resolveSecretReferenceOverlayEnvironment({
+      accountSettings: snapshot.settings,
+      settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
+      savedSecretResources: snapshot.savedSecretResources,
+      savedSecretMaterializer: materializer,
+      secretReferenceOverlay,
+    });
+  } catch (error) {
+    if (error instanceof LaunchSecretReferenceOverlayError || error instanceof SavedSecretOperationAdmissionError) {
+      attachLaunchSecretReferenceOverlayProviderError(error);
+    }
+    throw error;
+  }
 }
 
 export type ProjectSecretReferenceEnvironmentInput = Omit<SecretReferenceOverlayEnvironmentInput, 'secretReferenceOverlay'> & Readonly<{

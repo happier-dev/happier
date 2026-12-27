@@ -11,6 +11,8 @@ import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/sessi
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
     type AccountSettingsSnapshotResolver, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -151,6 +153,101 @@ describe('execution-run pinned Provider preparation', () => {
         } finally {
             await runtime?.dispose(); await manager?.dispose(); await resolver.dispose(); home.mockRestore();
             resetActiveAccountSettingsSnapshotForTests(); await fixture.cleanup();
+        }
+    });
+
+    it('acquires the admitted requester vault at Run start and reopen and skips supplied environments', async () => {
+        const fixture = await createManagedRunLaunchFixture({ resumableConversation: true });
+        const vault = await createSecretSourceHostFixture({ runtime: { async acquire() {
+            throw new Error('The installed Account vault must not reach its native source');
+        } } });
+        const ref = 'happier:shared-secret:v1:preset-vault';
+        const installedCredentials = { token: 'installed-account', encryption: null } as const;
+        const requesterCredentials = { token: 'requester-account', encryption: null } as const;
+        const resource = {
+            resourceId: 'preset-vault', ownerAccountId: 'requester', relationship: 'owner' as const,
+            displayName: 'Preset field', kind: 'token' as const, encryptionMode: 'plain' as const,
+            revision: 1, materialStatus: 'ready' as const, storedContent: { t: 'plain' as const, v: {
+                v: 2 as const, name: 'Preset field', kind: 'token' as const,
+                source: { kind: 'external' as const, contribution: vault.contribution, account: 'requester-vault', reference: 'op://vault/item/field' },
+            } },
+        };
+        const scope = (credentials: typeof requesterCredentials | typeof installedCredentials) =>
+            runWithServerHttpBaseUrl('https://preset-home.test', () => resolveAccountSettingsScopeKey(credentials));
+        setActiveAccountSettingsSnapshot({ ...fixture.snapshot, scopeKey: scope(installedCredentials),
+            savedSecretResources: [{ ...resource, ownerAccountId: 'installed' }], savedSecretCatalogState: 'ready' });
+        const snapshot: ActiveAccountSettingsSnapshot = { ...fixture.snapshot, scopeKey: scope(requesterCredentials),
+            savedSecretResources: [resource], savedSecretCatalogState: 'ready' };
+        let sourceValue = 'requester-start-field';
+        const acquiredValues: string[] = [];
+        const acquire = vi.fn<typeof vault.host.acquire>(async (source, options) => {
+            if (source.account !== 'requester-vault' || options?.requester?.credentials !== requesterCredentials) {
+                return { ok: false, code: 'access_denied' };
+            }
+            acquiredValues.push(sourceValue);
+            return { ok: true, value: sourceValue };
+        });
+        const makeOperationContext = (role: 'manage' | 'use', runner: boolean) => createInvocationSavedSecretOperationContextV1({
+            credentials: requesterCredentials, snapshot, serverHttpBaseUrl: 'https://preset-home.test', isCurrent: async () => true,
+            machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'installed', role },
+            ...(runner ? {} : { secretSources: { ...vault.host, acquire } }),
+        });
+        const makeResolver = (role: 'manage' | 'use', runner: boolean) => {
+            const operationContext = makeOperationContext(role, runner);
+            const read = vi.fn<AccountSettingsSnapshotResolver>(async () => operationContext.readSnapshot());
+            return Object.assign(read, { readOperationContext: () => operationContext,
+                ...(runner ? { savedSecretSources: { acquire } } : {}) });
+        };
+        const machineResolver = makeResolver('manage', false);
+        const sessionResolver = makeResolver('manage', true);
+        const secretReferenceOverlay = { v: 1 as const, bindings: { TOKEN: { ref, revision: 1 } } };
+        let runtime: ReturnType<typeof createExecutionRunRuntime> | undefined;
+        let manager: ExecutionRunHostBridge | undefined;
+        try {
+            const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.lease.registry });
+            const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({
+                resolveAgentIdentity: () => ({ pluginId: 'acme.managed-run', localId: 'agent' }) });
+            const bindAccount = Object.assign(async () => {
+                throw new Error('Run start must read the admitted Account');
+            }, { forInvocation: () => machineResolver });
+            manager = new ExecutionRunHostBridge({ parentProvider: 'codex', runtimeAccountId: 'installed', cwd: fixture.happyHomeDir,
+                happyHomeDir: fixture.happyHomeDir, machineId: fixture.machineId, sendAcp: async () => {},
+                resolveAccountSettingsSnapshot: bindAccount,
+                resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }) });
+            await expect(manager.start({ sessionId: null, intent: 'agent',
+                backendTarget: convertBackendTargetRefV2ToV1({ kind: 'backend', backendId: fixture.agentId }),
+                instructions: 'Inspect project.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'request_response', secretReferenceOverlay })).resolves.toMatchObject({ runId: expect.any(String) });
+            expect(acquiredValues).toEqual(['requester-start-field']);
+            sourceValue = 'requester-reopened-field';
+            const reopen = (resolver: AccountSettingsSnapshotResolver, environment?: Readonly<Record<string, string>>) =>
+                createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: fixture.happyHomeDir, happyHomeDir: fixture.happyHomeDir,
+                    scope: 'detached', runId: 'preset-vault-run', backendId: fixture.agentId, permissionMode: 'default',
+                    start: { intent: 'agent' }, connectedServices: null, engineRegistry, secretReferenceOverlay,
+                    secretReferenceEnvironment: environment, resolveAccountSettingsSnapshot: resolver });
+            const resume = { resumeRuntimeId: 'conversation', initialPrompt: 'Continue.' };
+            runtime = reopen(sessionResolver);
+            await runtime.provisionRuntime(resume);
+            await runtime.dispose();
+            expect(acquiredValues).toEqual(['requester-start-field', 'requester-reopened-field']);
+            expect(machineResolver.mock.calls.filter(([demand]) => demand?.secretReferenceOverlay)).toHaveLength(1);
+            expect(sessionResolver.mock.calls.filter(([demand]) => demand?.secretReferenceOverlay)).toHaveLength(1);
+
+            sessionResolver.mockClear();
+            runtime = reopen(sessionResolver, { TOKEN: 'previously-admitted-field' });
+            await runtime.provisionRuntime(resume);
+            await runtime.dispose();
+            expect(sessionResolver.mock.calls.filter(([demand]) => demand?.secretReferenceOverlay)).toHaveLength(0);
+            expect(acquire).toHaveBeenCalledTimes(2);
+
+            runtime = reopen(makeResolver('use', false));
+            await expect(runtime.provisionRuntime(resume)).rejects.toMatchObject({
+                details: { providerError: { savedSecretReason: 'reference_forbidden' } },
+            });
+            expect(acquire).toHaveBeenCalledTimes(2);
+        } finally {
+            await runtime?.dispose(); await manager?.dispose();
+            resetActiveAccountSettingsSnapshotForTests(); await vault.dispose(); await fixture.cleanup();
         }
     });
 

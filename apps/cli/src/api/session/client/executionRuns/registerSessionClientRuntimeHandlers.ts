@@ -423,6 +423,9 @@ export function registerSessionClientRuntimeHandlers(
     }, Object.getOwnPropertyDescriptors({
         readOperationContext: () => disposed ? null
             : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? null,
+        get savedSecretSources() {
+            return disposed ? undefined : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.savedSecretSources;
+        },
         get admittedAccountScopeKey() {
             return disposed ? undefined : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.admittedAccountScopeKey;
         },
