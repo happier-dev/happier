@@ -1424,6 +1424,75 @@ describe('VoiceHistoryScreen', () => {
     expect(screen.findByTestId('voice-history-error-action')).not.toBeNull();
   });
 
+  it('withdraws a pending Clear History confirmation when another Home opens', async () => {
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { buildSystemSessionMetadataV1 } = await import('@happier-dev/protocol/sessions/control/contract');
+    const { createVoiceHistoryListRowFixture } = await import('./voiceConversationHistory.testkit');
+    const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const { VoiceHistoryScreen } = await import('./VoiceHistoryScreen');
+    const { WebAlertModal } = await import('@/modal/components/WebAlertModal');
+    await account.dispose();
+    installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
+    const deletes: string[] = [];
+    async function openHome(accountId: string, caption: string, id: string) {
+      const token = createAccountTokenForTests(accountId);
+      const session = createSessionFixture({ id, metadata: {
+        ...createSessionFixture().metadata!,
+        ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }),
+        name: caption,
+      } });
+      const row = await createVoiceHistoryListRowFixture(session, { credentials: { token }, mode: 'plain' });
+      const home = await createVoiceSettingsAccountTestHarness(settingsParse({}), {
+        accountId, token, features: createRootLayoutFeaturesResponse({
+          features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+        }),
+        async handleRequest(path, init) {
+          if (path === '/v2/sessions/query') {
+            const query = JSON.parse(String(init?.body)) as { storage: string };
+            return Response.json({ sessions: query.storage === 'archived' ? [] : [row], hasNext: false,
+              nextCursor: null, attentionNextCursor: null, attentionHasNext: false });
+          }
+          if (path === '/v2/sessions') return Response.json({ sessions: [row], hasNext: false, nextCursor: null });
+          if (init?.method === 'DELETE') {
+            deletes.push(path);
+            return Response.json({ success: true });
+          }
+          return null;
+        },
+      });
+      await getServerFeaturesSnapshot({ serverId: home.scope.serverId, force: true });
+      return home;
+    }
+
+    account = await openHome('history-account-a', 'First Home conversation', 'history-home-a');
+    const saveExportArtifact = vi.fn();
+    const screen = await renderScreen(<VoiceHistoryScreen saveExportArtifact={saveExportArtifact} />);
+    let secondHome: typeof account | undefined;
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('First Home conversation'));
+      const exportFromFirstHome = screen.findByTestId('voice-history-export')!.props.onPress;
+      await screen.pressByTestIdAsync('voice-history-clear');
+      expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull();
+      await act(async () => {
+        secondHome = await openHome('history-account-b', 'Second Home conversation', 'history-home-b');
+      });
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Second Home conversation'));
+      expect(screen.getTextContent()).not.toContain('First Home conversation');
+      expect(screen.findAllByType(WebAlertModal).some(dialog => dialog.props.visible)).toBe(false);
+      await act(async () => { exportFromFirstHome(); });
+      expect(saveExportArtifact).not.toHaveBeenCalled();
+      expect(deletes).toEqual([]);
+    } finally {
+      await screen.unmount();
+      await secondHome?.dispose();
+      installDisconnectedServerSocketBoundary();
+    }
+  });
+
   it('drops the previous Account rows as soon as the server-account scope changes, before the new Account read resolves', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     const readScopeKey = () => {

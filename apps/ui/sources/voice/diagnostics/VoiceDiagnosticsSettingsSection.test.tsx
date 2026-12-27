@@ -528,6 +528,40 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     }));
   });
 
+  it('withdraws a pending diagnostics deletion when another Home opens', async () => {
+    const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    testState.artifacts = [{
+      id: 'abcdef12-dead-beef', createdAtMs: 1, direction: 'stt_input', format: 'webm', durationMs: null, byteLength: 1236,
+    }];
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(createSettingsSection({ voice: voiceSettingsParse({ diagnostics }), setVoice: commitVoiceSettings }));
+      registerStandardCleanupTarget(tree);
+    });
+    expect(tree.root.findByProps({ testID: 'settings-voice-diagnostics-artifact-abcdef12-dead-beef' }).props.subtitle)
+      .toBe('WEBM · 1.24\u00A0KB');
+
+    await act(async () => { tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.deleteAll') }).props.onPress(); });
+    const deleteConfirmationIsVisible = () => modalScreen.findAllByType(WebAlertModal).some(node =>
+      node.props.visible !== false && node.props.config.title === tLoose('settingsVoice.diagnostics.deleteConfirmTitle'));
+    await vi.waitFor(() => expect(deleteConfirmationIsVisible()).toBe(true));
+
+    let secondHome: Awaited<ReturnType<typeof createVoiceSettingsAccountTestHarness>> | undefined;
+    try {
+      await act(async () => {
+        secondHome = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: voiceSettingsParse({}) }), {
+          accountId: 'diagnostics-account-b', serverUrl: 'https://other-diagnostics-settings.test',
+        });
+      });
+      expect(storage.getState().settingsScope).toMatchObject(secondHome!.scope);
+      expect(storage.getState().settings.voice.diagnostics.enabled).toBe(false);
+      expect(deleteConfirmationIsVisible()).toBe(false);
+    } finally {
+      await secondHome?.dispose();
+    }
+  });
+
   it('keeps an offline enable intent without leaking the expected machine failure to fire-and-forget', async () => {
     testState.configureError = new Error('machine unavailable');
     testState.statusError = new Error('machine unavailable');

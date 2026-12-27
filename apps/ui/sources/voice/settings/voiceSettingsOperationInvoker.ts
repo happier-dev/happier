@@ -96,7 +96,7 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
 
         if (operation === 'memory_forget') {
             const confirmed = await Modal.confirm(t('settingsVoice.local.conversation.resetVoiceAgent.title'),
-                t('settingsVoice.local.conversation.resetVoiceAgent.confirmBody'), { confirmText: t('common.reset') });
+                t('settingsVoice.local.conversation.resetVoiceAgent.confirmBody'), { confirmText: t('common.reset'), signal: context.signal });
             if (!confirmed || !current()) return { status: 'cancelled' };
             const { resetGlobalVoiceAgentPersistence } = await import('@/voice/agent/resetGlobalVoiceAgentPersistence');
             if (!current()) return { status: 'cancelled' };
@@ -160,7 +160,9 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
             }
             if (operation === 'diagnostics_delete') {
                 const confirmed = await Modal.confirm(tLoose('settingsVoice.diagnostics.deleteConfirmTitle'),
-                    tLoose('settingsVoice.diagnostics.deleteConfirmBody'), { confirmText: tLoose('settingsVoice.diagnostics.deleteAction'), destructive: true });
+                    tLoose('settingsVoice.diagnostics.deleteConfirmBody'), {
+                        confirmText: tLoose('settingsVoice.diagnostics.deleteAction'), destructive: true, signal: context.signal,
+                    });
                 if (!confirmed || !current()) return { status: 'cancelled' };
                 await client.deleteAll(context.signal);
                 return current() ? completed() : { status: 'cancelled' };

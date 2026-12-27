@@ -142,8 +142,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   const saveExport = props.saveExportArtifact ?? saveVoiceHistoryExportArtifact;
   const scope = useActiveServerAccountScope();
   const executorOptions = React.useMemo(() => ({ voiceHistory: { consumer, saveExportArtifact: saveExport } }), [consumer, saveExport]);
-  const actions = useMountedActionExecution(scope, { executorOptions });
-  const executeAction = actions.executeValue;
+  const { executeValue: executeAction, getSignal } = useMountedActionExecution(scope, { executorOptions });
   const [query, setQuery] = React.useState('');
   // Explicit global transcript Actions may publish loaded turns under a folded row.
   const [transcriptFolded, setTranscriptFolded] = React.useState(true);
@@ -283,6 +282,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
           cancelText: t('common.cancel'),
           confirmText: t('settingsVoice.history.clearConfirmAction'),
           destructive: true,
+          signal: getSignal(),
         },
       );
       if (!confirmed) return;
@@ -303,7 +303,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     } finally {
       finishOperation('clear');
     }
-  }, [beginOperation, executeAction, finishOperation, showOperationError]);
+  }, [beginOperation, executeAction, finishOperation, getSignal, showOperationError]);
 
   const openRecovery = React.useCallback((openAction: VoiceHistoryPendingRecovery['openAction']) => {
     setActionMessage(null);
