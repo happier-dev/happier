@@ -196,3 +196,24 @@ it.each(['offered', 'key_unavailable', 'key_missing'] as const)('asks a connecti
         [applications[0]!.agentTargetKey, undefined], [other.agentTargetKey, other]]);
     expect(mixed.at(-1)!.resources[0]!.providerModels.map(model => model.application)).toEqual([other]);
 });
+
+it.each(['incompatible', 'offline'] as const)('says a delivered key does not fit this Agent, and keeps it while its computer is away (%s)', async outcome => {
+    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc-1',
+        connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}`, credentialSlotId: 'apiKey' });
+    const application = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+        implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'openai-chat', protocol: 'openai-chat' as const };
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: SOURCE_LABEL,
+        resourceRevision: 4, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: false, mayReceiveDirect: true,
+        directMaterialState: 'current', sessionUsePolicy: 'personal_allowed', providerModels: [], sourcePresentation: { kind: 'provider', provider: null } });
+    const result: TeamCredentialCatalogReadinessProjection = { ok: true, page: { resources: [resource], nextCursor: null },
+        brokerReadinessRequests: [], unavailableNativeResourceIds: new Set(), projectionRequests: [{ resourceId: resource.id, teamId: resource.teamId, resourceRevision: 4,
+            custodianAccountId: 'custodian', brokerMachineId: null, brokerPoolId: null, source, allowedModelIds: null,
+            deliveryMode: 'direct', directMaterialReferences: [] }],
+        brokerReadiness: { unavailable: new Map(), poolSnapshots: new Map(),
+            presenceByAccount: new Map([['custodian', { state: 'known' as const, machineIds: new Set(['machine']) }]]) } };
+    // The daemon RPC is the network boundary.
+    const app: Pick<Fastify, 'forwardRpcForUser'> = { forwardRpcForUser: async () => outcome === 'offline' ? { ok: false, error: 'offline' }
+        : { ok: true, result: { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') } } };
+    const { resources } = await projectTeamCredentialCatalogModels(app, result, application);
+    expect(readTeamCredentialLaunchReadinessRefusal(resources[0]!, 'direct')).toBe(outcome === 'offline' ? null : 'provider_incompatible_with_agent');
+});

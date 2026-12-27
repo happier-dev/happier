@@ -248,8 +248,11 @@ export async function projectTeamCredentialCatalogModels(
         // Current direct material keeps a row available only when the row can
         // still be presented: an available row with no model rows needs a
         // source presentation, which a failed Provider observation cannot supply.
+        // A delivered key doesn't make a connection fit an Agent it can't serve.
+        const connectionNeverFits = Boolean(reasons?.length) && reasons!.every(reason => reason === 'incompatible')
+            && result.projectionRequests.some(request => request.resourceId === resource.id && request.source.kind === 'provider_connection');
         if (resource.providerModels.some(model => model.availability === 'available')
-            || (resource.mayReceiveDirect && resource.directMaterialState === 'current'
+            || (!connectionNeverFits && resource.mayReceiveDirect && resource.directMaterialState === 'current'
                 && (resource.providerModels.length > 0 || resource.sourcePresentation !== null))) {
             resource.readiness = { kind: 'available' };
             resource.recoveryAction = null;

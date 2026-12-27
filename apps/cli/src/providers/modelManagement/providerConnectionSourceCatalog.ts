@@ -125,7 +125,8 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
     includeDirectMaterialization: input.request.includeDirectMaterialization });
   const managedSourceModelCatalogs = readCurrentManagedSourceModelCatalogs(context.catalogRuntimeRecord);
   const catalogObserved = readProviderCatalogObserved(context);
-  if (input.request.application && catalogs.length === 0) {
+  // The Home may ask once for an Agent and name no application; no application at all is the same answer.
+  if (catalogs.length === 0) {
     return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
   }
   return DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: input.request.agentTargetKey,
