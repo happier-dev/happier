@@ -17,6 +17,13 @@ describe('native conversation display snippets', () => {
     expect(createExternalSessionContentMatchSnippet(text, 'source_kind')).toContain('source_kind');
   });
 
+  it('matches both forms of sigma at the original offsets', () => {
+    const text = 'İ 🐈 ΠΑΡΑΔΟΣΗ';
+    const start = text.indexOf('ΔΟΣ');
+    expect(findExternalSessionContentMatchRange(text, 'ΔΟΣ')).toEqual({ start, end: start + 3 });
+    expect(findExternalSessionContentMatchRange('ΤΕΛΟΣ', 'λοσ')).toEqual({ start: 2, end: 5 });
+  });
+
   it('keeps Unicode coordinates and user-authored lookalike headings intact', () => {
     const snippet = createExternalSessionContentMatchSnippet('İ 🐈 please review # Session title in the documentation', 'review')!;
     const range = findExternalSessionContentMatchRange(snippet, 'review')!;
