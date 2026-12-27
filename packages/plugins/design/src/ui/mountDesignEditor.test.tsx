@@ -16,7 +16,7 @@ import { DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginUiContextEnrichmentV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
 import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -3913,8 +3913,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
-        secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
+        device?: boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -3986,8 +3986,13 @@ describe('Studio editing commands', () => {
                 } as Parameters<typeof designBackgroundRemovalActions[typeof id]['run']>[1]);
             }
             if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
+            if (rejectEdit && (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.update)) throw rejectEdit;
+            if (id === DESIGN_ACTION_IDS.update) {
+                const revision = { ...head.revision, headerVersion: head.revision.headerVersion + 1 };
+                head = { ...head, title: (value as { title: string }).title, revision };
+                return { artifactId: 'work', revision };
+            }
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
-            if (rejectEdit) throw rejectEdit;
             await beforeEdit?.();
             const action = designActions[DESIGN_ACTION_IDS.edit];
             if (pluginActionRequiresPresentUserIntent(action, 'ui', value, 'present_user') && !await confirm()) {
@@ -4002,13 +4007,37 @@ describe('Studio editing commands', () => {
             vi.unstubAllGlobals();
         });
         const reopen = vi.fn(async () => head);
-        await act(async () => { detach = mountDesignEditor({
-            element: host, executeAction, signal: new AbortController().signal, serverId: 'home', chrome: 'studio',
-            opened, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+        // This device's drafts outlive the page, as the App's store does.
+        const stored = new Map<string, JsonValue>();
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            const value = structuredClone(stored.get(request.key) ?? null);
+            if (request.operation === 'read') return { status: 'ready' as const, value };
+            if (request.operation === 'remove') stored.delete(request.key);
+            if (request.operation === 'write') stored.set(request.key, structuredClone(request.value));
+            if (request.operation === 'update') {
+                const next: Record<string, JsonValue> = { ...(value ?? request.initial) as Record<string, JsonValue>, ...request.set };
+                if (request.append) next[request.append.field] = [...(next[request.append.field] ?? []) as JsonValue[], ...request.append.items];
+                stored.set(request.key, structuredClone(next));
+            }
+            return { status: 'ready' as const, value: null };
+        };
+        let page = new AbortController();
+        const mount = () => act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
+            opened: head, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
             presentFailure: async error => error.code === 'action_failed' ? 'Your Home cannot be reached.' : undefined,
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
+            ...(device ? { hostApi: { deviceState, publishCurrentUiContext: async () => {}, watchCurrentUiAction: async () => ({ dispose() {} }) } as unknown as
+                NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
         }); });
+        await mount();
+        /** Close the page and open the Design again on the same device. */
+        const reload = async () => {
+            await act(async () => { page.abort(); detach?.(); });
+            page = new AbortController();
+            await mount();
+        };
         const key = (key: string, modifiers: KeyboardEventInit = {}, target: EventTarget = host.querySelector('.dce')!) => {
             const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...modifiers });
             target.dispatchEvent(event);
@@ -4023,7 +4052,7 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
-        return { host, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
+        return { host, reload, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             editFromAnotherStudio: async (operations: unknown, targetFrameId = frameId) => designActions[DESIGN_ACTION_IDS.edit].run({
                 ref: { serverId: 'home', artifactId: 'work' }, frameId: targetFrameId, expectedRevision: head.revision,
                 expectedFrameRevision: head.work.frames[targetFrameId]!.frameRevision, mutationId: 'other-studio', operations,
@@ -4407,6 +4436,88 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
         expect(layer().textContent).toBe('Local B');
         expect(f.status).toHaveBeenLastCalledWith('');
+    });
+
+    it('brings changes the Home never answered back after the page was closed', async () => {
+        const f = await studio({ device: true });
+        const before = Object.keys(f.nodes());
+        const otherLayerId = Object.entries(f.nodes()).find(([id, node]) => id !== f.layerId && node.kind === 'element'
+            && !node.children.includes(f.layerId))![0];
+        f.conflict(new PluginError({ code: 'action_failed' }));
+        f.reopen.mockRejectedValue(new Error('Offline'));
+        await act(async () => { f.clipboard('paste', new Map([['text/html', '<section><p>First</p></section>']]));
+            f.clipboard('paste', new Map([['text/html', '<aside><p>Second</p></aside>']])); });
+        expect(Object.keys(f.nodes())).toEqual(before);
+
+        f.recover();
+        f.reopen.mockImplementation(async () => { throw new Error('Unexpected reopen'); });
+        await f.reload();
+        const tags = () => Object.values(f.nodes()).flatMap(node => node.kind === 'element' ? [node.tag] : []);
+        await vi.waitFor(() => expect(tags()).toEqual(expect.arrayContaining(['section', 'aside'])));
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.status).not.toHaveBeenLastCalledWith(expect.any(String), expect.anything());
+
+        // Answered changes are gone from the device, so another visit saves nothing again.
+        await f.editFromAnotherStudio([{ op: 'delete', nodeId: otherLayerId }]);
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(3);
+    });
+
+    it('asks before changes from a closed page replace what somebody else saved meanwhile', async () => {
+        const f = await studio({ device: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        f.conflict(new PluginError({ code: 'action_failed' }));
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = 'Typed offline';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        f.recover();
+        await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator' }]);
+        await f.reload();
+        await vi.waitFor(() => expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) }));
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator' });
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Typed offline' });
+    });
+
+    it('saves nothing twice when the page closed before the answer to a saved change arrived', async () => {
+        const answer = Promise.withResolvers<void>();
+        const f = await studio({ device: true });
+        const run = f.executeAction.getMockImplementation()!;
+        f.executeAction.mockImplementation(async (...args) => {
+            const result = await run(...args);
+            if (args[0] === DESIGN_ACTION_IDS.edit) await answer.promise;
+            return result;
+        });
+        await act(async () => { f.clipboard('paste', new Map([['text/html', '<section><p>Imported</p></section>']])); });
+        const saved = structuredClone(f.nodes());
+        f.executeAction.mockImplementation(run);
+        await f.reload();
+        await act(async () => answer.resolve());
+        expect(f.nodes()).toEqual(saved);
+        expect(f.persist).toHaveBeenCalledOnce();
+        expect(f.status).not.toHaveBeenLastCalledWith(expect.any(String), expect.anything());
+    });
+
+    it('keeps a title typed without a connection for the next visit', async () => {
+        const f = await studio({ device: true });
+        const button = (label: string) => [...f.host.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        const rename = async (title: string) => {
+            await act(async () => button('Pricing: rename or link to a Project').click());
+            const field = f.host.querySelector<HTMLInputElement>('[role="dialog"][aria-label="Name and Project"] input[name="title"]')!;
+            field.value = title;
+            await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+        };
+        f.conflict(new PluginError({ code: 'action_failed' }));
+        await rename('Pricing 2027');
+        f.recover();
+        await f.reload();
+        await vi.waitFor(() => expect(button('Pricing 2027: rename or link to a Project')).toBeDefined());
+        expect(f.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.update)).toHaveLength(2);
     });
 
     it('says why an edit failed and Retry saves the same edit', async () => {

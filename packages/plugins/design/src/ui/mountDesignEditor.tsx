@@ -109,6 +109,7 @@ import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifac
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey } from './editor/designMarkupDrafts.js';
+import { createDesignWaitingEdits, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
 import { errorMessage, failureText, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
@@ -365,6 +366,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const markupDraftDevice = draftDevice && !input.frozenPreview && (artifact || !input.readOnly)
     ? { request: draftDevice, key: `designMarkup:${JSON.stringify([input.serverId, artifact ? 'artifact' : 'repo', recordId, ...pinnedDraft])}` }
     : undefined;
+  const waitingEdits = createDesignWaitingEdits(artifact && draftDevice && !input.frozenPreview && !input.readOnly
+    ? { request: draftDevice, key: `designWaitingEdits:${JSON.stringify([input.serverId, artifact.ref.artifactId])}` } : undefined);
+  const stopped = () => !root || input.signal.aborted;
   const options = { signal: input.signal };
   let committed: DesignWorkV1 | undefined = input.opened.work;
   let work = input.opened.work;
@@ -3133,7 +3137,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */
-  function updateWork(patch: Readonly<{ title?: string; projectKey?: string | null; projectSourceId?: string }>) {
+  function updateWork(patch: Readonly<{ title?: string; projectKey?: string | null; projectSourceId?: string }>, restoredId?: string) {
     if (!editable()) return;
     const previousTitle = title;
     const previousProjectKey = projectKey;
@@ -3141,7 +3145,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (patch.title !== undefined) title = patch.title;
     if (patch.projectKey !== undefined) projectKey = nextProjectKey;
     render();
-    const write: SaveWrite = async (_snapshot, refuse, retrying) => {
+    const kept = patch.title === undefined ? undefined : waitingEdits.keep({ title: patch.title }, restoredId);
+    const send: SaveWrite = async (_snapshot, refuse, retrying) => {
       const titleBeforeWrite = title;
       const projectBeforeWrite = projectKey;
       const result = await input.executeAction(DESIGN_ACTION_IDS.update, { ...mutationBasis(), ...patch }, options);
@@ -3152,6 +3157,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (patch.projectKey !== undefined && projectKey === projectBeforeWrite) projectKey = nextProjectKey;
       }
     };
+    const write: SaveWrite = kept ? (...args) => kept(() => send(...args), stopped) : send;
     write.restoreHeader = () => {
       if (patch.title !== undefined && title === patch.title) title = previousTitle;
       if (patch.projectKey !== undefined && projectKey === nextProjectKey) projectKey = previousProjectKey;
@@ -3439,7 +3445,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  function edit(frameId: string, operations: DesignLayerEditV1[], editOptions?: DesignEditOptions) {
+  function edit(frameId: string, operations: DesignLayerEditV1[], editOptions?: DesignEditOptions,
+    restored?: Readonly<{ id: string; frameRevision?: number }>) {
     const frame = work.frames[frameId];
     if (!frame || !editable()) return;
     const allowLocked = editOptions?.allowLocked === true;
@@ -3464,7 +3471,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (entry) layerHistory.record(entry);
     } else {
       if (entry) repo?.pendingEdits.add(entry);
-      enqueue(async (snapshot, refuse, retrying) => {
+      const kept = local && !repo ? waitingEdits.keep({ frameId, frameRevision: frame.frameRevision, operations }, restored?.id) : undefined;
+      const send: SaveWrite = async (snapshot, refuse, retrying) => {
         if (local && restoredCheckoutDraft()) {
           await saveRestoredCheckoutDraft(draftBasis, refuse, { frameId, operations, revision: draftVersion });
           if (entry) repo?.pendingEdits.delete(entry);
@@ -3475,19 +3483,45 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           throw new Error(repo ? say('plugins.design.ui.theSelectedFrameIsMissing', 'The selected frame is missing from the checkout.') : say('plugins.design.ui.thisFrameIsNoLongerIn', 'This frame is no longer in the design.'));
         }
         const optimistic = snapshot === draftBasis && (artifact?.revision.bodyVersion ?? previous.frameRevision) + 1 === draftVersion ? local?.work : undefined;
-        const saved = await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : frame.frameRevision, operations, refuse, { optimistic, allowLocked });
+        const saved = await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : restored?.frameRevision ?? frame.frameRevision, operations, refuse, { optimistic, allowLocked });
         if (saved && !repo && local) {
           // Waiting edits already hold this optimistic frame. Advance its basis only
           // when the save owner adopted the matching receipt, including after a rebase.
           local.work.frames[frameId]!.frameRevision = committed!.frames[frameId]!.frameRevision;
         }
         if (entry) repo?.pendingEdits.delete(entry);
-      }, Boolean(local));
+      };
+      enqueue(kept ? (...args) => kept(() => send(...args), stopped) : send, Boolean(local));
     }
     if (local) {
       work = local.work;
       observeLibraries();
       render();
+    }
+  }
+
+  /** Send again what an earlier visit left without an answer. A frame changed since then asks through Retry, like any late edit. */
+  function restoreWaitingEdits(edits: readonly DesignWaitingEdit[]) {
+    const continued = new Set<string>();
+    for (const waiting of edits) {
+      if ('title' in waiting) {
+        if (waiting.title === title) waitingEdits.drop(waiting.id);
+        else updateWork({ title: waiting.title }, waiting.id);
+        continue;
+      }
+      const { id, frameId, frameRevision, operations } = waiting;
+      const current = work.frames[frameId];
+      const followsRead = continued.has(frameId) || current?.frameRevision === frameRevision;
+      if (!followsRead) {
+        // The Home may have saved this one just before the page closed.
+        let changes = false;
+        try {
+          changes = !sameDesignContent(editLinkedDesignLayers(work, repoTokenModes, frameId, operations, frameRevision + 1).work, work);
+        } catch { /* Its layers are already here, or are gone. */ }
+        if (!changes) { waitingEdits.drop(id); continue; }
+      }
+      edit(frameId, operations, undefined, { id, ...(followsRead ? {} : { frameRevision }) });
+      continued.add(frameId);
     }
   }
 
@@ -3849,6 +3883,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     // The Work page presents the typed breakpoint failure without dropping the canvas.
   });
   observeLibraries();
+  if (editable()) void waitingEdits.restore().then(edits => {
+    if (edits?.length && !stopped() && editable()) restoreWaitingEdits(edits);
+  });
   const unsubscribeAppearance = input.appearanceSource?.subscribe(() => {
     if (root && !input.signal.aborted) render();
   });
