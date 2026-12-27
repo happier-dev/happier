@@ -24,6 +24,7 @@ import type { RelayRuntimeDefaults } from '../firstPartyRuntime/relayRuntime.js'
 import type { ManagedRelayPurpose } from '../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js';
 import type { PersonalHomeRuntimeLayout } from '../firstPartyRuntime/personalHome/layout.js';
 import { buildRelayRuntimeHealthProbeCommand, RELAY_RUNTIME_HEALTH_OK_TOKEN } from './buildRelayRuntimeHealthProbeCommand.js';
+import { readLaunchdServiceEnabled } from '../service/discovery/readLaunchdDisabledServices.js';
 
 let spawnBackgroundSync!: typeof SpawnBackgroundSync;
 let DEFAULT_HAPPIER_CLOUD_SERVER_URL!: string;
@@ -1351,7 +1352,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
   const resolveLocalLaunchdServiceState = (params: Readonly<{
     backend: 'launchd-user' | 'launchd-system';
     label: string;
-  }>): Readonly<{ loadState: string; activeState: string; enabledState: string }> => {
+  }>): LocalServiceState => {
     type LaunchdListProbe =
       | Readonly<{ kind: 'loaded' }>
       | Readonly<{ kind: 'absent' }>
@@ -1382,15 +1383,14 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const uid = typeof process.getuid === 'function' ? process.getuid() : null;
     const domain = params.backend === 'launchd-system' ? 'system' : uid != null ? `gui/${uid}` : '';
     const disabledSnapshot = domain ? runLocalText('launchctl', ['print-disabled', domain]) : null;
-    const escapedLabel = params.label.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    const disabledMatch = disabledSnapshot?.status === 0
-      ? new RegExp(`"?${escapedLabel}"?\\s*=>\\s*(true|false)`, 'iu').exec(disabledSnapshot.stdout)
-      : null;
-    const disabled = disabledMatch?.[1]?.toLowerCase() === 'true';
+    const enabled = readLaunchdServiceEnabled({
+      output: disabledSnapshot?.status === 0 ? disabledSnapshot.stdout : null,
+      label: params.label,
+    });
     return {
       loadState: 'loaded',
       activeState: loaded ? 'active' : 'inactive',
-      enabledState: disabled ? 'disabled' : 'enabled',
+      enabledState: enabled === null ? null : enabled ? 'enabled' : 'disabled',
     };
   };
 
@@ -1431,7 +1431,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
   type LocalServiceState = Readonly<{
     loadState: string;
     activeState: string;
-    enabledState: string;
+    enabledState: string | null;
   }>;
 
   const resolveLocalServiceState = (params: Readonly<{
@@ -1452,7 +1452,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       return { enabled: null, active: null };
     }
     return {
-      enabled: state.enabledState === 'enabled',
+      enabled: state.enabledState === null ? null : state.enabledState === 'enabled',
       active: state.activeState === 'active',
     };
   };
@@ -2584,13 +2584,16 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             }
           }
           if (parsed.action === 'activate' || parsed.action === 'quarantine') {
-            const status = await readLocalStatus(parsed);
+            const state = resolveLocalServiceState({ backend, label: serviceName });
+            const service = projectLocalServiceState(state);
+            const terminalState = classifyLocalServiceTerminalState(state);
             const postconditionMet = parsed.action === 'activate'
-              ? status.service.enabled === true && status.service.active === true
-              : status.service.enabled !== true && status.service.active !== true;
+              ? service.enabled === true && terminalState === 'active'
+              : terminalState === 'deregistered'
+                || (terminalState === 'registered-inactive' && service.enabled === false);
             if (!postconditionMet) {
               throw new Error(
-                `Failed to ${parsed.action} the Home: service authority is enabled=${String(status.service.enabled)}, active=${String(status.service.active)}.`,
+                `Failed to ${parsed.action} the Home: service authority is enabled=${String(service.enabled)}, active=${String(service.active)}.`,
               );
             }
           }
