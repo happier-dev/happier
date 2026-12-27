@@ -802,7 +802,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const isCodexApprovedForSession = isCodexDecision && isApproved && permission.decision === 'approved_for_session';
     const isCodexApprovedExecPolicy = isCodexDecision && isApproved && permission.decision === 'approved_execpolicy_amendment';
     const isCodexAborted = isCodexDecision && isDenied && permission.decision === 'abort';
-    const actionFailureNode = answerUnconfirmed ? (
+    const actionStatusNode = answerUnconfirmed ? (
         <PermissionAnswerUnconfirmedNotice
             requestKey={requestKey}
             requestId={permission.id}
@@ -820,6 +820,8 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                 title={actionFailure.reason || `${t('errors.operationFailed')} ${t('errors.tryAgain')}`}
             />
         </HappierBodyEdgeContext.Provider>
+    ) : executionRun !== undefined && isPending && isCurrentRequestLoading ? (
+        <Text accessibilityLiveRegion="polite" style={styles.buttonText}>{t('runs.send.sendingLabel')}</Text>
     ) : null;
 
     if (isApproved && permission.decisionActor?.kind === 'approvalReviewer') {
@@ -873,7 +875,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                         </PermissionDecisionButton>
                     ))}
                 </View>
-                {actionFailureNode}
+                {actionStatusNode}
             </View>
         );
     }
@@ -930,7 +932,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                 <View style={answerUnconfirmed ? styles.buttonContainerWithheld : null}>
                     {catalogConsent ?? <PermissionFooterOfferedChoices {...choicesProps} />}
                 </View>
-                {actionFailureNode}
+                {actionStatusNode}
             </View>
         );
     }
@@ -984,7 +986,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                         )}
                     </PermissionDecisionButton>
                 </View>
-                {actionFailureNode}
+                {actionStatusNode}
             </View>
         );
     }
@@ -1190,7 +1192,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                         )}
                     </PermissionDecisionButton>
                 </View>
-                {actionFailureNode}
+                {actionStatusNode}
             </View>
         );
     }
@@ -1479,7 +1481,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                     )}
                 </PermissionDecisionButton>
             </View>
-            {actionFailureNode}
+            {actionStatusNode}
         </View>
     );
 });

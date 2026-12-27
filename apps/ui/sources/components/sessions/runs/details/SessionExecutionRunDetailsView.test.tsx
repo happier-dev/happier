@@ -57,6 +57,7 @@ import { projectSessionEffectiveAccess } from '@/sync/engine/sessions/normalizeS
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { storage } from '@/sync/domains/state/storageStore';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { notifyExecutionRunActivity, notifyExecutionRunActivityFromUpdate, readRunningExecutionRunRosterSnapshot, refreshRunningExecutionRunRoster } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { subscribeSessionRunningExecutionRunRoster } from '@/hooks/session/useSessionRunningExecutionRuns';
@@ -1993,6 +1994,85 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             ]);
             expect(screen.getTextContent()).not.toContain('Where should the report go?');
         });
+    });
+
+    it.each([
+        { unavailable: 'Home', reason: 'settingsPlugins.targetSelection.unreachableThisHome' },
+        { unavailable: 'computer', reason: 'errors.daemonUnavailableBody' },
+    ])('explains why the detached permission cannot reach the $unavailable and lets the person retry', async ({ unavailable, reason }) => {
+        const method = RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND;
+        const requestId = 'outage-permission';
+        runState = liveRun({ intent: 'agent', turnInFlight: true, attention: { kind: 'permission_required', requestIds: [requestId] } });
+        getReply = async () => ({ ...wireResult(), ...(runState.attention ? { permissionOffers: [{
+            requestId, tool: 'Bash', arguments: { command: 'printf runpage' }, createdAt: 1,
+        }] } : {}) });
+        const originalCall = boundary.call.getMockImplementation()!;
+        let reachable = false;
+        boundary.call.mockImplementation(async (rpcMethod, input) => {
+            if (rpcMethod !== method) return originalCall(rpcMethod, input);
+            if (!reachable && unavailable === 'computer') return {
+                ok: false, errorCode: 'RPC_FORBIDDEN', error: 'Forbidden',
+                failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 },
+            };
+            runState = liveRun({ intent: 'agent', turnInFlight: true });
+            notifyExecutionRunActivity({ serverId, machineId: 'm1' }, { runId: 'run_1' });
+            return { ok: true };
+        });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        if (unavailable === 'Home') {
+            const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+            const homeFetch = home.fetch;
+            setRuntimeFetch(async (input, init) => {
+                if (!reachable && new URL(String(input)).pathname === '/v1/auth/ping') {
+                    throw new TypeError('Failed to fetch');
+                }
+                return homeFetch(input, init);
+            });
+            await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
+        }
+        await screen.pressByTestIdAsync('permission-footer.allow');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(reason));
+        expect(calls(method)).toHaveLength(unavailable === 'Home' ? 0 : 1);
+
+        reachable = true;
+        await screen.pressByTestIdAsync('permission-footer.allow');
+        await vi.waitFor(() => expect(screen.findByTestId('permission-prompt-card')).toBeNull());
+        expect(calls(method)).toHaveLength(unavailable === 'Home' ? 1 : 2);
+    });
+
+    it('does not resend a detached permission while its reply is pending or after the reply is lost', async () => {
+        const method = RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND;
+        const requestId = 'unconfirmed-permission';
+        runState = liveRun({ intent: 'agent', turnInFlight: true, attention: { kind: 'permission_required', requestIds: [requestId] } });
+        getReply = async () => ({ ...wireResult(), ...(runState.attention ? { permissionOffers: [{
+            requestId, tool: 'Bash', arguments: { command: 'printf runpage' }, createdAt: 1,
+        }] } : {}) });
+        const originalCall = boundary.call.getMockImplementation()!;
+        const reply = createDeferred<void>();
+        boundary.call.mockImplementation(async (rpcMethod, input) => {
+            if (rpcMethod !== method) return originalCall(rpcMethod, input);
+            await reply.promise;
+            throw new Error('socket has been disconnected');
+        });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        const allow = 'permission-footer.allow';
+        await act(async () => { void screen.findByTestId(allow)?.props.onPress(); });
+        await vi.waitFor(() => expect(calls(method)).toHaveLength(1));
+        expect(screen.findByTestId(allow)?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain('runs.send.sendingLabel');
+
+        await act(async () => reply.resolve());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionAnswerUnconfirmed'));
+        expect(screen.getTextContent()).not.toContain('runs.send.sendingLabel');
+        expect(screen.findByTestId(allow)?.props.disabled).toBe(true);
+        expect(calls(method)).toHaveLength(1);
+
+        runState = liveRun({ intent: 'agent', turnInFlight: true });
+        await act(async () => notifyExecutionRunActivity({ serverId, machineId: 'm1' }, { runId: 'run_1' }));
+        await vi.waitFor(() => expect(screen.findByTestId('permission-prompt-card')).toBeNull());
+        expect(calls(method)).toHaveLength(1);
     });
 
     it('offers the detached Run Agent’s native permission choices and sends the selected choice unchanged', async () => {

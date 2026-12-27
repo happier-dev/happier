@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { log } from '@/log';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
-import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 export type PermissionActionFailureKind =
     | 'approve'
@@ -28,13 +29,11 @@ export type PermissionActionFailureState = Readonly<{
 
 type PermissionAnswerUnconfirmedReason = 'outcomeUnknown' | 'submissionUnconfirmed';
 
-const OUTCOME_UNKNOWN_CODES: ReadonlySet<string> = new Set([RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'action_outcome_unknown']);
-
 /** The Action front door rethrows the typed RPC code on `code`; a raw RPC rejection carries `rpcErrorCode`. */
 function readPermissionAnswerUnconfirmedReason(error: unknown): PermissionAnswerUnconfirmedReason | null {
     const code = readRpcErrorCode(error) ?? readErrorRecordValue(error, 'code');
     if (code === 'STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED') return 'submissionUnconfirmed';
-    return typeof code === 'string' && OUTCOME_UNKNOWN_CODES.has(code) ? 'outcomeUnknown' : null;
+    return isActionOutcomeUnknownErrorCodeV1(code) ? 'outcomeUnknown' : null;
 }
 
 export function readPermissionActionDisposition(error: unknown): PermissionActionDisposition {
