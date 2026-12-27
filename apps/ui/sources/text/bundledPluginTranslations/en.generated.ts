@@ -2922,6 +2922,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.toDate": "(to date)",
   "plugins.database.savedQuery.trustLine": "{status} · revision {revision}",
   "plugins.database.savedQuery.verified": "Verified",
+  "plugins.database.savedQuery.verifiedByLine": "Verified by {name} · revision {revision}",
   "plugins.database.savedQuery.verify": "Mark revision {revision} Verified",
   "plugins.database.savedQuery.viewApprovalPending": "Sent for approval",
   "plugins.database.savedQuery.viewChart": "Chart",

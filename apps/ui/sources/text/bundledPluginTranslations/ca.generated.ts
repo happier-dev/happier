@@ -2921,6 +2921,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.toDate": "(fins ara)",
   "plugins.database.savedQuery.trustLine": "{status} · revisió {revision}",
   "plugins.database.savedQuery.verified": "Verificada",
+  "plugins.database.savedQuery.verifiedByLine": "Verificada per {name} · revisió {revision}",
   "plugins.database.savedQuery.verify": "Marca la revisió {revision} com a verificada",
   "plugins.database.savedQuery.viewApprovalPending": "S’ha enviat per aprovar",
   "plugins.database.savedQuery.viewChart": "Gràfic",

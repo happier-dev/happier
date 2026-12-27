@@ -2920,6 +2920,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.toDate'
     | 'plugins.database.savedQuery.trustLine'
     | 'plugins.database.savedQuery.verified'
+    | 'plugins.database.savedQuery.verifiedByLine'
     | 'plugins.database.savedQuery.verify'
     | 'plugins.database.savedQuery.viewApprovalPending'
     | 'plugins.database.savedQuery.viewChart'
@@ -14689,6 +14690,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.toDate",
   "plugins.database.savedQuery.trustLine",
   "plugins.database.savedQuery.verified",
+  "plugins.database.savedQuery.verifiedByLine",
   "plugins.database.savedQuery.verify",
   "plugins.database.savedQuery.viewApprovalPending",
   "plugins.database.savedQuery.viewChart",
