@@ -1896,6 +1896,7 @@ const enApprovals = {
   requestNotSupported: "You can’t ask for approval here. Request approval from a Happier app signed in to your Account.",
   continuationNotSupported: "You can’t continue the approval here. Open Happier to continue.",
   conflictFailure: "It changed after this was reviewed, so nothing was applied. Review the current version and try again.",
+  databaseConflictFailure: "The data changed after this was reviewed. Check the current data and try again.",
   transientFailureTitle: 'Server busy',
   transientFailure: "The server was busy, so nothing was changed. Try again.",
   trayPosition: ({ index, total }: { index: number; total: number }) => `Request ${index} of ${total}`,

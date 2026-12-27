@@ -3216,6 +3216,7 @@ export const es: TranslationStructure = {
     requestNotSupported: "Aquí no puedes pedir aprobación. Pídela desde una app de Happier con la sesión iniciada en tu cuenta.",
     continuationNotSupported: "Aquí no puedes continuar con la aprobación. Abre Happier para continuar.",
     conflictFailure: "Cambió después de revisarse, así que no se aplicó nada. Revisa la versión actual e inténtalo de nuevo.",
+    databaseConflictFailure: "Los datos cambiaron después de revisarse. Mira los datos actuales e inténtalo de nuevo.",
     transientFailureTitle: 'Servidor ocupado',
     transientFailure: "El servidor estaba ocupado, así que no se cambió nada. Inténtalo de nuevo.",
     trayPosition: ({ index, total }: { index: number; total: number }) => `Solicitud ${index} de ${total}`,

@@ -3030,6 +3030,7 @@ export const zhHans: TranslationStructure = {
     requestNotSupported: "此处无法请求审批。请在已登录你的账户的 Happier 应用中请求审批。",
     continuationNotSupported: "此处无法继续审批。请打开 Happier 以继续。",
     conflictFailure: "审核之后它已发生变化，因此未应用任何内容。请查看当前版本后重试。",
+    databaseConflictFailure: "审核之后数据已发生变化。请查看当前数据后重试。",
     transientFailureTitle: '服务器正忙',
     transientFailure: "服务器正忙，因此未做任何更改。请重试。",
     trayPosition: ({ index, total }: { index: number; total: number }) => `第 ${index} 个请求，共 ${total} 个`,

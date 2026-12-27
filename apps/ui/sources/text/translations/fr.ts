@@ -3042,6 +3042,7 @@ export const fr: TranslationStructure = {
     requestNotSupported: "Tu ne peux pas demander d’approbation ici. Fais la demande depuis une app Happier connectée à ton compte.",
     continuationNotSupported: "Tu ne peux pas poursuivre l’approbation ici. Ouvre Happier pour continuer.",
     conflictFailure: "Cela a changé après la révision, donc rien n’a été appliqué. Vérifie la version actuelle et réessaie.",
+    databaseConflictFailure: "Les données ont changé après la révision. Vérifie les données actuelles et réessaie.",
     transientFailureTitle: 'Serveur occupé',
     transientFailure: "Le serveur était occupé, donc rien n'a été modifié. Réessayez.",
     trayPosition: ({ index, total }: { index: number; total: number }) => `Demande ${index} sur ${total}`,

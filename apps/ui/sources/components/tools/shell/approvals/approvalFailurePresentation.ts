@@ -103,7 +103,8 @@ export function presentApprovalFailure(
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'preview_changed') return { reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
-    if (code === 'review_comment_conflict' || code === 'database_edit_conflict') return { reason: t('approvals.conflictFailure'), code };
+    if (code === 'review_comment_conflict') return { reason: t('approvals.conflictFailure'), code };
+    if (code === 'database_edit_conflict') return { reason: t('approvals.databaseConflictFailure'), code };
     // The database's own words, and that nothing changed only where the record proves it.
     if (typeof error === 'object' && error !== null && 'error' in error && typeof error.error === 'string'
         && !/^[a-z][a-z0-9_]*$/.test(error.error)) {

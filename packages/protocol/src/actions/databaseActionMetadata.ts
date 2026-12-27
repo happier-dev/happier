@@ -38,8 +38,8 @@ export function readDatabaseChangeNotAppliedV1(details: unknown) {
 
 /**
  * A database Action returns its refusal as a result, so its approval would read as done. This names that result as the
- * failure it is. The operation owner rolls a refused row edit back; refused SQL is proven undone only by a PostgreSQL
- * SQLSTATE, because MySQL commits some statements on their own.
+ * failure it is. Only a PostgreSQL SQLSTATE proves a refused change undone: MySQL commits some statements on their own,
+ * and what its triggers write to tables without transactions survives the rollback of a row edit.
  */
 export function projectReturnedDatabaseFailureV1(qualifiedActionId: string, input: unknown, value: unknown):
     Readonly<{ errorCode: string; error: string; details?: Readonly<{ databaseChange: 'not_applied' }> }> | undefined {
@@ -48,10 +48,9 @@ export function projectReturnedDatabaseFailureV1(qualifiedActionId: string, inpu
     if (!parsed.success) return undefined;
     const { status, code, reason, cause } = parsed.data;
     if (status === 'outcome_unknown') return { errorCode: 'outcome_unknown', error: 'outcome_unknown' };
-    const refused = !cause || cause.source === 'engine';
-    const notApplied = qualifiedActionId === database.DATABASE_EDITS_APPLY_ACTION_ID_V1 ? refused
-        : qualifiedActionId === database.DATABASE_STATEMENT_RUN_ACTION_ID_V1 && readRecord(input).mode === 'write'
-            && refused && cause !== undefined && /^[0-9A-Z]{5}$/u.test(cause.code);
+    const changesRows = qualifiedActionId === database.DATABASE_EDITS_APPLY_ACTION_ID_V1
+        || qualifiedActionId === database.DATABASE_STATEMENT_RUN_ACTION_ID_V1 && readRecord(input).mode === 'write';
+    const notApplied = changesRows && cause?.source === 'engine' && /^[0-9A-Z]{5}$/u.test(cause.code);
     return { errorCode: code, error: cause?.message || reason || code,
         ...(notApplied ? { details: { databaseChange: 'not_applied' as const } } : {}) };
 }

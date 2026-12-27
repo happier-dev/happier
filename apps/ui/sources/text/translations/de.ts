@@ -2816,6 +2816,7 @@ export const de: TranslationStructure = {
         requestNotSupported: "Hier kannst du keine Genehmigung anfordern. Fordere sie in einer Happier-App an, in der du bei deinem Konto angemeldet bist.",
         continuationNotSupported: "Hier kannst du die Genehmigung nicht fortsetzen. Öffne Happier, um fortzufahren.",
         conflictFailure: "Es hat sich nach der Prüfung geändert, daher wurde nichts angewendet. Prüfe die aktuelle Version und versuche es erneut.",
+        databaseConflictFailure: "Die Daten haben sich nach der Prüfung geändert. Sieh dir die aktuellen Daten an und versuche es erneut.",
         transientFailureTitle: 'Server ausgelastet',
         transientFailure: "Der Server war ausgelastet, daher wurde nichts geändert. Versuche es erneut.",
         trayPosition: ({ index, total }: { index: number; total: number }) => `Anfrage ${index} von ${total}`,

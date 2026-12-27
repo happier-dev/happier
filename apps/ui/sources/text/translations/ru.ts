@@ -3051,6 +3051,7 @@ export const ru: TranslationStructure = {
     requestNotSupported: "Здесь нельзя запросить подтверждение. Запроси его в приложении Happier, где выполнен вход в твой аккаунт.",
     continuationNotSupported: "Здесь нельзя продолжить подтверждение. Открой Happier, чтобы продолжить.",
     conflictFailure: "После проверки это изменилось, поэтому ничего не применено. Посмотрите текущую версию и попробуйте снова.",
+    databaseConflictFailure: "После проверки данные изменились. Посмотрите текущие данные и попробуйте снова.",
     transientFailureTitle: 'Сервер занят',
     transientFailure: "Сервер был занят, поэтому ничего не изменилось. Повторите попытку.",
     trayPosition: ({ index, total }: { index: number; total: number }) => `Запрос ${index} из ${total}`,

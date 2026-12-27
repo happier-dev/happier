@@ -3050,6 +3050,7 @@ export const pl: TranslationStructure = {
     requestNotSupported: "Tutaj nie możesz poprosić o zatwierdzenie. Zrób to w aplikacji Happier, w której masz aktywne logowanie na swoje konto.",
     continuationNotSupported: "Tutaj nie możesz kontynuować zatwierdzania. Otwórz Happier, aby kontynuować.",
     conflictFailure: "To zmieniło się po sprawdzeniu, więc nic nie zastosowano. Sprawdź aktualną wersję i spróbuj ponownie.",
+    databaseConflictFailure: "Dane zmieniły się po sprawdzeniu. Sprawdź aktualne dane i spróbuj ponownie.",
     transientFailureTitle: 'Serwer zajęty',
     transientFailure: "Serwer był zajęty, więc nic nie zostało zmienione. Spróbuj ponownie.",
     trayPosition: ({ index, total }: { index: number; total: number }) => `Prośba ${index} z ${total}`,

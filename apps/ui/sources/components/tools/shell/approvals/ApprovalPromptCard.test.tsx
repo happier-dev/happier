@@ -1577,13 +1577,12 @@ describe('ApprovalPromptCard', () => {
         // MySQL SQL may have committed part of its statements: the reason alone, never "Nothing was changed".
         { name: 'refusal without proof', execution: { errorCode: 'database_engine_error', error: 'Unknown column' },
             says: ['Unknown column'], never: ['plugins.database.console.nothingChanged'] },
-        { name: 'refusal by the Workbench', execution: { errorCode: 'database_edit_row_count', error: 'The edit did not affect exactly one row',
-            details: { databaseChange: 'not_applied' } },
-            says: ['The edit did not affect exactly one row', 'plugins.database.console.nothingChanged'], never: ['approvals.failureNoReason'] },
+        { name: 'refusal by the Workbench', execution: { errorCode: 'database_edit_row_count', error: 'The edit did not affect exactly one row' },
+            says: ['The edit did not affect exactly one row'], never: ['plugins.database.console.nothingChanged', 'approvals.failureNoReason'] },
         { name: 'refusal by any plugin, in its own words', execution: { errorCode: 'design_invalid_edit', error: 'This design has no frame "home".' },
             says: ['This design has no frame "home".'], never: ['approvals.failureNoReason'] },
-        { name: 'row conflict', execution: { errorCode: 'database_edit_conflict', error: 'row_changed', details: { databaseChange: 'not_applied' } },
-            says: ['approvals.conflictFailure'], never: ['row_changed'] },
+        { name: 'row conflict', execution: { errorCode: 'database_edit_conflict', error: 'row_changed' },
+            says: ['approvals.databaseConflictFailure'], never: ['row_changed', 'approvals.conflictFailure'] },
     ])('says on the approved card why a database change did not land: $name', async ({ execution, says, never }) => {
         const approval = TargetActionApprovalRequestV1Schema.parse({
             v: 1, kind: 'plugin_target_action', status: 'failed', createdAtMs: 1, updatedAtMs: 3,
