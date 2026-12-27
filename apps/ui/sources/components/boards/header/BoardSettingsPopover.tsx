@@ -230,6 +230,8 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
         ...(props.showTitle ? { title: t('boards.settings.title') } : {}),
         ...(managingPicks ? { inputPlaceholder: t('common.search') } : {}),
         autoFocusFirstOption: false,
+        // Settings open only with Edit, so read-only here means it was just taken away.
+        ...(readOnly ? { emptyStateLabel: t('sessionBoard.mutation.denied') } : {}),
         sections: readOnly ? [] : [{ kind: 'static', id: 'picks', title: t('boards.settings.addedByHand'), options: [{
             id: 'picks',
             label: props.pickedCards.length ? t('boards.meta.items', { count: props.pickedCards.length }) : t('boards.settings.addedByHandNone'),

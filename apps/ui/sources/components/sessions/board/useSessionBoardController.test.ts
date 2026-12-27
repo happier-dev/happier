@@ -2069,6 +2069,35 @@ describe('useSessionBoardController', () => {
         expect(hook.getCurrent().announcement).not.toBeNull();
     });
 
+    it.each([['stays put until a new view arrives, then opens it', false], ['keeps a view chosen while the new one arrives', true]])('%s', async (_name, chooses) => {
+        const actions = recordingActions();
+        const hook = await renderHook(
+            (props: Readonly<{ snapshot: SessionBoardSnapshot }>) => useSessionBoardController({
+                sessionId: 'session-1', serverId: 'home-1', binding: binding(props.snapshot),
+                actions: actions.port, promptViewTitle: async () => 'Decisions',
+            }),
+            { initialProps: { snapshot: readySnapshot({ layout: LAYOUT_TWO_VIEWS }) } },
+        );
+        await hook.getCurrent().run({ kind: 'view.select', viewId: 'research' });
+        await hook.rerender();
+
+        await hook.getCurrent().run({ kind: 'view.create' });
+        await hook.rerender();
+        expect(hook.getCurrent().activeViewId).toBe('research');
+        if (chooses) {
+            await hook.getCurrent().run({ kind: 'view.select', viewId: 'overview' });
+            await hook.rerender();
+        }
+
+        const { operation } = actions.calls[0]!.input as { operation: { op: string; tabId: string } };
+        expect(operation.op).toBe('tab.create');
+        await hook.rerender({ snapshot: readySnapshot({ layout: { v: 1,
+            tabs: [...LAYOUT_TWO_VIEWS.tabs, { id: operation.tabId, title: 'Decisions', items: [] }] } as SessionBoardLayoutV1 }) });
+        expect(hook.getCurrent().activeViewId).toBe(chooses ? 'overview' : operation.tabId);
+        expect(hook.getCurrent().announcement).toBeNull();
+        await hook.unmount();
+    });
+
     it('selects a newly created view only after the layout mutation is applied', async () => {
         const actions = recordingActions({ status: 'refused', error: { error: 'session_board_revision_conflict' } });
         const hook = await mountController({

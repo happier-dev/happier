@@ -686,6 +686,15 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         if (snapshot) previousViewsRef.current = snapshot.views;
     }, [snapshot]);
 
+    // A new view is written before the shared layout that holds it arrives here.
+    // Asking for it earlier would read as a view somebody removed.
+    const [arrivingViewId, setArrivingViewId] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        if (arrivingViewId === null || !snapshot?.views.some((view) => view.id === arrivingViewId)) return;
+        setArrivingViewId(null);
+        setRequestedViewId(arrivingViewId);
+    }, [arrivingViewId, setRequestedViewId, snapshot]);
+
     const canEdit = snapshot?.canEdit === true;
     const reachable = snapshot?.reachability === 'reachable';
     const actions = input.actions;
@@ -980,6 +989,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
             case 'view.select':
                 reconciledFrom.current = null;
                 setAnnouncement(null);
+                setArrivingViewId(null);
                 setRequestedViewId(command.viewId);
                 return;
 
@@ -1442,7 +1452,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                     sessionId: current.sessionId,
                     expectedLayoutRevision: live.layoutRevision,
                     operation: { op: 'tab.create', tabId, title: trimmed },
-                }), () => setRequestedViewId(tabId));
+                }), () => setArrivingViewId(tabId));
                 return;
             }
 

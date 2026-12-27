@@ -13,6 +13,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { useDispatchWorkBoardIntent, useWorkBoardSaveState } from '../model/useWorkBoards';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/workBoardArtifactV1';
@@ -121,6 +122,23 @@ describe('Board settings picked items', () => {
         await screen.pressByTestIdAsync('board-settings.download-pdf');
         expect(download).toHaveBeenCalledTimes(2);
     });
+    it('says why the settings went away and keeps the half-typed name when Edit is taken away', async () => {
+        const dispatch = vi.fn(async () => ({ status: 'applied' as const, boards: { v: 1 as const, boards: [] } }));
+        const button = (readOnly: boolean) => <BoardSettingsButton
+            board={createWorkBoardV1({ id: 'board', name: 'Board' })} readOnly={readOnly}
+            homes={{ activeServerId: null, mountedServerIds: [], isHomeMounted: () => false }}
+            pickedCards={[]} canvasAvailable dispatch={dispatch}
+            onRemoveItem={() => {}} onDeleted={() => {}} open onOpenChange={() => {}} onAddByHand={() => {}}
+        />;
+        const screen = await renderScreen(button(false), layout);
+        await act(async () => { screen.findByTestId('board-settings.name')!.props.onChangeText('Half a na'); });
+        await screen.update(button(true));
+        expect(screen.findByTestId('board-settings.name')?.props.value).toBe('Half a na');
+        expect(screen.getTextContent()).toContain(t('sessionBoard.mutation.denied'));
+        expect(screen.getTextContent()).not.toContain(t('selectionList.emptyMatch'));
+        expect(dispatch).not.toHaveBeenCalled();
+    });
+
     it('downloads the Board as a PDF once per press and closes when the file is saved', async () => {
         let saved = () => {};
         const download = vi.fn(() => new Promise<void>(resolve => { saved = resolve; }));
