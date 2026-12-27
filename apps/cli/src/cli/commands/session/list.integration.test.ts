@@ -7,7 +7,8 @@ import {
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
 import {
-  createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture,
+  createCompactSessionListQueryResponseFixture, createCompactSessionListRowFixture, createSessionNotificationContextFixture,
+  createSessionReadBatchResponseFixture, createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -24,13 +25,16 @@ describe('happier session list (integration)', () => {
   let server: Server | null = null;
   let happyHomeDir = '';
   let queryRequests: unknown[] = [];
+  let includeActivityFixtures = false;
 
   const normalSessionId = 'sess_integration_list_123';
   const systemSessionId = 'sess_integration_system_456';
   const archivedSessionId = 'sess_integration_archived_999';
+  const inactiveSessionId = 'sess_integration_inactive_789';
 
   beforeEach(async () => {
     queryRequests = [];
+    includeActivityFixtures = false;
     process.env.HAPPIER_ACCOUNT_SETTINGS_MODE = 'never';
 
     happyHomeDir = await createTempDir('happier-cli-session-list-');
@@ -102,6 +106,8 @@ describe('happier session list (integration)', () => {
     const archivedSession = createSessionRecordFixture({
       id: archivedSessionId, seq: 3, createdAt: 10, updatedAt: 11, archivedAt: 12, metadata: archivedMetadata, metadataVersion: 0, dataEncryptionKey,
     });
+    const activeSession = { ...createSessionNotificationContextFixture(normalSessionId), ...normalSession, active: true, activeAt: 2 };
+    const inactiveSession = { ...createSessionNotificationContextFixture(inactiveSessionId), ...normalSession, id: inactiveSessionId };
 
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
@@ -118,21 +124,25 @@ describe('happier session list (integration)', () => {
         let body = '';
         req.on('data', (chunk) => { body += chunk.toString(); });
         req.on('end', () => {
-          queryRequests.push(JSON.parse(body));
+          const query = JSON.parse(body);
+          queryRequests.push(query);
+          const rows = !includeActivityFixtures ? []
+            : query.includeInactive === false ? [activeSession] : [activeSession, inactiveSession];
           res.setHeader('content-type', 'application/json');
-          res.end(JSON.stringify({
-            sessions: [],
+          res.end(JSON.stringify(createCompactSessionListQueryResponseFixture({
+            sessions: rows,
             nextCursor: null,
             hasNext: false,
             attentionNextCursor: 'cursor_v1_attention-next',
             attentionHasNext: true,
-          }));
+          })));
         });
         return;
       }
       // The list carries facts only; the records follow for the rows it names.
       if (req.method === 'GET' && (url.pathname === '/v2/sessions' || url.pathname === '/v2/sessions/archived')) {
-        const rows = url.pathname === '/v2/sessions' ? [normalSession, systemSession] : [archivedSession];
+        const rows = url.pathname === '/v2/sessions/archived' ? [archivedSession]
+          : includeActivityFixtures ? [activeSession, inactiveSession] : [normalSession, systemSession];
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ sessions: rows.map(createCompactSessionListRowFixture), nextCursor: null, hasNext: false }));
         return;
@@ -143,7 +153,9 @@ describe('happier session list (integration)', () => {
         req.on('end', () => {
           res.setHeader('content-type', 'application/json');
           res.end(JSON.stringify(createSessionReadBatchResponseFixture({
-            request: JSON.parse(body), sessions: [normalSession, systemSession, archivedSession],
+            request: JSON.parse(body), sessions: [
+              includeActivityFixtures ? activeSession : normalSession, inactiveSession, systemSession, archivedSession,
+            ],
           })));
         });
         return;
@@ -215,6 +227,65 @@ describe('happier session list (integration)', () => {
       expect(parsed.data?.sessions?.[0]?.host).toBe('host1');
       expect(parsed.data?.sessions?.[0]?.encryption?.type).toBe('dataKey');
       expect(parsed.data?.sessions?.some((s: any) => s.id === systemSessionId)).toBe(false);
+    } finally {
+      output.restore();
+    }
+  });
+
+  const readListCredentials = async () => ({
+    token: 'token_test',
+    encryption: {
+      type: 'dataKey' as const,
+      publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
+      machineKey: new Uint8Array(32).fill(8),
+    },
+  });
+
+  it.each([
+    { options: [], includeInactive: undefined },
+    { options: ['--no-include-inactive'], includeInactive: false },
+    { options: ['--include-inactive'], includeInactive: true },
+  ])('lists active and quiet Sessions with includeInactive=$includeInactive', async ({ options, includeInactive }) => {
+    includeActivityFixtures = true;
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['list', ...options, '--json'], { readCredentialsFn: readListCredentials });
+      const actual = output.json();
+      expect(actual, JSON.stringify(actual)).toMatchObject({ ok: true, data: { sessions: expect.any(Array) } });
+      expect(actual.data.sessions.map((session: { id: string }) => session.id).sort()).toEqual(
+        (includeInactive === false ? [normalSessionId] : [normalSessionId, inactiveSessionId]).sort(),
+      );
+      expect(queryRequests).toEqual(includeInactive === undefined ? [] : [expect.objectContaining({ includeInactive })]);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it.each([
+    { options: ['--limit', '5'], hasRow: true },
+    { options: ['--input-json', '{"limit":5}'], hasRow: true },
+    { options: ['--input-json', '{"limit":5,"includeRows":true}'], hasRow: true },
+    { options: ['--input-json', '{"limit":5,"includeRows":false}'], hasRow: false },
+  ])('honors row selection in human Session list output for $options', async ({ options, hasRow }) => {
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await handleSessionCommand(['list', ...options], { readCredentialsFn: readListCredentials });
+      expect(output.logs.join('\n').includes('My Title')).toBe(hasRow);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('retains the machine Session list envelope for JSON input', async () => {
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['list', '--json', '--input-json', '{"limit":5}'], { readCredentialsFn: readListCredentials });
+      const actual = output.json();
+      expect(actual).toMatchObject({ ok: true, data: { sessions: [expect.objectContaining({ id: normalSessionId, title: 'My Title' })] } });
+      expect(actual.data).not.toHaveProperty('rows');
     } finally {
       output.restore();
     }

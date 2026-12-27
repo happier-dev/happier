@@ -14,7 +14,7 @@ import {
   SESSION_LIST_SUMMARY_VIEW_V1,
   SessionListViewV1Schema,
 } from '../../../sessions/awareness/action.js';
-import { actionCliDerivedDefault, type ActionCliBindContext, type ActionCliProjection } from '../../actionCliProjection.js';
+import type { ActionCliProjection } from '../../actionCliProjection.js';
 import { actionInputRefinementMessage } from '../../executor/actionInputValidation.js';
 
 const SelectorSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
@@ -61,18 +61,7 @@ export const SessionListCliInputSchema = lazyZodSchema(() => z.strictObject({
   if (value.view !== undefined && value.awareness !== undefined) {
     ctx.addIssue({ code: "custom", ...actionInputRefinementMessage('view and awareness cannot be combined', ['awareness']) });
   }
-  const querySelectors = [
-    value.underSessionId,
-    value.scope,
-    value.bot,
-    value.team,
-    value.group,
-    value.outsideTeams,
-    value.tag,
-    value.attention,
-    value.includeInactive,
-    value.attentionCursor,
-  ].some((entry) => entry !== undefined && entry !== false);
+  const querySelectors = hasFriendlyQuerySelectors(value);
   if (
     value.query === undefined
     && querySelectors
@@ -105,11 +94,8 @@ function parseGroupSelector(value: string): SessionAudienceSelectionV1 {
   return { kind: 'group', teamId: teamId!.trim(), groupId: groupId!.trim() };
 }
 
-export function bindSessionListCliInput(
-  value: SessionListCliInput,
-  context?: Pick<ActionCliBindContext, 'output'>,
-): Readonly<Record<string, unknown>> {
-  const hasFriendlyQuery = [
+function hasFriendlyQuerySelectors(value: SessionListCliInput): boolean {
+  return value.includeInactive !== undefined || [
     value.underSessionId,
     value.scope,
     value.bot,
@@ -118,15 +104,17 @@ export function bindSessionListCliInput(
     value.outsideTeams,
     value.tag,
     value.attention,
-    value.includeInactive,
     value.attentionCursor,
   ].some((entry) => entry !== undefined && entry !== false);
+}
+
+export function bindSessionListCliInput(value: SessionListCliInput): Readonly<Record<string, unknown>> {
   const audiences: SessionAudienceSelectionV1[] = [
     ...(value.team ?? []).map((teamId) => ({ kind: 'team' as const, teamId })),
     ...(value.group ?? []).map(parseGroupSelector),
     ...(value.outsideTeams ? [{ kind: 'outside_teams' as const }] : []),
   ];
-  const query = value.query ?? (hasFriendlyQuery
+  const query = value.query ?? (hasFriendlyQuerySelectors(value)
     ? SessionListQueryV1Schema.parse({
         v: 1,
         storage: value.archivedOnly ? 'archived' : 'active',
@@ -154,7 +142,6 @@ export function bindSessionListCliInput(
       : {}),
     ...(query === undefined && value.cursor !== undefined ? { cursor: value.cursor } : {}),
     ...(value.includeLastMessagePreview === undefined ? {} : { includeLastMessagePreview: value.includeLastMessagePreview }),
-    ...(context?.output === 'human' ? { includeRows: actionCliDerivedDefault(true) } : {}),
     ...((value.awareness || value.view === SESSION_LIST_AWARENESS_VIEW_V1)
       ? { view: SESSION_LIST_AWARENESS_VIEW_V1 }
       : {}),
@@ -201,5 +188,5 @@ export const SESSION_LIST_CLI_PROJECTION: ActionCliProjection = lazyActionSpecRe
     { path: 'archivedOnly', aliases: ['--archived'] },
     { path: 'resumableOnly', aliases: ['--resumable'] },
   ],
-  bindInput: (value, context) => bindSessionListCliInput(value as SessionListCliInput, context),
+  bindInput: (value) => bindSessionListCliInput(value as SessionListCliInput),
 }));
