@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,11 @@ func TestWorkspaceConfinedInspectRecoveryUsesNativeRecordParser(t *testing.T) {
 	}
 	if err := workspaceConfinedWriteRecoveryRecord(recordPath, record); err != nil {
 		t.Fatal(err)
+	}
+	replacement := record
+	replacement.RootPath = t.TempDir()
+	if err := workspaceConfinedWriteRecoveryRecord(recordPath, replacement); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("publishing over a retained record returned %v, want already exists", err)
 	}
 	request := `{"v":1,"recoveryDirectory":` + mustJSONWorkspaceConfinedTest(t, directory) + `,"operationId":"reviewed"}`
 	var output bytes.Buffer

@@ -1,6 +1,7 @@
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { installationKeysAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import * as fileSystem from 'node:fs/promises';
@@ -2221,6 +2222,61 @@ describe('workspace sync target authority', () => {
         await fresh.releaseAllRetainedBootstraps();
       } finally {
         await chmod(betaRoot, 0o700).catch(() => undefined);
+        await rm(fixture, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(process.platform === 'linux' && Boolean(process.env.HAPPIER_PROCESS_CUSTODY_LIVE_BIN))(
+    'recovers a different root after a short native recovery-record write',
+    async () => {
+      const executable = process.env.HAPPIER_PROCESS_CUSTODY_LIVE_BIN!;
+      const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-authority-short-record-'));
+      try {
+        const alphaRoot = join(fixture, 'alpha');
+        const betaRoot = join(fixture, 'beta');
+        const realProfile = join(fixture, 'real-profile');
+        const linkedProfile = join(fixture, 'linked-profile');
+        await Promise.all([mkdir(alphaRoot), mkdir(betaRoot), mkdir(realProfile)]);
+        await symlink(realProfile, linkedProfile);
+        const recoveryDirectory = join(linkedProfile, 'resolution');
+        await mkdir(recoveryDirectory, { mode: 0o700 });
+        const target = join(betaRoot, 'reviewed.bin');
+        const materialPath = join(fixture, 'selected.bin');
+        await writeFile(target, 'original');
+        await writeFile(materialPath, 'selected');
+        const expectation = (content: string) => ({
+          kind: 'file' as const, digest: createHash('sha1').update(content).digest('hex'),
+          executable: false, size: Buffer.byteLength(content),
+        });
+        const native = { resolveExecutable: () => executable };
+        const input = {
+          rootPath: betaRoot, relativePath: 'reviewed.bin', expectedDestination: expectation('original'),
+          selectedExpectation: expectation('selected'), materialPath, recoveryDirectory, operationId: 'short-record',
+        };
+        await expect(runNativeConfinedWorkspaceSyncApply({ ...input, assertCurrentAuthority: async () => undefined }, {
+          ...native,
+          // A real short write: the record exceeds 128 bytes and the entry and material do not.
+          spawnChild: (path, args, options) => spawn('/bin/sh', [
+            '-c', 'trap "" XFSZ; exec /usr/bin/prlimit --fsize=128:128 -- "$@"', 'short-write', path, ...args,
+          ], options),
+        })).rejects.toThrow('workspace recovery evidence could not be retained');
+        await expect(readFile(target, 'utf8')).resolves.toBe('original');
+
+        const authority = createWorkspaceSyncTargetAuthority({
+          localServerId: 'server-1', localMachineId: 'machine-a',
+          getProjectSnapshot: () => snapshot(alphaRoot, betaRoot, { betaMachineId: 'machine-a' }),
+          callMachineRpc: async () => { throw new Error('unexpected machine RPC'); },
+          resolutionMaterialDirectory: recoveryDirectory,
+          resolveLocalResolutionEndpoint: async () => ({ canonicalRoot: alphaRoot, assertCurrentAuthority: async () => undefined }),
+          discoverConflictRecovery: async (request) => await discoverNativeConfinedWorkspaceSyncRecovery(request, native),
+        });
+        await expect(authority.recoverConflictResolutionHere({
+          relationshipId, targetMachineId: 'machine-a', targetWorkspaceRefId: 'workspace-alpha',
+        })).resolves.toEqual({ status: 'settled' });
+        await expect(readdir(recoveryDirectory)).resolves.toEqual([]);
+        await expect(runNativeConfinedWorkspaceSyncApply(input, native)).resolves.toMatchObject({ status: 'installed' });
+        await expect(readFile(target, 'utf8')).resolves.toBe('selected');
+      } finally {
         await rm(fixture, { recursive: true, force: true });
       }
     },
