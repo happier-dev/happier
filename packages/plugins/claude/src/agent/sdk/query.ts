@@ -5,7 +5,7 @@ export type { ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
 import { buildClaudeSdkSessionHooks, CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID } from '../hooks/settings.js';
 
-import { isPluginError, PluginError, projectPluginFailureText, redactBugReportSensitiveText, trimBugReportTextToMaxBytes, type LoggerService } from '@happier-dev/plugin-sdk';
+import { isPluginError, isRecord, PluginError, projectPluginFailureText, redactBugReportSensitiveText, trimBugReportTextToMaxBytes, type LoggerService } from '@happier-dev/plugin-sdk';
 import { createClaudeManagedMcpPolicyConflictError, createClaudeMcpConfigUnavailableError } from '../mcp/managedPolicy.js';
 
 import type {
@@ -354,6 +354,17 @@ function formatProcessExitFailure(result: ClaudeSdkExecResult, initializing: boo
         return null;
     }
     return createClaudeSdkNoResultError(result, initializing);
+}
+
+function isInitializeWriteClosed(error: unknown): boolean {
+    if (!(error instanceof Error)) return false;
+    const code = 'code' in error ? error.code : undefined;
+    return code === 'PLUGIN_EXEC_CLIENT_EXITED' || code === 'EPIPE'
+        || (code === 'PLUGIN_EXEC_CLIENT_DISPOSED' && (
+            (isPluginError(error) && isRecord(error.details) && error.details.jsonStreamCloseReason === 'eof')
+            || isInitializeWriteClosed(error.cause)
+        ))
+        || (code === 'PLUGIN_EXEC_CLIENT_WRITE_FAILED' && isInitializeWriteClosed(error.cause));
 }
 
 class AsyncMessageQueue implements AsyncIterableIterator<SDKMessage> {
@@ -762,7 +773,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         );
         if (options.onSessionHook) {
             const initializeStartedAt = performance.now();
-            await this.requestControl({ subtype: 'initialize', hooks: buildClaudeSdkSessionHooks() }, handle);
+            await this.requestControl({ subtype: 'initialize', hooks: buildClaudeSdkSessionHooks() }, handle, options.abort);
             initializing = false;
             recordPhase('sdk_initialize_reply', initializeStartedAt);
         }
@@ -903,7 +914,11 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 type: 'control_request',
                 request_id: requestId,
                 request,
-            }, { signal });
+            }, { signal }).catch((error: unknown) => {
+                // A closed child pipe can reject the write before stderr and the exit status
+                // arrive. Initialization already waits on the child exit through its response.
+                if (request.subtype !== 'initialize' || !isInitializeWriteClosed(error)) throw error;
+            });
             const [, result] = await Promise.all([written, response]);
             return result;
         } finally {

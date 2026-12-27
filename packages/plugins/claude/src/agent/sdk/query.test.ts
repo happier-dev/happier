@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
     query,
@@ -257,6 +258,35 @@ describe('Claude plugin SDK query', () => {
             expect(JSON.stringify(error)).not.toContain('synthetic-private-exit-token');
         } finally { await running.dispose(); }
     });
+
+    it.each([
+        { code: 'PLUGIN_EXEC_CLIENT_EXITED', stderr: '' },
+        { code: 'PLUGIN_EXEC_CLIENT_EXITED', stderr: 'Launcher could not read its configuration' },
+        { code: 'PLUGIN_EXEC_CLIENT_DISPOSED', stderr: '' },
+    ])(
+        'reports exit 47 when the initialize write loses the child connection ($code, $stderr)',
+        async ({ code, stderr }) => {
+            const { ctx, stream } = createContextFixture();
+            const cause = new PluginError({ code, message: 'Plugin process terminated',
+                ...(code === 'PLUGIN_EXEC_CLIENT_DISPOSED' ? { details: { jsonStreamCloseReason: 'eof' } } : {}) });
+            const write = vi.spyOn(stream.handle.client, 'writeRecord').mockResolvedValue({
+                kind: 'write_may_have_occurred',
+                error: new PluginError({ code, message: cause.message, details: { jsonStreamWriteOutcome: 'write_may_have_occurred' } },
+                    { cause }),
+            });
+            const running = query(ctx, { prompt: prompt(), options: { onSessionHook: async () => {} } });
+            const failure = running.awaitInitialization().catch((error: unknown) => error);
+            try {
+                await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+                await stream.exitWith({ exitCode: 47, signal: null, stderr });
+                expect(await failure).toMatchObject({ failureCause: {
+                    phase: 'client_start',
+                    providerErrorCode: 47,
+                    providerErrorMessage: expect.stringContaining(stderr || 'exitCode=47'),
+                } });
+            } finally { await running.dispose(); }
+        },
+    );
 
     it('interrupts and disposes a child whose hook initialization is still pending', async () => {
         const { ctx, stream } = createContextFixture();
