@@ -885,6 +885,9 @@ one you intend to use.
    current data as a safety backup when there is data to save. The safety backup
    goes where the Environment's backups go now, even when the selected backup is
    in an older place. Without a backup destination, Happier doesn't replace the data.
+   MongoDB is the exception: Happier saves its current data after you choose
+   **Replace data**, once the app has stopped. If that copy fails, the app starts
+   again and its data stays as it was.
 3. Read the database and safety-backup details, then choose **Replace data**
    only when ready. This is the confirmation that permits data replacement.
 4. Wait for the safety, stop, restore, start, and health steps to settle. Confirm
@@ -892,7 +895,7 @@ one you intend to use.
 
 To undo a restore, open **Restore a backup** again and select the safety backup.
 It is listed under the time Happier saved it, until your backup's keep rules remove it.
-The database or volume a restore replaced also stays on the server, because only it holds what the app
+Except for MongoDB, the database or volume a restore replaced also stays on the server, because only it holds what the app
 saved after **Check backup**. The restore result shows its name under the technical details.
 The next restore of the same data removes it once the app's health checks pass, and says so before you
 choose **Replace data**. That includes the volume you started with, if Happier manages it. The copy stays

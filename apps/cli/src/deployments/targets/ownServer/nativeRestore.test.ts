@@ -428,17 +428,29 @@ describe('native restore adapter', () => {
                             }
                             const capture = backup.restoreCaptures[0]!;
                             const mongoDestination = { environmentId: source.environmentId, revision: 1, adapter: 'mongo-v1' as const,
-                                service: 'worker', database: 'app', hasMeaningfulData: false, writerServices: [] };
+                                service: 'worker', database: 'app', hasMeaningfulData: true, writerServices: ['writer'] };
+                            const safetyBackup = { environmentId: source.environmentId, configuration,
+                                data: [{ engine: 'mongo' as const, service: 'worker', logicalBackup: { adapter: 'mongo-v1' as const } }],
+                                restoreTargets: [{ adapter: 'mongo-v1' as const, service: 'worker', database: 'app' }] };
+                            const readEvents = async () => (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+                            const beforeRestore = (await readEvents()).length;
                             const prepareEnv = prepareEnvironment();
                             const prepared = await adapter.prepareOwnServerNativeRestore({ ...input, ...prepareEnv }, {
                                 operationId: 'mongo-restore-prepare', source: capture.source, sourceFormat: 'mongoArchive',
-                                destination: mongoDestination });
+                                destination: mongoDestination, safetyBackup }, { ...input, ...prepareEnvironment() });
                             expect(prepared).toMatchObject({ kind: 'prepared', sourceFormat: 'mongoArchive', destination: mongoDestination });
+                            // The check saves nothing: the app still writes, and those writes would be in neither copy.
+                            expect(prepared).not.toHaveProperty('safetyBackup');
+                            expect((await readEvents()).slice(beforeRestore).filter(row => row.kind === 'mongo')).toEqual([]);
                             const confirmEnv = prepareEnvironment();
                             const restored = await adapter.confirmOwnServerNativeRestore({ ...input, ...confirmEnv }, {
-                                prepare: prepared, source: capture.source, sourceFormat: 'mongoArchive', destination: mongoDestination });
-                            expect(restored).toMatchObject({ kind: 'restored', verified: true, nextAction: 'none', destination: mongoDestination });
-                            const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+                                prepare: prepared, source: capture.source, sourceFormat: 'mongoArchive', destination: mongoDestination },
+                                { backup: safetyBackup, input: { ...input, ...prepareEnvironment() } });
+                            expect(restored).toMatchObject({ kind: 'restored', verified: true, nextAction: 'none', destination: mongoDestination,
+                                safetyBackup: { kind: 'verified', restoreCaptures: [{ sourceFormat: 'mongoArchive', target: { adapter: 'mongo-v1', database: 'app' } }] } });
+                            const events = await readEvents();
+                            expect(events.slice(beforeRestore).filter(row => row.kind === 'mongo' || row.kind === 'nativeControl')
+                                .map(row => `${row.kind}:${row.operation}`)).toEqual(['nativeControl:stop', 'mongo:dump', 'mongo:restore', 'nativeControl:start']);
                             expect(events).toContainEqual(expect.objectContaining({ kind: 'mongo', operation: 'dump',
                                 argv: ['mongodump', '--archive', '--gzip', '--db=app'] }));
                             expect(events).toContainEqual(expect.objectContaining({ kind: 'mongo', operation: 'restore',
@@ -1003,6 +1015,6 @@ describe('native restore adapter', () => {
                 expect(await docker.readOperationContainerIds()).toEqual([]);
             }, { nativeExecutableIo: true, ...(mode === 'backupVolumeRestarting' || mode === 'volumeBackup' || mode === 'volumeBackupFailure' || mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreNoHealthCheck' || mode === 'volumeRestoreFailure' || mode === 'volumeUpload' || mode === 'volumeUploadStaleMount' || mode === 'volumeRender' || mode === 'sqliteBackup' ? { namedVolume: true } : {}),
                 ...(mode === 'sqliteBackup' ? { sqliteRuntime: true } : {}),
-                ...(mode === 'healthFailure' || mode === 'cancelPublication' || mode === 'volumeRestoreStopped' ? { writerService: true } : {}) });
+                ...(mode === 'healthFailure' || mode === 'cancelPublication' || mode === 'volumeRestoreStopped' || mode === 'mongoBackupRestore' ? { writerService: true } : {}) });
         }, 60_000);
 });

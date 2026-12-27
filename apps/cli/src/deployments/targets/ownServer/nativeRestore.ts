@@ -691,15 +691,19 @@ function restoreOperation(capture: Pick<OwnServerNativeRestorePrepareCapture, 's
     return safety ? 'restoreWithSafety' as const : 'restore' as const;
 }
 
+function bindSafetyBackup(safety: OwnServerNativeRestorePrepareCapture['safetyBackup'],
+    native: Pick<NativeRestore, 'access' | 'signal' | 'executeBackup' | 'onBackupSettled'>): DeploymentBackupRunInputV1 | undefined {
+    return safety ? { ...safety, access: native.access ?? unsupported(), signal: native.signal, execute: native.executeBackup,
+        onSettled: native.onBackupSettled } : undefined;
+}
+
 async function prepareNativeRestore(capture: OwnServerNativeRestorePrepareCapture | OwnServerNativeUploadRestorePrepareCapture, native: NativeRestore,
     safetyNative: Pick<NativeRestore, 'access' | 'signal' | 'executeBackup' | 'onBackupSettled'> = native,
     upload?: AdmittedDeploymentRestoreUpload): Promise<OwnServerNativeRestorePrepareReceipt> {
-    const safety = capture.safetyBackup;
     const sourceFormat = upload ? await admitOwnServerRestoreUpload({ upload, destination: capture.destination, operationId: capture.operationId,
         signal: native.signal, execute: native.execute }) : 'sourceFormat' in capture ? capture.sourceFormat : unsupported();
     return { ...await prepareDeploymentRestoreV1({ ...capture, ...native, sourceFormat,
-        safetyBackup: safety ? { ...safety, access: safetyNative.access ?? unsupported(), signal: safetyNative.signal, execute: safetyNative.executeBackup,
-            onSettled: safetyNative.onBackupSettled } : undefined,
+        safetyBackup: bindSafetyBackup(capture.safetyBackup, safetyNative),
     }), ...(native.access ? { repository: { repository: native.access.repository, ...(native.access.s3 ? { s3: native.access.s3 } : {}) } } : {}) };
 }
 
@@ -739,11 +743,16 @@ export async function prepareOwnServerNativeRestore(input: OwnServerNativeRestor
 }
 
 export function confirmOwnServerNativeRestore(input: OwnServerNativeRestoreInput | OwnServerNativeUploadRestoreInput,
-    capture: Omit<DeploymentRestoreConfirmInputV1, 'access' | 'signal' | 'execute' | 'runProtectedStage' | 'prepare'>
-        & Readonly<{ prepare: OwnServerNativeRestorePrepareReceipt }>): Promise<DeploymentRestoreResultV1> {
-    if (capture.destination.adapter === 'managed-postgres-v1') return unsupported();
-    return withNativeRestore('upload' in input ? input : atRecordedRepository(input, capture.prepare.repository ?? unsupported()), capture.destination,
-        native => confirmDeploymentRestoreV1({ ...capture, ...native }));
+    capture: Omit<DeploymentRestoreConfirmInputV1, 'access' | 'signal' | 'execute' | 'runProtectedStage' | 'prepare' | 'safetyBackup'>
+        & Readonly<{ prepare: OwnServerNativeRestorePrepareReceipt }>,
+    /** Where a database that is replaced in place is saved first, through that destination's own credentials. */
+    safety?: Readonly<{ backup: NonNullable<OwnServerNativeRestorePrepareCapture['safetyBackup']>; input: OwnServerNativeRestoreInput }>): Promise<DeploymentRestoreResultV1> {
+    const { destination } = capture;
+    if (destination.adapter === 'managed-postgres-v1') return unsupported();
+    return withNativeRestore('upload' in input ? input : atRecordedRepository(input, capture.prepare.repository ?? unsupported()), destination,
+        native => safety ? withOwnServerNativeBackup(safety.input, safety.backup.restoreTargets ?? [destination],
+            safetyNative => confirmDeploymentRestoreV1({ ...capture, ...native, safetyBackup: bindSafetyBackup(safety.backup, safetyNative) }))
+            : confirmDeploymentRestoreV1({ ...capture, ...native }));
 }
 
 export function recoverOwnServerNativeRestore(input: OwnServerNativeRestoreRecoveryInput,
@@ -761,7 +770,7 @@ export async function executeOwnServerNativeRestore(factory: OwnServerNativeRest
         const prepare = await prepareNativeRestore(resolved.capture, native);
         const destination = prepare.destination;
         return confirmDeploymentRestoreV1({ prepare, source: prepare.source,
-            sourceFormat: prepare.sourceFormat, destination, ...native,
+            sourceFormat: prepare.sourceFormat, destination, ...native, safetyBackup: bindSafetyBackup(resolved.capture.safetyBackup, native),
             async execute(request) {
                 if (request.kind !== 'health' || destination.adapter !== 'postgres-v1') return native.execute(request);
                 // Rollback has yet to reactivate the retained application. Confirm the

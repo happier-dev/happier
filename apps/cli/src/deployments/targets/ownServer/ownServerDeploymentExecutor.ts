@@ -1126,7 +1126,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // bytes are still verified against the original manifest before safety.
             const operands = input.mode === 'prepare' && request.backup && !backup
                 ? await runtime.preparePreMigrationBackupOperands?.({ vaultOperation: 'read' }) : undefined;
-            let safetyOperands: Awaited<ReturnType<NonNullable<typeof runtime.prepareBackupRepositoryOperands>>> | undefined;
             try {
                 const target = input.mode === 'prepare' ? copy
                     ? input.destination?.kind === 'database' ? resolveOwnServerDatabaseRestoreTargetForHost(snapshot.environment.content.template?.data, input.destination)
@@ -1142,6 +1141,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const destination = target.adapter === 'volume-v1'
                     ? await observeOwnServerNativeVolumeRestoreDestination(native, { ...observation, target })
                     : await observeOwnServerNativeRestoreDestination(native, { ...observation, target });
+                // The recorded repository is only read. The safety copy goes where this Environment's backups go now.
+                const openSafetyBackup = async () => {
+                    const safety = await runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' });
+                    if (!safety) return refuse('backup_required');
+                    return { backup: selectRestoreSafetyBackupForHost(safety.configuration, destination), input: await createBackupInput(safety) };
+                };
                 if (input.mode === 'prepare') {
                     const access = operands?.readAccess();
                     const resolved = resolveDeploymentRestoreCaptureV1({ environmentId: input.environmentId,
@@ -1160,15 +1165,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 : { receipt: captureReceipt! }) });
                     if (resolved.kind === 'refused') refuse(resolved.code);
                     const capture = resolved.capture;
-                    // The recorded repository is only read. The safety copy goes where this Environment's backups go now.
-                    if (destination.hasMeaningfulData) {
-                        safetyOperands = await runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' });
-                        if (!safetyOperands) refuse('backup_required');
-                    }
+                    const safety = destination.hasMeaningfulData ? await openSafetyBackup() : undefined;
                     const prepared = await prepareOwnServerNativeRestore(operands ? await createBackupInput(operands) : await createInput(capture),
                         { ...capture, operationId, ...(request.backup?.fromRestore ? {} : { removeEarlierCopies: true as const }),
-                            ...(safetyOperands ? { safetyBackup: selectRestoreSafetyBackupForHost(safetyOperands.configuration, destination) } : {}) },
-                        safetyOperands ? await createBackupInput(safetyOperands) : undefined);
+                            ...(safety ? { safetyBackup: safety.backup } : {}) }, safety?.input);
                     await reviewSnapshot(prepared.destination);
                     return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared) as NonMysqlRestorePreparation, source: capture.source,
                         // The MySQL capture is handled above. Manifest-only resolution uses postgresCustom.
@@ -1180,9 +1180,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const prepared = retained.prepared;
                 const capture: DeploymentRestoreResolvedCaptureV1 = { source: prepared.source, sourceFormat: prepared.sourceFormat,
                     destination, repository: prepared.repository, configuration: retained.configuration };
+                // MongoDB is replaced in place and leaves no copy, so it is saved here, after the app has stopped.
+                const safety = destination.adapter === 'mongo-v1' && destination.hasMeaningfulData ? await openSafetyBackup() : undefined;
                 return activated(confirmOwnServerNativeRestore({ ...await createInput(capture),
                     beforeActivation: recordActivation }, { prepare: prepared, source: prepared.source,
-                    sourceFormat: prepared.sourceFormat, destination }));
+                    sourceFormat: prepared.sourceFormat, destination }, safety));
             } finally {
                 if (operands) {
                     await settleCleanup('Restore backup operands dispose', () => operands.dispose());

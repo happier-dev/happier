@@ -434,6 +434,11 @@ async function verifySource(input: RestoreCapture) {
     return source.snapshot.paths[0]!;
 }
 
+/** These are replaced in place and leave no copy behind. What they hold is saved while confirming, once their writers stopped. */
+function savedWhileConfirming(destination: DeploymentRestoreDestinationV1) {
+    return destination.adapter === 'managed-postgres-v1' || destination.adapter === 'mongo-v1';
+}
+
 export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepareInputV1): Promise<DeploymentRestorePrepareReceiptV1> {
     const steps = restoreSteps(input);
     steps.record('safety', 'running');
@@ -475,7 +480,7 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
         // the safety phase already running above, alongside manifest validation.
         if (destination.adapter === 'sqlite-v1' && input.source.kind !== 'upload')
             completed(await input.execute({ kind: 'sqliteStage', destination, source: input.source, operationId: input.operationId }));
-        const safetyBackup = destination.adapter !== 'managed-postgres-v1' && destination.hasMeaningfulData && input.safetyBackup
+        const safetyBackup = !savedWhileConfirming(destination) && destination.hasMeaningfulData && input.safetyBackup
             ? await runDeploymentBackupV1({ ...input.safetyBackup, signal: input.signal,
                 requiresSource: source => source.service === destination.service && (destination.adapter === 'volume-v1'
                     ? source.kind === 'volume' && source.volume === destination.volume : source.kind === 'dump') }) : undefined;
@@ -509,8 +514,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     const steps = restoreSteps(input, prepare.steps);
     if (!sameSource(input.source, prepare.source) || input.sourceFormat !== prepare.sourceFormat
         || !sameDestination(destination, prepare.destination)) refuse('stale_input');
-    let safetyBackup = destination.adapter === 'managed-postgres-v1' ? undefined : prepare.safetyBackup;
-    if (destination.adapter !== 'managed-postgres-v1' && destination.hasMeaningfulData && !safetyBackup) refuse('backup_required');
+    let safetyBackup = savedWhileConfirming(destination) ? undefined : prepare.safetyBackup;
+    if (!savedWhileConfirming(destination) && destination.hasMeaningfulData && !safetyBackup) refuse('backup_required');
     let integrity: DeploymentRestoreIntegrityUnavailableV1 | undefined;
     const result = (...[kind, nextAction, code, error]:
         | [kind: 'notActivated', nextAction: RestoreNotActivatedNextAction, code?: RestoreFailureCode | undefined, error?: unknown]
@@ -633,6 +638,9 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     if (destination.adapter === 'mongo-v1') {
         const { source, access } = input;
         if (!access || source.kind !== 'dump' || !source.producerChecksumSha256) return refuse('backup_required');
+        const captureSafetyBackup = input.safetyBackup;
+        if (destination.hasMeaningfulData && (!captureSafetyBackup || captureSafetyBackup.environmentId !== destination.environmentId
+            || !captureSafetyBackup.configuration.sources.some(source => source.kind === 'dump' && source.service === destination.service))) refuse('backup_required');
         let restoreAttempted = false;
         return input.runProtectedStage(async () => {
             let writersStopped = false;
@@ -646,6 +654,10 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             try {
                 const path = await verifySource(input);
                 await control('stop');
+                if (destination.hasMeaningfulData && captureSafetyBackup) {
+                    safetyBackup = await steps.run('safety', () => runDeploymentBackupV1({ ...captureSafetyBackup, signal: input.signal,
+                        requiresSource: source => source.kind === 'dump' && source.service === destination.service }));
+                }
                 cancelled(input.signal);
                 restoreAttempted = true;
                 const producer = buildResticRequestV1({ access, environmentId: source.environmentId,

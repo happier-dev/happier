@@ -5207,8 +5207,11 @@ The same package now exports `prepareDeploymentRestoreV1` and
 `confirmDeploymentRestoreV1` as development-source semantic producers for an
 admitted PostgreSQL custom-archive recovery. Prepare binds the exact repository
 manifest and destination and takes a verified safety backup for meaningful
-existing data. Confirm restores into an operation-owned database, checks
-integrity before activation, preserves the incumbent under its recovery name,
+existing data. MongoDB and linked PostgreSQL are replaced in place and leave no
+copy, so Confirm takes that one backup instead: for MongoDB after the writers
+stopped and before `mongorestore --drop`. If it fails, the writers start again and
+nothing is imported. Confirm's receipt holds the copy. For PostgreSQL in the app,
+Confirm restores into an operation-owned database, checks integrity before activation, preserves the incumbent under its recovery name,
 and requires activated integrity and service health before `restored` with
 `verified: true`. A service that was just started is waited for until its own
 health check answers. A service that declares no health check only has to run:

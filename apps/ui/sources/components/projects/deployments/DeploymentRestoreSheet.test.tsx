@@ -669,6 +669,29 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
+  it('says that MongoDB data is saved once the app has stopped, not that it already is or that there is none', async () => {
+    const view = await renderRestore(input => {
+      const result = prepared(String(input.environmentId), true);
+      const { safetyBackup: _taken, ...check } = result.evidence.native.prepared;
+      return { ok: true, result: { ...result, evidence: { ...result.evidence, native: { ...result.evidence.native, prepared: { ...check,
+        sourceFormat: 'mongoArchive', steps: [{ id: 'safety', status: 'skipped' }],
+        destination: { adapter: 'mongo-v1', service: 'postgres', database: 'shop', environmentId: check.destination.environmentId, revision: 1,
+          hasMeaningfulData: true, writerServices: ['app'] } } } } } };
+    });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.fact.safety');
+      const text = view.screen.getTextContent();
+      expect(text).toMatch(/stops the app, saves the current data/i);
+      expect(text).not.toMatch(/no data yet|database is empty|current data is saved/i);
+    } finally { view.dispose(); }
+  });
+
   it('shows restored data and that the optional extra check was skipped, without asking for an administrator', async () => {
     const view = await renderRestore(input => input.mode === 'prepare'
       ? { ok: true, result: preparedWithCopies(String(input.environmentId)) }

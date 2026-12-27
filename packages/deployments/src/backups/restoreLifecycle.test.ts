@@ -6,7 +6,8 @@ import type { DeploymentRestoreConfirmInputV1, DeploymentRestoreNativeRequestV1,
 import type { DeploymentBackupRunInputV1 } from '../actions/backups.js';
 import { DeploymentRestoreStepV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupManifestV1, DeploymentPreMigrationBackupV1 } from '@happier-dev/deployments/contracts/v1';
-import { DeploymentRestorePreparationV1Schema, type DeploymentMysqlBackupV1 } from './deploymentBackupContracts.js';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentRestorePreparationV1Schema, readDeploymentBackupReceiptV1, type DeploymentMysqlBackupV1 } from './deploymentBackupContracts.js';
 
 const snapshotId = 'a'.repeat(64), treeId = 'b'.repeat(64), repositoryId = 'c'.repeat(64), checksum = 'd'.repeat(64);
 const manifest: DeploymentBackupManifestV1 = { schemaVersion: 1, environmentId: 'source', sourceId: 'main', kind: 'dump', configRevision: 1,
@@ -238,6 +239,63 @@ describe('MongoDB logical restore', () => {
         const prepare = await owners.prepareDeploymentRestoreV1(input);
         await expect(owners.confirmDeploymentRestoreV1({ ...input, prepare, runProtectedStage: effect => effect() }))
             .resolves.toMatchObject({ kind: 'recoveryRequired', verified: false, code: 'backup_integrity_failed', nextAction: 'checkServiceHealth' });
+    });
+
+    it.each([false, true])('saves what the app wrote until Confirm stopped it, before it replaces the data (copy fails: %s)', async copyFails => {
+        const native = boundary({ source });
+        // MongoDB itself: the app writes while it runs, a dump reads what is there, the import drops it.
+        let documents = ['before the check'], appRuns = true, saved: readonly string[] | undefined;
+        const write = (document: string) => { if (appRuns) documents.push(document); };
+        const dump = safetyBackup();
+        const safety: DeploymentBackupRunInputV1 = { ...dump, environmentId: 'source', configuration,
+            data: [{ engine: 'mongo', service: 'db', logicalBackup: { adapter: 'mongo-v1', database: 'app' } }],
+            restoreTargets: [{ service: 'db', adapter: 'mongo-v1', database: 'app' }],
+            async execute(request, backupSource) {
+                const result = await dump.execute(request, backupSource);
+                if (request.argv.includes('backup')) {
+                    if (copyFails) throw Object.assign(new Error('The destination refused the copy'), { code: 'backup_failed' });
+                    saved = [...documents];
+                    write('while the copy is made');
+                }
+                return result.kind === 'completed' ? { ...result, stdout: result.stdout
+                    .replaceAll('happier-env-target', 'happier-env-source').replaceAll('env:target', 'env:source')
+                    .replaceAll('db.dump', 'db.archive.gz') } : result;
+            } };
+        const input = { source, sourceFormat: 'mongoArchive' as const, destination: { ...destination, hasMeaningfulData: true },
+            operationId: 'restore-mongo-window', access, signal: new AbortController().signal, safetyBackup: safety,
+            async execute(request: DeploymentRestoreNativeRequestV1) {
+                if (request.kind === 'restic') return native.execute(request);
+                if (request.kind === 'writers') appRuns = request.operation === 'start';
+                if (request.kind === 'health') return { kind: 'health' as const, status: 'healthy' as const };
+                if (request.kind === 'mongoRestore') {
+                    documents = ['from the backup'];
+                    return { ...complete(), producer: { exitCode: 0, bytes: 123, checksumSha256: checksum } };
+                }
+                return complete();
+            },
+        };
+        const prepare = await owners.prepareDeploymentRestoreV1(input);
+        expect(prepare).not.toHaveProperty('safetyBackup');
+        write('between Check backup and Replace data');
+        const result = await owners.confirmDeploymentRestoreV1({ ...input, prepare, runProtectedStage: effect => effect() });
+        expect(appRuns).toBe(true);
+        if (copyFails) {
+            expect(result).toMatchObject({ kind: 'notActivated', verified: false, nextAction: 'none', code: 'backup_failed' });
+            expect(documents).toEqual(['before the check', 'between Check backup and Replace data']);
+            return;
+        }
+        expect(documents).toEqual(['from the backup']);
+        expect(saved).toEqual(['before the check', 'between Check backup and Replace data']);
+        expect(result).toMatchObject({ kind: 'restored', verified: true, safetyBackup: { kind: 'verified',
+            manifests: [{ snapshot: { snapshotId: 'e'.repeat(64) } }],
+            restoreCaptures: [{ sourceFormat: 'mongoArchive', target: { service: 'db', adapter: 'mongo-v1', database: 'app' } }] } });
+        // The finished restore is what offers this copy again under "Restore a backup".
+        expect(readDeploymentBackupReceiptV1({ actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, operationId: 'confirm', result: {
+            kind: result.kind, verified: result.verified, nextAction: result.nextAction, evidence: result } }))
+            .toMatchObject({ operationId: 'confirm', manifests: [{ snapshot: { snapshotId: 'e'.repeat(64) } }] });
+        // Without the destination for the copy nothing stops and nothing is replaced.
+        await expect(owners.confirmDeploymentRestoreV1({ ...input, safetyBackup: undefined, prepare, runProtectedStage: effect => effect() }))
+            .rejects.toMatchObject({ code: 'backup_required' });
     });
 });
 
