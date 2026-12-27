@@ -12418,14 +12418,14 @@ class Sync {
     }
 
     /**
-     * The app's one Project rows owner when `scope` is this Account/Home, else null. Actions for the
-     * same Account read its held, hint-maintained rows instead of re-listing and re-opening every row.
+     * The app's one Project rows owner when `scope` is this Account/Home, else null. Callers
+     * request a census only when their operation needs the full projection.
      */
     public projectAccountRowsOwnerFor = (scope: AccountSettingsScope) => {
         const current = this.pendingSettingsScope;
         if (!current || current.accountId !== scope.accountId || !areServerProfileIdentifiersEquivalent(current.serverId, scope.serverId)) return null;
         // Embed windows and an unapplied transport have no app owner; the captured Account keeps its own reader.
-        try { return this.ensureProjectAccountRowsRuntime(); } catch { return null; }
+        try { return this.acquireProjectAccountRowsRuntime(); } catch { return null; }
     };
 
     /** Complete Project census for explicit recovery and refresh. */

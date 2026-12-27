@@ -42,7 +42,7 @@ export function usePresentedProjectPicker(presented: boolean, enabled = true) {
     }, presented);
     React.useEffect(() => {
         if (!lifetime?.isCurrent()) return;
-        fireAndForget(getSyncSingleton().projectAccountRowsOwnerFor(lifetime.scope), { tag: 'ProjectPicker.census' });
+        fireAndForget(getSyncSingleton().projectAccountRowsOwnerFor(lifetime.scope)?.then(owner => owner.read()), { tag: 'ProjectPicker.census' });
     }, [lifetime]);
     return { projects, status };
 }
