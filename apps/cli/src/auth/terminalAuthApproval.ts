@@ -32,6 +32,7 @@ import {
   observeServerFeaturesSnapshot,
 } from '@/features/serverFeaturesClient';
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
+import { logger } from '@/ui/logger';
 
 export class TokenOnlyTerminalApprovalUpgradeRequiredError extends Error {
   readonly code = 'TOKEN_ONLY_TERMINAL_APPROVAL_UPGRADE_REQUIRED' as const;
@@ -459,7 +460,11 @@ export async function approveTerminalAuthRequest(params: Readonly<{
       signal: params.signal,
     });
   } finally {
-    if (acquired?.ok) await acquired.close();
+    if (acquired?.ok) {
+      await acquired.close().catch(() => {
+        logger.warn('Failed to release the Home connection after terminal approval.');
+      });
+    }
   }
 }
 

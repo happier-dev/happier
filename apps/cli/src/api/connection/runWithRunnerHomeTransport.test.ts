@@ -176,6 +176,135 @@ describe('runWithRunnerHomeTransport', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['private connection', 'saved local address', 'native cleanup failure'] as const)(
+    'approves a saved Home sign-in with a %s',
+    async (scenario) => {
+      const { writeFile } = await import('node:fs/promises');
+      const { join } = await import('node:path');
+      const { randomBytes } = await import('node:crypto');
+      const { default: tweetnacl } = await import('tweetnacl');
+      const { openTerminalProvisioningV3Response } = await import('@happier-dev/protocol');
+      const { createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+      const { writeCredentialsTokenOnlyForServerId } = await import('@/persistence');
+      const { captureStdoutJsonOutput } = await import('@/testkit/logger/captureOutput');
+      const token = 'fixture-approval-controller';
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token });
+      const requester = tweetnacl.box.keyPair();
+      const publicKey = Buffer.from(requester.publicKey).toString('base64');
+      const pairingSecret = randomBytes(32);
+      const createdAtMs = Date.now();
+      const expiresAtMs = createdAtMs + 60_000;
+      const pairing = { secretB64Url: pairingSecret.toString('base64url'), createdAtMs, expiresAtMs };
+      const path = join(homeDir, 'request.json');
+      await writeFile(path, JSON.stringify({ publicKey, supportsTokenOnly: true, pairing }), { mode: 0o600 });
+
+      let receivedProvisioning = false;
+      const serveApproval: import('node:http').RequestListener = (request, response) => {
+        response.setHeader('content-type', 'application/json');
+        const features = { features: {}, capabilities: {
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+        } };
+        if (request.url === '/v1/features') {
+          response.end(JSON.stringify(features));
+          return;
+        }
+        if (request.headers.authorization !== `Bearer ${token}`) {
+          response.writeHead(401).end('{}');
+          return;
+        }
+        if (request.url === '/v1/features/authenticated' && scenario !== 'saved local address') {
+          response.end(JSON.stringify({ ...features, homeConnectionDescriptor: DESCRIPTOR }));
+        } else if (request.url === '/v1/account/encryption/currentness') {
+          response.end(JSON.stringify(createAccountEncryptionCurrentnessFixture({ mode: 'plain' })));
+        } else if (request.url === '/v1/auth/response' && request.method === 'POST') {
+          const chunks: Buffer[] = [];
+          request.on('data', chunk => chunks.push(chunk));
+          request.on('end', () => {
+            const approval = JSON.parse(Buffer.concat(chunks).toString());
+            const provisioning = openTerminalProvisioningV3Response({
+              recipientSecretKey: requester.secretKey, terminalEphemeralPublicKey: requester.publicKey,
+              pairingSecret, createdAtMs, expiresAtMs, nowMs: Date.now(), payload: Buffer.from(approval.response, 'base64'),
+            });
+            receivedProvisioning = approval.publicKey === publicKey && provisioning?.type === 'tokenOnly';
+            response.end(JSON.stringify({ success: true }));
+          });
+        } else {
+          response.writeHead(404).end('{}');
+        }
+      };
+      const local = scenario === 'saved local address' ? createServer(serveApproval) : undefined;
+      const ensureHomeTunnel = boundary.native.ensureHomeTunnel;
+      const tunnel = vi.spyOn(boundary.native, 'ensureHomeTunnel').mockImplementation(async (input) => {
+        const lease = await ensureHomeTunnel(input);
+        const server = boundary.listeners.get(lease.tunnelId)!.server;
+        server.removeAllListeners('request');
+        server.on('request', serveApproval);
+        return lease;
+      });
+      const shutdownEndpoint = boundary.native.shutdownEndpoint;
+      const shutdown = scenario === 'native cleanup failure'
+        ? vi.spyOn(boundary.native, 'shutdownEndpoint').mockImplementation(async (input) => {
+          await shutdownEndpoint(input);
+          throw new Error('Fixture reports a failed endpoint shutdown');
+        })
+        : undefined;
+      const output = captureStdoutJsonOutput();
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const processExit = vi.spyOn(process, 'exit').mockImplementation((code): never => { throw new Error(`process.exit:${code}`); });
+      try {
+        if (local) {
+          await new Promise<void>((resolve, reject) => {
+            local.once('error', reject);
+            local.listen(0, '127.0.0.1', resolve);
+          });
+          const address = local.address();
+          if (!address || typeof address === 'string') throw new Error('Expected HTTP fixture TCP address');
+          const origin = `http://127.0.0.1:${address.port}`;
+          await seedTestServerProfile({ id: SERVER_ID, homeId: DESCRIPTOR.homeServerIdentityId,
+            serverUrl: DESCRIPTOR.canonicalServerUrl, localServerUrl: origin, endpoints: DESCRIPTOR.endpoints });
+          reloadConfiguration();
+          expect(resolveServerHttpBaseUrl()).toBe(origin);
+        } else {
+          expect(resolveServerHttpBaseUrl()).toBe(DESCRIPTOR.canonicalServerUrl);
+        }
+
+        if (shutdown) {
+          // Existing descriptor-based callers reach the approval owner even before
+          // ordinary request-file approval learns to acquire its own connection.
+          const { approveTerminalAuthRequest } = await import('@/auth/terminalAuthApproval');
+          const { resolveCurrentCliHomeTarget } = await import('@/server/homeTarget');
+          const outcome = await approveTerminalAuthRequest({
+            publicKey, pairing, supportsTokenOnly: true, target: await resolveCurrentCliHomeTarget(),
+          }).then(() => 'approved', () => 'failed');
+          expect(receivedProvisioning).toBe(true);
+          expect(outcome).toBe('approved');
+          expect(stderr).toHaveBeenCalledWith(expect.anything(), 'Failed to release the Home connection after terminal approval.');
+        } else {
+          const { handleAuthApprove } = await import('@/cli/commands/auth/approve');
+          const outcome = await handleAuthApprove([
+            '--json', ...(local ? [] : ['--server', SERVER_ID]), '--public-key', publicKey, '--request-json-file', path,
+          ]).then(() => 'approved', () => 'failed');
+          expect(outcome).toBe('approved');
+          expect(output.json()).toEqual({ success: true });
+          expect(receivedProvisioning).toBe(true);
+        }
+        expect(tunnel).toHaveBeenCalledTimes(local ? 0 : 1);
+        expect(boundary.listeners.size).toBe(0);
+        expect(boundary.endpoints.size).toBe(0);
+      } finally {
+        if (local) {
+          local.closeAllConnections();
+          await new Promise<void>(resolve => { local.close(() => resolve()); });
+        }
+        shutdown?.mockRestore();
+        tunnel.mockRestore();
+        processExit.mockRestore();
+        stderr.mockRestore();
+        output.restore();
+      }
+    },
+  );
+
   it('keeps the runner Home reachable after the daemon tunnel closes and a replacement daemon acquires its own tunnel', async () => {
     // Separate sessions model the process-local native ownership. This proves
     // tunnel lifetime isolation; it does not claim a real daemon/session resume.

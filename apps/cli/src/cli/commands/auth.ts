@@ -6,7 +6,11 @@ import type { SignInFailure } from './auth/exitCodes';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
 /** `login` returns the failure it already reported, so a command that runs it cannot take it for a sign-in. */
-export async function handleAuthCommand(args: string[], signal?: AbortSignal): Promise<SignInFailure | void> {
+export async function handleAuthCommand(
+  args: string[],
+  signal?: AbortSignal,
+  explicitServerSelection?: CommandContext['explicitServerSelection'],
+): Promise<SignInFailure | void> {
   const subcommand = args[0];
   if (subcommand === 'password') {
     await (await import('./auth/accountSecurity')).handleAuthPasswordCommand(args.slice(1), signal);
@@ -58,7 +62,7 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       await (await import('./auth/request')).handleAuthRequest(args.slice(1), signal);
       return;
     case 'approve':
-      await (await import('./auth/approve')).handleAuthApprove(args.slice(1), signal);
+      await (await import('./auth/approve')).handleAuthApprove(args.slice(1), signal, explicitServerSelection);
       return;
     case 'wait':
       await (await import('./auth/wait')).handleAuthWait(args.slice(1), signal);
@@ -91,7 +95,7 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
 
 export async function handleAuthCliCommand(context: CommandContext): Promise<void> {
   try {
-    await handleAuthCommand(context.args.slice(1), context.signal);
+    await handleAuthCommand(context.args.slice(1), context.signal, context.explicitServerSelection);
   } catch (error) {
     const [
       { projectSafeAuthError },

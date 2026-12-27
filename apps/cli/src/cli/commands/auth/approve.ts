@@ -6,10 +6,10 @@ import {
 } from '@/auth/terminalAuthApproval';
 import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { applyResolvedServerSelection, resolveServerSelectionFromArgs, type EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { parseHomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { resolveCliHomeTarget } from '@/server/homeTarget';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWhenIrohOnly } from '@/server/homeTarget';
 import { inspectHomeQrPairLink } from '@happier-dev/cli-common/homeEnrollment';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
@@ -76,11 +76,18 @@ async function readRequestPairingEnvelopeFromStdin(): Promise<Record<string, unk
   }
 }
 
-export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal): Promise<void> {
+export async function handleAuthApprove(
+  argsRaw: string[],
+  signal?: AbortSignal,
+  explicitServerSelection?: EphemeralResolvedServerSelection,
+): Promise<void> {
   signal?.throwIfAborted();
   const authorizeUnattendedTeamAccess = argsRaw.includes('--authorize-unattended-team-access');
   const homeTargetFromRequestJson = argsRaw.includes('--home-target-from-request-json');
-  const args = homeTargetFromRequestJson ? argsRaw : await applyServerSelectionFromArgs(argsRaw);
+  const { rest: args, selection } = homeTargetFromRequestJson
+    ? { rest: argsRaw, selection: null }
+    : await resolveServerSelectionFromArgs(argsRaw);
+  if (selection) await applyResolvedServerSelection(selection);
 
   const json = args.includes('--json');
   const inviteLinks = homeTargetFromRequestJson ? [] : args.filter(isCliHomeQrApprovalLink);
@@ -188,6 +195,10 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
   }
 
   try {
+    if (!homeTargetFromRequestJson && (requestJsonFile || requestJsonStdin)
+      && (selection ?? explicitServerSelection)?.homeTarget.authority !== 'manual_url') {
+      target = await resolveCurrentCliHomeTargetWhenIrohOnly();
+    }
     await approveTerminalAuthRequest({
       publicKey: String(publicKeyRaw),
       presentPhoneApproval: presentPhoneApprovalInTerminal,

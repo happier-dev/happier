@@ -4,6 +4,7 @@ import {
   type HomeTargetInput,
   type ResolvedHomeTarget,
 } from '@happier-dev/cli-common/homeTarget';
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
@@ -76,6 +77,16 @@ export async function resolveSavedCliHomeEnrollmentTarget(profile: ServerProfile
 
 export async function resolveRetainedCliHomeEnrollmentTarget(descriptor: HomeConnectionDescriptorV1): Promise<ResolvedHomeTarget> {
   return (await resolveCliHomeTargetWithProfile(await readSavedCliHomeProfile(configuration.activeServerId), descriptor)).target;
+}
+
+export async function resolveCurrentCliHomeTargetWhenIrohOnly(): Promise<ResolvedHomeTarget | undefined> {
+  const profile = await readSavedCliHomeProfile(configuration.activeServerId);
+  const descriptor = profile?.homeConnectionDescriptor;
+  if (!descriptor || resolveDescriptorApplicationOrigin(descriptor) !== null) return undefined;
+
+  const { target, applicationUrl } = await resolveCliHomeTargetWithProfile(profile, null);
+  // The profile can separately select a direct local forward for ordinary requests.
+  return applicationUrl === target.canonicalAuthUrl ? target : undefined;
 }
 
 export async function resolveCurrentCliHomeTarget(): Promise<ResolvedHomeTarget> {
