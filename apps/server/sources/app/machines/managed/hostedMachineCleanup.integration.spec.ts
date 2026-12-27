@@ -1242,7 +1242,7 @@ it.each(['first setup', 'first setup after restart', 'used before', 'person-crea
     if (kind === 'kept by a person' || kind === 'kept after Start') {
         await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
             action: 'machines.managed.retention.update', requestId: randomUUID(), input: { homeId, managedId: row.id,
-                expectedIntentRevision: (await read()).intentRevision, retention: { kind: 'until-delete' } } } });
+                expectedIntentRevision: (await read()).intentRevision, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } });
     }
     if (kind === 'first setup after restart') await cancel();
     if (kind === 'classified failure') {

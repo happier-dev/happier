@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { Agent, createServer, get } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { connect, type Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { networkInterfaces } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 
@@ -92,7 +93,7 @@ describe('startHttpRequestRecordingProxy', () => {
   it('holds a guest upgrade before connecting upstream while forwarding ordinary HTTP', async () => {
     const switching = 'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n';
     const target = createServer((_req, res) => res.end('reachable'));
-    const upgrades: Socket[] = [];
+    const upgrades: Duplex[] = [];
     target.on('upgrade', (_req, socket) => {
       upgrades.push(socket);
       socket.write(switching);

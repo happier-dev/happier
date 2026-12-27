@@ -2657,6 +2657,7 @@ async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMach
     }));
     if (configured.kind !== 'configured') throw new Error(`Data Move backup fixture: ${configured.kind}`);
     const current = await sourceEnvironment.read();
+    if (!current.environment.contentArtifactId) throw new Error('Data Move requires the source Environment content');
     const targetEnvironment = await target.read();
     const runtimeLink = await sourceEnvironment.readLink();
     const destinationLink = await target.readLink();

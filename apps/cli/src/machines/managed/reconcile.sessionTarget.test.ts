@@ -2164,7 +2164,7 @@ describe('Session placement on a managed target (driver)', () => {
         expect(await selectByDirectory()).toBe(oldSource); // A revoked-only root must still refuse through the target.
         const live = await place(replacement.id, 'live-session');
         await expect(live.target.exec('true', live.session.signal)).resolves.toMatchObject({ status: 0 });
-        const liveScope = { authorization: { kind: 'session.write', sessionId: 'live-session' } };
+        const liveScope = { authorization: { kind: 'session.write', sessionId: 'live-session' } } as const;
         const liveSource = await admission.selectWorkspaceSource(liveScope, { cwd: root });
         expect(liveSource.id).toBe('managed:replacement-target:live-session');
         expect(await selectByDirectory()).toBe(liveSource);

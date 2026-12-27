@@ -1579,6 +1579,7 @@ describe('mounted managed configurator', () => {
     const { useManagedMachineConfigurator } = await import('@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers');
     const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
     const { useCreateNewSession } = await import('@/components/sessions/new/hooks/useCreateNewSession');
+    const { resolveSavedSecretReference } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
     const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
     const { createNewSessionPromptStore } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
     const { ManagedAdmissionInputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
@@ -1609,7 +1610,7 @@ describe('mounted managed configurator', () => {
     const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
     for (const record of [
         { key: 'purposes', value: { v: 1, bindings: ['check', 'options', 'acquire'].map(localId => ({
-            purpose: { consumer: { pluginId: manifest.id, localId }, purpose: 'cloud-api' }, target: { kind: 'account', account },
+            purpose: { consumer: { pluginId: manifest.id, localId }, purpose: 'cloud-api' }, target: { kind: 'account' as const, account },
         })) } },
         { key: 'configurations', value: { v: 1, entries: [] } },
     ] as const) {
@@ -1789,7 +1790,7 @@ describe('mounted managed configurator', () => {
             promptStore, resumeSessionId: '', agentNewSessionOptions: null,
             machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
             secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {}, selectedMachineCapabilities: {},
-            sessionOnlySecretValueByProfileIdByEnvVarName: {}, resolveSavedSecretReference: () => undefined,
+            sessionOnlySecretValueByProfileIdByEnvVarName: {}, resolveSavedSecretReference: ref => resolveSavedSecretReference(null, [], ref),
             managedMachineSelection: draft, managedMachineAcquisition: null, authoringDraft, onManagedMachineAcquisitionChange: () => {},
             onManagedMachineEnrolled: async () => {},
         }));
@@ -5481,10 +5482,10 @@ describe('mounted managed configurator', () => {
     const selected = await readPluginAccountAvailability(accountLifetime.scope).ensureCurrentAccountExecution(manifest.id);
     if (selected.kind !== 'available') throw new Error(`Expected the provider's App code: ${selected.code}`);
     const launch = { serverTypeId: 'small', imageId: 'ubuntu', locationId: 'eu', publicNetworking: { ipv4: true, ipv6: false } };
-    const offer = createMachineProvisionerOptionsFixture({ base: { launch, guestPlatform: 'linux' }, dimensions: {
+    const offer = { base: { launch, guestPlatform: 'linux' }, dimensions: {
       size: [{ id: 'small', title: 'Small', assignments: [{ path: 'serverTypeId', value: launch.serverTypeId }] }],
       image: [], location: [], network: [], duration: [],
-    } });
+    } } satisfies ReturnType<typeof createMachineProvisionerOptionsFixture>;
     const installed = await installPortableAccountPluginForTest({ manifest: providerManifest, accountLifetime, publishProjection: true,
       origin: { ...accountLifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
       activate: api => PLUGIN.activateAccount({ ...api, actions: { ...api.actions, register: (id, run) => {
@@ -8292,7 +8293,7 @@ describe('mounted managed configurator', () => {
     const { PolicyValueSelect } = await import('@/components/machines/policy/PolicyValueSelect');
     const duration = () => screen.tree.findAllByType(PolicyValueSelect).find(node => node.props.testID === timeoutField);
     // The provider's own duration choice is not offered a second time beside the field.
-    const durationMenus = (root: typeof screen.tree) => root.findAll(
+    const durationMenus = (root: Pick<typeof screen.tree, 'findAll'>) => root.findAll(
         (node) =>
           node.props.items?.some(
             (item: { id: string }) => item.id === String(launch.timeoutMs),

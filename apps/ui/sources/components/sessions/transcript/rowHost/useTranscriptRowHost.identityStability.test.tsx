@@ -62,7 +62,7 @@ import { createMachineFixture, createSessionFixture, flushHookEffects, renderHoo
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { getForkedTranscriptSnapshotCached } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { createTranscriptMeasurementReconciler } from '@/components/sessions/transcript/measurement/transcriptMeasurementReconciler';
 import { buildTranscriptRowShellSignature } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 import { createReducer } from '@happier-dev/session-core/reducer';
@@ -186,12 +186,12 @@ async function serveOperationHome() {
     const { serverId } = home;
     store.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId })], true, { sourceServerId: serverId });
     const session = createSessionFixture({ id: 's1', serverId, metadata: { ...createSessionFixture().metadata!, machineId } });
-    store.setState({ settings, sessions: { s1: session } });
+    store.setState({ settings: settingsParse(settings), sessions: { s1: session } });
     return {
         serverId,
         disableResume() {
             settings = readSettings(false);
-            store.setState({ settings });
+            store.setState({ settings: settingsParse(settings) });
         },
         async dispose() {
             store.setState(previous);

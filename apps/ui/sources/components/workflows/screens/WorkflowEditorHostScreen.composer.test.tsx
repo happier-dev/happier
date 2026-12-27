@@ -1351,7 +1351,11 @@ describe('editor workflow composer', () => {
         try {
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
             const body = () => screen.root.findByType(WorkflowEditorBody);
-            const yamlAction = () => body().props.menuActions.find((action: { id: string }) => action.id === 'yaml');
+            const yamlAction = () => {
+                const action = body().props.menuActions?.find((action: { id: string }) => action.id === 'yaml');
+                if (!action) throw new Error('Expected the YAML editor action');
+                return action;
+            };
             const editor = () => screen.root.findByType(CodeEditor);
             const draft = body().props.draftStore.get();
             await act(async () => body().props.onChange({ ...draft, blocks: [{ ...draft.blocks[0]!, id: 'visual-edit' }] }));
@@ -1377,7 +1381,7 @@ describe('editor workflow composer', () => {
             expect(editor().props.value).toBe(invalidYaml);
             yamlWebView.draft = editedYaml;
             await screen.pressByTestIdAsync('workflow-repository-editor:steps');
-            await waitForHomeGovernance(() => expect(body().props.draftStore.get().blocks[0].id).toBe('yaml-edit'));
+            await waitForHomeGovernance(() => expect(body().props.draftStore.get().blocks[0]?.id).toBe('yaml-edit'));
             expect(body().props.saveStatus).toMatchObject({ kind: 'unsaved' });
             await act(async () => yamlAction().onSelect());
             await waitForHomeGovernance(() => expect(editor().props.value).toBe(editedYaml));

@@ -59,6 +59,7 @@ describe('the declared billing of a provider that also makes machines elsewhere'
         ['a cloud way is chosen', { transport: 'direct', backendId: 'aws' }, 'unpriced'],
         ['the managing computer is chosen', { transport: 'direct', backendId: 'local-container' }, 'local'],
     ])('answers when %s', (_case, choices, kind) => {
+        if (!descriptor) throw new Error('Missing provisioner declaration');
         const receipt = buildManagedConfigurationReceipt({ providerTitle: 'Crabbox', declaredBilling: readDeclaredManagedBilling(descriptor, choices),
             launch: { provider: { pluginId: CRABBOX_PLUGIN.manifest.id, localId: 'crabbox' }, schemaVersion: 1, name: 'Guest', choices } });
         expect(receipt.cost?.kind).toBe(kind);

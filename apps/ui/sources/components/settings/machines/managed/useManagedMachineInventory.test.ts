@@ -122,6 +122,7 @@ describe('managed Machine inventory', () => {
                 if (surface === 'Providers cold placement') expect(reads[0]?.body).toMatchObject({ enrolledMachineId: machines[0]!.id });
                 if (provider) expect(provider.getCurrent().find(row => row.target.machineId === machines[0]!.id)?.online).toBe(false);
                 if (labels && fleet) {
+                    if (computer.presetContent.content.t !== 'plain') throw new Error('Expected a plain preset');
                     const content = ManagedMachinePresetContentV1Schema.parse(computer.presetContent.content.v);
                     if (!content.launch) throw new Error('Expected the recorded Plain launch');
                     for (const count of counts) count.reset();

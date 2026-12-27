@@ -107,7 +107,7 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
       });
       await store.publishRequestAndWait({
         requestId: 'lasting-question', turnId: 'lasting-turn', createdAt: 2, toolName: 'AskUserQuestion',
-        toolInput: input, kind: 'user_action', questionV1: { mode: 'yield', lasting: true, type: 'decision' },
+        toolInput: input, kind: 'user_action', questionV1: { mode: 'continue', assumption: 'Blue', lasting: true, type: 'decision' },
         responseTarget: { kind: 'session_question_answer', sessionId: session.sessionId, sourceTurnId: 'lasting-turn' },
       });
       await vi.waitFor(() => expect(session.agentState.requests['live-question']).toBeDefined());

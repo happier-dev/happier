@@ -49,7 +49,7 @@ it('reads the Cursor Cloud transcript through the signed Home Action for the vie
     let connected = true;
     const { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID: pageId, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: afterId } =
         await import('@happier-dev/protocol/actions/actionIds');
-    for (const actionId of [pageId, afterId]) {
+    for (const actionId of [pageId, afterId] as const) {
         await answerExternalActionAccountForHome(homes, serverId, { actionId, machineId, sessionId, tokenEpoch: 0,
             custodian: { accountId: 'installed-account', displayName: 'Installed Account' }, sharedMachineRole: 'use', accessClass: 'full',
             requesterInvocation: 'required', execute: async (input, call) => {
