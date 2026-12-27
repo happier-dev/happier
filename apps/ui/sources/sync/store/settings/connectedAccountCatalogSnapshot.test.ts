@@ -63,6 +63,24 @@ describe('Connected Account catalog publication', () => {
         applyConnectedAccountCatalogSnapshot(scope, key, { status: 'unavailable', reason: 'account-mode-mismatch' }, true);
         expect(getConnectedAccountCatalogValue(scope, key)).toMatchObject({ status: 'unavailable', value: null });
     });
+    it.each(['ready', 'partial'] as const)('retains the saved default when an older %s read settles', status => {
+        const previous = { ...ready, revision: 7 };
+        const target = { ...ready.record.value.bindings[0]!.target, account: {
+            ...ready.record.value.bindings[0]!.target.account, accountId: 'new-default',
+        } };
+        const saved = { ...ready.record, value: { ...ready.record.value,
+            bindings: [{ ...ready.record.value.bindings[0]!, target }],
+        } };
+        beginConnectedAccountCatalogLoad(scope, 'purposes');
+        applyAcknowledgedConnectedAccountCatalog(scope, saved, 8, true);
+        applyConnectedAccountCatalogSnapshot(scope, 'purposes', status === 'ready' ? previous : {
+            ...previous, status, authority: 'active', diagnostics: [],
+        }, true);
+        expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({
+            status: 'ready', revision: 8, value: saved.value,
+        });
+    });
+
     it('publishes a fresh safe partial projection without granting ready catalog authority', () => {
         applyConnectedAccountCatalogSnapshot(scope, 'purposes', ready, true);
         const diagnostics = [{ path: 'value.bindings[1]', reason: 'invalid-stored-content' as const }];
