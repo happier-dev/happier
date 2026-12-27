@@ -158,7 +158,7 @@ it.each([
             saveUsageSummaryWarmCache(serverId, accountId, { v: 1, entries: savedEntries });
             expect(readSavedUsage()?.entries).toEqual(savedEntries);
         }
-        screen = await renderScreen(<InjectedAuthProvider credentials={quotaHome.account.credentials}><ModalProvider>
+        const content = <InjectedAuthProvider credentials={quotaHome.account.credentials}><ModalProvider>
             {surface === 'rail' ? <SidebarUsagePopoverContent close={() => {}} maxHeight={520} />
                 : <SessionUsagePopoverContent close={() => {}} agentId="codex" viewModel={null}
                     quotaReadFailure={surface === 'Session with a quota read failure' ? {} : undefined}
@@ -167,7 +167,8 @@ it.each([
                             [serviceKey]: { source: 'connected', selection: 'profile', profileId: target.accountId },
                         } },
                     } : null} />}
-        </ModalProvider></InjectedAuthProvider>);
+        </ModalProvider></InjectedAuthProvider>;
+        screen = await renderScreen(content);
         const facts = () => Object.values(screen?.findAllByType(SidebarUsagePopoverView)[0]?.props.facts.accounts ?? {});
         await vi.waitFor(() => expect(facts().filter(row => row.subscription?.renewal === 'on').length).toBeGreaterThanOrEqual(initialReads));
         await flushHookEffects();
@@ -191,6 +192,20 @@ it.each([
         expect(quotaHome.read).toHaveBeenCalledTimes(accounts.length);
         expect(quotaHome.usageRead).toHaveBeenCalledTimes(0);
         await vi.waitFor(() => expect(readSavedUsage()?.entries.map(entry => entry.fetchedAt)).toEqual(accounts.map(() => now)));
+        if (surface === 'rail') {
+            const profile = storage.getState().profile;
+            await act(async () => { storage.getState().applyProfile({ ...profile, connectedAccountsV4: profile.connectedAccountsV4.slice(0, 1) }); });
+            await vi.waitFor(() => expect(readSavedUsage()?.entries).toHaveLength(1));
+            expect(screen.findHostByTestId(`${meter}:bar-even-pace`)).toBeTruthy();
+
+            await act(async () => { storage.getState().applyProfile({ ...profile, connectedAccountsV4: [] }); });
+            expect.soft(screen.findByTestId('sidebar-usage-status')).toBeTruthy();
+            expect.soft(screen.findByTestId('sidebar-usage-as-of')).toBeNull();
+            await screen.unmount();
+            screen = await renderScreen(content);
+            expect(screen.findByTestId('sidebar-usage-status')).toBeTruthy();
+            expect(screen.findByTestId('sidebar-usage-as-of')).toBeNull();
+        }
     } finally {
         remainingReads.resolve();
         await screen?.unmount();

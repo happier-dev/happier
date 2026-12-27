@@ -8,6 +8,7 @@ import type { ConnectedServiceQuotaSummary } from '@/hooks/server/connectedServi
 const state = vi.hoisted(() => ({
     summaries: [] as unknown[],
     withoutUsage: [] as unknown[],
+    quotaProfileKeys: null as ReadonlySet<string> | null,
     policies: [] as unknown[],
     persisted: null as unknown,
     saved: [] as unknown[],
@@ -21,6 +22,7 @@ vi.mock('@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries', ()
         return {
             summaries: state.summaries,
             accountsWithoutUsage: state.withoutUsage,
+            quotaProfileKeys: state.quotaProfileKeys,
             isRefreshing: false,
             hasConnectedProfiles: state.summaries.length + state.withoutUsage.length > 0,
         };
@@ -41,6 +43,7 @@ vi.mock('@/sync/domains/state/storage', async () => {
 afterEach(() => {
     state.summaries = [];
     state.withoutUsage = [];
+    state.quotaProfileKeys = null;
     state.policies = [];
     state.persisted = null;
     state.saved = [];
@@ -109,6 +112,13 @@ describe('useUsageSummary', () => {
         expect(hook.getCurrent().entries.map((entry) => entry.key)).toEqual(['claude/work']);
         // A summary that must not start reads asks the owner for cached answers only.
         expect(new Set(state.policies)).toEqual(new Set(['cache_only']));
+
+        state.quotaProfileKeys = new Set();
+        await hook.rerender();
+        expect(hook.getCurrent()).toMatchObject({ source: 'none', asOf: null, entries: [] });
+        await hook.unmount();
+        const reopened = await renderHook(() => useUsageSummary({ load: 'cache' }));
+        expect(reopened.getCurrent()).toMatchObject({ source: 'none', asOf: null, entries: [] });
     });
 
     it('prefers what this launch read and keeps it on the device with its time', async () => {

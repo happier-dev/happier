@@ -197,13 +197,14 @@ function resolveAccountIdentity(input: Readonly<{
 }
 
 const EMPTY_CONNECTED_ACCOUNTS: never[] = [];
-const CONNECTED_ACCOUNTS_SCOPE = { profileScope: true, profile: ['connectedAccountsV4', 'connectedServicesV2'] } as const;
+const CONNECTED_ACCOUNTS_SCOPE = { profileScope: true, profile: ['id', 'connectedAccountsV4', 'connectedServicesV2'] } as const;
 
 function useConnectedServiceQuotaAccountModel(includePoolLabels = false, scope?: ServerAccountScope | null) {
     const quotasEnabled = useFeatureEnabled('connectedServices.quotas');
     const profile = useStorage(useShallow(state => {
         const available = scope === undefined || (scope !== null && areServerAccountScopesEqual(state.profileScope, scope));
         return {
+            inventoryReady: available && state.profile.id === state.profileScope?.accountId,
             connectedAccountsV4: available ? state.profile.connectedAccountsV4 : EMPTY_CONNECTED_ACCOUNTS,
             connectedServicesV2: available ? state.profile.connectedServicesV2 : EMPTY_CONNECTED_ACCOUNTS,
         };
@@ -346,6 +347,8 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
     summaries: ReadonlyArray<ConnectedServiceQuotaSummary>;
     /** Profile and last-known catalog identity, independent of whether any quota meters have arrived. */
     accountIdentities: ReadonlyArray<ConnectedServiceQuotaAccountPresentation>;
+    /** Complete quota inventory, or null until the Account profile and transport are known. */
+    quotaProfileKeys: ReadonlySet<string> | null;
     /**
      * Connected accounts with no usage to show, each with why. A `cache_only` read claims nothing
      * about an account it has not read.
@@ -407,6 +410,11 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         backoffRetryAtByKey,
         refresh,
     } = useConnectedServiceQuotaSnapshots(scopedQuotaInputs, options);
+    const quotaProfileKeys = React.useMemo(() => {
+        if (requestedAccountRefs || !quotasEnabled || !profile.inventoryReady
+            || (accountTransport !== 'advertised-v4' && accountTransport !== 'legacy')) return null;
+        return new Set(connectedProfiles.map(profile => profile.key));
+    }, [accountTransport, connectedProfiles, profile.inventoryReady, quotasEnabled, requestedAccountRefs]);
     const readsAccounts = (options?.fetchPolicy ?? 'poll') !== 'cache_only';
     const { summaries, accountsWithoutUsage, keysWithoutLimits } = React.useMemo(() => {
         const next: ConnectedServiceQuotaSummary[] = [];
@@ -556,6 +564,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
     return {
         summaries,
         accountIdentities,
+        quotaProfileKeys,
         accountsWithoutUsage,
         accountsNeedingSignIn,
         keysWithoutLimits,
