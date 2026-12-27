@@ -16524,6 +16524,8 @@ settingsSession: {
             databaseBackupsLeftBehind: "先前的備份不在此備份目標中。如果你更改過目標，改回原來的目標即可還原它們。",
             databaseHistoryEarlierSettings: "以先前的備份設定建立",
             failureMigrationKeepsChanges: "遷移已對資料庫做出的更改會保留。",
+            domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} 指向 ${records}`,
+            domainDnsResolvesBody: ({ machine }: { machine: string }) => `這應該是 ${machine} 的公用位址；如果不是，請在你的 DNS 供應商處修改記錄。新增該位址後，Happier 會測試連線。`,
             databaseNotInBackups: "這個資料庫不在備份中",
             databaseAddToBackups: "新增…",
             backupExcludedSchemas: ({ schemas }: { schemas: string }) => `此備份排除的供應商託管結構描述 · ${schemas}`,

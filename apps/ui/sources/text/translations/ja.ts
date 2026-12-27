@@ -21953,6 +21953,8 @@ settingsSession: {
         domainDnsElsewhereBody: ({ machine }: { machine: string }) => `名前は解決されますが、${machine} は確認を受け取っていません。レコードが別の場所を指しているか、プロキシやファイアウォールが応答している可能性があります。`,
         domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} は ${machine} に届いています`,
         domainDnsUnavailable: ({ host }: { host: string }) => `${host} の DNS を確認できませんでした`,
+        domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} は ${records} を指しています`,
+        domainDnsResolvesBody: ({ machine }: { machine: string }) => `これは ${machine} の公開アドレスである必要があります。違う場合は、DNS プロバイダーでレコードを変更してください。接続はアドレスの追加後に Happier がテストします。`,
         domainDnsRowMissing: "DNS レコードがまだありません",
         domainDnsRowElsewhere: "DNS が別の場所を指しています",
         addPortsTitle: "ポート",

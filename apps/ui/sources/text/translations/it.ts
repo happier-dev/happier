@@ -22039,6 +22039,8 @@ settingsSession: {
         domainDnsElsewhereBody: ({ machine }: { machine: string }) => `Il nome si risolve, ma ${machine} non ha ricevuto il controllo. Il record potrebbe puntare altrove, o risponde un proxy o un firewall.`,
         domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} raggiunge ${machine}`,
         domainDnsUnavailable: ({ host }: { host: string }) => `Impossibile controllare il DNS di ${host}`,
+        domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} punta a ${records}`,
+        domainDnsResolvesBody: ({ machine }: { machine: string }) => `Dovrebbe essere l’indirizzo pubblico di ${machine}; se non lo è, cambia il record presso il tuo provider DNS. Happier prova la connessione quando l’indirizzo è stato aggiunto.`,
         domainDnsRowMissing: "Ancora nessun record DNS",
         domainDnsRowElsewhere: "Il DNS punta altrove",
         addPortsTitle: "Porte",

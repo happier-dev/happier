@@ -21982,6 +21982,8 @@ settingsSession: {
         domainDnsElsewhereBody: ({ machine }: { machine: string }) => `Имя разрешается, но ${machine} не получил проверку. Запись может указывать в другое место, или отвечает прокси либо файрвол.`,
         domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} доходит до ${machine}`,
         domainDnsUnavailable: ({ host }: { host: string }) => `Не удалось проверить DNS для ${host}`,
+        domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} указывает на ${records}`,
+        domainDnsResolvesBody: ({ machine }: { machine: string }) => `Это должен быть публичный адрес ${machine}; если это не так, измените запись у своего DNS-провайдера. Happier проверит соединение после добавления адреса.`,
         domainDnsRowMissing: "DNS-записи пока нет",
         domainDnsRowElsewhere: "DNS указывает в другое место",
         addPortsTitle: "Порты",

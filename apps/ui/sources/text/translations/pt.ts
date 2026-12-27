@@ -22134,6 +22134,8 @@ settingsSession: {
         domainDnsElsewhereBody: ({ machine }: { machine: string }) => `O nome resolve, mas ${machine} não recebeu a verificação. O registro pode apontar para outro lugar, ou um proxy ou firewall responde por ele.`,
         domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} chega a ${machine}`,
         domainDnsUnavailable: ({ host }: { host: string }) => `Não foi possível verificar o DNS de ${host}`,
+        domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} aponta para ${records}`,
+        domainDnsResolvesBody: ({ machine }: { machine: string }) => `Deve ser o endereço público de ${machine}; se não for, altere o registo no seu fornecedor de DNS. O Happier testa a ligação quando o endereço for adicionado.`,
         domainDnsRowMissing: "Ainda sem registro DNS",
         domainDnsRowElsewhere: "O DNS aponta para outro lugar",
         addPortsTitle: "Portas",

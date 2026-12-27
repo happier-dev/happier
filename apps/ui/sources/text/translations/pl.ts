@@ -21852,6 +21852,8 @@ settingsSession: {
         domainDnsElsewhereBody: ({ machine }: { machine: string }) => `Nazwa się rozwiązuje, ale ${machine} nie otrzymał sprawdzenia. Rekord może wskazywać gdzie indziej albo odpowiada proxy lub zapora.`,
         domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} dociera do ${machine}`,
         domainDnsUnavailable: ({ host }: { host: string }) => `Nie udało się sprawdzić DNS dla ${host}`,
+        domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} wskazuje na ${records}`,
+        domainDnsResolvesBody: ({ machine }: { machine: string }) => `To powinien być publiczny adres ${machine}; jeśli nie jest, zmień rekord u dostawcy DNS. Happier sprawdzi połączenie po dodaniu adresu.`,
         domainDnsRowMissing: "Brak jeszcze rekordu DNS",
         domainDnsRowElsewhere: "DNS wskazuje gdzie indziej",
         addPortsTitle: "Porty",

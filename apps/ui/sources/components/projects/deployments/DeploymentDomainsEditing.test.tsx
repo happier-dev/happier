@@ -1852,6 +1852,31 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  it('says where the name points while no address of this server can confirm it yet', async () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = { ...base, content: { ...base.content, ingress: undefined } };
+    // The first address: the name resolves, but Caddy, which answers the connection test, starts only with an address.
+    const previewDomainDns = vi.fn(async () => ({ ok: true, environmentId: detail.environment.id,
+      dnsHealth: dnsHealth('unknown', 'dns_public_listener_unavailable'),
+      dnsComparison: { expectedIpv4: null, answered: { A: ['192.0.2.1'], AAAA: [] } } }));
+    const { screen, controller, settle } = await renderDomains(detail, [], { ...domainActions(detail), previewDomainDns });
+    try {
+      expect(await settle(id)).not.toBeNull();
+      await screen.pressByTestIdAsync(id);
+      await act(async () => {
+        screen.changeTextByTestId(`${id}.host`, 'app.example.test');
+        screen.changeTextByTestId(`${id}.service`, 'web');
+        screen.changeTextByTestId(`${id}.port`, '3000');
+      });
+      await screen.pressByTestIdAsync(`${id}.dns.action`);
+      expect(await settle(`${id}.dns.resolves`)).not.toBeNull();
+      const text = screen.getTextContent();
+      expect(text).toContain(t('projects.deployments.domainDnsResolves', { host: 'app.example.test', records: '192.0.2.1' }));
+      expect(text).not.toContain(t('projects.deployments.domainDnsUnavailable', { host: 'app.example.test' }));
+      expect(screen.findByTestId('deployment-domain-dns-comparison')).toBeNull();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('says on the row when the saved address does not reach this Machine yet', async () => {
     const detail = createDeploymentEnvironmentDetailV1();
     const known = domain('elsewhere', 'shop.example.com');

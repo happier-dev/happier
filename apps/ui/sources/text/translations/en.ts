@@ -24458,6 +24458,8 @@ const enProjects = {
       domainDnsElsewhereBody: ({ machine }: { machine: string }) => `It resolves, but ${machine} didn’t receive the check. The record may point elsewhere, or a proxy or firewall answers for it.`,
       domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} reaches ${machine}`,
       domainDnsUnavailable: ({ host }: { host: string }) => `Couldn’t check DNS for ${host}`,
+      domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} points to ${records}`,
+      domainDnsResolvesBody: ({ machine }: { machine: string }) => `That should be the public address of ${machine}; if it isn’t, change the record at your DNS provider. Happier tests the connection once the address is added.`,
       domainDnsRowMissing: "No DNS record yet",
       domainDnsRowElsewhere: "DNS points elsewhere",
       addPortsTitle: "Ports",

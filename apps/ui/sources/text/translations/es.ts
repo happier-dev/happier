@@ -22034,6 +22034,8 @@ settingsSession: {
         domainDnsElsewhereBody: ({ machine }: { machine: string }) => `Se resuelve, pero ${machine} no recibió la comprobación. El registro puede apuntar a otro sitio, o responde un proxy o un cortafuegos.`,
         domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} llega a ${machine}`,
         domainDnsUnavailable: ({ host }: { host: string }) => `No se pudo comprobar el DNS de ${host}`,
+        domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} apunta a ${records}`,
+        domainDnsResolvesBody: ({ machine }: { machine: string }) => `Debería ser la dirección pública de ${machine}; si no lo es, cambia el registro en tu proveedor de DNS. Happier prueba la conexión cuando se añade la dirección.`,
         domainDnsRowMissing: "Aún sin registro DNS",
         domainDnsRowElsewhere: "El DNS apunta a otro sitio",
         addPortsTitle: "Puertos",

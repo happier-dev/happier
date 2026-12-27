@@ -1131,6 +1131,13 @@ function DomainDnsCheck(props: Readonly<{
   const state = current?.status === 'failed' ? 'unavailable' : current?.readiness.state ?? 'not_checked';
   const comparison = current?.status === 'checked' ? current.comparison : undefined;
   const mismatch = current?.status === 'checked' && current.readiness.reason === 'dns_mismatch';
+  // Caddy answers the connection test and starts with the first address: until then the record itself is what is known.
+  const records = current?.status === 'checked' && current.readiness.reason === 'dns_public_listener_unavailable'
+    ? [...(comparison?.answered.A ?? []), ...(comparison?.answered.AAAA ?? [])] : [];
+  if (records.length > 0)
+    return <SurfaceStateCard testID={`${testID}.resolves`} kind="empty" size="line"
+      title={t('projects.deployments.domainDnsResolves', { host, records: records.join(', ') })}
+      reason={t('projects.deployments.domainDnsResolvesBody', { machine: props.machine })} action={again} />;
   const comparisonDetails = mismatch || comparison?.expectedIpv4 === null
     ? <DomainDnsComparison mismatch={mismatch} comparison={comparison} generated={content.addressKind === 'generatedCaddy'} />
     : null;

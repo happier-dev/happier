@@ -22145,6 +22145,8 @@ settingsSession: {
             domainDnsElsewhereBody: ({ machine }: { machine: string }) => `Der Name wird aufgelöst, aber ${machine} hat die Prüfung nicht erhalten. Der Eintrag zeigt vielleicht woandershin, oder ein Proxy oder eine Firewall antwortet.`,
             domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} erreicht ${machine}`,
             domainDnsUnavailable: ({ host }: { host: string }) => `DNS für ${host} konnte nicht geprüft werden`,
+            domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} zeigt auf ${records}`,
+            domainDnsResolvesBody: ({ machine }: { machine: string }) => `Das sollte die öffentliche Adresse von ${machine} sein; wenn nicht, ändere den Eintrag bei deinem DNS-Anbieter. Happier prüft die Verbindung, sobald die Adresse hinzugefügt ist.`,
             domainDnsRowMissing: "Noch kein DNS-Eintrag",
             domainDnsRowElsewhere: "DNS zeigt woandershin",
             addPortsTitle: "Ports",

@@ -21916,6 +21916,8 @@ settingsSession: {
         domainDnsElsewhereBody: ({ machine }: { machine: string }) => `Le nom se résout, mais ${machine} n’a pas reçu la vérification. L’enregistrement pointe peut-être ailleurs, ou un proxy ou un pare-feu répond à sa place.`,
         domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} atteint ${machine}`,
         domainDnsUnavailable: ({ host }: { host: string }) => `Impossible de vérifier le DNS de ${host}`,
+        domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} pointe vers ${records}`,
+        domainDnsResolvesBody: ({ machine }: { machine: string }) => `Ce doit être l’adresse publique de ${machine} ; sinon, modifiez l’enregistrement chez votre fournisseur DNS. Happier teste la connexion une fois l’adresse ajoutée.`,
         domainDnsRowMissing: "Pas encore d’enregistrement DNS",
         domainDnsRowElsewhere: "Le DNS pointe ailleurs",
         addPortsTitle: "Ports",

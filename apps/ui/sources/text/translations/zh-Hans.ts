@@ -21664,6 +21664,8 @@ settingsSession: {
         domainDnsElsewhereBody: ({ machine }: { machine: string }) => `域名可以解析，但 ${machine} 没有收到检查。记录可能指向别处，或由代理或防火墙代为响应。`,
         domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} 能到达 ${machine}`,
         domainDnsUnavailable: ({ host }: { host: string }) => `无法检查 ${host} 的 DNS`,
+        domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} 指向 ${records}`,
+        domainDnsResolvesBody: ({ machine }: { machine: string }) => `这应该是 ${machine} 的公网地址；如果不是，请在你的 DNS 提供商处修改记录。添加该地址后，Happier 会测试连接。`,
         domainDnsRowMissing: "还没有 DNS 记录",
         domainDnsRowElsewhere: "DNS 指向别处",
         addPortsTitle: "端口",
