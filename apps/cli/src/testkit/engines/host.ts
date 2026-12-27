@@ -386,13 +386,14 @@ export async function openSession(
     createInvocationServices: services(engine), createSessionHostServiceOwners: () => ({ ...createSessionHostServiceOwners(), ...engine.sessionOwners }),
     sessionInput: buildPluginSessionBindingInput({
       credentials, directory: engine.cwd,
-      backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode, sessionConfigOptionOverrides: options(engine),
+      backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode,
+      ...(stored ? {} : { sessionConfigOptionOverrides: options(engine) }),
       ...(resume ? { resume } : {}),
       environmentVariables: { ...nativeHome, ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
     }),
   });
   const opened = await plan.config.createSessionRuntime({
-    directory: engine.cwd, metadata: {}, machineId: homeSession?.machineId ?? 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
+    directory: engine.cwd, metadata: stored ?? {}, machineId: homeSession?.machineId ?? 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
     permissionHandler, getPermissionMode: () => permissionMode, setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
   } as never);
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
