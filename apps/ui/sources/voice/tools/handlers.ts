@@ -527,7 +527,7 @@ export function createVoiceToolHandlers(
               import('@/voice/visual/voiceWaitingRequest'), import('@/voice/context/spokenApprovalQuestion')]);
             const { settings } = storage.getState();
             const started = await settleAskedAction({ result, actionId: id, requestId: actionRequestId, scope: account, ask, onAnswered,
-              ...(!recordingStart && ctx?.turnOrigin === 'person' && selectVoiceCanApproveRequests(settings) ? { readSpokenQuestion: (artifactId, reading) =>
+              ...(selectVoiceCanApproveRequests(settings) ? { readSpokenQuestion: (artifactId, reading) =>
                 readSpokenApprovalQuestion({ artifactId, account: reading, input: operands, prefs: readVoicePrivacySettings(settings) }) } : {}) });
             if (recordingStart && started.ok) feature.followComputerRecording(share, started.result, operands.durationMs);
             return started;
@@ -541,8 +541,8 @@ export function createVoiceToolHandlers(
           }
           return result;
         };
-        // The person may be asked first. The picture after a step belongs to that step, and ending a recording asks nobody.
-        return share && actionRequestId && !refresh && id !== COMPUTER_RECORDING_ACTION_IDS_V1.stop
+        // Requests for the picture after input use the same waiting card. Ending a recording asks nobody.
+        return share && actionRequestId && id !== COMPUTER_RECORDING_ACTION_IDS_V1.stop
           ? feature.waitingRequests.follow({ actionId: id, input: operands, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
             subject: share.signal, cardKey: id, run: async ({ signal, ask, isWanted, onSending }) => {
               const result = await run(signal, ask, onSending);
@@ -573,6 +573,9 @@ export function createVoiceToolHandlers(
       if (!value || (!sentInput && !(capture && value.status === 'captured'))) return format(result);
       try {
         const fresh = sentInput ? await runComputer(COMPUTER_CAPTURE_ACTION_ID, {}, true) : result;
+        // The input was sent. A picture that would ask first is left out; looking again asks with its own card.
+        const pendingPicture = sentInput && fresh.ok ? asPlainObject(fresh.result)?.artifactId : null;
+        if (typeof pendingPicture === 'string') await feature.waitingRequests.withdraw(pendingPicture);
         if (!ctx?.attachImage) return format({ ...result, result: { ...value, imageStatus: 'unsupported' } });
         const receipt = fresh.ok ? asPlainObject(fresh.result) : null;
         const captureId = receipt?.status === 'captured' && typeof receipt.captureId === 'string' ? receipt.captureId : null;

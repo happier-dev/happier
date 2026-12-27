@@ -745,7 +745,7 @@ export async function registerVoiceVisualFeature(
             if (computer && !computer.signal.aborted) {
                 if (computer.access !== 'use') return;
                 if (control === 'continue' && options?.continueOnlyIfHeld && !computerWorkIsHeld(computer)) return false;
-                const { accountScope, source: { machineId }, signal } = computer;
+                const { accountScope, source: { machineId, target, provider }, sourceId, signal } = computer;
                 const client = createComputerControlClient({
                     serverId: accountScope.serverId, machineId,
                     source: { kind: 'machine-person', personId: accountScope.accountId },
@@ -753,7 +753,8 @@ export async function registerVoiceVisualFeature(
                     ...context, expectedAccountId: accountScope.accountId,
                     externalActionTarget: { kind: 'machine', machineId }, signal,
                 }));
-                const outcome = await (control === 'continue' ? client.handBack() : client.interrupt());
+                const identity = { target, provider, sourceId };
+                const outcome = await (control === 'continue' ? client.handBack(identity) : client.interrupt(identity));
                 publishComputerControlResult(computer, outcome);
                 return control === 'continue' ? true : undefined;
             }

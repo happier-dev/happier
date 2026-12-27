@@ -1,4 +1,4 @@
-import { ComputerActionResultV1Schema, ComputerCaptureResponseV1Schema, ComputerControlStatusResponseV1Schema, ComputerOpenSettingsResponseV1Schema, ComputerSelectedTargetResponseV1Schema, ComputerTargetsListResponseV1Schema, type ComputerActionResultV1, type ComputerAccessV1, type ComputerCaptureResponseV1, type ComputerControlStatusResponseV1, type ComputerSelectedTargetResponseV1, type ComputerTargetsListResponseV1, type ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
+import { ComputerActionResultV1Schema, ComputerCaptureResponseV1Schema, ComputerControlStatusResponseV1Schema, ComputerOpenSettingsResponseV1Schema, ComputerSelectedTargetResponseV1Schema, ComputerTargetsListResponseV1Schema, type ComputerActionResultV1, type ComputerAccessV1, type ComputerCaptureResponseV1, type ComputerControlStatusResponseV1, type ComputerSelectedTargetResponseV1, type ComputerTargetsListResponseV1, type ComputerTargetRequestV1, type ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computerSourceIdentityKeyV1, resolveComputerAccess, type ComputerSourceIdentityV1 } from '@happier-dev/protocol/computer/v1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -36,6 +36,8 @@ export type ComputerScope = ComputerSessionScope | ComputerMachinePersonScope;
 function sourceIdentity(scope: ComputerScope): ComputerSourceIdentityV1 {
     return 'source' in scope ? scope.source : { kind: 'session' as const, sessionId: scope.sessionId };
 }
+
+type SharedComputerIdentity = Required<Pick<ComputerTargetRequestV1, 'target' | 'provider' | 'sourceId'>>;
 
 export type ComputerActionExecute = (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 
@@ -95,8 +97,10 @@ export function createComputerControlClient(scope: ComputerScope, execute: Compu
         openSettings: (permission: 'capture' | 'input') => run(
             'computer.permissions.openSettings', { ...machine, permission }, ComputerOpenSettingsResponseV1Schema),
         status: () => run<ComputerControlStatusResponseV1>('computer.control.status', machine, ComputerControlStatusResponseV1Schema),
-        interrupt: () => run<ComputerActionResultV1>('computer.control.interrupt', machine, ComputerActionResultV1Schema),
-        handBack: () => run<ComputerActionResultV1>('computer.control.handBack', machine, ComputerActionResultV1Schema),
+        interrupt: (identity?: SharedComputerIdentity) => run<ComputerActionResultV1>(
+            'computer.control.interrupt', { ...machine, ...identity }, ComputerActionResultV1Schema),
+        handBack: (identity?: SharedComputerIdentity) => run<ComputerActionResultV1>(
+            'computer.control.handBack', { ...machine, ...identity }, ComputerActionResultV1Schema),
         /** A fresh look at the window by the person: what confirms an unconfirmed stop. */
         observe: (identity?: Readonly<{ target: ComputerTargetV1; sourceId: string }>) => run<ComputerCaptureResponseV1>(
             'computer.capture', { ...machine, ...identity }, ComputerCaptureResponseV1Schema),

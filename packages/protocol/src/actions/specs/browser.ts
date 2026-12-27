@@ -777,7 +777,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.workspace.open': { uiConfirmation: 'direct' },
     'browser.view.open': { uiConfirmation: 'direct' },
     'browser.view.setViewport': { uiConfirmation: 'direct', agentDefault: 'authority', directSurfaces: ['mcp'] },
-    'browser.automation.cancelActive': { agentDefault: 'authority', requiredSurfaces: ['agent', 'plugin', 'api', 'voice'], directSurfaces: ['mcp'] },
+    'browser.automation.cancelActive': { agentDefault: 'authority', requiredSurfaces: ['agent', 'plugin', 'api'], directSurfaces: ['mcp', 'voice'] },
     'browser.control.takeControl': { agentDefault: 'authority' },
     'browser.control.handBack': { agentDefault: 'authority' },
     'browser.context.capturePage': { agentDefault: 'egress' },

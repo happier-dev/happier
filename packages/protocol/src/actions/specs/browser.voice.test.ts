@@ -85,11 +85,15 @@ describe('Standalone Browser Actions on Voice', () => {
     },
   );
 
-  it('keeps the existing authority approval on cancellation when invoked from Voice', () => {
+  it('cancels from Voice directly by default and honors a saved Ask', () => {
     const actionId = 'browser.automation.cancelActive';
     const spec = findVoiceExecutionActionSpec(actionId);
     expect(spec?.id).toBe(actionId);
-    expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), context: voice, settings }).required).toBe(true);
+    expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), context: voice, settings }).required).toBe(false);
+    expect(resolveActionApprovalRouting({
+      actionId, spec: getActionSpec(actionId), context: voice,
+      settings: normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['voice'] } } }),
+    }).required).toBe(true);
   });
 
   it('honors policy refusal and keeps unrelated privileged Browser Actions out of Voice', () => {
