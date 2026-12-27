@@ -26,9 +26,8 @@ vi.mock('react-native', async () => vi.importActual('react-native-web'));
  * The transcript arms exactly this path in production - `ChatListInternal` wires
  * `getItemSizeVersion` to the row-shell signature and `getEstimatedItemSize` to the
  * signature-keyed measured-height cache - so a row returning to a shape the cache already
- * knows measures to precisely its estimate. That is the case the second test covers: the
- * measurement reports no change, nothing schedules a position walk, and the absolute
- * `updateTotalSize` writer that would otherwise paper over the leak never runs.
+ * knows can measure to precisely its estimate. Placement must still catch up if the new
+ * estimate replaced the size that was used to position the following rows.
  */
 
 type SizedRow = Readonly<{ id: string }>;
@@ -331,6 +330,68 @@ describe('Legend item-size-version accounting', () => {
         expect(renderRow.mock.calls.length - renders).toBe(0);
     });
 
+    it.each([false, true])('keeps parked rows contiguous after local resizing (version changed: %s)', async (changeVersion) => {
+        const index = 15;
+        const item = DATA[index];
+        const reply = DATA[index + 1];
+        const replyHeight = 3_900;
+        measuredHeights.set(reply.id, replyHeight);
+        estimateBySignature.set(signatureOf(reply), replyHeight);
+        await act(async () => { root.render(renderList()); });
+        await settle();
+        await act(async () => { void listRef.current!.scrollToOffset({ offset: index * ROW_HEIGHT, animated: false }); });
+        await settle();
+        const scroller = container.querySelector<HTMLElement>('[style*="overflow-y: auto"], [style*="overflow: auto"]')!;
+        expect(scroller.scrollTop).toBe(index * ROW_HEIGHT);
+        const assertContiguous = () => {
+            const mounted = [...container.querySelectorAll<HTMLElement>('[data-row-id]')].map((node) =>
+                DATA.findIndex((item) => item.id === node.dataset.rowId));
+            expect(mounted).toEqual(expect.arrayContaining([index, index + 1]));
+            const state = listRef.current!.getState();
+            expect(state.data).toBe(DATA);
+            const adjacent = mounted.filter((i) => mounted.includes(i + 1)).sort((a, b) => a - b);
+            expect(adjacent.map((i) => ({
+                row: i,
+                delta: state.positionAtIndex(i + 1)! - state.positionAtIndex(i)! - heightOf(DATA[i]),
+            }))).toEqual(adjacent.map((i) => ({ row: i, delta: 0 })));
+        };
+        assertContiguous();
+        let revision = 0;
+        const resize = (height: number) => {
+            measuredHeights.set(item.id, height);
+            if (changeVersion) {
+                rowVersions.set(item.id, String(++revision));
+                estimateBySignature.set(signatureOf(item), height);
+            }
+        };
+        for (const height of [194, ROW_HEIGHT]) {
+            resize(height);
+            await settle(2);
+            expect(listRef.current!.getState().sizes.get(item.id)).toBe(height);
+            assertContiguous();
+        }
+
+        // Two observer deliveries before the next layout frame, the second with the reply growing.
+        await act(async () => {
+            resize(194);
+            flushResizeObservers();
+            resize(ROW_HEIGHT);
+            measuredHeights.set(reply.id, replyHeight + 60);
+            flushResizeObservers();
+        });
+        await settle(2);
+        expect(listRef.current!.getState().sizes.get(item.id)).toBe(ROW_HEIGHT);
+        expect(listRef.current!.getState().sizes.get(reply.id)).toBe(replyHeight + 60);
+        assertContiguous();
+
+        resize(194);
+        measuredHeights.set(reply.id, replyHeight + 120);
+        await settle(2);
+        expect(listRef.current!.getState().sizes.get(item.id)).toBe(194);
+        expect(listRef.current!.getState().sizes.get(reply.id)).toBe(replyHeight + 120);
+        assertContiguous();
+    });
+
     it('publishes the measured content height after a version change that also changes the measurement', async () => {
         await act(async () => {
             root.render(renderList());
@@ -359,9 +420,8 @@ describe('Legend item-size-version accounting', () => {
 
         expect(listRef.current!.getState().contentLength).toBe(measuredContentHeight());
 
-        // The transcript's cache already knows this shape, so the row measures to exactly
-        // its estimate: the renderer sees no size change, schedules no position walk, and
-        // the absolute total writer never runs to hide a ledger error.
+        // The transcript's cache already knows this shape. The measured-size delta is zero
+        // against the new estimate, even though the row grew against its previous placement.
         await reshapeVersionedRow(RESHAPED_HEIGHT);
         await settle();
 
