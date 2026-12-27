@@ -23,7 +23,6 @@ import {
   resolveEffectiveSessionTmuxFromAccountSettings,
   type EffectiveSessionTmuxResolution,
 } from '@/session/attach/resolveEffectiveSessionTmuxFromAccountSettings';
-import { resolveCliSessionAttachBackendId } from '@/session/attach/resolveCliSessionAttachBackendId';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readSessionMetadataViews, readSessionRowsPredecessorHistory } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { fetchSessionsPage, RawSessionListRow } from '@/session/transport/http/sessionsHttp';
@@ -204,9 +203,8 @@ export async function buildAttachSelectionModelFromSessions(params: Readonly<
       && resolvedEligibility.attachScope === 'remote';
 
     if (isRemoteProviderAttach) {
-      const backendId = resolveCliSessionAttachBackendId(resolvedEligibility.metadata);
       remoteProviderMetadataBySessionId.set(rowModel.id, {
-        backendId: backendId ?? rowModel.agentId ?? UNKNOWN_CLI_SESSION_AGENT_LABEL,
+        backendId: resolvedEligibility.backendId,
         metadata: resolvedEligibility.metadata,
       });
     }
