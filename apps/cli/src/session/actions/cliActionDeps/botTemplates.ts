@@ -115,6 +115,10 @@ export function createCliBotTemplateActionDeps(
           const { store, authorizationHeaders } = requireArtifactAccess();
           return store.update({ ...input, authorizationHeaders });
         },
+        delete: (artifactId, options) => {
+          const { store, authorizationHeaders } = requireArtifactAccess();
+          return store.delete(artifactId, { ...options, authorizationHeaders });
+        },
       }),
       randomId: randomUUID,
       resolvePluginRelease: async (source, _context, _signal, purpose) => {

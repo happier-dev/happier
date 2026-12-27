@@ -30,7 +30,10 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
-import { createAccountSealCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountSealCurrentnessFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1,
+  projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1, SessionMetadataOwnerPatchV1Schema,
+  SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from './widgetApproval.testkit';
@@ -117,11 +120,35 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
     acceptedBase: { serverId: homeId, artifactId: baseId }, skillIds: {}, mcpServerIds: {}, follow: true,
     installedRole: { id: roleId, revision: { headerVersion: 1, bodyVersion: 1 } },
     installedPreset: { id: presetId, revision: 1 } } } });
-  app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({ id: sessionId,
+  let session = createSessionRecordFixture({ id: sessionId,
     encryptionMode: mode, metadata: resource.mode === 'plain' ? JSON.stringify(metadata) : encode(metadata),
     dataEncryptionKey: resource.mode === 'plain' ? null : resource.dataEncryptionKey,
     effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
-      capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } }) }));
+      capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+  let failSettlement = true;
+  let baseRetired = false;
+  app.get(`/v2/sessions/${sessionId}`, async () => ({ session }));
+  app.post('/v2/sessions/read-batch', async request =>
+    createSessionReadBatchResponseFixture({ request: request.body, sessions: [session] }));
+  app.patch(`/v2/sessions/${sessionId}`, async (request, reply) => {
+    if (failSettlement) return reply.code(403).send({ error: 'forbidden' });
+    const patch = SessionMetadataOwnerPatchV1Schema.parse(request.body);
+    expect(patch.expectedOwnerMetadata).toEqual(session.ownerMetadata);
+    session = { ...session, ownerMetadata: patch.ownerMetadata, metadata: patch.sharedMetadata.ciphertext,
+      metadataVersion: session.metadataVersion + 1, agentState: patch.agentState.ciphertext,
+      agentStateVersion: (session.agentStateVersion ?? 0) + 1 };
+    return SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+      sharedMetadata: { version: session.metadataVersion }, agentState: { version: session.agentStateVersion } });
+  });
+  app.delete(`/v1/artifacts/${baseId}`, async request => {
+    expect(request.headers.authorization).toBe(`Bearer ${token}`);
+    if (session.ownerMetadata?.t !== 'plain') throw new Error('Expected plain private metadata');
+    const persisted = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(session.metadata!),
+      ownerMetadata: session.ownerMetadata.v });
+    expect(persisted.work).toMatchObject({ templateInstance: { acceptedVersion: upstream.version } });
+    baseRetired = true;
+    return { success: true };
+  });
   const roleContext = createSessionRoleContext({ readMetadata: () => metadata, readOrganization: async () => ({}),
     readRoleSources: createRoleSourceReader({}), readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
     readAppliedChildSelection: () => ({ status: 'applied', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
@@ -193,5 +220,23 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
       upstream: { release: { version: '1.1.0' } }, instance: { acceptedVersion: '1.0.0' },
       startsAs: { role: { id: roleId }, preset: { id: presetId } },
     } });
+    if (mode === 'plain') {
+      const owner = createSessionOwnerMetadataV1({ metadata });
+      if (!owner.ok) throw new Error('Invalid owner metadata fixture');
+      session = { ...session, metadataLayoutVersion: 1, ownerAccountId: accountId, active: false, share: null,
+        metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })),
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata) };
+      const apply = () => runWithServerHttpBaseUrl(endpoint, () => executor.execute('template.updates.apply', input, {
+        surface: 'cli', authority: 'present_user', defaultSessionId: sessionId, serverId: homeId, serverIdentityId: homeId,
+      }));
+      const refused = await apply();
+      expect(refused).toMatchObject({ ok: false });
+      expect(requests, JSON.stringify(refused)).toContain(`PATCH /v2/sessions/${sessionId}`);
+      expect(baseRetired).toBe(false);
+      failSettlement = false;
+      const settled = await apply();
+      expect(settled, JSON.stringify({ settled, requests })).toMatchObject({ ok: true, result: { acceptedVersion: upstream.version } });
+      expect(baseRetired).toBe(true);
+    }
   } finally { lifetime.abort(); restore(); await app.close(); }
 });
