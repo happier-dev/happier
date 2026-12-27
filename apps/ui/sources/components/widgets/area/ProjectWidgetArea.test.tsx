@@ -1308,10 +1308,20 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
     | undefined;
   let sourceRevoked = false;
   let attachedArtifactId = '';
+  const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+  const { createUsageQueryBatchFetchBoundary } = await import('@/dev/testkit/harness/usageQueryBatchHttpBoundary');
+  const usageAuthorizations: (string | null)[] = [];
   const connection = await restoreServerAccountForTest({
     serverUrl: 'https://project-widget-shared.test',
     accountId: 'viewer',
-    request: async (input, init) => {
+    request: createUsageQueryBatchFetchBoundary(async (input, init) => {
+      if (new URL(String(input)).pathname === '/v2/usage/query') {
+        usageAuthorizations.push(new Headers(init?.headers).get('authorization'));
+        const totals = { eventCount: 1,
+          tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
+          cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } };
+        return Response.json({ v: 1, totals, breakdowns: { agent: [{ key: 'codex', ...totals }] } });
+      }
       if (
         new URL(String(input)).pathname === '/v1/projects/sources/team-source'
       )
@@ -1368,7 +1378,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
         });
       return new URL(String(input)).pathname.startsWith('/v1/artifacts') && area
         ? area.request(input, init) : fallback.request(input, init);
-    },
+    }),
   });
   const restoreLoader = await installRealActionExecutorModuleLoader();
   try {
@@ -1400,6 +1410,17 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
       displayName: 'Owner dashboard About',
       bindings: { checkout: { kind: 'context' as const, slot: 'checkout' } },
     };
+    const usageInstance = {
+      v: 1 as const,
+      id: 'shared-usage',
+      definition: { kind: 'builtin' as const, id: 'usage_period_summary' },
+      bindings: {
+        period: { kind: 'value' as const, value: { startMs: 1000 } },
+        session: { kind: 'value' as const, value: null },
+        metric: { kind: 'value' as const, value: 'tokens' },
+        costBasis: { kind: 'value' as const, value: 'auto' },
+      },
+    };
     area = createLayoutArtifactHttpBoundary('owner', {
       artifactId,
       kind: 'widget-area-layout.v1',
@@ -1415,7 +1436,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
       v: 1,
       surface: storedSurface,
       name: 'Owner release dashboard',
-      items: [{ kind: 'widget', instance, area: 'main' }],
+      items: [{ kind: 'widget', instance, area: 'main' }, { kind: 'widget', instance: usageInstance, area: 'main' }],
     });
     area.setCallerAccess('view');
     const { useProjectWidgetAreaBinding } = await import('./ProjectWidgetArea');
@@ -1485,6 +1506,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
       await import('@/components/widgets/InstalledWidgetSurface');
     const { AppShellPluginUiProjectionValueProvider } =
       await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { HappierDataMetric } = await import('@happier-dev/plugin-ui/presentation');
     const wrap = (content: React.ReactNode) => (
       <AppShellPluginUiProjectionValueProvider
         value={{
@@ -1501,7 +1523,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
           reloadConnectedAccountProjection: () => {},
         }}
       >
-        {content}
+        <InjectedAuthProvider credentials={connection.credentials}>{content}</InjectedAuthProvider>
       </AppShellPluginUiProjectionValueProvider>
     );
     const contentNode = {
@@ -1529,6 +1551,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
           const id = element.props.testID;
           if (
             id === 'project-overview-main.widget.shared-summary' ||
+            id === 'project-overview-main.widget.shared-usage' ||
             id === 'project-overview-aside.widget.shared-summary'
           ) {
             return {
@@ -1553,6 +1576,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
     // The host renderer supplies geometry but does not dispatch the browser's layout event.
     await act(async () => {
       screen.findHostByTestId('project-overview-main.widget.shared-summary')!.props.onLayout();
+      screen.findHostByTestId('project-overview-main.widget.shared-usage')!.props.onLayout();
     });
     await vi.waitFor(() => {
       const bodyId = 'project-overview-main.widget.shared-summary.body';
@@ -1583,6 +1607,14 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
       ).not.toBeNull(),
     );
     expect(screen.findByTestId('project-overview-main.widget.code')).toBeNull();
+    await vi.waitFor(() => {
+      const refusal = screen.findAllByType(ConfiguredWidgetRefusal)
+        .find(node => node.props.testID === 'project-overview-main.widget.shared-usage.body');
+      expect(refusal?.props.resolution ?? null).toBeNull();
+      expect(screen.findAllByType(HappierDataMetric).map(node => node.props.value)).toContain(15);
+    });
+    expect(usageAuthorizations.length).toBeGreaterThan(0);
+    expect(usageAuthorizations.every(value => value === `Bearer ${connection.credentials.token}`)).toBe(true);
     const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
     const { WidgetAboutPanel } = await import('@/components/widgets/definitions/WidgetAboutPanel');
     const menu = screen.findAllByType(ItemRowActions).find(node =>
@@ -1611,6 +1643,8 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
         screen.findByTestId('project-overview-main.widget.shared-summary'),
       ).toBeNull(),
     );
+    expect(screen.findByTestId('project-overview-main.widget.shared-usage')).toBeNull();
+    expect(screen.findAllByType(HappierDataMetric)).toHaveLength(0);
     expect(
       await priorPublicationPort.execute({
         actionId: 'widgets.item.rename',
