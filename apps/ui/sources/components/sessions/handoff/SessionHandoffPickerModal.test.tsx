@@ -2018,6 +2018,17 @@ describe('SessionHandoffPickerModal', () => {
             expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeTruthy();
             await screen.unmount();
         });
+
+        it('says it for a Session that is not encrypted when the other computer is Restricted', async () => {
+            shareMachine('machine_target', { accessClass: 'restricted' });
+            sessionsByIdState.sess_1.encryptionMode = 'plain';
+            sessionsState[0].encryptionMode = 'plain';
+            const { screen, choose } = await open();
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
+            expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeNull();
+            await screen.unmount();
+        });
     });
 
     it('never probes the engine when the chosen workspace action does not need it', async () => {

@@ -176,6 +176,21 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     expect(result).toMatchObject(expected);
   });
 
+  // The computer gets nothing of a Restricted guest's Account, so it couldn't go on with their conversation.
+  it.each([
+    { actor: 'guest', role: 'use', placement: 'member', accessClass: 'restricted', refused: true },
+    { actor: 'guest', role: 'manage', placement: 'daemon', accessClass: 'restricted', refused: true },
+    { actor: 'guest', role: 'use', placement: 'member', accessClass: 'full', refused: false },
+    { actor: 'guest', role: 'manage', placement: 'daemon', accessClass: 'full', refused: false },
+    { actor: 'owner', role: 'manage', placement: 'daemon', accessClass: 'restricted', refused: false },
+  ] as const)('to it: $actor ($role, $placement, $accessClass) refused before the source stops: $refused', async ({ actor, role, placement, accessClass, refused }) => {
+    const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
+    expect(await computer(placement).call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+      { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted' },
+      contextOf(actor, role, { handoffAdmission: ends, handoffPreflight: { workspaceTargetAdmission: { machineAdmission: { effectiveAccessClass: accessClass } } } })))
+      .toMatchObject(refused ? { ok: false, errorCode: 'handoff_guest_unsupported', error: expect.stringMatching(/Restricted.*recap/u) } : { protocolVersion: 3 });
+  });
+
   it.each([
     { actor: 'guest', role: 'use', placement: 'member', member: true, refused: true },
     { actor: 'guest', role: 'manage', placement: 'member', member: true, refused: true },

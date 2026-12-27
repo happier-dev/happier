@@ -10,3 +10,8 @@ export function readForeignMachineRole(machine: Pick<Machine, 'access'> | null |
     const access = machine?.access;
     return accountId && access && access.custodian.accountId !== accountId ? access.role : undefined;
 }
+
+/** Another Account's machine that gets nothing of this person's Account, whatever their role there. */
+export function isForeignMachineRestricted(machine: Pick<Machine, 'access' | 'accessClass'> | null | undefined, accountId: string | undefined): boolean {
+    return readForeignMachineRole(machine, accountId) !== undefined && machine?.accessClass === 'restricted';
+}

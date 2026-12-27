@@ -34,11 +34,13 @@ export function movesSessionByRecap(input: Readonly<{
     session: NonNullable<Parameters<typeof getSessionStorageKind>[0]> & Pick<Session, 'encryptionMode'>;
     sourceRole?: MachineAccessRoleV1;
     targetRole?: MachineAccessRoleV1;
+    /** The source or the target is another person's Restricted computer. */
+    restricted: boolean;
     copy?: boolean;
 }>): boolean {
     if (getSessionStorageKind(input.session) === 'direct') return false;
     return input.session.encryptionMode === 'plain'
-        ? !input.copy && (input.sourceRole === 'use' || input.targetRole === 'use')
+        ? !input.copy && (input.restricted || input.sourceRole === 'use' || input.targetRole === 'use')
         : Boolean(input.copy || input.sourceRole || input.targetRole);
 }
 
@@ -83,6 +85,7 @@ export async function moveSessionByRecap(input: Readonly<{
     workspaceAction?: HandoffWorkspaceActionV1;
     settings: Pick<Settings, 'sessionReplayMaxSeedChars'>;
     readForeignMachineRole(machineId: string): MachineAccessRoleV1 | undefined;
+    isForeignMachineRestricted(machineId: string): boolean;
     opened: Readonly<{ session: MovableSession; machineId: string | null }>;
     readSession(): Promise<Readonly<{ session: MovableSession }>>;
     readDataKey(): Promise<Uint8Array | null>;
@@ -102,7 +105,8 @@ export async function moveSessionByRecap(input: Readonly<{
     if (!sourceMachineId) return null;
     const sourceRole = input.readForeignMachineRole(sourceMachineId);
     const targetRole = input.readForeignMachineRole(targetMachineId);
-    if (!movesSessionByRecap({ session, sourceRole, targetRole, copy: copy !== undefined })) return null;
+    const restricted = input.isForeignMachineRestricted(sourceMachineId) || input.isForeignMachineRestricted(targetMachineId);
+    if (!movesSessionByRecap({ session, sourceRole, targetRole, restricted, copy: copy !== undefined })) return null;
     if (!copy && sourceMachineId === targetMachineId) return failure('invalid_parameters', 'The Session already runs on this computer.');
     if (input.workspaceAction && input.workspaceAction.kind !== 'none') {
         return failure('unsupported_action', 'Files are not copied to or from another person\u2019s computer. Choose to move the Session without files.');

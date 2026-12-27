@@ -114,8 +114,9 @@ isn't possible is refused before anything stops.
 
 In 0.3 development builds, the Happier app moves a hosted session from or to somebody
 else's machine using a recap when your account is encrypted, or when your account is plain
-and your access to that machine is **Can use**. For a plain account with **Can manage**,
-the native handoff can transfer the Agent's own conversation.
+and your access to that machine is **Can use** or **Restricted**. For a plain account with
+**Can manage** and full access, the native handoff can transfer the Agent's own conversation.
+From the CLI, a native move to a Restricted machine is refused while the session still runs.
 
 The app shows when it will use a recap before you confirm. The Agent's own conversation
 stays on the first machine, and all your messages stay in the session. The recap comes
@@ -279,7 +280,7 @@ that preparation.
 ### A folder on another person's computer
 
 On the 0.3 development line, you can also move files to a computer that belongs to somebody
-else. You need **Can manage** on that computer. If the files come from a computer that isn't
+else. You need **Can manage** and full access on that computer. If the files come from a computer that isn't
 yours either, you need **Can manage** there too. The folder you name doesn't have to be one of
 the owner's Projects, and their Projects stay as they are. This doesn't apply to an encrypted
 account: its session moves with a recap and without files, as described above.

@@ -89,7 +89,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readManagedMachineSelectionName, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
+import { isForeignMachineRestricted, readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { movesSessionByRecap } from '@/sync/domains/sessionHandoff/moveSessionByRecap';
 import { SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED, SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
@@ -314,7 +314,8 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const foreignSource = sourceRole !== undefined;
     const movedSession = sessionRecord ?? sessionRenderable;
     const movesByRecap = Boolean(movedSession && movesSessionByRecap({ session: movedSession, sourceRole,
-        targetRole: readForeignMachineRole(selectedMachine, scope?.accountId) }));
+        targetRole: readForeignMachineRole(selectedMachine, scope?.accountId),
+        restricted: isForeignMachineRestricted(sourceMachine, scope?.accountId) || isForeignMachineRestricted(selectedMachine, scope?.accountId) }));
     const canAttemptSelectedMachine = managedTarget !== null || canAttemptMachineSpawn({ machine: selectedMachine, selectedMachineId, scope });
     const recentTargetPaths = useStableRecentPathsForMachine({
         machineId: selectedMachineId,

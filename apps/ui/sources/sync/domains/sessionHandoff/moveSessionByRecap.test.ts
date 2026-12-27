@@ -31,6 +31,7 @@ function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Ses
     const move = async (targetMachineId: string, overrides: Partial<MoveInput> = {}) => await moveSessionByRecap({
         targetMachineId, serverId: 'home', requestId: 'request-1', settings: { sessionReplayMaxSeedChars: 9000 },
         readForeignMachineRole: id => id === BENS ? 'manage' : undefined,
+        isForeignMachineRestricted: () => false,
         opened: { session: read(), machineId: stored.machineId ?? null },
         readSession: async () => ({ session: read() }),
         readDataKey: async () => createSessionDataKeyFixture(),
@@ -216,6 +217,15 @@ describe('moveSessionByRecap', () => {
         const world = sessionWorld({}, { encryptionMode: 'plain', currentStorageState: 'machine_only' });
         expect(await world.move(BENS, { readForeignMachineRole: () => 'use' })).toBeNull();
         expect(world.steps).toEqual([]);
+    });
+
+    it.each([[OWN, BENS], [BENS, OWN]])('uses the recap for a plain Session when the shared computer is Restricted, also with Can manage %s \u2192 %s', async (source, target) => {
+        const world = sessionWorld({ machineId: source }, { encryptionMode: 'plain' });
+        const access = { isForeignMachineRestricted: (id: string) => id === BENS, targetPath: '/home/ada/app' };
+        expect(await world.move(target, { ...access, workspaceAction: { kind: 'linked_workspace' } })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+        expect(world.steps).toEqual([]);
+        expect(await world.move(target, access)).toMatchObject({ ok: true });
+        expect(world.metadata().machineId).toBe(target);
     });
 
     it.each([[OWN, BENS], [BENS, OWN]])('keeps the native move for a plain Session with Can manage %s → %s', async (source, target) => {

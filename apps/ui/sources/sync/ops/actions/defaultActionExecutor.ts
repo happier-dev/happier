@@ -273,7 +273,7 @@ import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/pr
 import { classifyWorkspaceFileRpcError } from '@/sync/ops/machineWorkspaceFileRpcError';
 import { randomUUID } from '@/platform/randomUUID';
 import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions, readCurrentUiContextContributedActionSchemas } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
-import { createUiAccountAction, isUiAccountActionForeignMachine, readUiAccountActionForeignMachineRole, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
+import { createUiAccountAction, isUiAccountActionForeignMachine, isUiAccountActionForeignMachineRestricted, readUiAccountActionForeignMachineRole, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 import { executeAdmittedClientActionChildAtMachine, type AdmittedClientActionParent } from './admittedClientActionChild';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
 import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -1953,6 +1953,7 @@ function deferActionPort<T>(create: () => T): () => T {
     const { maxSeedChars, ...move } = input;
     return await moveSessionByRecap({ ...move, serverId, opened: { session: openedSession, machineId: openedTarget?.machineId ?? null }, readSession,
       readForeignMachineRole: machineId => readUiAccountActionForeignMachineRole(account, machineId),
+      isForeignMachineRestricted: machineId => isUiAccountActionForeignMachineRestricted(account, machineId),
       settings: maxSeedChars === undefined ? readAccountSettingsSnapshot() : { sessionReplayMaxSeedChars: maxSeedChars },
       readDataKey: async () => {
         const { readSessionDataKeyForMove } = await import('@/sync/api/session/sessionDataKeyEnvelopesApi');

@@ -103,7 +103,7 @@ describe("an encrypted Session moves to another person's computer", () => {
   });
 
   async function world(options: Readonly<{ onBens?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean;
-    sessionMode?: 'plain' | 'e2ee'; guestCanOnlyUse?: boolean; presetSource?: 'named' | 'crew';
+    sessionMode?: 'plain' | 'e2ee'; guestCanOnlyUse?: boolean; restricted?: boolean; presetSource?: 'named' | 'crew';
     launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }> }> = {}) {
     // Only the native dialog is replaced: it asks once before the first use of somebody else's computer.
     vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
@@ -167,7 +167,7 @@ describe("an encrypted Session moves to another person's computer", () => {
     sessions.replaceSession(SESSION, row);
 
     const ben = await bensInstallation();
-    const bensRow = { ...createPlainMachineRowFixture({ id: BENS, accountId: 'ben' }), accessClass: 'full' as const, installationId: INSTALLATION,
+    const bensRow = { ...createPlainMachineRowFixture({ id: BENS, accountId: 'ben' }), accessClass: options.restricted ? 'restricted' as const : 'full' as const, installationId: INSTALLATION,
       installationPublicKey: ben.installationRecipient.installationPublicKey,
       access: { custodian: { accountId: 'ben', displayName: 'Ben' }, role: options.guestCanOnlyUse ? 'use' as const : 'manage' as const, resourceMode: 'plain' as const,
         accessState: 'ready' as const, sessionStart: 'scoped' as const } };
@@ -185,7 +185,7 @@ describe("an encrypted Session moves to another person's computer", () => {
       body: await createMachineReadBatchResponseFixture(body, id => rows.find(machine => machine.id === id) ?? null).json() }) });
     for (const machine of rows) homes.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine } });
     homes.answer(serverId, `GET /v1/machines/${BENS}/access`, { body: { machineId: BENS, custodian: bensRow.access.custodian,
-      access: { ...bensRow.access, effectiveAccessClass: 'full' },
+      access: { ...bensRow.access, effectiveAccessClass: bensRow.accessClass },
       canManage: !options.guestCanOnlyUse, grants: [], ownDirectGrant: false, ownAccessSources: [] } });
 
     connection = await restoreServerAccountForTest({ serverUrl: 'https://move.test', accountId: 'ada', serverIdentityId: HOME, credentials,
@@ -197,7 +197,7 @@ describe("an encrypted Session moves to another person's computer", () => {
           ?? (opensSession ? sessions.handle(url, init) : null) ?? await homes.request(url, init);
       }) });
     storage.getState().activateProfileScope({ serverId, accountId: 'ada' });
-    const machines = [createMachineFixture({ id: 'machine-own' }), createMachineFixture({ id: ownTarget }), createMachineFixture({ id: BENS, access: bensRow.access })];
+    const machines = [createMachineFixture({ id: 'machine-own' }), createMachineFixture({ id: ownTarget }), createMachineFixture({ id: BENS, access: bensRow.access, ...(options.restricted ? { accessClass: 'restricted' as const } : {}) })];
     storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])), machineListByServerId: { [serverId]: machines } });
     installSessionActionFixture({ homes, storage, serverId, session: { id: SESSION, active: true, encryptionMode: options.sessionMode ?? 'e2ee', metadata: openedMetadata } });
 
@@ -243,6 +243,11 @@ describe("an encrypted Session moves to another person's computer", () => {
         ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 1 } } : {}),
         machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
         installationRecipient: ben.installationRecipient } };
+    } });
+    // The Home signs the native move to somebody else's computer before the source hears of it.
+    homes.answer(serverId, 'POST /v1/actions/session.handoff/execution-authorization', { select: () => {
+      steps.push('native');
+      return { status: 403, body: { error: 'forbidden' } };
     } });
     homes.answer(serverId, 'POST /v1/actions/session.spawn_new', { select: body => {
       steps.push('start');
@@ -305,6 +310,12 @@ describe("an encrypted Session moves to another person's computer", () => {
     const result = await move();
     expect(result).toMatchObject({ ok: false, errorCode: 'account_encryption_mode_mismatch' });
     expect(steps).toEqual(['question']);
+  });
+
+  it.each([true, false])('never sends the Agent\u2019s own conversation of a plain Session to a Restricted computer (restricted: %s)', async restricted => {
+    const { move } = await world({ sessionMode: 'plain', withoutFolder: true, restricted });
+    await move();
+    expect(steps.includes('native')).toBe(!restricted);
   });
 
   it('moves a plain Session between the Account’s own computers when the Account is encrypted', async () => {

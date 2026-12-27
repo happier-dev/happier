@@ -417,6 +417,58 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     });
   });
 
+  it.each([
+    { custodian: 'target-owner', accessClass: 'restricted', refused: true },
+    { custodian: 'target-owner', accessClass: 'full', refused: false },
+    { custodian: 'person', accessClass: 'restricted', refused: false },
+  ] as const)('to a computer of $custodian ($accessClass) refused while the source still runs: $refused', async ({ custodian, accessClass, refused }) => {
+    await withTempDir('handoff-restricted-target-', async activeServerDir => {
+      const sessionId = `c${'r'.repeat(24)}`;
+      handoffSourceHttpBoundary(sessionId);
+      const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+      const machineAdmission = { actorAccountId: 'person', custodianAccountId: custodian, machineId: 'target',
+        installationId: 'target-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+      const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-root', binding: {
+        accountId: 'person', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'server-1', accountEncryptionMode: 'plain',
+        machineId: 'source', custodianAccountId: 'person', admittedMachineRole: 'manage', installationId: 'source-installation', actionId: 'session.handoff',
+        requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
+        handoffAdmission: { sessionId, sourceMachineId: 'source', targetMachineId: 'target',
+          sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
+      } });
+      vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { status: 200, data: { v: 1, token: 'target-preflight', binding: { ...root.binding,
+          machineId: 'target', installationId: 'target-installation', custodianAccountId: custodian, target: request.envelope.target,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+          handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+            workspaceTargetAdmission: { machineAdmission: { ...machineAdmission, effectiveAccessClass: accessClass }, accessClass,
+              ownership: custodian === 'person' ? 'owned' : 'foreign', destinationInstallation: { machineId: 'target',
+                installationId: 'target-installation', installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } } } } } };
+      });
+      const target = new RpcHandlerManager({ scopePrefix: 'target', localMachineId: 'target', encryptionMode: 'plain',
+        authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
+      registerMachineSessionHandoffRpcHandlers({ rpcHandlerManager: target, localMachineId: 'target', runtimeConfig: { activeServerDir },
+        readHandoffTargetMachineMetadata: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+        acquirePayloadTransport: async () => { throw new Error('Preflight attempted a payload transfer'); } });
+      const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1',
+        readCredentials: async () => ({ token: 'person-token', encryption: null }),
+        callMachine: async ({ method, request, externalAction }) => await target.invokeLocal(method, request, { rpcContext: {
+          callerInputAuthorization: externalAction?.context.externalActionExecutionAuthorization, machineAdmission } }),
+        handoffAuthorization: { sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }),
+          serverHttpBaseUrl: 'http://requester-home.invalid', readSourceInstallation: () => ({
+            machineId: 'source', installationId: 'source-installation', privateKey: keys.secretKey }) },
+        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never, bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
+      });
+      const start = vi.fn(async () => ({ ok: false as const, errorCode: 'source_started', error: 'source_started' }));
+      const result = await coordinate({ operationId: 'original-request',
+        actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'transfer' },
+        start, signal: new AbortController().signal, publishOwnerUpdate: vi.fn(),
+        context: { externalActionExecutionAuthorization: root } });
+      expect(result).toMatchObject({ ok: false, errorCode: refused ? 'handoff_guest_unsupported' : 'source_started' });
+      expect(start).toHaveBeenCalledTimes(refused ? 0 : 1);
+    });
+  });
+
   it.each(['refuses without sending requester custody', 'continuation', 'successful continuation', 'cancelled continuation', 'different custody root',
     'rotated signer', 'linked_workspace', 'relationship', 'retired_linked_workspace',
     'resume missing CLI', 'resume requester custody refusal', 'resume refused after nonce acceptance'] as const)(
