@@ -407,7 +407,6 @@ describe('DC-11 saved certificate health-check certificateRenewal producer', () 
         const caller = { pluginId: 'happier.machine.services', machineId: 'controller', materializationId: 'installed' };
         const basePublish = {
             sourceInstanceId: 'health:env-1',
-            sourceRevision: '1',
             checkId: 'cert-1',
             kind: 'certificate' as const,
             caller,

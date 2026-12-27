@@ -132,7 +132,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
     readPrivateOrigin?: HealthCheckFiniteLeafContextV1['readPrivateOrigin'];
     onDomainRemoved?(request: Readonly<{ serverId: string; environmentId: string; domainId: string; accountId: string;
         requester?: ExternalActionExecutionAuthorizationV1; signal: AbortSignal }>): Promise<boolean>;
-    onDomainResult?(input: Readonly<{ sourceInstanceId: string; sourceRevision: string; requesterAccountId?: string;
+    onDomainResult?(input: Readonly<{ sourceInstanceId: string; requesterAccountId?: string;
         caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
         checkId: string; kind: 'http' | 'certificate';
         subject: Readonly<{ kind: 'environment'; environmentId: string }>;
@@ -733,7 +733,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                                     return { kind: 'unknown' };
                                 }
                             };
-                            const observation = { sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision, requesterAccountId,
+                            const observation = { sourceInstanceId: request.sourceInstanceId, requesterAccountId,
                                 caller, occurrenceId: seed.occurrenceId, check: item.check, checkId: item.check.checkId,
                                 kind, subject, environment: environment.environment, targetLink: item.current.targetLink,
                                 domain: item.current.domain, observer, tlsKind: item.current.content.tls?.kind };

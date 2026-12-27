@@ -34,12 +34,12 @@ describe('current Domain edge through the installed Action and Resource watch', 
                 config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
             const proof = mounted.registry.currentDomainEdgeObservation;
             if (!proof) throw new Error('The installed registry did not own current Domain observation');
-            const publish = () => proof.publish({ sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
+            const publish = () => proof.publish({ sourceInstanceId: 'saved', checkId: check.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check, environment, targetLink, domain, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1000, 995, 'up') });
             publish();
-            const publishCertificate = () => proof.publish({ sourceInstanceId: 'saved', sourceRevision: '1', checkId: 'certificate', kind: 'certificate',
+            const publishCertificate = () => proof.publish({ sourceInstanceId: 'saved', checkId: 'certificate', kind: 'certificate',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check: HealthCheckDefinitionV1Schema.parse({ ...check, checkId: 'certificate', binding: domainBinding,
                     kind: { pluginId: 'happier.machine.services', localId: 'certificate' } }),
@@ -146,14 +146,14 @@ describe('current Domain edge through the installed Action and Resource watch', 
             const proof = mounted.registry.currentDomainEdgeObservation;
             if (!proof) throw new Error('The installed registry did not own current Domain observation');
             const publishOffPage = (status: 'up' | 'down', observedAt: number) => proof.publish({
-                sourceInstanceId: 'saved', sourceRevision: '1', checkId: offPageCheck.checkId, kind: 'http',
+                sourceInstanceId: 'saved', checkId: offPageCheck.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check: offPageCheck, environment, targetLink, domain: offPageDomain, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', observedAt, observedAt - 5, status),
             });
             publishOffPage('up', 1000);
             proof.publish({
-                sourceInstanceId: 'saved', sourceRevision: '1', checkId: selectedCertCheck.checkId, kind: 'certificate',
+                sourceInstanceId: 'saved', checkId: selectedCertCheck.checkId, kind: 'certificate',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check: selectedCertCheck, environment, targetLink, domain: selectedDomain, observer,
                 tlsKind: 'custom', result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'certificate', 2000, 1995, 'up',

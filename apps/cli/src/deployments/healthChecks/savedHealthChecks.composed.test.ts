@@ -89,16 +89,16 @@ async function adopted(sourceConfig: HealthCheckSourceConfigV1, observerMachineI
     const eventRef = { pluginId: caller.pluginId, localId: 'health-status' };
     const binding = { v: 1 as const, automationId: 'automation', triggerId: 'trigger', triggerRevision: 1,
         triggerKind: 'pluginEvent' as const, eventRef, sourceSelectorId: '11111111-1111-4111-8111-111111111111' };
-    const stored: AutomationEventStoredDefinitionProjectionV1 = {
+    const storedFor = (sourceConfig: HealthCheckSourceConfigV1): AutomationEventStoredDefinitionProjectionV1 => ({
         automationId: binding.automationId, triggerId: binding.triggerId, triggerRevision: 1, eventRef,
         sourceSelectorId: binding.sourceSelectorId, sourceContractVersion: 1,
         observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller }, payloadSchema: { type: 'object' },
         storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
             definition: { v: 1, sourceInstanceId: 'health:subject', sourceConfig, displayLabel: 'Service checks',
                 filter: null, maximumObservationAgeMs: null } }),
-    };
+    });
     const sourceCustody = { kind: 'managed' as const, immutableGenerationId: 'generation', installSource: 'archive' as const };
-    const readStoredDefinitions = vi.fn(async () => ({ kind: 'page', revision: '1', definitions: [stored], nextCursor: null,
+    const readStoredDefinitions = vi.fn(async () => ({ kind: 'page', revision: '1', definitions: [storedFor(sourceConfig)], nextCursor: null,
         eventDeclarationRelease: { release: { pluginId: caller.pluginId, version: '0.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}` } }));
     const owner = createAutomationEventAdoptedDefinitionSetHostV1({
         credentials: { token: 'fixture-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
@@ -115,7 +115,7 @@ async function adopted(sourceConfig: HealthCheckSourceConfigV1, observerMachineI
         occurrenceId: 'occurrence', sourceCustody, correlationId: 'correlation', surface: 'background', signal: invocationAbort.signal,
         retirementSignal: abort.signal,
         resolveCurrentPluginMaterializationRef: () => caller, isOccurrenceCurrent: () => true };
-    return { seed, owner, abort, invocationAbort, readStoredDefinitions, observer: { machineId: observerMachineId, installationId: 'installation' } };
+    return { seed, owner, abort, invocationAbort, readStoredDefinitions, storedFor, observer: { machineId: observerMachineId, installationId: 'installation' } };
 }
 
 const definition = (kind: string, config: HealthCheckSourceConfigV1['checks'][number]['config']) => ({
@@ -630,7 +630,7 @@ describe('saved source finite native producer binding', () => {
         expect(request).not.toHaveBeenCalled();
     });
 
-    it.each(['public healthy', 'public transport refused', 'legacy private binding missing', 'private header stall', 'private header stall across finite Action completion', 'private header stall across Environment withdrawal'] as const)(
+    it.each(['public healthy', 'public transport refused', 'legacy private binding missing', 'private header stall', 'private header stall across finite Action completion', 'private header stall across Environment withdrawal', 'private 503s across catalog adoption'] as const)(
         'keeps member coverage explicit for a saved Domain with %s', async mode => {
         const home = await createDeploymentSocketHome();
         const lifetime = new AbortController();
@@ -709,8 +709,10 @@ describe('saved source finite native producer binding', () => {
                         hostPort: realOrigins?.[index]?.port ?? 9481, protocol: 'tcp',
                     } },
                 })) });
-            const sourceConfig: HealthCheckSourceConfigV1 = { v: 1, subject: { kind: 'environment', environmentId: environment.id },
-                checks: [{ ...definition('http', {}), binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: targetLink.id } }] };
+            const check = { ...definition('http', {}),
+                consecutiveFailuresBeforeAlerting: mode === 'private 503s across catalog adoption' ? 2 : 1,
+                binding: { kind: 'environmentHealth' as const, domainId: domain.id, targetLinkId: targetLink.id } };
+            const sourceConfig: HealthCheckSourceConfigV1 = { v: 1, subject: { kind: 'environment', environmentId: environment.id }, checks: [check] };
             const f = await adopted(sourceConfig, home.machineId);
             const observer = { machineId: home.machineId, installationId: home.installationId };
             const readEnvironment = async () => createDeploymentEnvironmentDetailV1({ environment,
@@ -840,6 +842,23 @@ describe('saved source finite native producer binding', () => {
             }
             const selected = await service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] });
             expect(selected[0]?.result.status).toBe(mode === 'public transport refused' ? 'unknown' : 'up');
+            if (mode === 'private 503s across catalog adoption') {
+                const memberStatus = () => currentDomain.readAggregateObservations(environment.id, targetLink.id)
+                    .find(observation => observation.machineId === 'member-b')?.status;
+                expect(memberStatus()).toBe('unknown');
+                const page = await f.readStoredDefinitions();
+                f.readStoredDefinitions.mockResolvedValueOnce({ ...page, revision: '2' });
+                expect(await f.owner.refresh()).toEqual({ kind: 'adopted', revision: '2' });
+                await service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] });
+                expect(memberStatus()).toBe('down');
+
+                f.readStoredDefinitions.mockResolvedValueOnce({ ...page, revision: '3',
+                    definitions: [f.storedFor({ ...sourceConfig, checks: [{ ...check, periodMs: check.periodMs * 2 }] })] });
+                expect(await f.owner.refresh()).toEqual({ kind: 'adopted', revision: '3' });
+                await service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] });
+                expect(memberStatus()).toBe('unknown');
+                return;
+            }
             if (mode === 'legacy private binding missing') {
                 expect(aggregate.snapshot()).toMatchObject({ n: 3, down: 0, members: expect.arrayContaining([
                     expect.objectContaining({ machineId: 'member-b', status: 'unknown', evidence: [expect.objectContaining({

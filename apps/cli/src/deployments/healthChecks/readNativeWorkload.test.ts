@@ -128,7 +128,7 @@ describe('current workload aggregate', () => {
             kind: { pluginId: 'happier.machine.services', localId: 'http' },
             binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: targetLink.id },
             config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
-        const proof = { sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
+        const proof = { sourceInstanceId: 'saved', checkId: check.checkId, kind: 'http',
             caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
             occurrenceId: 'occurrence', check, environment, targetLink, domain, observer,
             result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1000, 995, 'down', { reason: 'connection' }) } as const;
@@ -262,7 +262,7 @@ describe('current workload aggregate', () => {
 
             const edge = createCurrentDomainEdgeObservation();
             edge.publish({
-                sourceInstanceId: 'saved', sourceRevision: '1', checkId: domainCheck.checkId, kind: 'http',
+                sourceInstanceId: 'saved', checkId: domainCheck.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check: domainCheck, environment, targetLink, domain, observer,
                 result: publicResult,
@@ -325,7 +325,7 @@ describe('current workload aggregate', () => {
 
             // A subsequent fresh public HTTP 200 edge update must still not mask the failing member 503.
             edge.publish({
-                sourceInstanceId: 'saved', sourceRevision: '1', checkId: domainCheck.checkId, kind: 'http',
+                sourceInstanceId: 'saved', checkId: domainCheck.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check: domainCheck, environment, targetLink, domain, observer,
                 result: { ...publicResult, observedAt: 3000 },
