@@ -775,6 +775,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     ...resolved.promptContext,
                     transformedUserText: input.input.text,
                 }),
+                ...(input.input.outputSchema !== undefined ? { outputSchema: input.input.outputSchema } : {}),
                 ...(resolved.structuredInput ? { structuredInput: resolved.structuredInput } : {}),
             });
         },

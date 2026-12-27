@@ -27,6 +27,7 @@ import {
     ProviderBoundModelRefSchema,
     buildReviewCommentsOutboundMessage,
     buildMentionRefForKindV1,
+    formatInlineReferenceTokenV1,
     MENTION_KIND_V1,
     createProviderErrorV1,
     type ExecutionRunResumeHandle,
@@ -56,6 +57,7 @@ import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 import type { ExecutionRunHostRuntimeEvent } from './executionRunHostRuntime';
 
 import {
+    createNativeAgentExecutionRunContextLeaseFactory,
     createNativeAgentExecutionRunHostRuntime,
     createNativeAgentSessionInteractionHostRuntime,
     type NativeAgentSessionContextLeaseFactory,
@@ -116,8 +118,12 @@ it('keeps finite native cleanup and its credentials alive after host terminal re
 });
 
 it.each([
-    true, false, undefined,
-])('uses a native output constraint only for a supported selected model (support=%s)', async (selectedModelSupportsStructuredOutput) => {
+    { support: true, withMention: false },
+    { support: false, withMention: false },
+    { support: undefined, withMention: false },
+    { support: true, withMention: true },
+    { support: false, withMention: true },
+])('uses a native output constraint only for a supported selected model (support=$support, mention=$withMention)', async ({ support, withMention }) => {
     const native = createNativeSessionBoundary();
     const outputSchema = { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false } satisfies PluginJsonSchemaV2;
     const hostParams = {
@@ -125,18 +131,43 @@ it.each([
         lease: { pluginId: 'acme.schema', pluginVersion: '1.0.0', agentId: 'acme.schema/default',
             localAgentId: 'default', occurrenceId: 'schema-run', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'schema-run', scope: 'session_owned' as const, backendId: 'acme.schema/default',
-            modelId: 'schema-model', permissionMode: 'read_only' as const, selectedModelSupportsStructuredOutput,
+            modelId: 'schema-model', permissionMode: 'read_only' as const, selectedModelSupportsStructuredOutput: support,
             start: { intent: 'review' as const, runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const, structuredInput: { v: 1 as const } } },
         createSessionContext: (({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} })) satisfies NativeAgentSessionContextLeaseFactory,
     };
+    const createRunContext = createNativeAgentExecutionRunContextLeaseFactory({
+        lease: hostParams.lease, runId: hostParams.options.runId, controllerOccurrenceId: 'controller',
+        callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null, directory: hostParams.options.cwd,
+        machineId: 'machine', accountSettings: null, permissionMode: hostParams.options.permissionMode,
+        start: hostParams.options.start,
+    });
     const host = createNativeAgentSessionInteractionHostRuntime({
         ...hostParams, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+        createSessionContext: Object.assign(hostParams.createSessionContext, {
+            resolveStructuredInputForDispatch: createRunContext.resolveStructuredInputForDispatch,
+        }),
     });
     try {
         const { runtimeId } = await host.provisionRuntime();
-        await expect(host.deliverInput(runtimeId, { text: 'Review with prompt fallback.', outputSchema })).resolves.toMatchObject({ status: 'admitted' });
-        expect(native.inputs[0]?.input).toEqual({ text: 'Review with prompt fallback.',
-            ...(selectedModelSupportsStructuredOutput === true ? { outputSchema } : {}) });
+        const reference = buildMentionRefForKindV1(MENTION_KIND_V1.session, 'source-session');
+        const token = formatInlineReferenceTokenV1({ label: 'Source', ref: reference });
+        const text = withMention ? `${token} Review with prompt fallback.` : 'Review with prompt fallback.';
+        const structuredInput = { v: 1, mentions: [
+            { kind: MENTION_KIND_V1.session, ref: reference, token, start: 0, end: token.length },
+        ] };
+        await expect(host.deliverInput(runtimeId, { text, outputSchema, ...(withMention ? { structuredInput } : {}) }))
+            .resolves.toMatchObject({ status: 'admitted' });
+        const delivered = native.inputs[0]?.input;
+        if (withMention) {
+            expect(delivered?.text).toContain('<happier_references v="1">');
+            expect(delivered?.text).toContain('source-session');
+            expect(delivered?.text).not.toContain('happier-ref:');
+            expect(delivered?.structuredInput).toEqual({ v: 1 });
+        } else {
+            expect(delivered?.text).toBe(text);
+        }
+        if (support === true) expect(delivered?.outputSchema).toEqual(outputSchema);
+        else expect(delivered).not.toHaveProperty('outputSchema');
     } finally { await host.dispose(); }
 });
 
