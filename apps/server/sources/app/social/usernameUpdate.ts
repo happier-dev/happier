@@ -56,9 +56,15 @@ export interface UsernameReclaimResult {
 export async function readUsernameAvailabilityInTx(
     tx: Tx, accountId: string, input: string, env: NodeJS.ProcessEnv = process.env,
 ): Promise<UsernameAvailability> {
-    const username = normalizeUsername(input);
     const current = await tx.account.findUnique({ where: { id: accountId }, select: { username: true } });
-    if (current?.username === username) return { username, availability: "available" };
+    return decideUsernameAvailabilityInTx(tx, current?.username ?? null, input, env);
+}
+
+async function decideUsernameAvailabilityInTx(
+    tx: Tx, currentUsername: string | null, input: string, env: NodeJS.ProcessEnv,
+): Promise<UsernameAvailability> {
+    const username = normalizeUsername(input);
+    if (currentUsername === username) return { username, availability: "available" };
     if (!validateUsername(username, env).ok) return { username, availability: "invalid" };
     if (isReservedUsername(username)) return { username, availability: "reserved" };
     const holder = await tx.account.findUnique({ where: { username }, select: { id: true } });
@@ -67,13 +73,9 @@ export async function readUsernameAvailabilityInTx(
 
 /** Two presentation candidates, never reservations or an unbounded namespace search. */
 export async function usernameCheckInTx(tx: Tx, accountId: string, input: string, env: NodeJS.ProcessEnv = process.env) {
-    const username = normalizeUsername(input);
     const current = await tx.account.findUnique({ where: { id: accountId }, select: { username: true } });
-    if (current?.username === username) return { username, availability: "available" as const, suggestions: [] as string[] };
-    if (!validateUsername(username, env).ok) return { username, availability: "invalid" as const, suggestions: [] as string[] };
-    if (isReservedUsername(username)) return { username, availability: "reserved" as const, suggestions: [] as string[] };
-    const holder = await tx.account.findUnique({ where: { username }, select: { id: true } });
-    if (!holder) return { username, availability: "available" as const, suggestions: [] as string[] };
+    const { username, availability } = await decideUsernameAvailabilityInTx(tx, current?.username ?? null, input, env);
+    if (availability !== "unavailable") return { username, availability, suggestions: [] as string[] };
     const policy = resolveUsernamePolicyFromEnv(env);
     const candidates = [...new Set(["1", "2"].map(suffix => normalizeUsername(username.slice(0, policy.maxLen - suffix.length) + suffix)))];
     const queryable = candidates.filter(candidate =>
@@ -84,7 +86,7 @@ export async function usernameCheckInTx(tx: Tx, accountId: string, input: string
     const taken = new Set(takenRows.map(row => row.username));
     const suggestions = candidates.filter(candidate =>
         candidate === current?.username || (validateUsername(candidate, env).ok && !isReservedUsername(candidate) && !taken.has(candidate)));
-    return { username, availability: "unavailable" as const, suggestions };
+    return { username, availability, suggestions };
 }
 
 /** Two presentation candidates, never reservations or an unbounded namespace search. */
@@ -132,7 +134,7 @@ export async function changeUsernameInTx(
         const old = await tx.account.findUniqueOrThrow({ where: { id: change.oldAccountId }, select: { username: true, usernameAutoFillEnabled: true } });
         let username = change.desiredUsername;
         if (username !== null && username !== old.username) {
-            const admission = await readUsernameAvailabilityInTx(tx, accountId, username, env);
+            const admission = await decideUsernameAvailabilityInTx(tx, account.username, username, env);
             assertUsernameAvailable(admission);
             username = admission.username;
         }
@@ -164,7 +166,7 @@ export async function changeUsernameInTx(
     }
 
     if (change.kind === "identity_fill" && (account.username !== null || !account.usernameAutoFillEnabled)) return { username: account.username };
-    const admission = await readUsernameAvailabilityInTx(tx, accountId,
+    const admission = await decideUsernameAvailabilityInTx(tx, account.username,
         change.kind === "manual_set" ? change.username : change.suggestion, env);
     if (change.kind === "identity_fill" && admission.availability !== "available") return { username: account.username };
     assertUsernameAvailable(admission);

@@ -15,8 +15,7 @@ import { shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/ac
 import { PushTokenRegisterRequestSchema } from '@happier-dev/protocol/push/pushTokenRegistration';
 import { DeviceRemoteAlertPolicyV1Schema, resolveAccountRemoteAlertPolicyCurrentness } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { redactSentryLogAttributes } from "@/app/monitoring/sentryLogRedaction";
-import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { createAccountScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 
@@ -101,7 +100,6 @@ export function pushRoutes(app: Fastify) {
         },
         preHandler: app.authenticate
     }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
         const userId = request.userId;
         const { token } = request.body;
         const rawClientServerUrl = request.body.clientServerUrl;
@@ -117,7 +115,7 @@ export function pushRoutes(app: Fastify) {
             }
 
             if (request.body.remoteAlerts !== undefined) {
-                if (!isServerFeatureEnabledForRequest("sessions.following", requestHomeEnv)) {
+                if (!await isServerFeatureEnabledForHome("sessions.following", { request })) {
                     return reply.code(404).send({ error: 'push_token_not_found' });
                 }
                 const registrationId = request.body.remoteAlerts.registrationId;
@@ -216,7 +214,6 @@ export function pushRoutes(app: Fastify) {
         preHandler: app.authenticate,
         onSend: pushTokensEntityTagOnSend,
     }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
         const userId = request.userId;
 
         if (request.query.suppressIfComputerFocused === '1' && shouldMuteMobileAlertsForComputerFocus({
@@ -226,7 +223,7 @@ export function pushRoutes(app: Fastify) {
 
         try {
             const projection = request.query.projectionVersion === 2
-                && isServerFeatureEnabledForRequest("sessions.following", requestHomeEnv);
+                && await isServerFeatureEnabledForHome("sessions.following", { request });
             const [tokens, account] = await Promise.all([
                 db.accountPushToken.findMany({
                     where: { accountId: userId },

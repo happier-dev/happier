@@ -421,16 +421,17 @@ export async function listSessionResponsibilityCandidates(params: Readonly<{
         const page = rows.slice(0, limit);
         const supporterEnabled = page.some((row) => row.supporterRing === true)
             && await isServerFeatureEnabledForHome("supporter", { tx });
-        const access = await resolveAccessInTx(tx, params.sessionId, page.map((row) => row.id));
+        const access = params.purpose === "assignment"
+            ? await resolveAccessInTx(tx, params.sessionId, page.map((row) => row.id)) : null;
 
         return {
             ok: true as const,
             candidates: page.map((row) => {
-                const level = access.get(row.id)?.level;
+                const level = access?.get(row.id)?.level;
                 return {
                     accountId: row.id,
                     profile: projectAccountDisplayProfileV1(row, supporterEnabled),
-                    ...(params.purpose === "assignment" && level ? { accessHint: level } : {}),
+                    ...(level ? { accessHint: level } : {}),
                 };
             }),
             nextCursor: rows.length > limit && page[page.length - 1]

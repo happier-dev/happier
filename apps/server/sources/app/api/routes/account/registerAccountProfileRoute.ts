@@ -273,7 +273,6 @@ export function registerAccountProfileRoute(app: Fastify): void {
                     tx,
                     accountId: userId,
                     preloadedIdentities: pgSnapshot.user.AccountIdentity,
-                    homeGovernancePolicy,
                 });
                 const linkedIdentityManagementV1 = await buildLinkedIdentityManagementProjectionInTx(tx, {
                     accountId: userId,
@@ -338,7 +337,6 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 tx,
                 accountId: userId,
                 preloadedIdentities: user.AccountIdentity,
-                homeGovernancePolicy,
             });
             const currentManagement = await buildLinkedIdentityManagementProjectionInTx(tx, {
                 accountId: userId,

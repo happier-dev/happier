@@ -1287,29 +1287,24 @@ export async function describeLinkedIds(input: {
 export async function describeLinkedIdsInTx(tx: Tx, input: {
     env: NodeJS.ProcessEnv;
     providerIds: readonly string[];
-    homeGovernancePolicy?: Awaited<ReturnType<typeof readHomeGovernancePolicyInTx>>;
 }, deploymentSnapshot?: DeploymentProviderSnapshot): Promise<ReadonlyMap<AuthProviderId, ProviderPresentation>> {
     const wanted = new Set(input.providerIds.map(normalizeProviderId).filter(Boolean));
     const presentation = new Map<AuthProviderId, ProviderPresentation>();
     if (wanted.size === 0) return presentation;
 
     const snapshot = deploymentSnapshot ?? resolveDeploymentProviderSnapshot(input.env);
-    const [descriptors, managed] = await Promise.all([
-        listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy, undefined, snapshot),
-        readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: [...wanted] }),
-    ]);
-    const moduleById = new Map(
-        snapshot.modules.map((candidate) => [normalizeProviderId(candidate.id), candidate] as const),
-    );
-    for (const { reference } of descriptors) {
-        const id = normalizeProviderId(reference.id);
-        if (!wanted.has(id) || reference.source === "managed") continue;
-        const module = moduleById.get(id) ?? null;
+    const managed = await readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: [...wanted] });
+    for (const module of snapshot.modules) {
+        const id = normalizeProviderId(module.id);
+        const reference = snapshot.references.get(id);
+        if (!wanted.has(id) || !reference || !module.auth) continue;
+        // A deployment provider whose id is also stored in this Home has no winner; see listProviderDescriptorsInTx.
+        if (reference.source === "deployment" && (managed.get(id)?.status ?? "not_found") !== "not_found") continue;
         presentation.set(id, {
             id,
-            extractLinkedProvider: module?.identity?.extractLinkedProvider,
-            extractProfileBadge: module?.identity?.extractProfileBadge,
-            extractSocialProfile: module?.identity?.extractSocialProfile,
+            extractLinkedProvider: module.identity?.extractLinkedProvider,
+            extractProfileBadge: module.identity?.extractProfileBadge,
+            extractSocialProfile: module.identity?.extractSocialProfile,
         });
     }
 

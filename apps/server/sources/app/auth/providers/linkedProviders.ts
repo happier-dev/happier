@@ -1,6 +1,5 @@
 import { describeLinkedIdsInTx } from "@/app/auth/providers/identityProviderCatalog";
 import { isAccountIdentityEligibleForGenericPresentation } from "@/app/auth/methods/registry";
-import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { LinkedProvider } from '@happier-dev/protocol/account/profile';
@@ -78,7 +77,6 @@ export async function fetchLinkedProvidersForAccount(params: {
     accountId: string;
     /** Already loaded AccountIdentity rows in the same snapshot, avoiding a duplicate read. */
     preloadedIdentities?: readonly Omit<LinkedIdentityPresentationRow, "accountId">[];
-    homeGovernancePolicy?: HomeGovernancePolicyRecord;
 }): Promise<LinkedProvider[]> {
     if (params.preloadedIdentities !== undefined) {
         const eligible = params.preloadedIdentities.filter((identity) =>
@@ -87,7 +85,6 @@ export async function fetchLinkedProvidersForAccount(params: {
         const presentation = await describeLinkedIdsInTx(params.tx, {
             env: process.env,
             providerIds: eligible.map((identity) => identity.provider),
-            ...(params.homeGovernancePolicy ? { homeGovernancePolicy: params.homeGovernancePolicy } : {}),
         });
         return eligible.map((identity) => projectLinkedProvider(identity, presentation));
     }
