@@ -5,7 +5,7 @@ import {
   type MachineRetentionPolicyV1,
 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { isManagedHomeOwnedControlV1, type ManagedMachineV1, type RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedHomeOwnedControlV1, type ManagedMachineV1, type RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { describeRetention as describeSharedRetention, formatRetentionDuration as formatSharedRetentionDuration,
@@ -98,7 +98,15 @@ export function formatRetentionDuration(ms: number): string {
   return formatSharedRetentionDuration(ms, durationLabels());
 }
 
-export function describeProviderStopDeletion(retentionCapabilities: RetentionCapabilitiesV1 | undefined): string | undefined {
+/**
+ * How long the files stay once this computer stops. A computer the Home pays for follows the Home's rule alone, also at a
+ * provider that would delete them earlier (the Home starts it for a moment before that); once it stopped, its state row
+ * has the date. A provider's own rule is for a person's own account there.
+ */
+export function describeStopDeletion(retentionCapabilities: RetentionCapabilitiesV1 | undefined,
+  homePaid?: Readonly<{ deleteAt: number | null | undefined }>): string | undefined {
+  if (homePaid) return homePaid.deleteAt == null
+    ? t('cloudComputers.keptAfterStop', { days: HOSTED_SANDBOX_DELETE_AFTER_MS / DAY_MS }) : undefined;
   const notice = resolveProviderDeletionNoticeV1({ retentionCapabilities });
   if (!notice) return undefined;
   return notice.at === undefined

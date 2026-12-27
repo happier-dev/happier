@@ -21,7 +21,7 @@ import type { ManagedLocalResourceFactsV1 } from '@happier-dev/protocol/machines
 import type { MachineRetentionOverrideV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import type { BillingCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { t } from '@/text';
-import { describeProviderStopDeletion, describeRetention, describeRetentionPolicy, formatRetentionDuration } from './managedRetentionPresentation';
+import { describeStopDeletion, describeRetention, describeRetentionPolicy, formatRetentionDuration } from './managedRetentionPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -237,7 +237,7 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
         if (facts.nativeFacts?.monthlyCapStatus) rows.push({ id: 'monthly-cap', label: t('managedMachines.billing.monthlyCap'),
             value: t(facts.nativeFacts.monthlyCapStatus === 'none' ? 'managedMachines.billing.noMonthlyCap' : 'managedMachines.billing.unknownMonthlyCap') });
         if (!input.created && !input.keepEditedBelow) rows.push({ id: 'retention', label: t('managedRetention.keepIt'), value: describeRetentionPolicy(facts) });
-        const providerStopDeletion = !input.created ? describeProviderStopDeletion(facts.retentionCapabilities) : undefined;
+        const providerStopDeletion = !input.created ? describeStopDeletion(facts.retentionCapabilities) : undefined;
         if (providerStopDeletion) rows.push({ id: 'provider-stop-deletion', label: t('managedMachines.actions.stop'), value: providerStopDeletion });
         if (facts.retentionCapabilities.nativeExpiry && !input.created) {
             const expiry = facts.retentionCapabilities.nativeExpiry;

@@ -2090,6 +2090,48 @@ describe('managed Machine detail', () => {
             }
         } finally { await screen.unmount(); }
     });
+    it.each(['running', 'stopped'] as const)('says one time for the files of a computer the Home pays for, not its provider\'s own (%s)', async power => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-home-files.test', scope: 'tab' });
+        const homeId = 'srv_managed_home_files';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const { ManagedMachineReadV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        // This provider itself deletes the files of a stopped computer after 14 days.
+        const provider = { pluginId: 'happier.machine.boat', localId: 'boat' };
+        const launch = { provider, schemaVersion: 1, name: 'Cloud computer', choices: {} };
+        const funding = { kind: 'home' as const, size: 'small' as const };
+        const retention = { kind: 'unused' as const, afterMs: 3_600_000, effect: 'stop' as const };
+        const deleteAt = Date.now() + 30 * 86_400_000;
+        const read = ManagedMachineReadV1Schema.parse({
+            machine: { id: 'home-files', homeId, custodianAccountId: 'owner', allocation: 'bound', creationState: 'active',
+                enrolledMachineId: 'home-files-guest', desired: power === 'running' ? 'start' : 'stop', desiredWhen: 'now', intentRevision: 1, retention,
+                wakeOnAcceptedMessage: true, preset: { id: 'home-files-preset', revision: 1, contentEncryptionMode: 'plain' },
+                observation: { observedAt: 20, availability: 'present', power },
+                hostedLifecycle: power === 'running' ? { state: 'running', deleteAt: null } : { state: 'stopped', stoppedAt: 20, deleteAt } },
+            presetContent: { content: { t: 'plain', v: { v: 1, name: 'Cloud computer', launch, funding,
+                nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'native-id' } } } } },
+                recipientEnvelope: null } });
+        setRuntimeFetch(async input => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/machines/managed/cloud-computers') return Response.json({ sizes: ['small'], sources: [{ includedMillicredits: 5_000, availableMillicredits: 4_000 }] });
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset: createPlainManagedMachinePresetFixture({ id: 'home-files-preset',
+                homeId, revision: 1, name: 'Cloud computer', owner: { kind: 'account', accountId: 'owner' }, funding }) });
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(read);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const screen = await renderScreen(<ManagedMachineDetail managedId="home-files" serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByType(ManagedMachinePolicySection).props.keep.capabilitiesAvailable).toBe(true));
+            const text = screen.getTextContent();
+            expect(text).not.toContain(t('cloudComputers.keptAfterStop', { days: 14 }));
+            // Beside Stop and under the rule that stops it; once it stopped, its date alone.
+            expect(text.split(t('cloudComputers.keptAfterStop', { days: 30 }))).toHaveLength(power === 'running' ? 3 : 1);
+            expect(text.includes(t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(deleteAt) }))).toBe(power === 'stopped');
+        } finally { await screen.unmount(); }
+    });
     it('keeps an archived enrolled resource at its retained recovery destination', async () => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-archived-detail.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_archived_detail');

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { useUnistyles } from 'react-native-unistyles';
-import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isHomeMadeMachineOfAccount } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -71,7 +71,7 @@ import { projectMachineManagedPresence, type MachineManagedPresence } from '@/ut
 import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedControllerMoveList } from './ManagedMachineDetailSections';
 import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
-import { describeKeepCosts, describeProviderStopDeletion, describeRetention, describeRetentionConsequence, formatRetentionDuration, isDeleteNobodyCarriesOut,
+import { describeKeepCosts, describeRetention, describeRetentionConsequence, describeStopDeletion, formatRetentionDuration, isDeleteNobodyCarriesOut,
     isManagedMachineLeftToItsPerson, offeredRetentionEffects, retentionParking } from './managedRetentionPresentation';
 import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -770,7 +770,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: () => reviewDependencies() }] : []),
     ].map(action => controllerGone && canManage ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
-    const providerStopDeletion = describeProviderStopDeletion(capabilities);
+    const stopDeletion = describeStopDeletion(capabilities, includedHours ? { deleteAt: machine.hostedLifecycle?.deleteAt } : undefined);
     const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
         setup: machine.machineSetup?.setup, reviewedFacts: machine.reviewedFacts,
@@ -793,8 +793,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         credentialPresentations: credentialPresentation.presentationsByKey, othersAccounts: creatorScoped }),
         ...(includedHours?.kind === 'home' && includedHours.size ? { spec: managedSizeDimensions(cloudComputerSizeFacts(includedHours.size)).join(' · ') } : {}),
         ...(allReceiptActions.length ? { secondary: allReceiptActions } : {}),
-        ...(providerStopDeletion && allReceiptActions.some(action => action.testID === 'managed-machine.stop')
-            ? { secondaryNote: providerStopDeletion } : {}) };
+        ...(stopDeletion && allReceiptActions.some(action => action.testID === 'managed-machine.stop')
+            ? { secondaryNote: stopDeletion } : {}) };
     const credentialNames = receipt.facts.filter(fact => fact.id.startsWith('credential:')).map(fact => fact.value).join(', ');
     const nativeEndState = resolveManagedNativeEndState({
         provider: provisionerPresentation.title ?? policyParent?.providerTitle ?? t('common.machine'),
@@ -826,8 +826,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     ...(billing.storageCharges ? { storageCharges: billing.storageCharges } : {}),
                     parking, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
                 : describeRetention(retention, undefined, parking);
-        return providerStopDeletion && parking === 'stop' && retention.kind !== 'until-delete' && retention.effect === 'stop'
-            ? `${description} ${providerStopDeletion}` : description;
+        return stopDeletion && parking === 'stop' && retention.kind !== 'until-delete' && retention.effect === 'stop'
+            ? `${description} ${stopDeletion}` : description;
     };
     const creationContext: ManagedCreationContext = { provider: providerName, operation, guestPayloadStale,
         ...(reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
@@ -988,9 +988,6 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const policyDescription = policyParent && !sameStrictJsonValue(policyParent.policy,
         { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage })
         ? t('managedRetention.changedFor', { name: machineName }) : t('managedRetention.policyDescription');
-    // Its own rule decides when it stops; its files then stay as long as this Home keeps them. Once stopped, the state row dates it.
-    const keptDescription = includedHours && machine.hostedLifecycle?.deleteAt == null
-        ? `${policyDescription} ${t('cloudComputers.keptAfterStop', { days: HOSTED_SANDBOX_DELETE_AFTER_MS / 86_400_000 })}` : policyDescription;
     // The hours that paid for it are no longer this person's: it runs on until it stops, then never starts again.
     const hoursGone = !resourceEnded && creationContext.asleepWake?.kind === 'hoursGone';
     // Delete… opens its review in place, under the receipt that holds it (destructive pattern): what references it,
@@ -1105,7 +1102,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     expectedIntentRevision: machine.intentRevision, creationScopeRetention: effect === 'keep' ? null : { effect } }),
                     { tag: 'ManagedMachineSections.scopePolicy' }); }} />}
         {/* A resource confirmed gone, one that can't start again, or a creation canceled has nothing left to keep; its state row says what remains. */}
-        {attached || resourceEnded || hoursGone || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={keptDescription} keep={keep} readOnly={!canManage}
+        {attached || resourceEnded || hoursGone || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={policyDescription} keep={keep} readOnly={!canManage}
             compactSummary={compact ? { summary: describeRetention(policy.retention, undefined, parking, machineName),
                 onPress: () => {
                     closeKeepSheet();
