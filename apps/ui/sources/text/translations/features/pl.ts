@@ -10647,7 +10647,7 @@ const pl: typeof en = {
         ranAt: ({ time }: { time: string }) => `Uruchomiono o ${time} · nic nie usunięto`,
         sweepInProgress: 'Trwa czyszczenie — spróbuj ponownie, gdy się skończy.',
         previewOwnerOnly: "Poproś właściciela Home o uruchomienie tego podglądu.",
-        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Do usunięcia: ${count} · sprawdzono: ${examined}`,
+        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Rekordy do usunięcia: ${count} · Sprawdzeni kandydaci: ${examined}`,
         nothingToDelete: 'Nic do usunięcia',
         stopTimeBudget: 'zatrzymano: limit czasu',
         stopRowBudget: 'zatrzymano: limit usuwania',

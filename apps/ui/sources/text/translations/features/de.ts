@@ -10628,7 +10628,7 @@ const de: typeof en = {
         ranAt: ({ time }: { time: string }) => `Ausgeführt um ${time} · nichts wurde gelöscht`,
         sweepInProgress: 'Eine Bereinigung läuft — versuche es erneut, wenn sie fertig ist.',
         previewOwnerOnly: "Bitte einen Home-Inhaber, diese Vorschau auszuführen.",
-        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Würde ${count} löschen · ${examined} geprüft`,
+        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Zu löschende Datensätze: ${count} · Geprüfte Kandidaten: ${examined}`,
         nothingToDelete: 'Nichts zu löschen',
         stopTimeBudget: 'gestoppt: Zeitbudget',
         stopRowBudget: 'gestoppt: Löschlimit',

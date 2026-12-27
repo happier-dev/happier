@@ -10656,7 +10656,7 @@ const ru: typeof en = {
         ranAt: ({ time }: { time: string }) => `Запущено в ${time} · ничего не удалено`,
         sweepInProgress: 'Идёт очистка — попробуйте снова, когда она закончится.',
         previewOwnerOnly: "Попросите владельца Home запустить этот предварительный просмотр.",
-        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Будет удалено: ${count} · проверено: ${examined}`,
+        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Записей к удалению: ${count} · Проверено кандидатов: ${examined}`,
         nothingToDelete: 'Нечего удалять',
         stopTimeBudget: 'остановлено: лимит времени',
         stopRowBudget: 'остановлено: лимит удаления',

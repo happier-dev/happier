@@ -10536,7 +10536,7 @@ const zhHant: typeof en = {
         ranAt: ({ time }: { time: string }) => `${time} 執行 · 未刪除任何內容`,
         sweepInProgress: '正在進行清理，請在完成後重試。',
         previewOwnerOnly: "請讓 Home 擁有者執行此預覽。",
-        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `將刪除 ${count} 筆 · 已檢查 ${examined} 筆`,
+        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `待刪除的記錄：${count} 筆 · 已檢查的候選項目：${examined} 項`,
         nothingToDelete: '沒有要刪除的內容',
         stopTimeBudget: '已停止：時間上限',
         stopRowBudget: '已停止：刪除上限',

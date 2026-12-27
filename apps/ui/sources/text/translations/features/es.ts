@@ -10514,7 +10514,7 @@ const es: typeof en = {
         ranAt: ({ time }: { time: string }) => `Ejecutada a las ${time} · no se eliminó nada`,
         sweepInProgress: 'Hay una limpieza en curso: vuelve a intentarlo cuando termine.',
         previewOwnerOnly: "Pide a un propietario del Home que ejecute esta vista previa.",
-        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Eliminaría ${count} · ${examined} examinados`,
+        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Registros que se eliminarían: ${count} · Candidatos revisados: ${examined}`,
         nothingToDelete: 'Nada que eliminar',
         stopTimeBudget: 'detenida: límite de tiempo',
         stopRowBudget: 'detenida: límite de eliminación',

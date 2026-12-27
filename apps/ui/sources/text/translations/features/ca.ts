@@ -10619,7 +10619,7 @@ const ca: typeof en = {
         ranAt: ({ time }: { time: string }) => `Executada a les ${time} · no s’ha eliminat res`,
         sweepInProgress: 'Hi ha una neteja en curs — torna-ho a provar quan acabi.',
         previewOwnerOnly: "Demana a un propietari del Home que executi aquesta previsualització.",
-        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Eliminaria ${count} · ${examined} examinats`,
+        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Registres per eliminar: ${count} · Candidats revisats: ${examined}`,
         nothingToDelete: 'Res a eliminar',
         stopTimeBudget: 'aturada: límit de temps',
         stopRowBudget: 'aturada: límit d’eliminació',

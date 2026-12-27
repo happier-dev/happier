@@ -1760,7 +1760,7 @@ export const en = {
         ranAt: ({ time }: { time: string }) => `Ran at ${time} · nothing was deleted`,
         sweepInProgress: 'A clean-up is running — try again when it finishes.',
         previewOwnerOnly: "Ask a Home owner to run this preview.",
-        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Would delete ${count} · examined ${examined}`,
+        wouldDelete: ({ count, examined }: { count: string; examined: string }) => `Records to delete: ${count} · Candidates checked: ${examined}`,
         nothingToDelete: 'Nothing to delete',
         stopTimeBudget: 'stopped: time budget',
         stopRowBudget: 'stopped: deletion limit',
