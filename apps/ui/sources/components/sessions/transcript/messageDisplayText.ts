@@ -107,9 +107,7 @@ export function prepareTranscriptMessageBody(
         : runtimeIssue?.code === EXECUTION_RUN_TOOL_REFUSED
         ? presentExecutionRunFailure({ code: runtimeIssue.code, refusedTool: message.meta?.runtimeRefusedToolV1 })?.message ?? null
         : presentedIssue?.recoveryAction === 'choose_model'
-        ? formatSessionFailureLine([presentedIssue.summary],
-            // Which model it was, in the Agent's own words.
-            runtimeIssue?.code === 'provider_model_not_found' ? runtimeIssue.failureCause?.providerErrorMessage : null)
+        ? formatSessionFailureLine([presentedIssue.summary], presentedIssue.transcriptModelDetail)
         : usageLimitIssue
         // Worded like the usage card's cause; the card owns the recovery action.
         ? formatSessionFailureLine([usageLimitIssue.summary, usageLimitIssue.reset])

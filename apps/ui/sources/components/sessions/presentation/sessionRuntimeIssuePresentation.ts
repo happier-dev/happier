@@ -744,6 +744,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     summary: string | null;
     /** When present, replaces the stored diagnostic preview in Session history. */
     transcriptSummary: string | null;
+    /** A named-model diagnostic left inline by the original provider refusal. */
+    transcriptModelDetail: string | null;
     /** True when no known cause explains the failure, so `summary` is only the plain fallback line. */
     unexplained: boolean;
     cause: string | null;
@@ -774,7 +776,10 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
     const modelReconciliationReason = issue?.code === 'agent_startup_model_reconciliation_failed'
         ? issue.failureCause?.failureReason : null;
-    const recoveryAction = providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
+    const rejectedTurnModel = issue?.failureCause?.phase === 'turn'
+        && issue.failureCause.failureReason === 'model_selection_invalid';
+    const turnModelUnavailable = rejectedTurnModel ? t('session.startFailure.modelUnavailable') : null;
+    const recoveryAction = rejectedTurnModel || providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
         || (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'choose_model')
         || issue?.code === 'team_credential_model_selection_required'
         || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
@@ -795,7 +800,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? t('session.runtimeFailure.freeModelsLimit', { agent: resolveAgentCatalogTitle(issue.agentId) }) : null;
     const visitorFailure = issue?.inputRejected ? null : readVisitorFailureCode(issue?.code);
     const setupFailure = presentSetupProcessFailure(issue?.failureCause?.finiteCommandFailure);
-    const localized = setupFailure ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = setupFailure ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? credentialRecovery
             ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? presentProviderRefusal(issue));
@@ -819,7 +824,9 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         && issue.code !== 'agent_startup_model_reconciliation_failed' ? t('session.startFailure.modelUnavailable') : null)
         ?? transitionTitle ?? localized ?? inputRefusal ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
-    const rawText = context?.failureText ?? issue?.sanitizedPreview;
+    const rawText = context?.failureText
+        ?? (rejectedTurnModel ? issue?.failureCause?.providerErrorMessage : undefined)
+        ?? issue?.sanitizedPreview;
     const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
     const binding = context?.appliedProviderBinding;
     const providerFailure = binding && issue && (PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection'
@@ -834,7 +841,9 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
-        transcriptSummary: teamAccountNotRestored ? null : setupFailure ?? cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptSummary: teamAccountNotRestored ? null : setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
+            ? issue.failureCause?.providerErrorMessage ?? null : null,
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,

@@ -298,6 +298,27 @@ describe('describeSessionLastTurnFailure', () => {
 });
 
 describe('model recovery', () => {
+    it('localizes a rejected turn model in Sessions and Runs and keeps the Provider output in details', async () => {
+        const providerErrorMessage = 'Selected model is missing from this provider. See its catalog.';
+        const refused = issue({ code: 'opencode_provider_session_error', source: 'agent_session_error',
+            failureCause: { phase: 'turn', failureReason: 'model_selection_invalid', httpStatus: 400, providerErrorMessage } });
+        try {
+            for (const language of SUPPORTED_LANGUAGE_CODES) {
+                await useLanguage(language);
+                const sentence = t('session.startFailure.modelUnavailable');
+                const presented = presentSessionRuntimeIssue(refused);
+                expect(presented).toMatchObject({
+                    message: sentence, summary: sentence, transcriptSummary: sentence,
+                    recoveryAction: 'choose_model', unexplained: false,
+                });
+                expect(presented.technicalLines).toContainEqual(expect.objectContaining({ key: 'output', value: providerErrorMessage }));
+                expect(presentExecutionRunFailure({ code: 'execution_run_failed', runtimeIssueV1: refused })?.message).toBe(sentence);
+            }
+        } finally {
+            await useLanguage('en');
+        }
+    });
+
     it.each([
         { code: 'provider_model_not_found' },
         { code: 'codex_app_server_turn_failed', usageLimit: { v: 1 as const, quotaScope: 'model' as const, limitCategory: 'plan_invalid' as const, recoverability: 'manual' as const, resetAtMs: null, retryAfterMs: null } },
