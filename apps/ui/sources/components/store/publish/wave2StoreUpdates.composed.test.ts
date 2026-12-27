@@ -174,6 +174,14 @@ it('leaves an edited copy alone until the person discards their changes', async 
     { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
     const next = round.publishNext(releasePrompt('Release review', 'Review the release and its notes.'));
 
+    const held = (await round.reopen()).copy;
+    for (const discardChanges of [true, undefined] as const) {
+        expect(await round.replaceCopy(round.source, discardChanges))
+            .toMatchObject({ ok: false, errorCode: 'listing_unavailable', effectAttempted: false });
+        const reopened = (await round.reopen()).copy;
+        expect({ body: reopened.body, headerVersion: reopened.headerVersion, bodyVersion: reopened.bodyVersion })
+            .toEqual({ body: held.body, headerVersion: held.headerVersion, bodyVersion: held.bodyVersion });
+    }
     expect(await round.replaceCopy(next)).toMatchObject({ ok: false, errorCode: 'store_copy_changed' });
     expect(JSON.parse(String((await round.reopen()).copy.body))).toMatchObject({ markdown: 'My own checklist.' });
 
@@ -194,8 +202,11 @@ it('copies a remapped Board through the reusable Action and reopens it in the re
     const board = WorkBoardV1Schema.parse({ id: 'release-board', name: 'Release Board', source: { picked: [], sections: ['running'] } });
     const round = await roundTrip('board', { artifactId: board.id, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board) }, 'shared_action');
     const reopened = await round.reopen();
-    // An untouched Board is not mistaken for an edited one, although its copy got its own id.
-    expect(await round.replaceCopy(round.source)).toMatchObject({ ok: true });
+    const nextBoard = WorkBoardV1Schema.parse({ ...board, name: 'Release Board 2' });
+    const next = round.publishNext({ title: nextBoard.name, header: buildWorkBoardArtifactHeaderV1(nextBoard),
+        body: JSON.stringify(nextBoard) });
+    // The copy's different id does not count as a local edit when a newer version is available.
+    expect(await round.replaceCopy(next)).toMatchObject({ ok: true });
     expect(round.copyId).not.toBe(board.id);
     expect(JSON.parse(String(reopened.copy.body))).toMatchObject({ id: round.copyId });
     expect(reopened.status).toMatchObject({ state: 'update_available', locallyModified: false, currentVersion: round.source.version, latestVersion: '2' });

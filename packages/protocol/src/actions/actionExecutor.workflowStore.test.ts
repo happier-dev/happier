@@ -302,6 +302,19 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   expect(await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context))
     .toMatchObject({ ok: true, result: { comparison: { members: [{ local: { definition: memberLocal } }] } } });
 
+  const rootLocal = { ...copiedRoot.definition, blocks: [{ ...invocation, name: 'My checklist' }] };
+  expect(await executor.execute('workflow.definition.update', { definitionId: bundleId,
+    expectedRevision: { headerVersion: 1, bodyVersion: 1 }, definition: rootLocal, metadata: copiedRoot.metadata,
+  }, context)).toMatchObject({ ok: true });
+  const heldBundle = structuredClone([...stored]);
+  bundlePublication = publication('1', v1, 1800000000000);
+  expect(await applyApproved({ definitionId: bundleId, expectedRevision: { headerVersion: 2, bodyVersion: 2 },
+    latestVersion: '1', mode: 'replace_confirmed' }, 'store-held-bundle-request'))
+    .toMatchObject({ ok: true, result: { status: 'executed', execution: {
+      ok: true, result: { kind: 'needs_choice', update: { state: 'up_to_date', currentVersion: '1', locallyModified: true } },
+    } } });
+  expect([...stored]).toEqual(heldBundle);
+
   const agent = (definitionId: string) => ({ kind: 'agent' as const,
     identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId });
   const handler = (id: string, definitionId: string) => ({

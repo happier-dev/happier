@@ -7511,18 +7511,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!lineage || lineage.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId) {
             return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
           }
-          if (lineage.source.version !== source.version) {
-            const checked = completeActionResult(await deps.registryActionExecute({
-              actionId: REGISTRY_UPDATES_CHECK_ACTION_ID_V1, input: { kind, source: lineage.source }, context: ctx,
-            }));
-            if (!checked.ok) return checked;
-            const observation = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_UPDATES_CHECK_ACTION_ID_V1].safeParse(checked.result);
-            if (!observation.success) return invalidActionOutputFailure(observation.error);
-            const upstream = observation.data.results[0]?.upstream;
-            if (!isRegistryVersionUpdateV1(upstream, source.version)) {
-              return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable',
-                ...(upstream?.state === 'unchecked' ? { details: { status: upstream.reason } } : {}), effectAttempted: false };
-            }
+          if (source.version === lineage.source.version) {
+            return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable', effectAttempted: false };
+          }
+          const checked = completeActionResult(await deps.registryActionExecute({
+            actionId: REGISTRY_UPDATES_CHECK_ACTION_ID_V1, input: { kind, source: lineage.source }, context: ctx,
+          }));
+          if (!checked.ok) return checked;
+          const observation = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_UPDATES_CHECK_ACTION_ID_V1].safeParse(checked.result);
+          if (!observation.success) return invalidActionOutputFailure(observation.error);
+          const upstream = observation.data.results[0]?.upstream;
+          if (!isRegistryVersionUpdateV1(upstream, source.version)) {
+            return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable',
+              ...(upstream?.state === 'unchecked' ? { details: { status: upstream.reason } } : {}), effectAttempted: false };
           }
           const next = replaceStoreItemCopyV1({ kind, source, ...(discardChanges ? { discardChanges } : {}) },
             listing.data.item, held.data.artifact, lineage, { serverId, accountId });

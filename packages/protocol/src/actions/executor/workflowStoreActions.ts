@@ -360,7 +360,7 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
     const definitionId = await adoptStoreWorkflow(nextSource, input.ports, saved.definition);
     return { kind: 'separate', definitionId, version: input.latestVersion };
   }
-  if (input.mode === 'replace_unedited') {
+  if (input.mode === 'replace_unedited' || input.latestVersion === lineage.source.version) {
     const memberContentChanged = await workflowBundleMemberContentChanged({ ...input, definition: saved.definition, lineage });
     const status = evaluateStoreCopyUpdateV1({
       lineage,
