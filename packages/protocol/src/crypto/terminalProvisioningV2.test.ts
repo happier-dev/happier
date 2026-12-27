@@ -47,6 +47,9 @@ describe('terminalProvisioningV3', () => {
     expect(inspectTerminalProvisioningV3Payload(payload)).toEqual({ type: 'tokenOnly' });
     const open = { ...context, payload, recipientSecretKey: terminalSecretKey, nowMs: 2_000 };
     expect(openTerminalProvisioningV3Response(open)).toEqual(material);
+    // The opening device's clock can be behind the one that made the code.
+    expect(openTerminalProvisioningV3Response({ ...open, nowMs: context.createdAtMs - 1 })).toEqual(material);
+    expect(openTerminalProvisioningV3Response({ ...open, nowMs: context.expiresAtMs + 1 })).toBeNull();
     const tampered = payload.slice();
     tampered[tampered.length - 1] = tampered[tampered.length - 1]! ^ 1;
     expect(openTerminalProvisioningV3Response({ ...open, payload: tampered })).toBeNull();

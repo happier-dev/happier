@@ -206,7 +206,7 @@ export function claimPairingProvisioningResponse(
   nowMs: number,
   supportsRestrictedMachine = false,
 ): PairingProvisioningClaim<TerminalProvisioningResponse> {
-  if (!Number.isSafeInteger(nowMs) || nowMs < context.issuedAtMs) return { ok: false, reason: 'wrong_pairing_transcript' };
+  if (!Number.isSafeInteger(nowMs)) return { ok: false, reason: 'wrong_pairing_transcript' };
   if (nowMs > context.expiresAtMs) return { ok: false, reason: 'expired' };
   const terminal = context.suite === 'terminal-v3';
   const variant = inspectPairingProvisioningPayload(payload, {
