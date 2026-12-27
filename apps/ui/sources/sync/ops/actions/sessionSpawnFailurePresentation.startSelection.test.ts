@@ -40,6 +40,12 @@ it.each([
   expect(resolveSessionSpawnNewActionFailureMessage(failure)).toBe(t(key, { name: 'DB_PASSWORD' }));
 });
 
+it('tells the requester to use their own Shared secret for a Restricted start', () => {
+  const failure = { ok: false, errorCode: 'saved_secret_unavailable', error: 'saved_secret_unavailable', effectAttempted: false,
+    details: { name: 'ANTHROPIC_API_KEY', reason: 'not_shareable' } } as const;
+  expect(resolveSessionSpawnNewActionFailureMessage(failure)).toMatch(/save .+ as shared\b.*\bselect/i);
+});
+
 it('says why the chosen folder did not take the new Session', () => {
   const refusal = (errorCode: string) => ({ type: 'error', code: 'organization_invalid', retryable: false,
     failureCause: { phase: 'session.organization', errorClass: 'Error', errorCode, httpStatus: null } } as const);

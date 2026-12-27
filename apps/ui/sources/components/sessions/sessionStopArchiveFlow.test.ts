@@ -43,7 +43,7 @@ describe('stopSessionAndMaybeArchive', () => {
         expect(failedStop).toMatchObject({ message: 'Failed to stop', code: 'stop_denied' });
         expect(readOpenSessionStopHoldFailure(failedStop)).toBeUndefined();
     });
-    it('explains a Stop refused by an unavailable Machine and retains the original diagnostic', async () => {
+    it('tells the user how to retry a Stop refused by an unavailable Machine and retains the original diagnostic', async () => {
         const { stopSessionAndRunAction } = await import('./sessionStopArchiveFlow');
         const failureCause = {
             phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403,
@@ -52,7 +52,7 @@ describe('stopSessionAndMaybeArchive', () => {
             stopSession: async () => ({ success: false, code: RPC_ERROR_CODES.FORBIDDEN, message: 'Forbidden',
                 failureCause, effectAttempted: false }),
             stopErrorMessage: 'Failed to stop',
-        })).rejects.toMatchObject({ message: 'errors.daemonUnavailableBody', code: RPC_ERROR_CODES.FORBIDDEN,
+        })).rejects.toMatchObject({ message: 'sessionInfo.stopSessionControlUnavailable', code: RPC_ERROR_CODES.FORBIDDEN,
             failureCause, effectAttempted: false });
     });
     it('asks the Home to archive when a preceding Stop already retired the captured active target', async () => {

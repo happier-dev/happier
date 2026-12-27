@@ -7959,7 +7959,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         startAgentUnavailable: '所選代理在此機器上無法使用。請選擇其他代理，或變更預設中的代理。',
         startPresetUnavailable: '此預設已無法使用。請在「啟動身分」中選擇其他預設。',
         startSecretLinkedToVault: ({ name }: { name: string }) => `${name} 連結到保管庫，無法在這台電腦上讀取。請將值本身儲存到「密鑰」，或在你自己的另一台電腦上啟動。`,
-        startSecretNotShareable: ({ name }: { name: string }) => `${name} 的已儲存密鑰無法傳送到這台電腦。請選擇你自己的密鑰。`,
+        startSecretNotShareable: ({ name }: { name: string }) => `${name} 的已儲存密鑰無法傳送到這台電腦。請在「密鑰」中將你自己的密鑰儲存為共用密鑰，然後選取它。`,
         startSecretUnavailable: ({ name }: { name: string }) => `${name} 的已儲存密鑰無法使用。請選擇其他密鑰並重新啟動。`,
         startPresetAccountsConflict: '此預設為同一個代理指定了多個帳號，而它一次只能使用一個。請在預設中只保留一個。',
         startRoleUnavailable: '此角色已無法使用。請在「啟動身分」中選擇其他角色。',

@@ -9852,7 +9852,7 @@ const enNewSession = {
   startAgentUnavailable: 'The selected Agent isn’t available on this machine. Choose another Agent, or change the one in your Preset.',
   startPresetUnavailable: 'This Preset is no longer available. Choose another one in Start as.',
   startSecretLinkedToVault: ({ name }: { name: string }) => `${name} is linked to a vault, which can’t be read on this computer. Save the value itself in Secrets, or start on another computer of your own.`,
-  startSecretNotShareable: ({ name }: { name: string }) => `The saved secret for ${name} can’t be sent to this computer. Choose one of your own secrets.`,
+  startSecretNotShareable: ({ name }: { name: string }) => `The saved secret for ${name} can’t be sent to this computer. In Secrets, save a secret you own as Shared, then select it.`,
   startSecretUnavailable: ({ name }: { name: string }) => `The saved secret for ${name} isn’t available. Choose another one and start again.`,
   startPresetAccountsConflict: 'This Preset names two accounts for an Agent that uses one at a time. Keep one of them in the Preset.',
   startRoleUnavailable: 'This Role is no longer available. Choose another one in Start as.',

@@ -373,6 +373,15 @@ describe('start values for another person\'s Machine', () => {
     expect(refusal).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', effectAttempted: false, details: { name, reason } });
   });
 
+  it('tells the requester how to replace a personal secret in a Restricted start', async () => {
+    const { result } = prepare({ spawnInput: {
+      secretReferenceOverlay: { v: 1, bindings: { ANTHROPIC_API_KEY: { ref: 'personal-1' } } },
+    } });
+    await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
+      error: expect.stringMatching(/save .+ as shared\b.*\bselect/i),
+      details: { name: 'ANTHROPIC_API_KEY', reason: 'not_shareable' } });
+  });
+
   it.each([
     { sent: 'a secret inside a longer value', name: 'AGENT_HEADER', value: `Bearer value-of-${shared}`,
       input: { agent: agentEntry({ AGENT_HEADER: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: shared } } } }) } },

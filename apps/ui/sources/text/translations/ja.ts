@@ -9767,7 +9767,7 @@ localTailscale: {
     startAgentUnavailable: '選択したエージェントはこのマシンでは利用できません。別のエージェントを選ぶか、プリセットのエージェントを変更してください。',
     startPresetUnavailable: 'このプリセットは利用できなくなりました。別のプリセットを選んでください。',
     startSecretLinkedToVault: ({ name }: { name: string }) => `${name} は保管庫にリンクされており、このコンピューターでは読み取れません。値そのものを「シークレット」に保存するか、自分の別のコンピューターで開始してください。`,
-    startSecretNotShareable: ({ name }: { name: string }) => `${name} の保存済みシークレットはこのコンピューターに送信できません。自分のシークレットを選んでください。`,
+    startSecretNotShareable: ({ name }: { name: string }) => `${name} の保存済みシークレットはこのコンピューターに送信できません。「シークレット」で自分のシークレットを共有として保存し、選択してください。`,
     startSecretUnavailable: ({ name }: { name: string }) => `${name} の保存済みシークレットは利用できません。別のものを選んで、もう一度開始してください。`,
     startPresetAccountsConflict: 'このプリセットでは、一度に1つしか使えないエージェントに複数のアカウントが指定されています。プリセットで1つだけ残してください。',
     startRoleUnavailable: 'このロールは利用できなくなりました。別のロールを選んでください。',

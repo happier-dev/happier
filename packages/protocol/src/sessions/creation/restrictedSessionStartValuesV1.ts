@@ -249,8 +249,8 @@ function refuse(errorCode: string, error: string, details: Readonly<Record<strin
 
 export function refuseSavedSecret(name: string, reason: 'not_shareable' | 'belongs_to_somebody_else' | 'unavailable' | 'linked_to_vault' | 'conflict' | 'missing'): ActionExecuteFailure {
   const errors = {
-    not_shareable: `The saved secret for '${name}' can't be sent to that Machine. Save it again in Saved Secrets, then select it.`,
-    belongs_to_somebody_else: `The saved secret for '${name}' belongs to somebody else and can't be sent to another person's computer. Use one of your own.`,
+    not_shareable: `The saved secret for '${name}' can't be sent to that Machine. In Saved Secrets, save a secret you own as Shared, then select it.`,
+    belongs_to_somebody_else: `The saved secret for '${name}' belongs to somebody else and can't be sent to another person's computer. Choose a Shared secret you own.`,
     unavailable: `The saved secret for '${name}' is unavailable.`,
     linked_to_vault: `The saved secret for '${name}' is linked to a vault, which can't be read on that Machine. Save the value itself in Saved Secrets, or start on another Machine of your own.`,
     conflict: `The preset and the Agent select different saved secrets for '${name}'.`,

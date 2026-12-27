@@ -67,12 +67,18 @@ export function isAcceptedPendingSessionStop(result: SessionMutationResult): boo
     );
 }
 
+function wasSessionStopRefusedByUnreachableMachine(
+    failure: Pick<SessionMutationResult, 'effectAttempted' | 'failureCause'>,
+): boolean {
+    return failure.effectAttempted === false && isMachineUnreachableFailureCode(failure.failureCause?.errorCode);
+}
+
 export function resolveSessionStopFailureMessage(
     result: SessionMutationResult,
     fallbackMessage: string,
 ): string {
     if (didSessionStopHoldFail(result)) return t('sessionInfo.stopSessionHoldFailed');
-    if (result.recovery === 'retry_when_runtime_available') {
+    if (result.recovery === 'retry_when_runtime_available' || wasSessionStopRefusedByUnreachableMachine(result)) {
         return t('sessionInfo.stopSessionControlUnavailable');
     }
     // A refusal that says only its code has no sentence of its own.
@@ -95,7 +101,7 @@ export function tryShowSessionStopDaemonUnavailable(
     presentation: SessionStopRetryPresentation,
 ): boolean {
     const recovery = failure.recovery ?? readSessionStopActionResponse(failure.details)?.recovery;
-    const refusedBeforeEffect = failure.effectAttempted === false && isMachineUnreachableFailureCode(failure.failureCause?.errorCode);
+    const refusedBeforeEffect = wasSessionStopRefusedByUnreachableMachine(failure);
     if (recovery !== 'retry_when_runtime_available' && !refusedBeforeEffect) return false;
     if (!presentation.shouldContinue()) return true;
     const code = failure.code;
