@@ -281,9 +281,22 @@ export async function runSessionHandoffPrepareTargetJob(
           targetPath,
         });
       }
+      const importAsMember = async (memberImport: MemberSessionHandoffImport) => {
+        const lifetime = new AbortController();
+        const cancellation = prepareJobStore.waitForCancellation({ jobId, signal: lifetime.signal }).then(
+          () => lifetime.abort(),
+          (error: unknown) => lifetime.abort(error),
+        );
+        try {
+          return await memberImport.import({ bundle: agentBundle!, bundleFilePath, targetPath, sessionStorageMode, sessionId: request.sessionId,
+            ...(workspace ? { workspace } : {}), signal: lifetime.signal });
+        } finally {
+          lifetime.abort();
+          await cancellation;
+        }
+      };
       const imported = existingState ?? (params.memberImport
-          ? await params.memberImport.import({ bundle: agentBundle!, bundleFilePath, targetPath, sessionStorageMode, sessionId: request.sessionId,
-            ...(workspace ? { workspace } : {}), signal: new AbortController().signal })
+          ? await importAsMember(params.memberImport)
           : await importSessionBundle(agentBundle!, targetPath, sessionStorageMode, request.sessionId));
       const directSource = ExternalSessionsSourceSchema.parse(imported.directSource);
       const readyForCutoverStatusBase: SessionHandoffStatus = {

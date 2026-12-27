@@ -274,6 +274,7 @@ export type SessionHandoffPrepareTargetJobStore = Readonly<{
     observedStatus: SessionHandoffPrepareTargetJobRecord['status'];
     signal: AbortSignal;
   }>) => Promise<void>;
+  waitForCancellation: (input: Readonly<{ jobId: string; signal: AbortSignal }>) => Promise<void>;
   findByHandoffId: (handoffId: string) => Promise<SessionHandoffPrepareTargetJobRecord | null>;
   list: (input?: Readonly<{ handoffId?: string }>) => Promise<readonly SessionHandoffPrepareTargetJobRecord[]>;
   update: (
@@ -752,36 +753,47 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
     return resolvePrepareTargetJobPath(input.activeServerDir, jobId);
   }
 
+  async function waitForRecord(
+    jobId: string,
+    signal: AbortSignal,
+    matches: (record: SessionHandoffPrepareTargetJobRecord) => boolean,
+  ): Promise<void> {
+    signal.throwIfAborted();
+    const jobPath = resolveJobPath(jobId);
+    return await new Promise<void>((resolve, reject) => {
+      const waiters = waitingForWrites.get(jobId) ?? new Set<(record: SessionHandoffPrepareTargetJobRecord) => void>();
+      let settled = false;
+      const finish = (error?: unknown) => {
+        if (settled) return;
+        settled = true;
+        waiters.delete(onWrite);
+        if (waiters.size === 0) waitingForWrites.delete(jobId);
+        signal.removeEventListener('abort', onAbort);
+        if (error === undefined) resolve();
+        else reject(error);
+      };
+      const onWrite = (record: SessionHandoffPrepareTargetJobRecord) => {
+        if (matches(record)) finish();
+      };
+      const onAbort = () => finish(signal.reason);
+      waiters.add(onWrite);
+      waitingForWrites.set(jobId, waiters);
+      signal.addEventListener('abort', onAbort, { once: true });
+      // Subscribe before this observational read: an atomic write between the
+      // caller's snapshot and subscription must settle the same wait.
+      void readPrepareTargetJobFileUnlocked(jobPath, false).then(record => {
+        if (record) onWrite(record);
+        else finish();
+      }, finish);
+    });
+  }
+
   return {
-    async waitForChange({ jobId, observedStatus, signal }) {
-      signal.throwIfAborted();
-      const jobPath = resolveJobPath(jobId);
-      return await new Promise<void>((resolve, reject) => {
-        const waiters = waitingForWrites.get(jobId) ?? new Set<(record: SessionHandoffPrepareTargetJobRecord) => void>();
-        let settled = false;
-        const finish = (error?: unknown) => {
-          if (settled) return;
-          settled = true;
-          waiters.delete(onWrite);
-          if (waiters.size === 0) waitingForWrites.delete(jobId);
-          signal.removeEventListener('abort', onAbort);
-          if (error === undefined) resolve();
-          else reject(error);
-        };
-        const onWrite = (record: SessionHandoffPrepareTargetJobRecord) => {
-          if (!isDeepStrictEqual(record.status, observedStatus)) finish();
-        };
-        const onAbort = () => finish(signal.reason);
-        waiters.add(onWrite);
-        waitingForWrites.set(jobId, waiters);
-        signal.addEventListener('abort', onAbort, { once: true });
-        // Subscribe before this observational read: an atomic write between the
-        // caller's snapshot and subscription must settle the same wait.
-        void readPrepareTargetJobFileUnlocked(jobPath, false).then(record => {
-          if (record) onWrite(record);
-          else finish();
-        }, finish);
-      });
+    waitForChange({ jobId, observedStatus, signal }) {
+      return waitForRecord(jobId, signal, record => !isDeepStrictEqual(record.status, observedStatus));
+    },
+    waitForCancellation({ jobId, signal }) {
+      return waitForRecord(jobId, signal, record => record.cancelRequestedAtMs !== undefined);
     },
     async write(record, operation) {
       const jobPath = resolveJobPath(record.jobId);

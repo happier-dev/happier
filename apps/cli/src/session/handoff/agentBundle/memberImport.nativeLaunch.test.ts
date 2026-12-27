@@ -43,7 +43,7 @@ import { createSessionHandoffPrepareTargetJobStore } from '../prepare/sessionHan
 import { readSessionHandoffAgentBundleRecords } from './records';
 
 const memberCli = '/opt/happier-member/current/happier';
-let onStagedBundleRead: (() => void) | undefined;
+let onStagedBundleRead: ((path: string) => void | Promise<void>) | undefined;
 /** The one user everybody's Agents run as, when this computer has no users of their own for people. */
 let sharedUserHome: string | undefined;
 let projectExportPath: ((path: PathLike) => PathLike) | undefined;
@@ -83,7 +83,7 @@ function restrictMemberFileReads(actual: typeof import('node:fs/promises')) {
         if (String(path).endsWith('/received-agent-bundle.bin')) {
           expect((await actual.stat(path)).mode & 0o777).toBe(0o600);
           boundary.phases.push('member_staged_bundle_open');
-          onStagedBundleRead?.();
+          await onStagedBundleRead?.(String(path));
         }
       }
       return actual.open(...args);
@@ -406,6 +406,78 @@ it.skipIf(process.platform !== 'linux').each(['success', 'failure', 'abort', 'fo
     });
   },
 );
+
+it.skipIf(process.platform !== 'linux')('retires the staged member bundle without importing native history when prepare is aborted', async () => {
+  const nativeFs: typeof import('node:fs/promises') = createRequire(import.meta.url)('node:fs/promises');
+  const originalOpen = nativeFs.open;
+  nativeFs.open = restrictMemberFileReads(workspaceCheckoutFilesystemBoundary({ ...nativeFs })).open;
+  syncBuiltinESMExports();
+  onTestFinished(() => { nativeFs.open = originalOpen; syncBuiltinESMExports(); });
+  const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+  onTestFinished(() => plugins.dispose());
+  await withTempDir('handoff-abort-member-import-', async root => {
+    const daemon = memberDaemon(root);
+    const activeServerDir = join(root, 'custodian');
+    const configDir = join(root, 'claude');
+    const targetPath = join(daemon.workspaceRoot, 'target');
+    const handoffId = 'abort-staged-import';
+    const machineId = daemon.context.machineAdmission!.machineId;
+    vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
+    await mkdir(join(root, 'target'));
+    await mkdir(join(configDir, 'projects'), { recursive: true });
+    await mkdir(activeServerDir, { mode: 0o700 });
+    const sourceTranscript = join(activeServerDir, 'source.jsonl');
+    const transcript = '{"type":"assistant","text":"borrowed transcript bytes"}\n';
+    await writeFile(sourceTranscript, transcript);
+    const sourceExports = createSessionHandoffSourceExportStore({ activeServerDir });
+    const agentBundle = await sourceExports.writeAgentBundleFile({ handoffId, agentBundle: {
+      agentId: 'claude', remoteSessionId: 'native',
+      transcriptFile: { t: 'happier.handoff.file.v1', filePath: sourceTranscript, offsetBytes: 0, sizeBytes: Buffer.byteLength(transcript) },
+    } });
+    await sourceExports.save({ handoffId, exportedAtMs: 1, sourceMachineId: machineId, targetMachineId: machineId, agentBundle });
+    boundary.memberUnreadableRoots = [activeServerDir];
+    const handlers = new Map<string, RpcHandler>();
+    registerMachineSessionHandoffRpcHandlers({
+      rpcHandlerManager: { registerHandler: (method: string, handler: RpcHandler) => handlers.set(method, handler) } as unknown as RpcHandlerManager,
+      localMachineId: machineId, runtimeConfig: { activeServerDir },
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: { enabled: true,
+          transfer: { enabled: true, directPeer: { enabled: true } } } }, capabilities: {},
+      }) }),
+      prepareMemberImport: async () => prepareMemberSessionHandoffImport(daemon.context, daemon),
+    });
+    const resumeRead = Promise.withResolvers<void>();
+    let stagingPath: string | undefined;
+    onStagedBundleRead = async path => {
+      stagingPath = path;
+      await resumeRead.promise;
+    };
+    const jobId = `prepare_${handoffId}`;
+    const leasePath = join(activeServerDir, 'session-handoff', 'prepare-target-jobs-staging', jobId, 'lease', 'lease.json');
+    try {
+      await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3)!({
+        handoffId, sourceMachineId: machineId, targetMachineId: machineId,
+        sourceSessionStorageMode: 'persisted', negotiatedTransportStrategy: 'direct_peer', targetPath,
+      })).resolves.toMatchObject({ handoffId, status: { jobId, status: 'pending' } });
+      const staged = await vi.waitFor(() => {
+        expect(stagingPath).toBeDefined();
+        return stagingPath!;
+      });
+      await expect(access(staged)).resolves.toBeUndefined();
+      await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3)!({ handoffId, reason: 'user_cancelled' }))
+        .resolves.toMatchObject({ handoffId, status: { status: 'aborted' } });
+    } finally {
+      resumeRead.resolve();
+      await vi.waitFor(async () => { await expect(access(leasePath)).rejects.toMatchObject({ code: 'ENOENT' }); }, { timeout: 10_000 });
+      await withPrepareTargetJobMutationLock(resolvePrepareTargetJobPath(activeServerDir, jobId), async () => {});
+    }
+    expect(boundary.phases).toContain('native_worker_ended');
+    await expect(access(stagingPath!)).rejects.toMatchObject({ code: 'ENOENT' });
+    const nativeEntries = await readdir(join(configDir, 'projects'), { recursive: true });
+    expect(nativeEntries.filter(entry => entry.endsWith('.jsonl'))).toEqual([]);
+  });
+});
 
 it.skipIf(process.platform !== 'linux').each([
   { role: 'use', regranted: false },
