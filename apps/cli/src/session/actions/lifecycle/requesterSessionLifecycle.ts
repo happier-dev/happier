@@ -6,6 +6,7 @@ import { readStoredCredentialsForServerId } from '@/persistence';
 import { readRequesterHomeWithinActionLifetime } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { SessionLifecycleActionHandler, SessionLifecycleMachineDeps, SessionLifecycleMachineHandlers } from './sessionLifecycleTypes';
+import type { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplaySeededSpawnRecipe';
 import { createSessionStartupProjectSpawn } from './sessionStartupProjectOperation';
 
 export async function isRequesterSessionLifecycleCurrent(sessionId: string,
@@ -39,6 +40,26 @@ export async function startSessionWithOwnRequester<T>(params: Readonly<{
         if (!result || typeof result !== 'object' || Reflect.get(result, 'type') !== 'success') await prepared.cleanupOnFailure();
         return result;
     } catch (error) { await prepared.cleanupOnFailure(); throw error; }
+}
+
+export function createRequesterReplaySummaryExecution(
+    sessionId: string,
+    requester: AdmittedRequesterSessionBootstrap | undefined,
+    startsOnInstalledSignIn: boolean,
+    signal?: AbortSignal,
+): NonNullable<Parameters<typeof buildReplaySeededSpawnRecipe>[0]['summaryExecution']> {
+    return {
+        ...(signal ? { signal } : {}),
+        ...(requester && !startsOnInstalledSignIn ? {
+            sessionId,
+            credentials: requester.credentials,
+            requester: {
+                machineId: requester.attribution.machineId,
+                home: { serverId: requester.attribution.serverId, serverApiUrl: requester.serverHttpBaseUrl },
+                savedSecretOperationContext: requester.savedSecretOperationContext,
+            },
+        } : {}),
+    };
 }
 
 /** The existing custody owner admits a fresh child; parent custody is never rebound. */

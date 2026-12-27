@@ -11,7 +11,7 @@ import type {
     SessionLifecycleMachineDeps,
     SessionLifecycleMachineHandlers,
 } from './sessionLifecycleTypes';
-import { runRequesterSessionLifecycle } from './requesterSessionLifecycle';
+import { createRequesterReplaySummaryExecution, runRequesterSessionLifecycle } from './requesterSessionLifecycle';
 
 export function createContinueWithReplayLifecycleActionHandler(params: Readonly<{
     sessionHostBridge: ReturnType<typeof getSessionHostBridge>;
@@ -63,18 +63,9 @@ export function createContinueWithReplayLifecycleActionHandler(params: Readonly<
             {
                 spawnSession,
                 ...(requester ? { credentials: requester.credentials, isCurrent } : {}),
-                summaryExecution: {
-                    ...(context?.signal ? { signal: context.signal } : {}),
-                    ...(requester && !startsOnInstalledSignIn ? {
-                        sessionId: parsed.data.replay.previousSessionId,
-                        credentials: requester.credentials,
-                        requester: {
-                            machineId: requester.attribution.machineId,
-                            home: { serverId: requester.attribution.serverId, serverApiUrl: requester.serverHttpBaseUrl },
-                            savedSecretOperationContext: requester.savedSecretOperationContext,
-                        },
-                    } : {}),
-                },
+                summaryExecution: createRequesterReplaySummaryExecution(
+                    parsed.data.replay.previousSessionId, requester, startsOnInstalledSignIn, context?.signal,
+                ),
                 ...(params.deps?.runReplaySummaryForDialog
                     ? { runReplaySummaryForDialog: params.deps.runReplaySummaryForDialog }
                     : {}),

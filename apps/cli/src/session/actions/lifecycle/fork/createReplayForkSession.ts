@@ -41,6 +41,7 @@ export async function createReplayForkSession(params: Readonly<{
     spawnNonce: string;
     forkPointType: 'seq' | 'latest';
     replaySummaryRunner: ReplaySummaryRunner | null | undefined;
+    summaryExecution?: Parameters<typeof resolveReplaySeedDraft>[0]['summaryExecution'];
     replayMaxSeedChars: number | undefined;
     maxTextChars: number | undefined;
     forkBackendResolution: ForkBackendResolution;
@@ -126,6 +127,7 @@ export async function createReplayForkSession(params: Readonly<{
         candidateLimit: configuration.replaySeedCandidateLimit,
         ...(typeof params.maxTextChars === 'number' ? { maxTextChars: params.maxTextChars } : {}),
         summaryRunner: params.replaySummaryRunner ?? null,
+        summaryExecution: params.summaryExecution,
         ...(params.deps?.runReplaySummaryForDialog
             ? { deps: { runReplaySummaryForDialog: params.deps.runReplaySummaryForDialog } }
             : {}),

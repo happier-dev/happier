@@ -36,7 +36,9 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
+import { createForkSessionLifecycleActionHandler } from './createForkSessionLifecycleActionHandler';
 import { createContinueWithReplayLifecycleActionHandler } from './createContinueWithReplayLifecycleActionHandler';
 import { runReplaySummaryForDialog } from '@/session/replay/summary/runReplaySummaryForDialog';
 import { LlmTaskRunnerConfigV1Schema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -89,7 +91,9 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     { family: 'installed-replay', selection: 'stopped' },
     { family: 'guest-replay', selection: 'running' },
     { family: 'guest-replay', selection: 'stopped' },
+    { family: 'guest-fork', selection: 'running' },
   ] as const)('preserves inherited policy and Replay custody ($family, selection=$selection)', async ({ family, selection }) => {
+    const guest = family === 'guest-replay' || family === 'guest-fork';
     const actionId = family === 'fork' ? 'session.fork' : 'session.continue_with_replay';
     const profileId = 'shared-profile';
     const policyActionId = 'daemon.filesystem.readFile';
@@ -106,7 +110,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     const credentials: persistence.StoredCredentials = { token, encryption: null, credentialProvenance: 'stored_session' };
     const parentSessionId = 'c1234567890123456789012345';
     const machineId = 'machine-1';
-    const installation = family === 'guest-replay' ? nacl.sign.keyPair() : undefined;
+    const installation = guest ? nacl.sign.keyPair() : undefined;
     const serverHttpBaseUrl = 'http://fixture.invalid';
     const scopedCredentials = persistence.bindRequesterSessionCredentialScope(credentials, { serverId: 'home', serverHttpBaseUrl });
     const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
@@ -125,7 +129,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     });
     const parent = createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture(parentSessionId), seq: 1, encryptionMode: mode,
-      active: family === 'guest-replay' && selection === 'running',
+      active: guest && selection === 'running',
       machineId,
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
@@ -265,7 +269,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
       });
       return;
     }
-    if (family === 'guest-replay') {
+    if (guest) {
       const capabilities = createCapabilitiesService({ capabilities: [executionRunsCapability],
         checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
         buildContext: async () => { throw new Error('Describe must not probe native sign-in'); } });
@@ -300,17 +304,30 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
         isCurrent: async () => true,
       });
       const summaryRefusals: string[] = [];
-      const handler = createContinueWithReplayLifecycleActionHandler({ sessionHostBridge: getSessionHostBridge(),
-        spawnSession: machineHandlers.spawnSession, deps: { runReplaySummaryForDialog: async input => {
-          try {
-            return await runReplaySummaryForDialog(input);
-          } catch (error) {
-            const refusal = parseActionExecuteFailure(error);
-            summaryRefusals.push([refusal?.errorCode, refusal?.error ?? String(error)].join(': '));
-            throw error;
-          }
-        } } });
-      const result = await handler(replayInput, { machineAdmission: admission, requesterSessionBootstrap: {
+      const deps = { runReplaySummaryForDialog: async (input: Parameters<typeof runReplaySummaryForDialog>[0]) => {
+        try {
+          return await runReplaySummaryForDialog(input);
+        } catch (error) {
+          const refusal = parseActionExecuteFailure(error);
+          summaryRefusals.push([refusal?.errorCode, refusal?.error ?? String(error)].join(': '));
+          throw error;
+        }
+      } };
+      const sessionHostBridge = getSessionHostBridge();
+      const handler = family === 'guest-fork'
+        ? createForkSessionLifecycleActionHandler({ sessionHostBridge, handlers: machineHandlers, deps })
+        : createContinueWithReplayLifecycleActionHandler({ sessionHostBridge, spawnSession: machineHandlers.spawnSession, deps });
+      const input = family === 'guest-fork'
+        ? { v: 1, parentSessionId, strategy: 'replay', forkPoint: { type: 'latest' },
+          replaySummaryRunner: replayInput.replay.summaryRunner }
+        : replayInput;
+      if (family === 'guest-fork') {
+        await expect(handler(input, { machineAdmission: admission })).resolves.toMatchObject({
+          ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE, effectAttempted: false,
+        });
+        expect(createdOwnerMetadata).toBeUndefined();
+      }
+      const result = await handler(input, { machineAdmission: admission, requesterSessionBootstrap: {
         credentials: scopedCredentials,
         attribution: { serverId: 'home', accountId: 'fixture-account', machineId, installationId: 'installation' },
         serverHttpBaseUrl, getBoundSessionId: () => parentSessionId, isCurrent: async () => true,
@@ -324,7 +341,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
       expect.soft(summaryRefusals, JSON.stringify(unexpectedRequests)).toEqual(selection === 'running' ? []
         : ['execution_run_target_unavailable: Session is held after explicit Stop']);
       // Reaching child creation proves the summary refusal was consumed by Replay.
-      expect(result).toMatchObject({ type: 'error' });
+      expect(result).toMatchObject(family === 'guest-fork' ? { ok: false } : { type: 'error' });
       expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: createdOwnerMetadata })).toMatchObject({
         ok: true, ownerMetadata: { history: { replaySeedV1: {
           seedText: expect.stringContaining(selection === 'running' ? 'Guest model summary' : 'Continue the workspace task'),

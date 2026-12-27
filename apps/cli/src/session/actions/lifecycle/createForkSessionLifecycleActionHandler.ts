@@ -35,7 +35,7 @@ import type {
     SessionLifecycleMachineDeps,
     SessionLifecycleMachineHandlers,
 } from './sessionLifecycleTypes';
-import { runRequesterSessionLifecycle } from './requesterSessionLifecycle';
+import { createRequesterReplaySummaryExecution, runRequesterSessionLifecycle } from './requesterSessionLifecycle';
 
 export function createForkSessionLifecycleActionHandler(params: Readonly<{
     sessionHostBridge: ReturnType<typeof getSessionHostBridge>;
@@ -90,7 +90,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             stopSession: params.handlers.stopSession,
             ...(params.deps?.awaitAgentSessionOpen ? { awaitAgentSessionOpen: params.deps.awaitAgentSessionOpen } : {}),
             refused: requesterUnavailable,
-            run: async ({ requester, spawnSession, isCurrent }) => {
+            run: async ({ requester, startsOnInstalledSignIn, spawnSession, isCurrent }) => {
         const credentials = requester?.credentials ?? await readStoredCredentials().catch(() => null);
         if (!credentials) {
             return {
@@ -372,6 +372,9 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     spawnNonce: `${spawnNonce}:replay`,
                     forkPointType: forkPoint.type,
                     replaySummaryRunner: parsed.data.replaySummaryRunner,
+                    summaryExecution: createRequesterReplaySummaryExecution(
+                        parentSessionId, requester, startsOnInstalledSignIn, context?.signal,
+                    ),
                     replayMaxSeedChars: parsed.data.replayMaxSeedChars,
                     maxTextChars: maxTextChars ?? undefined,
                     forkBackendResolution,
