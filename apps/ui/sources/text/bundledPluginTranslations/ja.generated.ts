@@ -9812,6 +9812,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.when.tomorrow": "明日 {time}",
   "plugins.telemetry.actions.capture.regressions.publish": "デプロイの比較結果を通知",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "デプロイ後のインシデントを解決",
+  "plugins.telemetry.actions.events.bot-traffic": "ボットのアクセスを表示",
   "plugins.telemetry.actions.events.delete-actor": "アクターの製品利用イベントを削除",
   "plugins.telemetry.actions.events.referral-channels": "流入チャネルを表示",
   "plugins.telemetry.actions.events.web-vitals": "Web Vitals を表示",

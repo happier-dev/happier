@@ -9812,6 +9812,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.when.tomorrow": "Demà, {time}",
   "plugins.telemetry.actions.capture.regressions.publish": "Informa de la comparació d'un desplegament",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Resol les incidències després d'un desplegament",
+  "plugins.telemetry.actions.events.bot-traffic": "Consulta el trànsit de bots",
   "plugins.telemetry.actions.events.delete-actor": "Suprimeix els esdeveniments de producte d'un actor",
   "plugins.telemetry.actions.events.referral-channels": "Consulta els canals de referència",
   "plugins.telemetry.actions.events.web-vitals": "Consulta les Web Vitals",
