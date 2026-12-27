@@ -18,7 +18,7 @@ import { t } from '@/text';
  */
 export const StoreBrowserProfileScreen = React.memo(
   function StoreBrowserProfileScreen() {
-    const machine = useStoreMachineScope();
+    const machine = useStoreMachineScope(false);
     const profileId = useStoreBrowserProfileScope();
     const scope = useAccountSettingsScope();
     const machineLabel = useServerScopedMachineLabel(

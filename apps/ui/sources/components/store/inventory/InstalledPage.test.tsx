@@ -545,6 +545,31 @@ it.each([
     }
 });
 
+it('opens Browser Profile Extensions only for a Machine named by the link', async () => {
+    const { router } = await import('expo-router');
+    const { StoreBrowserProfileScreen } = await import('../StoreBrowserProfileScreen');
+    const { buildStoreBrowserProfileRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+    const { BrowserProfileExtensionsSection } = await import('@/components/browser/profile/BrowserProfileExtensionsSection');
+    const serverIdentityId = 'srv_store_browser_profile';
+    await account.restore({ serverIdentityId, machines: ['viewed', 'remembered'].map(id =>
+        createMachineFixture({ id, activeAt: Date.now() })) });
+    await act(async () => {
+        await account.selectMachine(storage.getState().settingsScope!.serverId, 'remembered', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins);
+        router.setParams({ browserProfile: 'work' });
+    });
+    const page = await renderScreen(<StoreBrowserProfileScreen />);
+    expect(page.findByTestId('store.browserProfile.extensions')).toBeNull();
+    await page.unmount();
+
+    const url = new URL(buildStoreBrowserProfileRoute({ serverId: serverIdentityId, machineId: 'viewed' }, 'work'), 'https://store.test');
+    await act(async () => { router.setParams(Object.fromEntries(url.searchParams)); });
+    const linked = await renderScreen(<StoreBrowserProfileScreen />);
+    expect(linked.findAllByType(BrowserProfileExtensionsSection).map(section => ({
+        machineId: section.props.machineId, profileId: section.props.profileId,
+    }))).toEqual([{ machineId: 'viewed', profileId: 'work' }]);
+});
+
 it('labels a Project placement with its admitted Project name', async () => {
     const machine = createMachineFixture({ id: 'project-machine', metadata: { ...createMachineFixture().metadata!,
         agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } } });
