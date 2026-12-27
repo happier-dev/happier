@@ -89,7 +89,7 @@ it.each([true, false])('keeps Account catalog checks across carriers (first unav
         const hook = await renderHook(() => useStorePluginUpdates({ rows, check }));
         const view = buildStoreUpdates(rows, result.results, check, hook.getCurrent().entries);
         expect(view.freshness.checked).toBe(1);
-        expect(view.sections).toMatchObject([{ kind: 'plugin', entries: [{ state: 'available', to: sourceVersion }] }]);
+        expect(view.sections).toMatchObject([{ kind: 'plugin', entries: [{ state: 'available', from: installedVersion, to: sourceVersion }] }]);
         expect(calls.filter(call => call.kind === undefined)).toHaveLength(1);
         expect(result.results.filter(item => item.kind !== 'plugin')).toEqual(expect.arrayContaining([
             expect.objectContaining({ kind: 'mcpServer', key: 'retained-mcp' }),

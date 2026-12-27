@@ -11,6 +11,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { RowMark } from '../inventory/ManagedInventoryDirectory';
@@ -77,12 +78,14 @@ export function StoreUpdateRow(
     (entry.state === 'available' || entry.state === 'needsChoice')
       ? SKILLS_UPDATES_ROUTE
       : presentation.home.href;
+  const placement = entry.row.kind === 'plugin' && entry.row.installations.length > 1 ? entry.machineId : undefined;
+  const machineLabel = useServerScopedMachineLabel(entry.row.scope.serverId, placement);
   const version =
     entry.from && entry.to
       ? `${entry.from} → ${entry.to}`
       : entry.state === 'current'
         ? entry.from
-        : null;
+        : entry.to;
   const state =
     entry.state === 'current'
       ? t('capabilities.store.updates.upToDate')
@@ -133,7 +136,7 @@ export function StoreUpdateRow(
       testID={props.testID}
       {...(props.rowRole === undefined ? {} : { rowRole: props.rowRole })}
       title={title}
-      description={[version, state].filter(Boolean).join(' · ')}
+      description={[machineLabel, version, state].filter(Boolean).join(' · ')}
       status={entry.status}
       mark={<RowMark row={entry.row} title={title} input={host.input} />}
       divider={false}

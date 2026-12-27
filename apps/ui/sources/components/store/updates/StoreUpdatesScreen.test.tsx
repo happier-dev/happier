@@ -249,6 +249,12 @@ it.each([false, true])('checks Account updates past a remembered computer (onlin
 
 it("opens a plugin's update on the Machine it was found on, not the one the surface shows", async () => {
     const { readStoreMachineRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const machines = [
+        createMachineFixture({ id: 'desk', metadata: { ...createMachineFixture().metadata!, displayName: 'Desk computer' } }),
+        createMachineFixture({ id: 'studio', metadata: { ...createMachineFixture().metadata!, displayName: 'Studio computer' } }),
+    ];
+    const scope = await account.restore({ currentAccount: true, serverIdentityId: 'srv_updates', machines });
+    await account.publishMachines(scope.serverId, machines);
     const materialization = (machineId: string) => ({ serverIdentityId: 'srv_updates', machineId, materializationId: `tools-${machineId}`,
         pluginId: 'example.tools', version: '1.0.0', sourceClass: 'localPath' as const, portableRelease: false, uiArtifacts: [],
         enabled: true, trustState: 'trusted' as const, observedAt: 1 });
@@ -257,8 +263,12 @@ it("opens a plugin's update on the Machine it was found on, not the one the surf
     const row = { kind: 'plugin', key: 'plugin:example.tools', scope: { serverId: 'srv_updates', accountId: 'account' },
         installations, native: { pluginId: 'example.tools', installations } } as unknown as Parameters<typeof StoreUpdateRow>[0]['entry']['row'];
     const go = vi.fn();
-    const screen = await renderScreen(<StoreUpdateRow testID="update" entry={{ key: 'update', row, machineId: 'studio', state: 'available', from: '1.0.0', to: '2.0.0' }}
-        host={{ ...NO_STORE_UPDATE_ROWS, input: { ...NO_STORE_UPDATE_ROWS.input, machine: { serverIdentityId: 'srv_updates', machineId: 'desk' } }, go }} />);
+    const screen = await renderScreen(<><StoreUpdateRow testID="update" entry={{ key: 'update', row, machineId: 'studio', state: 'available', from: '1.0.0', to: '2.0.0' }}
+        host={{ ...NO_STORE_UPDATE_ROWS, input: { ...NO_STORE_UPDATE_ROWS.input, machine: { serverIdentityId: 'srv_updates', machineId: 'desk' } }, go }} />
+        <StoreUpdateRow testID="other-update" entry={{ key: 'other-update', row, machineId: 'desk', state: 'available', from: null, to: '3.0.0' }}
+            host={{ ...NO_STORE_UPDATE_ROWS, go }} /></>);
+    expect(screen.getTextContent()).toContain(`Studio computer · 1.0.0 → 2.0.0 · ${t('capabilities.store.updates.ready')}`);
+    expect(screen.getTextContent()).toContain(`Desk computer · 3.0.0 · ${t('capabilities.store.updates.ready')}`);
     await screen.pressByTestIdAsync('update.review');
     expect(readStoreMachineRoute(go.mock.calls[0]![0].params)).toEqual({ serverId: 'srv_updates', machineId: 'studio' });
 });

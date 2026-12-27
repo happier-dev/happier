@@ -5,7 +5,7 @@ import type { InstalledPluginActionId } from '@/components/settings/plugins/mode
 import { projectInstalledPluginLifecycleCapabilities } from '@/components/settings/plugins/model/pluginMarketplaceModel';
 import type { InstalledPluginRow } from '../catalog/storeKinds';
 
-type Subject = Pick<InstalledPluginRow, 'key' | 'detail'> & Readonly<{ native: Pick<InstalledPluginRow['native'], 'pluginId'> }>;
+type Subject = Pick<InstalledPluginRow, 'key' | 'detail' | 'installations'> & Readonly<{ native: Pick<InstalledPluginRow['native'], 'pluginId'> }>;
 export type StorePluginUpdateEntry = Readonly<{
     key: string; pluginId: string;
     machineId?: string;
@@ -38,7 +38,9 @@ export function useStorePluginUpdates(input: Readonly<{ rows: readonly Subject[]
                     : observation?.state === 'removed_from_source' ? 'removed' : observation?.state ?? 'unknown';
                 return { key: row.key, pluginId, machineId, state, observation,
                     ...(observation?.state === 'unchecked' ? { reason: observation.reason } : {}),
-                    from: row.detail?.version ?? null,
+                    from: machineId
+                        ? row.installations.find(({ materialization }) => materialization.machineId === machineId)?.materialization.version ?? null
+                        : row.detail?.version ?? null,
                     ...(row.detail && projectInstalledPluginLifecycleCapabilities(row.detail).canUpdate
                         ? { review: { action: 'update', pluginId } } : {}) };
             });
