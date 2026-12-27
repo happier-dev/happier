@@ -203,7 +203,7 @@ function rejectForbiddenSessionMediaKeys(
   }
 }
 
-function isUnsafePassthroughStringValue(value: string): boolean {
+export function isUnsafeSessionMediaMetadataString(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
   if (isForbiddenSessionMediaEnvPathReference(trimmed)) return true;
@@ -249,7 +249,7 @@ function rejectUnsafePassthroughStringValues(
     if (path.length === 0 && allowedRootKeys.has(key)) continue;
 
     if (typeof child === 'string') {
-      if (isUnsafePassthroughStringValue(child)) {
+      if (isUnsafeSessionMediaMetadataString(child)) {
         ctx.addIssue({
           code: 'custom',
           path: childPath,
@@ -262,7 +262,7 @@ function rejectUnsafePassthroughStringValues(
     if (Array.isArray(child)) {
       child.forEach((item, index) => {
         if (typeof item === 'string') {
-          if (isUnsafePassthroughStringValue(item)) {
+          if (isUnsafeSessionMediaMetadataString(item)) {
             ctx.addIssue({
               code: 'custom',
               path: [...childPath, index],
@@ -290,7 +290,7 @@ function createSafeStringSchema(zod: typeof z) {
 
 function createSessionMediaFailureNameSchema(zod: typeof z) {
   return createSafeStringSchema(zod).check(zod.superRefine((name, ctx) => {
-    if (isUnsafePassthroughStringValue(name)) {
+    if (isUnsafeSessionMediaMetadataString(name)) {
       ctx.addIssue({
         code: 'custom',
         message: 'Session media failure name must not persist unsafe source data',
@@ -301,7 +301,7 @@ function createSessionMediaFailureNameSchema(zod: typeof z) {
 
 function createSessionMediaTrustedStringSchema(zod: typeof z, label: string) {
   return createSafeStringSchema(zod).check(zod.superRefine((value, ctx) => {
-    if (isUnsafePassthroughStringValue(value)) {
+    if (isUnsafeSessionMediaMetadataString(value)) {
       ctx.addIssue({
         code: 'custom',
         message: `Session media ${label} must not persist unsafe source data`,
