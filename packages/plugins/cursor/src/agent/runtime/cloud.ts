@@ -477,7 +477,9 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           emit({ kind: 'turn-failed', turnId, diagnostic: failure });
         }
         else if (unsent) return reject(unsent);
-        else if (!submitted || (isPluginError(error) && error.data.effectAttempted === false)) {
+        // The host reports a lost answer as 'outcome_unknown'; an unavailable credential was never sent or was refused.
+        else if (!submitted || (isPluginError(error)
+          && (error.data.effectAttempted === false || error.code === 'credential_unavailable'))) {
           await leaveRefusedKey(credential, failure.details, signal);
           return reject(failure);
         }

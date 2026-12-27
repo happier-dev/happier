@@ -1,11 +1,20 @@
 import { expect, it, vi } from 'vitest';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
+import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
+import { CURSOR_CLOUD_ACCOUNT_SERVICE, CURSOR_CLOUD_SESSION_PURPOSE } from '../../../../../../packages/plugins/cursor/src/agent/cloudIdentity';
+import { CURSOR_CLOUD_ORIGIN } from '../../../../../../packages/plugins/cursor/src/agent/connectedAccount';
+import { PLUGIN_MANIFEST as cursorManifest } from '../../../../../../packages/plugins/cursor/src/manifest';
+import { createCursorAgentRuntime } from '../../../../../../packages/plugins/cursor/src/agent/runtime/engine';
+import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { cloudflareConnectedAccountRuntime } from '../../../../../../packages/plugins/deploy-cloudflare/src/connectedAccounts/runtime';
-import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { createPluginInvocationServiceBinding } from '../invocation/services/factory';
+import { createUnavailablePluginServices } from '../invocation/services/unavailable';
+import { createStablePluginHttpHost } from './service';
 import type { PluginInvocationServiceBinding } from '../invocation/services/types';
 import { createConnectedAccountPluginHttpPurposeHost } from './connectedAccountPurpose';
 import { logger } from '@/ui/logger';
@@ -14,13 +23,16 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materialization-failure', 'invocation-withdrawal', 'cloudflare-expiry',
     'cancelled-seed', 'cancelled-fragment', 'cancelled-stream-seed', 'cancelled-stream-fragment',
     'request-failure', 'stream-request-failure', 'request-dispatcher-failure',
-    'authored-request-failure', 'authored-stream-failure'] as const)('keeps issued credential custody at the HTTP owner (%s)', async scenario => {
-    const pluginId = 'acme.purpose';
-    const consumer = { pluginId, localId: 'read' };
-    const purpose = { consumer, purpose: 'read-api' };
-    const service = { pluginId, localId: 'platform' };
+    'authored-request-failure', 'authored-stream-failure',
+    'cursor-first-refused', 'cursor-follow-up-refused', 'cursor-response-lost'] as const)('keeps issued credential custody at the HTTP owner (%s)', async scenario => {
+    const cursor = scenario.startsWith('cursor-');
+    const purpose = cursor ? CURSOR_CLOUD_SESSION_PURPOSE : { consumer: { pluginId: 'acme.purpose', localId: 'read' }, purpose: 'read-api' };
+    const { consumer } = purpose;
+    const { pluginId } = consumer;
+    const service = cursor ? CURSOR_CLOUD_ACCOUNT_SERVICE : { pluginId, localId: 'platform' };
     const account = { service, accountId: 'recorded-linker' };
-    const origin = scenario === 'cloudflare-expiry' ? 'https://api.cloudflare.com' : 'https://api.example.test';
+    const origin = cursor ? CURSOR_CLOUD_ORIGIN
+        : scenario === 'cloudflare-expiry' ? 'https://api.cloudflare.com' : 'https://api.example.test';
     const secret = 'private-"credential\\value';
     const revision = 'csr_abcdefghijklmnopqrstuv';
     const profile: QualifiedConnectedAccountProfileV4 = { ref: account, status: 'connected',
@@ -85,13 +97,75 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
         }
     } });
     const invocationAbort = new AbortController();
-    const seed = { plugin: { id: pluginId, version: '1.0.0' }, contribution: { id: consumer.localId, qualifiedId: `${pluginId}/actions/read` },
-        occurrenceId: 'purpose-occurrence', correlationId: 'purpose-operation', surface: 'cli' as const,
+    const seed = { plugin: { id: pluginId, version: '1.0.0' }, contribution: { id: consumer.localId, qualifiedId: cursor ? `${pluginId}/${consumer.localId}` : `${pluginId}/actions/read` },
+        occurrenceId: 'purpose-occurrence', correlationId: 'purpose-operation', surface: cursor ? 'agent' as const : 'cli' as const,
         signal: invocationAbort.signal, isOccurrenceCurrent: () => true };
     const base = createPluginInvocationServiceBinding(seed.occurrenceId, 'purpose');
     const serviceBinding: PluginInvocationServiceBinding = { ...base,
         connectedAccountScopes: [{ purpose: purpose.purpose, serviceRefs: [service], operations: ['use'], materializationKinds: ['httpHeaders'] }],
     };
+    if (cursor) {
+        const agentId = 'bc-00000000-0000-0000-0000-000000000001';
+        const firstPath = '/v1/agents';
+        const followUpPath = `${firstPath}/${agentId}/runs`;
+        const followUp = scenario === 'cursor-follow-up-refused';
+        const lost = scenario === 'cursor-response-lost';
+        const refusedPath = followUp ? followUpPath : firstPath;
+        const submissions: { path: string; authorization: string | null }[] = [];
+        const adapter = createFetchPluginHttpRuntime(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (init?.method === 'POST') {
+                submissions.push({ path, authorization: new Headers(init.headers).get('authorization') });
+                if (path === refusedPath) {
+                    if (lost) throw new TypeError('Connection lost after dispatch');
+                    return Response.json({ error: { code: 'invalid_api_key' } }, { status: 401 });
+                }
+                return Response.json({ agent: { id: agentId }, run: { id: 'run-one', agentId, status: 'CREATING' } });
+            }
+            if (path === '/v1/environments/saved-one') return Response.json({ id: 'saved-one', name: 'Named environment' });
+            if (path.endsWith('/stream')) return new Response(
+                'event: result\ndata: {"runId":"run-one","status":"FINISHED","text":"First reply"}\n\n',
+                { headers: { 'content-type': 'text/event-stream' } },
+            );
+            if (path.endsWith('/usage')) return Response.json({ runs: [] });
+            throw new Error(`Unexpected Cursor Cloud request ${path}`);
+        });
+        const services = { ...createUnavailablePluginServices(),
+            http: createStablePluginHttpHost({ adapter, purposeHost: host }).bind(seed, serviceBinding) };
+        const agent = PluginAgentContributionV2Schema.parse(cursorManifest.contributes.agents?.find(agent => agent.id === consumer.localId));
+        const fixture = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId: 'session',
+            directory: '/fixture', signal: seed.signal, services,
+            protocols: { acp: { open: unexpected, openExecutionRunConversationV1: unexpected } } });
+        const runtime = createCursorAgentRuntime({ plugin: fixture.context.plugin, agent, signal: seed.signal });
+        try {
+            const descriptor = runtime.sessions.resolveCloudSourceDescriptor({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
+            if (!descriptor) throw new Error('Expected a Cursor cloud runtime descriptor');
+            const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture',
+                runtimeDescriptorV1: descriptor, connectedAccounts: [{ purpose: purpose.purpose, account }] }, fixture.context);
+            try {
+                const events: AgentSessionRuntimeEvent[] = [];
+                session.watch(event => events.push(event));
+                const send = (id: string) => session.send({ inputIds: [id], input: { text: 'Prompt' }, delivery: { kind: 'newTurn', turnId: id } });
+                if (followUp) {
+                    await expect(send('first')).resolves.toEqual({ status: 'admitted' });
+                    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'first' }));
+                }
+                const result = await send('tested');
+                expect(submissions).toEqual((followUp ? [firstPath, followUpPath] : [firstPath])
+                    .map(path => ({ path, authorization: `Bearer ${secret}` })));
+                if (lost) {
+                    expect(result).toEqual({ status: 'admitted' });
+                    expect(events).toContainEqual(expect.objectContaining({ kind: 'input-custody-unknown', inputIds: ['tested'],
+                        issue: expect.objectContaining({ code: 'outcome_unknown' }) }));
+                } else {
+                    expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'credential_unavailable' } });
+                    expect(events).toContainEqual(expect.objectContaining({ kind: 'input-rejected', inputIds: ['tested'],
+                        diagnostic: expect.objectContaining({ code: 'credential_unavailable' }) }));
+                }
+            } finally { await session.dispose(); }
+        } finally { await fixture.dispose(); }
+        return;
+    }
     if (scenario === 'authored-request-failure' || scenario === 'authored-stream-failure') {
         const failureCause = { phase: 'plugin.http.execute', errorClass: 'Error', errorCode: 'EACCES', httpStatus: 403 } as const;
         const details = { nativeCause: { localCause: 'native_options_changed' } };
