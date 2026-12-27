@@ -1203,8 +1203,10 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         }
         const pendingStartAttempt = startingAdapter;
         if (pendingStartAttempt) {
+            // A failure can show while its Start still waits for an answer: this press then asks for a new one.
+            const startAgain = isTerminalRetryableRecovery(publishedSnapshot);
             await endAdapterAttempt(pendingStartAttempt.adapter, pendingStartAttempt.sessionId);
-            return;
+            if (!startAgain) return;
         }
         await startConfiguredAdapter(requestedTargetSessionAddress, conversationSelection, startMuted);
     };

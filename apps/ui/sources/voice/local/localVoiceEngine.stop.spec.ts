@@ -3,12 +3,13 @@ import { afterAll } from 'vitest';
 import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
 import { describe, expect, it, vi } from 'vitest';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 
 import {
   localVoiceAgentRpc,
+  machineRpcWithServerScope,
   emitSpeechRecEvent,
   expoSpeechSpeak,
   expoSpeechStop,
@@ -675,6 +676,56 @@ describe('local voice engine stop', () => {
       expect(lifecycle.getAttemptTargetSessionAddress()).toEqual({ serverId: localVoiceHomeId, sessionId: 's1' });
     } finally {
       away = false;
+      await lifecycle.dispose();
+    }
+  });
+
+  it('Retry starts again while the failed first Start still waits for its conversation', async () => {
+    const storage = await getStorage();
+    const { settings } = storage.getState();
+    const local = readLocalConversationVoiceSettings(settings.voice);
+    storage.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+      executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+      providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: {
+        ...local, conversationMode: 'agent',
+        tts: { ...local.tts, provider: 'local_neural', autoSpeakReplies: true, localNeural: { model: 'kokoro',
+          assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: 'af_heart', speed: 1, execution: 'daemon' } },
+      } } },
+    } } });
+    await loadLocalVoiceEngineWithCompatState();
+    const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+    const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const { localVoiceHomeId } = await import('./localVoiceEngine.testHarness');
+    registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+    const lifecycle = createVoiceSessionLifecycleController();
+    lifecycle.setConfiguredProviderId('local_conversation');
+    let connected = false;
+    const answer = createDeferred<void>();
+    setLocalVoiceHttpResponder(async request => {
+      if (!connected && request.path === '/v1/sessions' && request.method === 'POST') await answer.promise;
+      return undefined;
+    });
+    const machineRpc = machineRpcWithServerScope.getMockImplementation()!;
+    machineRpcWithServerScope.mockImplementation(async request => {
+      if (request.method !== RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM) return machineRpc(request);
+      if (!connected) throw new Error('socket has been disconnected');
+      return { ok: true, models: [] };
+    });
+    const first = lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 's1' }).catch(() => undefined);
+    try {
+      await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.errorRecoveryAction === 'retry');
+      connected = true;
+      await lifecycle.retry(lifecycle.getSnapshot().sessionId ?? '');
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+      expect(lifecycle.getSnapshot().errorCode).toBeUndefined();
+      answer.resolve();
+      await first;
+      // The late answer to the first Start changes nothing about the running call.
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+    } finally {
+      answer.resolve();
+      setLocalVoiceHttpResponder(null);
       await lifecycle.dispose();
     }
   });
