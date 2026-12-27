@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
-import { ExternalActionExecutionAuthorizationV1Schema, type RequestPluginDataV1, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';

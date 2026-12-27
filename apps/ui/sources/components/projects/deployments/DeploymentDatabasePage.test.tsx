@@ -166,7 +166,7 @@ type Answers = Readonly<{
 async function renderDatabase(
   input: Readonly<{
     answers?: Answers;
-    workbenchDiscoveryRefused?: boolean | (() => 'deployment_content_unavailable' | null);
+    workbenchDiscoveryRefused?: boolean | (() => 'deployment_content_unavailable' | 'plugin_service_unavailable' | null);
     deferWorkbenchDiscovery?: Promise<void>;
     redactedEnvironment?: boolean;
     noWorkbenchTarget?: boolean;
@@ -486,7 +486,8 @@ async function renderDatabase(
         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.content.name }, body: JSON.stringify(environment.content) });
       for (const row of environment.targetLinks) {
         // Selected platform details open their private method through the same Artifact boundary.
-        if ((row.targetLink.source.kind === 'plugin' && row.content) || row.targetLink.id === 'target-database-dedicated') await account.createArtifactDocument({
+        if (row.targetLink.contentArtifactId && ((row.targetLink.source.kind === 'plugin' && row.content)
+          || row.targetLink.id === 'target-database-dedicated')) await account.createArtifactDocument({
           artifactId: row.targetLink.contentArtifactId,
           header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: environment.content.name }, body: JSON.stringify(row.content ?? {}),
         });
@@ -1287,7 +1288,7 @@ describe('Environment → Database → Workbench', () => {
   it.each([false, true])('retries discovery for the selected Database when size Action refused is %s', async databaseSizeActionRefused => {
     let refused = true;
     const view = await renderDatabase({ readDatabaseAutomations: true, databaseSizeActionRefused,
-      workbenchDiscoveryRefused: () => refused });
+      workbenchDiscoveryRefused: () => refused ? 'plugin_service_unavailable' : null });
     try {
       expect(await view.settle('subject-triggers')).not.toBeNull();
       expect(await view.settle('subject-triggers-read-retry')).not.toBeNull();

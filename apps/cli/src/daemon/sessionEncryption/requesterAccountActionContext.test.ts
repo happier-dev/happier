@@ -8,7 +8,8 @@ import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploy
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { retainVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { canReadIncompleteSecretMaskingForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
-import { ExternalActionExecutionAuthorizationV1Schema, type RequestPluginDataV1 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
+import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { createRequesterEncryptionResolver, readRequestPluginData, rebindRequesterAccountActionContext, readRequesterAccountActionContext, requesterActionContext,
   retainApprovedAskPluginData } from './requesterAccountActionContext';
 

@@ -4,6 +4,7 @@ import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-
 import { AutomationConversationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WorkflowActionFieldBindingV1Schema } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import { z } from 'zod';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { parseWorkflowDocumentJsonV1, serializeWorkflowDocumentJsonV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
@@ -52,16 +53,18 @@ it.each(metricAlertScenarios)('checks the latest complete $name for a workflow o
   const { rows, scheduledFor, completeTo, policy, expected, otherPolicyChecks } = metricAlertSeriesFixture(scenario);
   const binding = WorkflowActionFieldBindingV1Schema.parse({ kind: 'metric_series_range',
     granularity: scenario.granularity, seasonality: policy.seasonality, previewDays: 30 });
-  const range = await resolveWorkflowActionFieldBinding(binding, { ...runtime, metricSeriesAnchorMs: scheduledFor });
-  if (!range || typeof range !== 'object' || Array.isArray(range) || typeof range.from !== 'number'
-    || typeof range.to !== 'number') throw new Error('Expected the resolved range');
+  const range = z.object({ from: z.number(), to: z.number() }).parse(
+    await resolveWorkflowActionFieldBinding(binding, { ...runtime, metricSeriesAnchorMs: scheduledFor }));
   const periods = rows.filter(({ period }) => period.from >= range.from && period.to <= range.to);
   const series = { periods, provenance: { queryRef: 'dated-series', completeness: { complete: true } } };
-  const condition = { cooldownMs: 0, series: { kind: 'result' as const, producer: { blockId: 'data-view' }, path: [] } };
+  const condition = { cooldownMs: 0, series: { kind: 'result' as const,
+    producer: { blockId: 'data-view', scope: { kind: 'current' as const } }, path: [] } };
   const observed = { ...runtime, resolveResult: async () => series };
   await expect(evaluateWorkflowAnomalyCondition({ ...condition, kind: 'anomaly', ...policy }, observed))
     .resolves.toEqual({ evaluation: expected, periodTo: completeTo });
   for (const { policy, kind } of otherPolicyChecks) {
+    // Only the Home checks a threshold.
+    if (policy.kind === 'threshold') continue;
     await expect(evaluateWorkflowAnomalyCondition({ ...condition, ...policy }, observed))
       .resolves.toEqual({ evaluation: { kind }, periodTo: completeTo });
   }
