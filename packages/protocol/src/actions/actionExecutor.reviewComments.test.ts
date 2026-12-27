@@ -13,6 +13,7 @@ import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, openStoredR
 import { executeReviewCommentTransportV1 } from '../reviews/comments/transport.js';
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPreparedRecordV1 } from '../reviews/comments/mutation.js';
 import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionInputSchemasV1, ReviewCommentClaimPublicationDispatchResponseV1Schema } from '../reviews/comments/actions.js';
+import { matchesReviewCommentListFilters } from '../reviews/comments/queries.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { ReviewFindingsApplyResultV1Schema } from '../reviews/reviewApplyV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
@@ -52,6 +53,36 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
 }
 
 describe('createActionExecutor (review comments)', () => {
+  it('lists a finding under the engine that reported it in the asked round, also after another engine took its place', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const start = { reviewId: 'swapped-review', title: 'Review', subjectKind: 'comparison' as const, sourceKind: 'direct' as const,
+      reviewerIds: ['step-1-reviewer-1'], startedAt: 1, initialState: 'completed' as const };
+    await records.start({ ...start, reviewerEngineIds: { 'step-1-reviewer-1': 'codex' } });
+    await records.start({ ...start, reviewerEngineIds: { 'step-1-reviewer-1': 'claude' }, startedAt: 2, newRound: true });
+    const finding = (id: string, rounds: readonly number[]) => ReviewCommentV1Schema.parse({ v: 1, id, threadId: id, reviewId: start.reviewId,
+      accountId: 'account', body: id, bodyVersion: 1, engineId: 'codex', runId: 'run-1', edits: [], flags: {}, dispositions: {}, transitions: [],
+      state: 'open', serverRevision: 1, createdAt: 1, updatedAt: 1, anchor: { kind: 'file', filePath: 'reader.ts' },
+      snapshot: { kind: 'none', capturedAt: 1 }, author: { kind: 'user', userId: 'person' },
+      appearances: rounds.map(roundOrdinal => ({ roundOrdinal, runId: `run-${roundOrdinal}`, reviewerId: 'step-1-reviewer-1' })) });
+    const saved = [finding('omitted', [1]), finding('repeated', [1, 2])];
+    const executor = createActionExecutor(createDeps({ reviewRecords: () => records,
+      // The Home can't read the sealed rounds, so it answers by the finding's first engine.
+      reviewCommentAction: async ({ input }) => ({ items: saved.filter(comment => matchesReviewCommentListFilters(comment,
+        ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input))), cursor: null }) }));
+    const list = async (roundOrdinal: number, engineId: string, allPages: boolean) => {
+      const result = await executor.execute('reviews.comments.list', { reviewId: start.reviewId, roundOrdinal, engineId,
+        ...(allPages ? { allPages } : {}) }, { surface: 'ui' });
+      expect(result).toMatchObject({ ok: true });
+      return (result as { result: { items: { id: string }[] } }).result.items.map(item => item.id);
+    };
+    for (const allPages of [false, true]) {
+      expect(await list(1, 'codex', allPages)).toEqual(['omitted', 'repeated']);
+      expect(await list(1, 'claude', allPages)).toEqual([]);
+      expect(await list(2, 'codex', allPages)).toEqual([]);
+      expect(await list(2, 'claude', allPages)).toEqual(['repeated']);
+    }
+  });
+
   it('previews selected proposed findings on the captured PR head through the headless Action', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const reviewId = 'pull-request-review';

@@ -17,7 +17,7 @@ import {
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema } from '../sessions/control/runtimeIssueV1.js';
-import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import { agentRoutingIdAddressesContributionIdentityV1, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { ExternalActionTargetV1Schema } from '../actions/externalActionTargetV1.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
@@ -154,6 +154,21 @@ export type ReviewArtifactV1 = Readonly<z.infer<typeof ReviewArtifactHeaderV1Sch
 /** A Workflow reference records the round's source. Executable reviewers and their Runs determine how it repeats. */
 export function isPersonOnlyReviewRoundV1(round: Pick<ReviewArtifactBodyV1['rounds'][number], 'reviewerIds' | 'runs'>): boolean {
   return round.reviewerIds.length === 0 && round.runs.every(run => run.kind === 'workflow');
+}
+
+export type ReviewRoundEngineRosterV1 = Pick<ReviewArtifactBodyV1['rounds'][number], 'ordinal' | 'reviewerEngineIds' | 'reviewerAgentIds'>;
+/** The engine that held a reviewer slot in one round, else its Agent. Another round can fill the slot anew; older rounds recorded neither. */
+export function readReviewRoundReviewerEngineV1(rounds: readonly ReviewRoundEngineRosterV1[] | undefined, roundOrdinal: number,
+  reviewerId: string): string | undefined {
+  const round = rounds?.find(item => item.ordinal === roundOrdinal);
+  return round?.reviewerEngineIds?.[reviewerId] ?? round?.reviewerAgentIds?.[reviewerId];
+}
+/** One engine can be recorded by its short id or by its Agent's full identity. */
+export function isSameReviewEngineV1(left: string, right: string): boolean {
+  if (left === right) return true;
+  const [leftAgent, rightAgent] = [parseQualifiedPluginContributionKey(left), parseQualifiedPluginContributionKey(right)];
+  return Boolean(leftAgent && agentRoutingIdAddressesContributionIdentityV1(right, leftAgent)
+    || rightAgent && agentRoutingIdAddressesContributionIdentityV1(left, rightAgent));
 }
 
 export function readReviewRoundRangeV1(round: Pick<ReviewArtifactV1['rounds'][number], 'comparisonCapture'> | undefined) {

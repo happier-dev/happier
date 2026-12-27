@@ -145,6 +145,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'>;
         /** The Review's roster (`reviewRosterOf`), so a finding names its reviewer as every round does. */
         roster?: ReturnType<typeof reviewRosterOf>;
+        /** Who held each reviewer's place, round by round. */
+        rounds?: Parameters<typeof projectReviewFindingRoundStatusV1>[2];
         comments: readonly ReviewCommentV1[] }>;
     /** The opened finding's reviewers, which a finished round doesn't read by itself. */
     openedReviewers?: Readonly<{ members: readonly Member[]; settledFindingId: string | null; reviewerSessionId: string | null }>;
@@ -612,7 +614,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             original: noOriginal, followUp: rowMembers.length > 0 ? followUpOf(rowMembers) : null,
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: askContextOf(rowMembers, row.rowId),
-            appearance: projectReviewFindingRoundStatusV1(row.comment, record.round),
+            appearance: projectReviewFindingRoundStatusV1(row.comment, record.round, record.rounds),
             reworded: (threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD).some(entry => entry.kind === 'comment'
                 && isReviewFindingFoundAgainReplyV1(entry.comment, record.round.roundOrdinal)),
             // The round that opens a fixed finding again names itself as the reason.

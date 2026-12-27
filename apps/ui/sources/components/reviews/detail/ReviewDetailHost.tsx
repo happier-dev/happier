@@ -701,7 +701,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     comparisonCapture: round.comparisonCapture,
     reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds,
     reviewerEngineIds: round.reviewerEngineIds }, comments: comments.comments,
-    roster } : undefined,
+    roster, rounds: record.rounds } : undefined,
   [comments.comments, record, roster, round]);
   const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
   const stoppableDirectRun = directRun && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;

@@ -1,6 +1,7 @@
 import { isActionFamilyId } from '../actionFamilies.js';
 import { deriveActionRequestActorV1, readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
 import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1, type ReviewCommentListResponseV1 } from '../../../reviews/comments/actions.js';
+import { createReviewCommentListPredicate } from '../../../reviews/comments/queries.js';
 import type { WorkflowSessionScopeV1 } from '../../../workflows/workflowSessionScopeV1.js';
 import { normalizeId } from '../inputReading.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
@@ -366,7 +367,16 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         }
         if (reviewCommentActionId === null) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         if (reviewCommentActionId === 'reviews.comments.list') {
-          const { allPages, ...request } = ReviewCommentListActionRequestV1Schema.parse(reviewCommentInput);
+          const { allPages, ...asked } = ReviewCommentListActionRequestV1Schema.parse(reviewCommentInput);
+          // Which engine held a reviewer's place stands in the sealed rounds: the Home finds the comments, this reader the engine.
+          const rounds = asked.reviewId && asked.engineId ? (await deps.reviewRecords?.(ctx).read(asked.reviewId))?.rounds : undefined;
+          const { engineId: _engineId, projectId: _projectId, workspace: _workspace, ...found } = asked;
+          const request = rounds ? found : asked;
+          const matches = createReviewCommentListPredicate(asked, rounds);
+          const readPage = (result: unknown) => {
+            const page = ReviewCommentListResponseV1Schema.parse(result);
+            return rounds ? { ...page, items: page.items.filter(matches) } : page;
+          };
           reviewCommentInput = request;
           if (allPages) {
             const items: ReviewCommentListResponseV1['items'] = [];
@@ -381,11 +391,15 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
               });
               const failure = readActionFailureEnvelope(result);
               if (failure) return failure;
-              const page = ReviewCommentListResponseV1Schema.parse(result);
+              const page = readPage(result);
               items.push(...page.items);
               cursor = page.cursor ?? undefined;
             } while (cursor !== undefined);
             return { ok: true, result: { items, cursor: null } };
+          }
+          if (rounds) {
+            const result = await deps.reviewCommentAction({ actionId: 'reviews.comments.list', input: request, ...requestContext });
+            return readActionFailureEnvelope(result) ?? { ok: true, result: readPage(result) };
           }
         }
         const result = await deps.reviewCommentAction({
