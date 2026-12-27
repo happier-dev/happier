@@ -9,7 +9,7 @@ import { getTempData, peekTempData, type NewSessionData } from '@/utils/sessions
 type TargetEntryParams = NewSessionRouteDto & Readonly<{ suggestedPrompt?: string }>;
 const placementRouteKeys = ['machineId', 'machinePoolId', 'spawnServerId', 'directory', 'directoryKind', 'path'] as const;
 const targetRouteKeys = [
-    ...placementRouteKeys, 'draftServerId', 'draftAccountId', 'worktree', 'dataId', 'suggestedPrompt',
+    ...placementRouteKeys, 'machinePoolOverfull', 'draftServerId', 'draftAccountId', 'worktree', 'dataId', 'suggestedPrompt',
 ] as const satisfies readonly (keyof TargetEntryParams)[];
 type TargetRouteParams = Pick<TargetEntryParams, typeof targetRouteKeys[number]>;
 

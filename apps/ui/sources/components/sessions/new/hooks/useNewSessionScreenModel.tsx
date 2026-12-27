@@ -673,6 +673,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         dataId,
         machineId: machineIdParam,
         machinePoolId: machinePoolIdParam,
+        machinePoolOverfull,
         worktree: worktreeParam,
         directory: directoryParam,
         directoryKind: directoryKindParam,
@@ -3399,7 +3400,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         refreshMachineEnvPresence,
     });
 
-    const [overfullPoolTarget, setOverfullPoolTarget] = React.useState<ResolvedMachinePoolTarget | null>(null);
     /**
      * The one commit for "this exact Machine is the authoring target", with
      * optional Pool provenance. The default working directory is not supplied
@@ -3417,7 +3417,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         const serverId = target.serverId;
         if (!serverId) return;
         releaseFailedCreationThenRef.current(() => {
-            setOverfullPoolTarget(target.overfull ? target : null);
             if (serverId === targetServerId) {
                 markPlacementChosen();
                 setSelectedMachineTarget({
@@ -3428,6 +3427,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             router.setParams({
                 machineId: target.machineId ?? undefined,
                 machinePoolId: target.poolId,
+                machinePoolOverfull: target.overfull ? 'true' : undefined,
                 spawnServerId: serverId,
                 directory: undefined,
                 path: undefined,
@@ -3459,7 +3459,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 // choice writes an absolute instant.
                 ...(packageExpiresAt !== undefined ? { packageExpiresAt } : {}),
             });
-            router.setParams({ machineId: undefined, machinePoolId: undefined, spawnServerId: targetServerId });
+            router.setParams({ machineId: undefined, machinePoolId: undefined, machinePoolOverfull: undefined, spawnServerId: targetServerId });
         });
     }, [markPlacementChosen, router, setTemporaryComputerTarget, targetServerId]);
     const selectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, serverId = targetServerId, options?: NewSessionData['managedMachineUseOptions']) => {
@@ -3472,7 +3472,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             managedDraftTouchedRef.current = true;
             setManagedMachineAcquisition(null);
             setManagedMachineTarget(draft, serverId);
-            router.setParams({ machineId: undefined, machinePoolId: undefined, spawnServerId: serverId });
+            router.setParams({ machineId: undefined, machinePoolId: undefined, machinePoolOverfull: undefined, spawnServerId: serverId });
         });
     }, [router, setManagedMachineTarget, targetServerId]);
     // Read as the configurator opens, never subscribed: a drafted prompt makes its receipt "Create and start a session".
@@ -5475,10 +5475,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         homeDir: displayedMachineHomeDir, picked: authoredDirectoryIntent !== null });
     // The start may still work, so this is said before Send and never holds it up.
     const configuredModelMissing = poolMaySupplyLaunchRoute ? undefined : unavailableConfiguredDefaultModel?.modelId;
-    const selectedPoolOverfull = overfullPoolTarget !== null && executionTarget?.kind === 'machine'
-        && executionTarget.selectionOrigin?.poolId === overfullPoolTarget.poolId
-        && executionTarget.target.serverId === overfullPoolTarget.serverId
-        && executionTarget.target.machineId === overfullPoolTarget.machineId;
+    const selectedPoolOverfull = machinePoolOverfull === 'true' && routeSelectionOrigin?.success
+        && executionTarget?.kind === 'machine' && executionTarget.selectionOrigin?.poolId === routeSelectionOrigin.data.poolId
+        && areServerProfileIdentifiersEquivalent(executionTarget.target.serverId, spawnServerIdParam)
+        && executionTarget.target.machineId === explicitMachineId;
     const homeCloudConsentNotice = (() => {
         if (connectionStatus || !activeCloudConsentRefusal) return null;
         return (

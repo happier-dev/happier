@@ -5,7 +5,7 @@ const promptLinkEngineAliases = ['backendTarget', 'backendTargetKey', 'agentType
 export const newSessionRouteKeys = [
     'automation', 'dataId', 'directory',
     'directoryKind', 'draftAccountId', 'draftAfterSend', 'draftId', 'draftOrigin', 'draftServerId', 'machineId',
-    'machinePoolId', 'newSessionHostDraftId', 'openMachinePicker', 'path', 'previewMachineId', 'profileId', 'resumeSessionId',
+    'machinePoolId', 'machinePoolOverfull', 'newSessionHostDraftId', 'openMachinePicker', 'path', 'previewMachineId', 'profileId', 'resumeSessionId',
     'secretId', 'secretRequirementResultId', 'secretSessionOnlyId', 'sectionId', 'spawnServerId', 'worktree',
     ...promptLinkKeys, ...promptLinkEngineAliases,
 ] as const;

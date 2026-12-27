@@ -326,6 +326,7 @@ export function useMachinePickerScreenModel() {
         machineId: string,
         resolvedServerId: string | null,
         machinePoolId?: string,
+        overfull?: true,
     ) => {
         const dataId = typeof params.dataId === 'string' ? params.dataId : undefined;
 
@@ -336,6 +337,7 @@ export function useMachinePickerScreenModel() {
             routeParams: {
                 machineId,
                 machinePoolId,
+                machinePoolOverfull: overfull ? 'true' : undefined,
                 spawnServerId: resolvedServerId,
                 directory: undefined,
                 path: undefined,
@@ -364,7 +366,7 @@ export function useMachinePickerScreenModel() {
             && restoredExecutionTarget.selectionOrigin?.kind === 'machine_pool'
         ),
         scopeKey: `${selectedServerId ?? ''}\u0000${selectedMachineId ?? ''}`,
-        onResolved: (target) => commitExactMachine(target.machineId, target.serverId, target.poolId),
+        onResolved: (target) => commitExactMachine(target.machineId, target.serverId, target.poolId, target.overfull),
     });
 
     const handleSelectTemporaryComputer = React.useCallback((
@@ -390,6 +392,7 @@ export function useMachinePickerScreenModel() {
             routeParams: {
                 machineId: undefined,
                 machinePoolId: undefined,
+                machinePoolOverfull: undefined,
                 spawnServerId: selectedServerId,
             },
             currentParams: currentRouteParams,
@@ -415,7 +418,7 @@ export function useMachinePickerScreenModel() {
         if (!serverId || draft.selection.homeId !== getServerProfileById(serverId)?.serverIdentityId) return;
         poolSelection.cancelPendingSelection();
         const returnMode = setNewSessionPickerReturnParams({ navigation, router, managedMachineSelection: draft, managedMachineUseOptions: options,
-            routeParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: serverId },
+            routeParams: { machineId: undefined, machinePoolId: undefined, machinePoolOverfull: undefined, spawnServerId: serverId },
             currentParams: currentRouteParams,
             returnToHost,
             replaceParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: serverId },

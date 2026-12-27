@@ -262,6 +262,24 @@ describe('machine picker server scope', () => {
         expect(returnedParams().at(-1)?.machinePoolId).toBe(pool.pool.id);
     });
 
+    it('returns a full Pool choice without a repository and clears the notice on a direct pick after reopening', async () => {
+        navigation.params = { spawnServerId: homeB, draftId: 'request-full' };
+        answerPools(savedHomeB, [pool]);
+        account.home.answer(savedHomeB, poolResolvePath, { body: MachinePoolResolveResultV1Schema.parse({ kind: 'resolved',
+            poolId: pool.pool.id, machineId: 'machine-1', priorityTier: 0, overfull: true }) });
+        await renderPicker();
+        await vi.waitFor(() => expect(content().poolGroups?.[0].projectionReady).toBe(true));
+        await act(async () => { await content().onSelectPool?.({ serverId: homeB, accountId: 'account-b', pool }); });
+        expect(returnedParams().at(-1)).toMatchObject({
+            machineId: 'machine-1', machinePoolId: pool.pool.id, machinePoolOverfull: 'true', spawnServerId: homeB,
+        });
+        await screen?.unmount();
+        navigation.params = { spawnServerId: homeB, draftId: 'request-full', selectedId: 'machine-1', machinePoolId: pool.pool.id };
+        await renderPicker();
+        await act(async () => content().onSelectMachine(machine('machine-1')));
+        expect(returnedParams().at(-1)).toMatchObject({ machineId: 'machine-1', machinePoolId: undefined, machinePoolOverfull: undefined });
+    });
+
     it('keeps the picker open until the pool list is known empty', async () => {
         navigation.params.selectedId = '';
         account.home.answer(savedHomeB, poolListPath, { status: 503, body: { error: 'unavailable' } });
