@@ -21,6 +21,7 @@ import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { readDeploymentAcceptedExecution } from './deploymentAcceptedExecution';
 import { promoteDeploymentInTx } from './deploymentPromotionService';
@@ -140,7 +141,7 @@ describe('stored promotion storage composition', () => {
             sourceDeploymentId: retained.id,
             artifact: 'image', destinationContent, ...await artifact('deployment-receipt.v1', {
                 ...receiptContent, sourceIntent: candidate.definition }, deployerId) };
-        return { owner, machine, keys, to, retained, serving, destinationContent, input };
+        return { owner, machine, keys, from, to, retained, serving, destinationContent, input, createEnvironment };
     }
 
     it('gives live references across Sources only to the admitted archive-retirement read', async () => {
@@ -204,6 +205,42 @@ describe('stored promotion storage composition', () => {
             href: `/deployments/environments/${during.retained.environmentId}/deployments/${removal.id}` });
         await db.deployment.update({ where: { id: removal.id }, data: { state: 'failed' } });
         expect(await promote(during.owner, during.input)).toMatchObject({ ok: true });
+    });
+
+    it('replays the exact admitted Promote after its source Environment is deleted', async () => {
+        const { owner, machine, keys, from, to, input, createEnvironment } = await promotionFixture();
+        const sibling = await createEnvironment(createDeploymentEnvironmentDetailV1().content);
+        await withAuthenticatedTestApp(app => {
+            registerExternalActionRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            const path = `/v1/deployments/environments/${to.environmentId}/promote`;
+            const { actionOperationId: _actionOperationId, ...actionInput } = input;
+            const headers = await createSignedExternalActionPostHeadersForTests(app, { accountId: owner.id,
+                machineId: machine.id, installationId: machine.installationId!, privateKey: keys.secretKey,
+                actionId: 'deployments.promote', actionInput, path, body: input });
+            const send = () => app.inject({ method: 'POST', url: path, headers, payload: input });
+            const admitted = await send();
+            expect(admitted.statusCode, admitted.body).toBe(200);
+
+            const deleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, owner.id, {
+                serverId, environmentId: from.environmentId, expectedRevision: from.revision,
+                requestKey: randomUUID(), detachKeepRunning: true,
+            }));
+            expect(deleted).toMatchObject({ ok: true, detached: true });
+            expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: from.environmentId } })).deletedAt).toBeInstanceOf(Date);
+
+            const replay = await send();
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual(admitted.json());
+
+            const promote = (changes: Partial<typeof input>) => inTx(tx => promoteDeploymentInTx(tx, owner.id,
+                DeploymentPromoteAdmissionInputV1Schema.parse({ ...input, ...changes })));
+            expect(await promote({ sourceEnvironmentId: sibling.environmentId })).toMatchObject({ ok: false, error: 'deployment_conflict' });
+            expect(await promote({ sourceDeploymentId: randomUUID() })).toMatchObject({ ok: false, error: 'deployment_conflict' });
+            expect(await promote({ requestKey: randomUUID() })).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            expect(await db.deployment.count({ where: { environmentId: to.environmentId, operation: 'promote' } })).toBe(1);
+        }, { authentication: 'real' });
     });
 
     it('admits a deploy-only Production handoff without writing its definition', async () => {

@@ -440,6 +440,10 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             || !isDeepStrictEqual(hostedReceipt?.credential, hostedCredential)) {
             return deploymentFailure('deployment_conflict');
         }
+        if ('sourceEnvironmentId' in input) {
+            const source = await tx.deployment.findUnique({ where: { id: input.sourceDeploymentId }, select: { environmentId: true } });
+            if (source?.environmentId !== input.sourceEnvironmentId) return deploymentFailure('deployment_conflict');
+        }
         if (operation === 'teardown' && executionBinding && !hosted && !repeated.cancelRequestedAt
             && (repeated.state === 'failed' || repeated.state === 'outcome_unknown')
             && repeated.acceptedRequestEnvelopeDigest !== executionBinding.requestEnvelopeDigest) {

@@ -14,6 +14,14 @@ export async function promoteDeploymentInTx(tx: Tx, actorAccountId: string, inpu
 ) {
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     if (input.sourceEnvironmentId === input.environmentId) return deploymentFailure('deployment_invalid');
+    const repeated = await tx.deployment.findUnique({ where: { environmentId_requestKey: {
+        environmentId: input.environmentId, requestKey: input.requestKey } } });
+    if (repeated) {
+        const destination = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
+        if (!destination.ok) return destination;
+        return createDeploymentInTx(tx, actorAccountId, input, 'promote', authentication, executionBinding,
+            { environment: destination, repeatedReceipt: repeated });
+    }
     const source = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.sourceEnvironmentId, authentication);
     if (!source.ok) return source;
     if (!canDeployDeploymentEnvironment(source.admission, source.row)) {
@@ -25,10 +33,6 @@ export async function promoteDeploymentInTx(tx: Tx, actorAccountId: string, inpu
     if (!canPromoteToDeploymentEnvironment(source.row, destination.row, destination.admission)) {
         return deploymentFailure('deployment_access_denied');
     }
-    const repeated = await tx.deployment.findUnique({ where: { environmentId_requestKey: {
-        environmentId: input.environmentId, requestKey: input.requestKey } } });
-    if (repeated) return createDeploymentInTx(tx, actorAccountId, input, 'promote', authentication, executionBinding,
-        { environment: destination, repeatedReceipt: repeated });
     // Environment Delete retires the source's unreferenced holder archives; a new Promote would lose them.
     // A replay of an already admitted Promote keeps its receipt.
     const removal = await tx.deployment.findFirst({ where: { environmentId: source.row.id, operation: 'teardown',
