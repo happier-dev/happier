@@ -218,7 +218,9 @@ it.each([true, false, 'any-machine'] as const)('uses Home-authenticated Account 
     expect(profileCalls.length > 0).toBe(!hasOwner);
 });
 
-it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an MCP event the Workflow could not accept yet again over %s and only then advances its cursor (server reachable at first: %s)', async (delivery, reachable) => {
+it.each([
+    ['poll', 'ready'], ['push', 'ready'], ['poll', 'peer'], ['poll', 'position'], ['push', 'position'],
+] as const)('preserves the MCP %s startup outcome (%s) and replays an event the Workflow could not accept', async (delivery, startup) => {
     const sourceConfig = McpSep3415AutomationEventSourceConfigV1Schema.parse({ serverId: 'mcp-srv', eventName: 'issue.created' });
     const declared = declareMachineMcpEvents({
         sources: [{ id: sourceConfig.serverId, title: 'MCP Issues', descriptors: [{ name: sourceConfig.eventName, delivery: [delivery] }] }],
@@ -272,6 +274,7 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
     });
     const cursors = new Map<string, string | null>();
     let pollCalls = 0;
+    const pollCursors: Array<string | null | undefined> = [];
     const streamCursors: Array<string | null | undefined> = [];
     const transport = {
         openEventStream: async (params, handlers) => {
@@ -284,7 +287,8 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
             return { close() {} };
         },
         listEvents: async () => ({ events: [] }),
-        pollEvents: async () => {
+        pollEvents: async ({ cursor }) => {
+            pollCursors.push(cursor);
             pollCalls += 1;
             if (pollCalls === 1) {
                 return {
@@ -319,8 +323,13 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
         },
     } satisfies Sep3415ClientTransport;
     const transports = new Map<string, Sep3415ClientTransport>();
+    let positionAvailable = startup !== 'position';
+    const initialCursor = startup === 'position' ? 'cur-saved' : null;
     const checkpointStore = {
-        loadCursor: async (subId) => cursors.get(subId) ?? null,
+        loadCursor: async (subId) => {
+            if (!positionAvailable) throw new Error('checkpoint_store_read_failed');
+            return cursors.get(subId) ?? initialCursor;
+        },
         saveCursor: async (subId, cursor) => { cursors.set(subId, cursor); },
     } satisfies Sep3415CheckpointStore;
     const assembly = assembleAutomationRuntime({
@@ -336,7 +345,7 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
         mcpEventDemand: {
             connectServer: async () => {
                 connections += 1;
-                if (!reachable && connections === 1) throw new Error('connection refused');
+                if (startup === 'peer' && connections === 1) throw new Error('connection refused');
                 return { client: new Client({ name: 'event14-mcp-boundary', version: '1.0.0' }), transport, close: async () => {} };
             },
             registerTransport: (serverId, connected) => {
@@ -352,7 +361,14 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
     });
     try {
         await assembly.refreshActivatedPlugin();
-        if (!reachable) {
+        if (startup === 'position') {
+            await vi.waitFor(() => expect(reports[0]?.input).toMatchObject({
+                state: 'backingOff', code: 'admissionUnavailable',
+            }));
+            expect(connections).toBe(0);
+            positionAvailable = true;
+        }
+        if (startup === 'peer') {
             // The trigger says that nothing watches yet, until the next attempt connects.
             await vi.waitFor(() => expect(reports.map(({ input }) => [input.state, input.code]))
                 .toEqual([['attention', 'mcp_event_source_unavailable']]));
@@ -362,7 +378,7 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
         }
 
         // First read: Home returns checkpointSafe: false -> cursor MUST NOT advance and event MUST NOT be deduplicated.
-        await vi.waitFor(() => expect(admitCalls).toBeGreaterThanOrEqual(1));
+        await vi.waitFor(() => expect(admitCalls).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
         if (admitCalls === 1) {
             expect([...cursors.values()]).toEqual(delivery === 'poll' ? [] : ['cur-0']);
         }
@@ -372,7 +388,8 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
             expect(admitCalls).toBe(2);
             expect([...cursors.values()]).toEqual(['cur-1']);
         }, { timeout: 5_000 });
-        if (delivery === 'push') expect(streamCursors).toEqual([null, 'cur-0']);
+        if (delivery === 'push') expect(streamCursors).toEqual([initialCursor, 'cur-0']);
+        else expect(pollCursors.slice(0, 2)).toEqual([initialCursor, initialCursor]);
     } finally {
         await assembly.disposeMcpEventObserver();
     }

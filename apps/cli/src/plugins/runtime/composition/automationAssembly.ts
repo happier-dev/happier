@@ -178,11 +178,11 @@ export function assembleAutomationRuntime(input: Readonly<{
                 mcpConfig.onStatus?.(status);
                 const adopted = mcpDefinitions.get(status.subscriptionId);
                 if (!adopted || adopted.sourceIdentity !== status.sourceIdentity) return;
-                // Until the first connection nothing has watched, so the trigger asks for attention instead of showing a pause.
-                const neverConnected = status.state === 'backingOff' && mcpEventDemand?.hasConnection(adopted.serverId) === false;
+                const initialPeerFailure = status.state === 'backingOff' && status.code === MCP_EVENT_SOURCE_UNAVAILABLE
+                    && mcpEventDemand?.hasConnection(adopted.serverId) === false;
                 return reportMcpEventStatus(adopted, status.admissionStatus ? {
                     ...status.admissionStatus, state: status.state, code: status.code ?? status.admissionStatus.code,
-                } : neverConnected ? {
+                } : initialPeerFailure ? {
                     ...mcpEventStatus(adopted), state: 'attention', code: MCP_EVENT_SOURCE_UNAVAILABLE,
                 } : {
                     ...mcpEventStatus(adopted), state: status.state,
