@@ -447,12 +447,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     throughSeq?: number;
     /** The newest message the Discussion list has reported. */
     listedSeq?: number;
+    /** The `discussionChanges` its messages were last read in full at. */
+    readAtChange?: number;
     resolved: boolean;
     encryptionMode: 'plain' | 'e2ee';
     capabilities: ResolutionCapabilities;
     projection: ReturnType<typeof projectDesignDiscussionRead>;
   };
   const discussions = new Map<string, Discussion>();
+  /** Changes reported for the Discussions here. A reaction changes an older message without adding one. */
+  let discussionChanges = 0;
   let selectedThread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | undefined;
   let initialProposal: DiscussionOpenedMessageV1['messageRef'] | undefined;
   /** `undefined` until the first resolved page was read; `null` once there is no further page. */
@@ -645,6 +649,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let reading = false;
     let invalidated = false;
     let summaryInvalidated = false;
+    let readAll = discussion.readAtChange !== discussionChanges;
 
     const refresh = async (readSummary = false) => {
       if (!active()) return;
@@ -653,7 +658,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       reading = true;
       const checkSummary = summaryInvalidated;
       summaryInvalidated = false;
-      let afterSeq = discussion.throughSeq;
+      const change = discussionChanges;
+      let afterSeq = readAll ? undefined : discussion.throughSeq;
       if (afterSeq !== undefined) {
         // A decision updates the proposal in place. The host watch does not identify changed rows.
         for (const { row } of discussion.messages.values()) {
@@ -697,6 +703,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         for (const message of messages) storeReadMessage(discussion, message);
         discussion.throughSeq = Math.max(discussion.throughSeq ?? 0, throughSeq ?? 0);
+        if (readAll) { readAll = false; discussion.readAtChange = change; }
         if (messages.length) { projectDiscussion(discussion); render(); }
       } catch (error) {
         const message = await refusalText(error, say('plugins.design.ui.thisDiscussionCouldNotBe', 'This discussion could not be opened.'));
@@ -3767,7 +3774,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }, { signal: observationSignal }).catch(() => undefined);
   }
   if (artifact && !input.frozenPreview && input.watchDiscussions) {
-    void input.watchDiscussions(artifact.ref.artifactId, () => { void readChangedDiscussions(); }, { signal: observationSignal })
+    void input.watchDiscussions(artifact.ref.artifactId, () => { discussionChanges += 1; void readChangedDiscussions(); }, { signal: observationSignal })
       .catch(() => undefined);
   }
   if (artifact && !input.frozenPreview) void loadDiscussions(input.initialDiscussions).then(async () => {

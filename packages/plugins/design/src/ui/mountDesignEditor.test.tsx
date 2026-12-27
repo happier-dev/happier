@@ -1965,6 +1965,96 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[aria-label="Add reaction :celebrate:, 1"] img')?.getAttribute('alt')).toBe(':celebrate:');
     });
 
+    it('shows a reaction that changed on an older comment while its thread was closed', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frame = work.frames['pricing-page']!;
+        const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'design-thread';
+        const comment = (seq: number, text: string) => ({
+            id: `comment-${seq}`, seq, discussionId, createdAt: seq, localId: null, authorAccountId: 'reviewer', accountActor: null,
+            producerV1: null, mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `comment-${seq}` },
+            content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: layerIdByName(work, frame.frameId, 'Start a Team') },
+                content: { v: 1, parts: [{ t: 'text', text }] } },
+        });
+        const equalityToken = 'A'.repeat(43);
+        const own = [{ actorId: 'designer', equalityToken, reaction: { kind: 'unicode', emoji: '👍' } }];
+        let rows = [comment(1, 'Raise contrast here.'), { ...comment(2, 'And here.'), reactions: [] as typeof own }, comment(3, 'Thanks.')];
+        const reads: unknown[] = [];
+        const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
+        const executeAction = vi.fn(async (id: string, input: unknown) => {
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{
+                firstMessage: rows[0], id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                creationLocalId: null, messageSeq: 3, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                    restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                latestMessage: { id: 'comment-3', seq: 3, localId: null, authorAccountId: 'reviewer', accountActor: null, producerV1: null, createdAt: 3 },
+            }] };
+            if (id === 'discussion.read') {
+                reads.push(input);
+                const { afterSeq = 0 } = input as { afterSeq?: number };
+                return { v: 1, serverId: 'home', discussionId, messages: rows.filter(row => row.seq > afterSeq), hasMoreOlder: false, messageSeq: 3, incomplete: false };
+            }
+            throw new Error(id);
+        });
+        let listChanged!: () => void;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio', selfAccountId: 'designer',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
+            expressionHost: { mutateDiscussionReaction },
+            watchDiscussion: async () => ({ dispose() {} }),
+            watchDiscussions: async (_artifactId, listener) => { listChanged = listener; return { dispose() {} }; },
+            onStatus: vi.fn(),
+        }); });
+        const open = () => act(async () => host.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const close = () => act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        /** The same Account reacts on another device; no message is added. */
+        const reactElsewhere = async (reactions: typeof own) => {
+            rows = rows.map(row => row.seq === 2 ? { ...row, reactions } : row);
+            await act(async () => listChanged());
+        };
+        const mine = () => host.querySelector<HTMLButtonElement>('[aria-label="Remove reaction 👍, 1"]');
+        await open();
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('And here.');
+        expect(mine()).toBeNull();
+        await close();
+
+        await reactElsewhere(own);
+        await open();
+        expect(mine()).not.toBeNull();
+        await close();
+
+        await reactElsewhere([]);
+        await open();
+        expect(mine()).toBeNull();
+        await close();
+
+        await reactElsewhere(own);
+        await open();
+        await act(async () => mine()!.click());
+        expect(mutateDiscussionReaction).toHaveBeenLastCalledWith({
+            discussionId, messageId: 'comment-2', change: { operation: 'remove', equalityToken },
+        }, expect.anything());
+        await close();
+
+        // Nothing changed since: only newer messages are asked for.
+        await open();
+        expect(reads).toEqual([{ discussionId }, { discussionId }, { discussionId }, { discussionId }, { discussionId, afterSeq: 3 }]);
+    });
+
     it.each([null, 'review'])('reads the first guest comment and allows owner replies and moderation with initial review ID %s', async (initialDiscussionId) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
