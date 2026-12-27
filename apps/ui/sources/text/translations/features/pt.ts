@@ -24511,6 +24511,7 @@ const pt: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `Este fluxo de trabalho usa “${profile}”, por isso as execuções seguem esse perfil.`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `Todos os gatilhos deste fluxo de trabalho usam “${profile}”, por isso as execuções seguem esse perfil.`,
                 triggerKeepsSession: "Os passos que escrevem em uma sessão existente mantêm as configurações de aprovação dessa sessão.",
+                triggerAsksExistingSession: "«Perguntar» pede permissão antes de enviar para uma sessão existente apenas se essa sessão puder fazer alterações automaticamente.",
                 askStepUnnamed: "Pergunta por causa do perfil de aprovação deste passo.",
                 askWorkflowUnnamed: "Pergunta por causa do perfil de aprovação deste fluxo de trabalho.",
                 askTriggerUnnamed: "Pergunta por causa do perfil de aprovação deste gatilho.",

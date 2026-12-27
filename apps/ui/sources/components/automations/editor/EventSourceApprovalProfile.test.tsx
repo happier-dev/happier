@@ -63,10 +63,9 @@ it('says which choice wins when the workflow or all of its triggers chose a prof
     expect((await lineFor({ definition: NOTHING_CHOSEN, triggerSet: restrictedSet }, null)).text).not.toContain(`${COPY}.applies.`);
 });
 
-// "Ask me" also asks before writing into a Session that changes things by itself, so its label holds there too.
-it('says an existing Session keeps its own settings beside another profile, and needs no line beside "Ask me"', async () => {
+it('explains how the trigger profile applies to an existing Session', async () => {
     const block = { kind: 'step' as const, id: 'deliver', document: { text: 'Look', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
     const host = { definition: { blocks: [block], defaults: { conversation: { kind: 'origin_session' as const } } } };
     expect((await lineFor(host, 'custom:careful')).text).toContain(`${COPY}.applies.triggerKeepsSession`);
-    expect((await lineFor(host, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).text).not.toContain(`${COPY}.applies.`);
+    expect((await lineFor(host, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).text).toContain(`${COPY}.applies.triggerAsksExistingSession`);
 });

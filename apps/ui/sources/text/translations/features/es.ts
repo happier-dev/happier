@@ -24465,6 +24465,7 @@ const es: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `Este flujo de trabajo usa «${profile}», así que las ejecuciones siguen ese perfil.`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `Todos los disparadores de este flujo de trabajo usan «${profile}», así que las ejecuciones siguen ese perfil.`,
                 triggerKeepsSession: "Los pasos que escriben en una sesión existente conservan los ajustes de aprobación de esa sesión.",
+                triggerAsksExistingSession: "«Pregúntame» pide permiso antes de enviar a una sesión existente solo si esa sesión puede hacer cambios automáticamente.",
                 askStepUnnamed: "Pregunta por el perfil de aprobación de este paso.",
                 askWorkflowUnnamed: "Pregunta por el perfil de aprobación de este flujo de trabajo.",
                 askTriggerUnnamed: "Pregunta por el perfil de aprobación de este disparador.",

@@ -24603,6 +24603,7 @@ const fr: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `Ce workflow utilise « ${profile} », que les exécutions suivent donc.`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `Tous les déclencheurs de ce workflow utilisent « ${profile} », que les exécutions suivent donc.`,
                 triggerKeepsSession: "Les étapes qui écrivent dans une session existante gardent les réglages d’approbation de cette session.",
+                triggerAsksExistingSession: "« Me demander » demande une autorisation avant l’envoi à une session existante uniquement si cette session peut apporter des modifications automatiquement.",
                 askStepUnnamed: "Demande à cause du profil d’approbation de cette étape.",
                 askWorkflowUnnamed: "Demande à cause du profil d’approbation de ce workflow.",
                 askTriggerUnnamed: "Demande à cause du profil d’approbation de ce déclencheur.",

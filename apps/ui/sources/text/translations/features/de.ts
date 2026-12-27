@@ -24041,6 +24041,7 @@ const de: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `Dieser Workflow nutzt „${profile}“, deshalb folgen Läufe dem.`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `Alle Auslöser dieses Workflows nutzen „${profile}“, deshalb folgen Läufe dem.`,
                 triggerKeepsSession: "Schritte, die in eine bestehende Session schreiben, behalten deren Freigabeeinstellungen.",
+                triggerAsksExistingSession: "„Frag mich“ fragt vor dem Senden an eine bestehende Session nur dann nach, wenn diese automatisch Änderungen vornehmen kann.",
                 askStepUnnamed: "Fragt wegen des Freigabeprofils dieses Schritts.",
                 askWorkflowUnnamed: "Fragt wegen des Freigabeprofils dieses Workflows.",
                 askTriggerUnnamed: "Fragt wegen des Freigabeprofils dieses Auslösers.",

@@ -24543,6 +24543,7 @@ const ca: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `Aquest flux de treball fa servir «${profile}», així que les execucions segueixen aquest perfil.`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `Tots els activadors d’aquest flux de treball fan servir «${profile}», així que les execucions segueixen aquest perfil.`,
                 triggerKeepsSession: "Els passos que escriuen en una sessió existent conserven la configuració d’aprovació d’aquella sessió.",
+                triggerAsksExistingSession: "«Pregunta’m» demana permís abans d’enviar un missatge a una sessió existent només si la sessió pot fer canvis automàticament.",
                 askStepUnnamed: "Pregunta pel perfil d’aprovació d’aquest pas.",
                 askWorkflowUnnamed: "Pregunta pel perfil d’aprovació d’aquest flux de treball.",
                 askTriggerUnnamed: "Pregunta pel perfil d’aprovació d’aquest activador.",

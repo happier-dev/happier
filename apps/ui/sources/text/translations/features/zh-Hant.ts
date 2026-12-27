@@ -24422,6 +24422,7 @@ const zhHant: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `此工作流程使用「${profile}」，因此執行會改為遵循它。`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `此工作流程的所有觸發器都使用「${profile}」，因此執行會改為遵循它。`,
                 triggerKeepsSession: "寫入現有工作階段的步驟會保留該工作階段的審批設定。",
+                triggerAsksExistingSession: "只有現有工作階段能自動進行變更時，「詢問我」才會在傳送訊息至該工作階段前詢問。",
                 askStepUnnamed: "因為此步驟的審批設定檔而詢問。",
                 askWorkflowUnnamed: "因為此工作流程的審批設定檔而詢問。",
                 askTriggerUnnamed: "因為此觸發器的審批設定檔而詢問。",

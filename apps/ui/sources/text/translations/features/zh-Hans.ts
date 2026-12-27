@@ -24402,6 +24402,7 @@ const zhHans: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `此工作流使用“${profile}”，因此运行会改为遵循它。`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `此工作流的所有触发器都使用“${profile}”，因此运行会改为遵循它。`,
                 triggerKeepsSession: "写入现有会话的步骤会保留该会话的审批设置。",
+                triggerAsksExistingSession: "仅当现有会话能自动进行更改时，“询问我”才会在向该会话发送消息前询问。",
                 askStepUnnamed: "因为此步骤的审批配置而询问。",
                 askWorkflowUnnamed: "因为此工作流的审批配置而询问。",
                 askTriggerUnnamed: "因为此触发器的审批配置而询问。",

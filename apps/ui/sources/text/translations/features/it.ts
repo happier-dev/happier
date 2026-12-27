@@ -24526,6 +24526,7 @@ const it: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `Questo flusso di lavoro usa «${profile}», quindi le esecuzioni seguono quello.`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `Tutti i trigger di questo flusso di lavoro usano «${profile}», quindi le esecuzioni seguono quello.`,
                 triggerKeepsSession: "I passaggi che scrivono in una sessione esistente mantengono le impostazioni di approvazione di quella sessione.",
+                triggerAsksExistingSession: "«Chiedimi» chiede il permesso prima di inviare a una sessione esistente solo se quella sessione può apportare modifiche automaticamente.",
                 askStepUnnamed: "Chiede per via del profilo di approvazione di questo passaggio.",
                 askWorkflowUnnamed: "Chiede per via del profilo di approvazione di questo flusso di lavoro.",
                 askTriggerUnnamed: "Chiede per via del profilo di approvazione di questo trigger.",

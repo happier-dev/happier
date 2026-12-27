@@ -24554,6 +24554,7 @@ const pl: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `Ten przepływ pracy używa profilu „${profile}”, więc uruchomienia stosują się do niego.`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `Wszystkie wyzwalacze tego przepływu pracy używają profilu „${profile}”, więc uruchomienia stosują się do niego.`,
                 triggerKeepsSession: "Kroki, które piszą w istniejącej sesji, zachowują jej ustawienia zatwierdzania.",
+                triggerAsksExistingSession: "„Zapytaj mnie” prosi o zgodę przed wysłaniem do istniejącej sesji tylko wtedy, gdy ta sesja może automatycznie wprowadzać zmiany.",
                 askStepUnnamed: "Pyta z powodu profilu zatwierdzania tego kroku.",
                 askWorkflowUnnamed: "Pyta z powodu profilu zatwierdzania tego przepływu pracy.",
                 askTriggerUnnamed: "Pyta z powodu profilu zatwierdzania tego wyzwalacza.",

@@ -30,16 +30,18 @@ export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, on
         : overridden === 'workflow' ? t('workflows.triggers.guided.profile.applies.runsFollowWorkflowInstead', { profile: name })
             : overridden === 'trigger' ? t('workflows.triggers.guided.profile.applies.runsFollowTriggersInstead', { profile: name })
                 : appliedId === undefined ? undefined : t('workflows.triggers.guided.profile.applies.runsFollowProfile', { profile: name });
-    // A profile rules the work a run starts; a Session that already existed keeps its own. "Ask me" reaches that Session too.
-    const keepsSession = writesIntoExistingSession && value != null && value !== EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
+    const existingSessionNotice = writesIntoExistingSession && value != null
         && resolveWorkflowApprovalProfileSelectionV1({ workflow, triggerSet, trigger: value, writesIntoExistingSession }).from !== 'workflow'
-        ? t('workflows.triggers.guided.profile.applies.triggerKeepsSession') : undefined;
+        ? value === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
+            ? t('workflows.triggers.guided.profile.applies.triggerAsksExistingSession')
+            : t('workflows.triggers.guided.profile.applies.triggerKeepsSession')
+        : undefined;
     const prefix = testID ?? 'automation-event-approval-profile';
     return <SegmentedChoiceItem<'run' | 'ask'>
         testID={prefix}
         testIDPrefix={prefix}
         title={t('workflows.triggers.guided.profile.stranger.title')}
-        subtitle={[strangersCanWrite ? t('workflows.triggers.guided.profile.stranger.reaches') : undefined, outcome, keepsSession]
+        subtitle={[strangersCanWrite ? t('workflows.triggers.guided.profile.stranger.reaches') : undefined, outcome, existingSessionNotice]
             .filter((line) => line !== undefined).join(' ') || undefined}
         value={value === null ? 'run' : value === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID ? 'ask' : null}
         onChange={(choice) => onChange(choice === 'run' ? null : EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)}

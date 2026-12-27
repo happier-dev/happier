@@ -24462,6 +24462,7 @@ const ja: WorkflowTriggersCopy = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `このワークフローは「${profile}」を使うため、実行はそちらに従います。`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `このワークフローのすべてのトリガーが「${profile}」を使うため、実行はそちらに従います。`,
                 triggerKeepsSession: "既存のセッションに書き込むステップは、そのセッションの承認設定のままです。",
+                triggerAsksExistingSession: "「確認する」は、既存のセッションが自動で変更を加えられる場合に限り、送信前に確認します。",
                 askStepUnnamed: "このステップの承認プロファイルのため確認しています。",
                 askWorkflowUnnamed: "このワークフローの承認プロファイルのため確認しています。",
                 askTriggerUnnamed: "このトリガーの承認プロファイルのため確認しています。",

@@ -403,6 +403,7 @@ export const en = {
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `This workflow uses “${profile}”, so runs follow that instead.`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `All of this workflow’s triggers use “${profile}”, so runs follow that instead.`,
                 triggerKeepsSession: "Steps that write into an existing Session keep that Session’s approval settings.",
+                triggerAsksExistingSession: "“Ask me” asks before sending to an existing Session only if that Session can make changes automatically.",
                 askStepUnnamed: "Asking because of the approval profile on this step.",
                 askWorkflowUnnamed: "Asking because of this workflow’s approval profile.",
                 askTriggerUnnamed: "Asking because of this trigger’s approval profile.",
