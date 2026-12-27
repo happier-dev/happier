@@ -5,7 +5,6 @@ import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sess
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/spawnSession';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
-import { resolveWorkspaceSyncEndpoint } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ActionExecuteResult, SessionHandoffPrepareTargetResponse, SessionHandoffStorageMode } from '@happier-dev/protocol';
 import { SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -39,7 +38,7 @@ import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { resolveWorkspaceTransferRootWithScmWorkspace } from '@/scm/workspace';
-import { getPathRemainderWithinBase, resolveSessionHandoffWorkspaceSessionPath } from '@/session/handoff/paths/sessionHandoffPathNormalization';
+import { resolveSessionHandoffWorkspaceSessionPath } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 
 import type { ActionOperationOwnerUpdate } from './actionOperationTypes';
 import { coordinateTrackedSessionHandoff } from './sessionHandoffCoordinator';
@@ -405,24 +404,6 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         if (childMachinesRead.status === 'rejected') throw childMachinesRead.reason;
         const projectSnapshot = projectRead.value;
         const childMachines = childMachinesRead.value;
-        const selectedRelationship = workspaceAction.kind === 'relationship'
-          ? projectSnapshot.relationships.find((relationship) => relationship.relationshipId === workspaceAction.relationshipId)
-          : undefined;
-        const sourceCandidates = projectSnapshot.workspaceRefs.filter((ref) => (
-          ref.serverId.trim() === workspaceAccountServerId
-          && ref.machineId === source.sourceMachineId
-          && getPathRemainderWithinBase(sessionCwd, ref.rootPath) !== null
-        )).filter((ref) => {
-          const endpoint = resolveWorkspaceSyncEndpoint({ workspace: ref, workspaceRefs: projectSnapshot.workspaceRefs, childMachines });
-          if (!endpoint.ok) throw Object.assign(new Error('Child workspace Sync endpoint is unavailable'), { code: endpoint.code });
-          return workspaceAction.kind !== 'relationship' || !selectedRelationship
-            || endpoint.endpoint.id === selectedRelationship.alphaWorkspaceRefId || endpoint.endpoint.id === selectedRelationship.betaWorkspaceRefId;
-        });
-        if (sourceCandidates.length !== 1) {
-          throw Object.assign(new Error('Source workspace is not uniquely identified'), { code: 'relationship_source_mismatch' });
-        }
-        sourceWorkspaceRootPath = sourceCandidates[0]!.rootPath;
-        sessionRelativeCwd = getPathRemainderWithinBase(sessionCwd, sourceWorkspaceRootPath)!;
         workspaceContext = resolveSessionHandoffWorkspaceContext({
           serverId: workspaceAccountServerId,
           action: workspaceAction,
@@ -430,10 +411,12 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
           relationships: projectSnapshot.relationships,
           childMachines,
           sourceMachineId: source.sourceMachineId,
-          sourceRootPath: sourceWorkspaceRootPath,
+          sourceSessionPath: sessionCwd,
           targetMachineId,
           ...(targetPath ? { targetRootPath: targetPath } : {}),
         });
+        sourceWorkspaceRootPath = workspaceContext.sourceRootPath;
+        sessionRelativeCwd = workspaceContext.sessionRelativeCwd;
         const sourceHasGitLink = workspaceContext.contentSelection === 'git_worktree';
         if (sourceHasGitLink) {
           const transferRoot = await resolveWorkspaceTransferRoot({ sessionCwd });

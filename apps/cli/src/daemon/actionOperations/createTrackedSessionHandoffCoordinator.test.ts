@@ -1046,7 +1046,9 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       request: expect.objectContaining({ targetPath: '/target/packages/app' }),
     }));
   });
-  it('derives a linked spoke route from the admitted nested Session and keeps the target subdirectory', async () => {
+  it.each([
+    'single', 'unrelated nested workspace', 'second linked workspace',
+  ] as const)('selects a unique linked spoke route and keeps the target subdirectory (%s)', async (scenario) => {
     ordinaryMachineHttpBoundary();
     const basePolicy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const sourcePolicy = { ...basePolicy, policyDigest: computeWorkspaceSyncPolicyDigest(basePolicy) };
@@ -1073,11 +1075,17 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         workspaceRefs: [
           { id: 'hub', serverId: 'server-1', machineId: 'machine-a', rootPath: '/hub', createdAtMs: 1 },
           { id: 'source', serverId: 'server-1', machineId: 'machine-c', rootPath: '/source', createdAtMs: 1 },
+          ...(scenario === 'single' ? [] : [
+            { id: 'nested', serverId: 'server-1', machineId: 'machine-c', rootPath: '/source/packages', createdAtMs: 1 },
+          ]),
           { id: 'target', serverId: 'server-1', machineId: 'machine-b', rootPath: '/target', createdAtMs: 1 },
         ],
         relationships: [
           { v: 1, relationshipId: 'a-c', controllerMachineId: 'machine-a', alphaWorkspaceRefId: 'hub', betaWorkspaceRefId: 'source', mode: 'keep_both_in_sync', contentPolicy: sourcePolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
           { v: 1, relationshipId: 'a-b', controllerMachineId: 'machine-a', alphaWorkspaceRefId: 'hub', betaWorkspaceRefId: 'target', mode: 'keep_synced', contentPolicy: targetPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
+          ...(scenario === 'second linked workspace' ? [
+            { v: 1 as const, relationshipId: 'a-nested', controllerMachineId: 'machine-a', alphaWorkspaceRefId: 'hub', betaWorkspaceRefId: 'nested', mode: 'keep_both_in_sync' as const, contentPolicy: sourcePolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
+          ] : []),
         ],
       }),
       resolveWorkspaceTransferRoot: async () => ({ repositoryRoot: '/source', sessionRelativeCwd: 'packages/app' }),
@@ -1094,6 +1102,12 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       signal: new AbortController().signal,
       publishOwnerUpdate: vi.fn(),
     });
+    if (scenario === 'second linked workspace') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'relationship_source_mismatch' });
+      expect(workspaceSyncAdapter.prepare).not.toHaveBeenCalled();
+      expect(callMachine).not.toHaveBeenCalled();
+      return;
+    }
     expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(workspaceSyncAdapter.prepare).toHaveBeenCalledWith(expect.objectContaining({
       action: { kind: 'linked_workspace' }, sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'target',
