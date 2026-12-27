@@ -103,7 +103,7 @@ export async function issueKeyChallengeV2(params: KeyChallengeV2IssueParams): Pr
         throw new Error("Password mutation challenge Account/purpose mismatch");
     }
     if ((params.verifiedNativeMethodId || params.verifiedNativePasswordEvidence !== undefined)
-        && (params.purpose !== "account" || !params.expectedAccountId || params.passwordMutation
+        && (!params.expectedAccountId || params.passwordMutation
             || (params.continuation && params.continuation.kind !== ACCOUNT_RECOVERY_ROTATION_CONTINUATION_KIND_V1))) {
         // Native evidence belongs on an ordinary Account-bound login challenge
         // or on the recovery rotation whose commit requires it. A password

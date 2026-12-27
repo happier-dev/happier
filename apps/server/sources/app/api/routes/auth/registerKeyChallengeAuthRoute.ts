@@ -116,20 +116,19 @@ export function registerKeyChallengeAuthRoute(app: Fastify): void {
         redeemPath: "/v1/auth",
         tokenKind: "account",
     });
-    // Directory recovery-key admission is not the native Home password
-    // finalizer. Retain its deployment restriction while the shared Home
-    // protocol remains reachable for independently enabled native admission.
-    if (readAuthFeatureEnv(process.env).loginKeyChallengeEnabled) {
-        registerKeyChallengeAuthRoutesForPurpose(app, {
-            challengePath: "/v1/auth/account-directory/challenge",
-            redeemPath: "/v1/auth/account-directory",
-            tokenKind: "account_directory",
-        });
-    }
+    // With key login off, the Directory offers no challenge of its own and its
+    // redemption admits only the one a verified password unlock issued.
+    const keyLoginEnabled = readAuthFeatureEnv(process.env).loginKeyChallengeEnabled;
+    registerKeyChallengeAuthRoutesForPurpose(app, {
+        ...(keyLoginEnabled ? { challengePath: "/v1/auth/account-directory/challenge" } : { passwordProofOnly: true as const }),
+        redeemPath: "/v1/auth/account-directory",
+        tokenKind: "account_directory",
+    });
 }
 
 type KeyChallengeRoutePurpose = Readonly<{
-    challengePath: string;
+    challengePath?: string;
+    passwordProofOnly?: true;
     redeemPath: string;
     tokenKind: "account" | "account_directory";
 }>;
@@ -138,7 +137,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
     app: Fastify,
     purpose: KeyChallengeRoutePurpose,
 ): void {
-    app.post(purpose.challengePath, {
+    if (purpose.challengePath) app.post(purpose.challengePath, {
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.keyChallenge.issue"),
         },
@@ -240,6 +239,9 @@ function registerKeyChallengeAuthRoutesForPurpose(
         // holding only the recovery secret cannot mint password provenance.
         const verifiedNativePasswordEvidence: VerifiedNativePasswordEvidenceV1 | null =
             decodeVerifiedNativePasswordEvidenceV1(challenge.verifiedNativeMethodId);
+        if (purpose.passwordProofOnly && (!verifiedNativePasswordEvidence || !authRequest.expectedAccountId)) {
+            return reply.code(403).send({ error: "method_not_available" });
+        }
         const challengeId = challenge.id;
         const challengeExpectedAccountId = challenge.expectedAccountId;
         const publicKeyHex = privacyKit.encodeHex(publicKey);
@@ -395,7 +397,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 token = await inTx(async (tx) => {
                     await acquireAccountSessionOwnerMetadataFenceInTx(tx, expectedAccount.id,
                         directoryHome?.status === "ready" ? "exclusive" : "content");
-                    const passwordIdentity = purpose.tokenKind === "account" && verifiedNativePasswordEvidence !== null
+                    const passwordIdentity = verifiedNativePasswordEvidence !== null
                         ? await tx.accountIdentity.findUnique({
                             where: { accountId_provider: { accountId: expectedAccount.id, provider: "email" } },
                             select: { id: true, account: { select: { AccountPasswordCredential: { select: { revision: true } } } } },
@@ -408,6 +410,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         && challengeExpectedAccountId === expectedAccount.id
                             ? "email_password"
                             : "key_challenge";
+                    if (purpose.passwordProofOnly && verifiedMethodId !== "email_password") return null;
                     if (purpose.tokenKind === "account" && !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
                         env: requestHomeEnv,
                         methodId: verifiedMethodId,

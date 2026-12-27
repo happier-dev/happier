@@ -335,7 +335,7 @@ Sign-in methods are published through `POST /v1/auth/entry` with `purpose: "acco
 - **GitHub and OIDC** follow [OAuth return URL](#oauth-return-url) and the provider settings.
 - **Email and password** follows [Native email and password](#native-email-and-password): `HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED` and `HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED` control sign-in and creation, and both SMTP and a linkable Home origin are required to send a new verification or password reset link.
 
-Signing in with a password to an Account Service issues a restricted Account Directory credential, never an ordinary Home credential. A plaintext account receives it from the password route. An E2EE account unlocks its key locally and proves possession through the Account Directory key challenge. The key stays on the device. Creating an account verifies the mailbox first, then lets the user choose a password and finishes sign-in to the Account Service.
+Signing in with a password to an Account Service issues a restricted Account Directory credential, never an ordinary Home credential. A plaintext account receives it from the password route. An E2EE account unlocks its key locally and proves possession through the Account Directory key challenge. The key stays on the device. This works even when Account key sign-in is off. Creating an account verifies the mailbox first, then lets the user choose a password and finishes sign-in to the Account Service.
 
 ## When it goes wrong
 

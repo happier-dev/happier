@@ -52,9 +52,9 @@ afterEach(() => { runtimeFetch.mockReset(); vi.unstubAllGlobals(); });
 beforeEach(installPasswordKdfWorkerBoundary);
 
 describe('native password login', () => {
-    it.each(['incumbent', 'rotated', 'rotated with a mismatched capsule'] as const)(
+    it.each(['incumbent', 'incumbent with key sign-in off', 'rotated', 'rotated with a mismatched capsule'] as const)(
         'unlocks a %s recovery key at the exact Home without disclosing the password', async (scenario) => {
-        const rotated = scenario !== 'incumbent';
+        const rotated = scenario === 'rotated' || scenario === 'rotated with a mismatched capsule';
         const mismatchedCapsule = scenario === 'rotated with a mismatched capsule';
         const accountId = 'encrypted-account';
         const homeId = 'srv_password_home';
@@ -134,6 +134,9 @@ describe('native password login', () => {
                     ...(rotated ? { proofSuite: 'ml-dsa-65' } : {}) });
             }
             if (url.endsWith('/v1/features')) return json(createRootLayoutFeaturesResponse({
+                ...(scenario === 'incumbent with key sign-in off'
+                    ? { features: { auth: { login: { keyChallenge: { enabled: false } } } } }
+                    : {}),
                 capabilities: {
                     serverIdentity: { serverIdentityId: target.serverIdentityId },
                     auth: { keyChallenge: { v2: true } },
@@ -237,9 +240,13 @@ describe('native password login', () => {
             const body = init.body ? JSON.parse(String(init.body)) : null;
             if (url.endsWith('/prelogin')) return json({ v: 1, kind: 'e2ee_password_unlock', kdf });
             if (url.endsWith('/unlock')) {
-                return json({ envelope, expectedAccountId: 'encrypted-account', challenge: challenge('home-purpose-challenge') });
+                expect(body).toMatchObject({ credentialTarget: 'account_directory' });
+                return json({ envelope, expectedAccountId: 'encrypted-account', challenge: challenge('home-purpose-challenge'),
+                    directoryChallenge: challenge('directory-challenge') });
             }
             if (url.endsWith('/v1/features')) return json(createRootLayoutFeaturesResponse({
+                // The service has switched recovery-key sign-in off; the password still signs in.
+                features: { auth: { login: { keyChallenge: { enabled: false } } } },
                 capabilities: {
                     serverIdentity: { serverIdentityId: target.serverIdentityId },
                     auth: { keyChallenge: { v2: true } },
@@ -251,10 +258,6 @@ describe('native password login', () => {
                     },
                 },
             }));
-            if (url === `${target.endpointUrl}/v1/auth/account-directory/challenge`) {
-                expect(body).toMatchObject({ expectedAccountId: 'encrypted-account' });
-                return json(challenge('directory-challenge'));
-            }
             redeemed.push(url);
             expect(url).toBe(`${target.endpointUrl}/v1/auth/account-directory`);
             expect(body).toMatchObject({

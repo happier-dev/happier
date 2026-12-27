@@ -885,6 +885,10 @@ Account Service key login uses the same canonical v2 encoding through the
 dedicated `POST /v1/auth/account-directory/challenge` and
 `POST /v1/auth/account-directory` endpoints. These routes need a configured
 canonical URL and mint only the restricted `account_directory` credential kind.
+A password sign-in names `credentialTarget: "account_directory"` at the unlock and
+redeems the `directoryChallenge` it returns. This also works while key login is switched
+off: the challenge endpoint is then absent, and `POST /v1/auth/account-directory`
+accepts only a challenge from a password unlock.
 
 In 0.3 development source, deliberate Directory-purpose key or OAuth authentication
 on a deployment configured with `HAPPIER_AUTH_SIGN_IN_SERVICE_MODE=self` also ensures

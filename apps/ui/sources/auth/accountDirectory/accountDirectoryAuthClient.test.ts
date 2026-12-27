@@ -825,11 +825,10 @@ describe('accountDirectoryAuthClient', () => {
         network.routes.set('/v1/auth/email/prelogin', () => json({ v: 1, kind: 'e2ee_password_unlock', kdf }));
         network.routes.set('/v1/auth/email/unlock', (_endpoint, _path, init) => {
             expect(JSON.parse(String(init?.body))).toEqual({
-                v: 1, email: 'person@example.test', authKey: encodePasswordCredentialFieldV1(authKey),
+                v: 1, email: 'person@example.test', authKey: encodePasswordCredentialFieldV1(authKey), credentialTarget: 'account_directory',
             });
-            return json({ envelope, expectedAccountId: accountId, challenge, ...(kind === 'rotated' ? { proofSuite: 'ml-dsa-65' } : {}) });
+            return json({ envelope, expectedAccountId: accountId, challenge, directoryChallenge: challenge, ...(kind === 'rotated' ? { proofSuite: 'ml-dsa-65' } : {}) });
         });
-        network.routes.set('/v1/auth/account-directory/challenge', () => json(challenge));
         network.routes.set('/v1/auth/account-directory', (_endpoint, _path, init) => {
             expect(JSON.parse(String(init?.body))).toMatchObject({
                 expectedAccountId: 'encrypted-account', challengeId: challenge.challengeId, requireExistingAccount: true,

@@ -128,6 +128,8 @@ export async function unlockNativeE2eePassword(params: Readonly<{
     email: string;
     authKey: Uint8Array;
     env: NodeJS.ProcessEnv;
+    /** The caller has established that this server is an account service. */
+    credentialTarget?: "account_directory";
     /** Final persisted-policy admission in the challenge-writing transaction. */
     admitInTx: (tx: Tx) => Promise<boolean>;
 }>) {
@@ -158,15 +160,17 @@ export async function unlockNativeE2eePassword(params: Readonly<{
             if (!await params.admitInTx(tx)) {
                 return { ok: false, statusCode: 403, error: "method_not_available" } as const;
             }
-            const challenge = await issueKeyChallengeV2({
-                purpose: "account",
+            const issue = (purpose: "account" | "account_directory") => issueKeyChallengeV2({
+                purpose,
                 expectedAccountId: current.account.id,
                 verifiedNativeMethodId: "email_password",
                 verifiedNativePasswordEvidence: { nativeIdentityId: current.nativeIdentityId, credentialRevision: current.revision },
                 env: params.env,
                 writer: tx,
             });
-            if (!challenge) return { ok: false, statusCode: 503, error: "challenge_unavailable" } as const;
+            const challenge = await issue("account");
+            const directoryChallenge = params.credentialTarget ? await issue("account_directory") : undefined;
+            if (!challenge || directoryChallenge === null) return { ok: false, statusCode: 503, error: "challenge_unavailable" } as const;
             const verifier = await tx.account.findUniqueOrThrow({
                 where: { id: current.account.id }, select: { pqSigningPublicKey: true },
             });
@@ -175,6 +179,7 @@ export async function unlockNativeE2eePassword(params: Readonly<{
                 envelope: current.parsed.credential.envelope,
                 expectedAccountId: current.account.id,
                 challenge,
+                directoryChallenge,
                 proofSuite: verifier.pqSigningPublicKey === null ? undefined : "ml-dsa-65",
             } as const;
         });

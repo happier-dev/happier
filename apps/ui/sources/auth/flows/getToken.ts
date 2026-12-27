@@ -142,7 +142,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     const keyLoginDisabled = readNestedBoolean(
         serverFeaturesSnapshot.features,
         ['features', 'auth', 'login', 'keyChallenge', 'enabled'],
-    ) === false;
+    ) === false && !(offersKeyChallenge && params.issuedChallenge);
     if (!offersKeyChallenge && !keyLoginDisabled && !observedServerIdentityId) {
         // A Home that is still starting has no identity yet and can offer this a moment later.
         throw new HappyError('Authentication failed: this Home is still starting.', true, { kind: 'server' });
