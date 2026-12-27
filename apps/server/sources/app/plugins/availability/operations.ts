@@ -1792,10 +1792,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 .map((row) => row.materializationId)
                 .filter((materializationId) => !retainedMaterializationIds.has(materializationId));
             if (replacedMaterializationIds.length > 0) {
+                // A starting computer reports without the plugins it has yet to load. What a
+                // trigger missed stays known; only Catch up or a changed trigger settles it.
                 await tx.automationEventSourceStatus.deleteMany({
                     where: {
                         reporterMachineId: params.publisherMachineId,
                         reporterMaterializationId: { in: replacedMaterializationIds },
+                        OR: [{ code: null }, { code: { not: "historyGap" } }],
                     },
                 });
                 await tx.automationEventSourceCatalogStatus.deleteMany({

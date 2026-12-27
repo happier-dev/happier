@@ -4153,7 +4153,7 @@ describe("plugin Availability operations", () => {
         })).resolves.toEqual({ seq: 3 });
     });
 
-    it("deletes source and catalog status only for a materialization removed by an accepted snapshot replacement", async () => {
+    it.each([null, "historyGap"])("deletes source and catalog status only for a removed materialization and keeps a missed-events notice (%s)", async (code) => {
         await seedAccountAndMachine();
         const service = operations();
         const removedMaterializationId = "install-epoch-removed";
@@ -4243,7 +4243,8 @@ describe("plugin Availability operations", () => {
                     reporterMachineInstallationId: "machine-installation-availability",
                     reporterMaterializationId: materializationId,
                     reporterSourceCustody: { kind: "development", registeredRootId: `generation-${index}` },
-                    state: "observing",
+                    state: code === null ? "observing" : "attention",
+                    code,
                 },
             });
             await db.automationEventSourceCatalogStatus.create({
@@ -4276,9 +4277,14 @@ describe("plugin Availability operations", () => {
             },
         })).resolves.toMatchObject({ outcome: "replaced" });
 
+        // A starting computer reports its plugins one by one; the missed events stay known until Catch up settles them.
         await expect(db.automationEventSourceStatus.findMany({
-            select: { reporterMaterializationId: true },
-        })).resolves.toEqual([{ reporterMaterializationId: retainedMaterializationId }]);
+            select: { reporterMaterializationId: true, code: true },
+            orderBy: { triggerId: "asc" },
+        })).resolves.toEqual([
+            ...(code === "historyGap" ? [{ reporterMaterializationId: removedMaterializationId, code }] : []),
+            { reporterMaterializationId: retainedMaterializationId, code },
+        ]);
         await expect(db.automationEventSourceCatalogStatus.findMany({
             select: { reporterMaterializationId: true },
         })).resolves.toEqual([{ reporterMaterializationId: retainedMaterializationId }]);
