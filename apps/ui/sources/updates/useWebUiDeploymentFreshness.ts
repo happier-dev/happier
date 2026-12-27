@@ -6,7 +6,7 @@ import { reduceUiDeploymentFreshness, type UiDeploymentFreshnessState } from './
 /**
  * One freshness check for the whole web app (the S-3 rule applied to the web build): every surface
  * that shows "This app" subscribes here instead of fetching the deployment identity on its own.
- * Checks on first use, on reconnect and when the tab becomes visible again.
+ * Checks on first use, on reconnect, when the tab becomes visible again and on request.
  */
 let state: UiDeploymentFreshnessState = { baselineId: null, updateAvailable: false };
 let started = false;
@@ -54,7 +54,11 @@ function reload(): void {
     if (Platform.OS === 'web') (globalThis as { location?: { reload?: () => void } }).location?.reload?.();
 }
 
-export function useWebUiDeploymentFreshness(): Readonly<{ updateAvailable: boolean; reload: () => void }> {
+export function useWebUiDeploymentFreshness(): Readonly<{
+    updateAvailable: boolean;
+    checkNow: () => Promise<void>;
+    reload: () => void;
+}> {
     const updateAvailable = React.useSyncExternalStore(subscribe, readUpdateAvailable, readUpdateAvailable);
-    return React.useMemo(() => ({ updateAvailable, reload }), [updateAvailable]);
+    return React.useMemo(() => ({ updateAvailable, checkNow: checkDeploymentFreshness, reload }), [updateAvailable]);
 }
