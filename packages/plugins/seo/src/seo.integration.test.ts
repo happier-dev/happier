@@ -303,11 +303,11 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                 if (ref === 'projects.list') return { items: [{
                     projectKey: { id: 'project', serverId: 'server' }, project: { projectKey: 'project', serverId: 'server' },
                     serverId: 'server', rootPath: '/work/site', machineId: 'history',
-                    workspaceAddress: { workspaceId: 'project', serverId: 'server', machineId: 'history', rootPath: '/work/site' }, worktrees: [],
+                    workspaceAddress: { workspaceId: 'project', serverId: 'server', machineId: 'history', rootPath: '/work/site' }, worktrees: null,
                 }, {
                     projectKey: { id: 'sibling-checkout', serverId: 'server' }, project: { projectKey: 'project', serverId: 'server' },
                     serverId: 'server', rootPath: '/work/sibling', machineId: 'history',
-                    workspaceAddress: { workspaceId: 'sibling-checkout', serverId: 'server', machineId: 'history', rootPath: '/work/sibling' }, worktrees: [],
+                    workspaceAddress: { workspaceId: 'sibling-checkout', serverId: 'server', machineId: 'history', rootPath: '/work/sibling' }, worktrees: null,
                 }] };
                 if (ref === 'deployments.receipts.get') {
                     receiptReads.push(input);

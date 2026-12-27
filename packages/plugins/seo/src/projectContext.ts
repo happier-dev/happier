@@ -80,7 +80,7 @@ export async function composeSeoProjectContext(event: unknown, context: PluginIn
             serverId === site.serverId && (target.workspaceRefId
                 ? target.workspaceRefId === workspaceAddress.workspaceId
                 : target.machineId === machineId
-                    && [rootPath, ...worktrees.map(tree => tree.path)].some(path => canonicalAbsolutePathsEqual(path, target.directory))));
+                    && [rootPath, ...(worktrees ?? []).map(tree => tree.path)].some(path => canonicalAbsolutePathsEqual(path, target.directory))));
     });
     const [projectLists, hosted, keywordListsBySite] = await Promise.all([
         readKeywordListsByIds(projectItem.keywordListIds ?? [], context),
