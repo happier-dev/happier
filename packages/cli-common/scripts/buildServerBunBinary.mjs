@@ -62,6 +62,8 @@ const buildOptions = {
     __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__: 'false',
     __HAPPIER_EMBED_LEGACY_PGLITE_ASSETS__: 'true' },
   conditions: [SOURCE_CONDITION],
+  // Installed 0.2 Homes refuse a file over 256 MiB. Names stay, so errors remain readable.
+  minify: { whitespace: true },
   external,
   compile: {
     ...DEFAULT_BUN_COMPILE_OPTIONS,
