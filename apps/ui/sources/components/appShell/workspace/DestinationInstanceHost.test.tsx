@@ -38,6 +38,9 @@ vi.mock('expo-router', async () => {
         usePathname: guard(module.usePathname), useRouter: guard(module.useRouter) };
 });
 
+// A Session page loads its scope on demand; loaded beforehand, the page stands in the first render.
+await import('@/components/sessions/viewer/SessionViewerDestinationScope');
+
 function IdentityProbe() {
     const params = useDestinationParams<{ id?: string; serverId?: string; pageId?: string }>();
     return React.createElement('IdentityProbe', {
