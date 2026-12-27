@@ -6964,7 +6964,9 @@ Each index part names the plugin whose adjacent entries it groups, through the
 index's `plugins` table. The manifest's `sessionPluginIds` lists the plugins with
 a Session-facing contribution. That means a Session, message or Composer Action
 placement, a Session surface placement, a header, info or activity row, or a
-Composer or drag/drop family entry. The protocol producer owns that rule.
+Composer, drag/drop, or Browser family entry. The slice also includes plugins
+whose Actions are referenced by Browser controls. The protocol producer owns
+that rule.
 
 For `actionsById`, `resourcesById` and `familiesById.pluginUi`, a reader may
 demand `<section>#<pluginId>`. It may also demand `<section>#@session`, which

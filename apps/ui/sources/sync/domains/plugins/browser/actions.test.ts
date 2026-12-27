@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildDeferredDaemonProjectionSections, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { SESSION_PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { readDeferredProjection } from '@/sync/ops/machineProjectionSections';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { renderHook } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -317,10 +319,43 @@ describe('plugin browser projection normalization', () => {
         })).toBe(false);
     });
 
-    it('executes a browser presentation through the exact contributed Action occurrence', async () => {
-        const raw = createProjection();
-        const model = normalizePluginBrowserProjection(raw);
-        const action = model.actionsById['browserAction:acme.preview:open-preview'];
+    it('hydrates a cold Session Browser and executes its cross-plugin global Action', async () => {
+        const full = createProjection();
+        const original = full.actionsById['acme.preview/open-preview']!;
+        const control = full.familiesById.pluginBrowser!.entriesById['browserAction:acme.preview:open-preview']!;
+        control.qualifiedActionId = 'acme.tools/open-preview';
+        const actions = {
+            'acme.session/open-preview': { ...original, pluginId: 'acme.session' },
+            'acme.preview/open-preview': { ...original, scopes: ['global'] },
+            'acme.tools/open-preview': { ...original, pluginId: 'acme.tools', scopes: ['global'] },
+            ...Object.fromEntries(Array.from({ length: 20 }, (_, index) => {
+                const pluginId = `fixture.unrelated-${index}`;
+                return [`${pluginId}/open-preview`, { ...original, pluginId, scopes: ['global'] }];
+            })),
+        } satisfies PluginProjectionV2['actionsById'];
+        const hydrate = async (projection: PluginProjectionV2) => {
+            const built = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection });
+            return (await readDeferredProjection({
+                manifest: built.describe(SESSION_PLUGIN_UI_SECTIONS),
+                sections: SESSION_PLUGIN_UI_SECTIONS,
+                held: new Map(),
+                read: async (digest, offset, peers) => built.read(digest, offset, peers),
+            })).projection;
+        };
+
+        const withoutBrowser = await hydrate({ ...full, actionsById: actions, familiesById: {} });
+        expect(Object.keys(withoutBrowser.actionsById)).toEqual(['acme.session/open-preview']);
+        const raw = await hydrate({ ...full, actionsById: actions });
+        const [action] = selectPluginBrowserToolbarActions({
+            projection: normalizePluginBrowserProjection(raw),
+            targetId: target.targetId,
+            policyContext: { profileMode: 'session', isFeatureEnabled: () => true },
+        });
+        expect(action?.qualifiedActionId).toBe('acme.tools/open-preview');
+        if (!action) throw new Error('The Session Browser control is missing');
+        expect(Object.keys(raw.actionsById).sort()).toEqual([
+            'acme.preview/open-preview', 'acme.session/open-preview', 'acme.tools/open-preview',
+        ]);
         const execute = vi.fn(async () => ({ supported: true as const, result: { ok: true as const, result: null } }));
 
         await withBrowserAccount(async ({ accountLifetime, serverId, execute: executeAction }) => {
@@ -348,7 +383,7 @@ describe('plugin browser projection normalization', () => {
                 accountLifetime,
                 isCurrent: expect.any(Function),
                 expectedContributorOccurrenceId: 'occurrence-preview',
-                qualifiedActionId: 'acme.preview/open-preview',
+                qualifiedActionId: 'acme.tools/open-preview',
                 requestId: expect.any(String),
                 input: {
                     browserSessionId: 'browser-session-1',
