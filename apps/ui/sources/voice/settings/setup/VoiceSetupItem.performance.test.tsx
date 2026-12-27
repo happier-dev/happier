@@ -200,6 +200,8 @@ describe('Home Voice setup demand', () => {
         const idle = getVoiceSessionSnapshot();
         await act(async () => keep(0));
         expect(hook.getCurrent()).toBe(false); // Prepared, but nothing was ever said in it.
+        await act(async () => { setVoiceSessionSnapshot({ ...idle, status: 'error' }); keep(1); });
+        expect(hook.getCurrent()).toBe(false); // It connected and broke off: only this device's own note was written.
         await act(async () => { setVoiceSessionSnapshot({ ...idle, status: 'connected' }); keep(4); });
         expect(hook.getCurrent()).toBe(false);
         await act(async () => setVoiceSessionSnapshot({ ...idle, status: 'disconnected' }));
