@@ -241,6 +241,15 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
     expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
     expect(stored.size).toBe(3);
   }
+  // Asking for the version the copy already follows is no update, so the person's edits stay.
+  latestVersion = '1';
+  expect(await applyApproved({ ...editedUpdate, latestVersion: '1', mode: 'replace_unedited' }, 'store-held-version-request'))
+    .toMatchObject({ ok: true, result: { status: 'executed', execution: {
+      ok: true, result: { update: { state: 'up_to_date', currentVersion: '1', locallyModified: true } },
+    } } });
+  expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
+  expect(stored.size).toBe(3);
+  latestVersion = '2';
   registryFailure = { state: 'restricted', reason: 'listing_restricted' };
   expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
     .toMatchObject({ ok: true, result: { state: 'restricted', reason: 'listing_restricted',

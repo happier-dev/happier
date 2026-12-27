@@ -368,7 +368,7 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
       memberContentChanged,
       upstream: { kind: 'available', latestVersion: input.latestVersion },
     });
-    if (status.state === 'needs_choice') return { kind: 'needs_choice',
+    if (status.state !== 'update_available') return { kind: 'needs_choice',
       update: { ...status, ...(memberContentChanged ? { memberContentChanged: true } : {}) } };
   }
 
