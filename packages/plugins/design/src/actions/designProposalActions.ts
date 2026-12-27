@@ -74,7 +74,7 @@ export const designProposalActions = {
                 // An edit that doesn't fit goes back to its author, not to the reviewer.
                 const { artifact, bytes } = await openDesignArtifactRef(context, input.target.ref, input.target.baseRevision);
                 applyCanvasEdit(input, artifact, bytes, { includeAssets: false });
-                // Accepting compares the title's version too, and an author who only knows the design's version guesses it.
+                // Record the current Artifact revision because the proposal author only knows the design's body version.
                 const target = { ...input.target, baseRevision: artifact.revision };
                 return proposeCanvasEdit({ ...input, target }, context, { designName });
             }, { invokingUi: true,

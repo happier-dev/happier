@@ -17,7 +17,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { designHandoffDefaults } from '../designWorkIntents.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
-import { createDesignSystemArtifact } from '../designArtifactWrites.js';
+import { createDesignSystemArtifact, type DesignTeamOwner } from '../designArtifactWrites.js';
 import { readDesignHandoff, errorMessage, type PresentDesignFailure } from '../designMessages.js';
 import type {
   DesignProjectSystemFlow,
@@ -26,7 +26,7 @@ import type {
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignRegistryBrowser, type DesignRegistryHost } from './DesignRegistryBrowser.js';
-import { DesignSoulPreview } from './DesignSoulPreview.js';
+import { DesignSoulPreview, type DesignSystemOwnerChoice } from './DesignSoulPreview.js';
 import {
   DesignSystemCreate,
   blendDesignReferences,
@@ -48,6 +48,7 @@ export type ProjectDesignSystemFlowProps = Readonly<{
   executeAction: ExecuteDesignAction;
   presentFailure?: PresentDesignFailure;
   registryHost?: DesignRegistryHost;
+  ownership?: DesignSystemOwnerChoice;
   signal: AbortSignal;
   serverId: string;
   project?: DesignStudioProject;
@@ -98,7 +99,12 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const savedCopy = useRef<Readonly<{ outcome: DesignBlendOutcome; teamId: string | undefined; created: Awaited<ReturnType<typeof createDesignSystemArtifact>> }> | null>(null);
   /** The page says that it will belong to the Team; only then is Save the person's yes to that. */
   const [saysTeam, setSaysTeam] = useState(project?.team === true);
-  const save = async (outcome: DesignBlendOutcome) => {
+  const save = async (outcome: DesignBlendOutcome, owner?: DesignTeamOwner) => {
+    if (!project) {
+      const created = await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal, owner);
+      props.onSaved(created.artifactId);
+      return;
+    }
     let targetSource: ProjectSourceV1 | undefined;
     if (sourceId) {
       const read = await executeAction(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, options);
@@ -207,6 +213,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           outcome={view.outcome}
           executeAction={executeAction}
           signal={signal}
+          presentFailure={props.presentFailure}
           title={title}
           projectName={projectName}
           phone={phone}
@@ -218,6 +225,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
             {say('plugins.design.ui.itWillBelongToTheTeam', 'It will belong to the Project’s Team.')}
           </p> } : {})}
           onBack={() => setView(start)}
+          ownership={project ? undefined : props.ownership}
           onSave={save}
           onRefine={async (request) => {
             const settings = await executeAction(DESIGN_ACTION_IDS.settings, {}, options);

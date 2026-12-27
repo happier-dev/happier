@@ -7,11 +7,12 @@ import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../sources/designEvidenceV1.js';
 import { DESIGN_STUDIO_ID } from './designPage.js';
+import type { DesignOwnerSelection, DesignTeamOwner } from './designArtifactWrites.js';
 
 export type DesignProjectSystemFlow =
   | 'create'
@@ -151,6 +152,8 @@ export type DesignStudioProposal = z.infer<typeof DiscussionMessageRefV1Schema>;
 export type DesignStudioStarter = 'figma' | 'assets';
 export type DesignStudioLaunch = Readonly<{
   project?: DesignStudioProject;
+  owner?: DesignTeamOwner;
+  ownerLabel?: string;
   socialDraft?: DesignSocialDraft;
   repoEvidence?: DesignEvidenceV1;
   starter?: DesignStudioStarter;
@@ -162,6 +165,13 @@ function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unkno
   return typeof launchInput === 'object' && launchInput !== null
     ? (launchInput as Record<string, unknown>)[key]
     : undefined;
+}
+
+export function readDesignStudioOwner(launchInput: unknown): DesignOwnerSelection | undefined {
+  const owner = ArtifactActionInputSchemasV1['artifact.create'].def.options[0].shape.owner
+    .safeParse(launchField(launchInput, 'owner')).data;
+  const label = launchField(launchInput, 'ownerLabel');
+  return owner?.kind === 'team' && typeof label === 'string' && label.trim() ? { owner, label } : undefined;
 }
 
 export function readDesignStudioProject(

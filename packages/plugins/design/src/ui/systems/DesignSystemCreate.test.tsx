@@ -663,6 +663,7 @@ describe('ProjectDesignSystemFlow', () => {
             expect(view.container.textContent).not.toContain('belong to the Project’s Team');
             await act(async () => view.button('Save to Landing').click()); await flush();
             expect(view.container.textContent).toContain('belong to the Project’s Team');
+            expect(view.container.textContent).not.toContain('Owner');
             expect(calls).not.toContain('artifact.create');
             expect(calls).not.toContain(DESIGN_ACTION_IDS.attach);
             await act(async () => view.button('Save to Landing').click()); await flush();

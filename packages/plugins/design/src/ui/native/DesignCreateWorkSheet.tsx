@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, FlowSheet, Icon, Item, LoadingState, ModalCardFooterActions, Select, Stack, Text } from '@happier-dev/plugin-ui';
 
 import { createDesignFolder, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
-import { chooseDesignArtifactOwner, type DesignTeamOwner } from '../designArtifactWrites.js';
+import { chooseDesignArtifactOwner, type DesignOwnerSelection } from '../designArtifactWrites.js';
+import { DesignOwnerRow } from '../DesignOwnerRow.js';
 
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
 import { useDesignNewFolder } from './DesignCreateFolderSheet.js';
@@ -39,8 +40,8 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPres
   const [folderList, setFolderList] = useState<DesignFolderRead>();
   const [draftFolderId, setDraftFolderId] = useState(UNFILED);
   const [errorTextValue, setErrorText] = useState<string>();
-  const [owner, setOwner] = useState<DesignTeamOwner>();
-  const [ownerLabel, setOwnerLabel] = useState<string>();
+  const [ownerSelection, setOwnerSelection] = useState<DesignOwnerSelection>();
+  const owner = ownerSelection?.owner ?? undefined;
   const choosing = useRef<AbortController | null>(null);
   useEffect(() => () => choosing.current?.abort(), []);
 
@@ -83,10 +84,7 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPres
     setErrorText(undefined);
     try {
       const selected = await chooseDesignArtifactOwner(hostApi, 'create', request.signal, owner);
-      if (selected && !request.signal.aborted) {
-        setOwner(selected.owner ?? undefined);
-        setOwnerLabel(selected.label);
-      }
+      if (selected && !request.signal.aborted) setOwnerSelection(selected);
     } catch (error) {
       const message = await errorText(hostApi, error, say('plugins.design.ui.theOwnerPickerCouldNot', 'The owner picker could not open.'), request.signal);
       if (!request.signal.aborted) setErrorText(message);
@@ -170,7 +168,7 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPres
         onChange={(value) => setPresetId(DESIGN_FRAME_PRESETS.find(({ id }) => id === value)?.id)}
       />
       <Stack gap="none">
-        <Item title={say('plugins.design.ui.owner', 'Owner')} detail={ownerLabel ?? say('plugins.design.ui.yours', 'Yours')} onPress={() => void chooseOwner()} />
+        <DesignOwnerRow label={ownerSelection?.label} onPress={() => void chooseOwner()} />
         {owner ? null : <Item title={say('plugins.design.ui.folder', 'Folder')} detail={folder ? folder.name : say('plugins.design.ui.none', 'None')} onPress={() => void openFolders()} />}
       </Stack>
       {errorTextValue ? <Text tone="danger" value={errorTextValue} /> : null}

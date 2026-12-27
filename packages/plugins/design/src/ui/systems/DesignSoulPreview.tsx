@@ -7,10 +7,14 @@
 import { useState, type ReactNode } from 'react';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignAspectV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignForm } from '../DesignForm.js';
+import { DesignOwnerRow } from '../DesignOwnerRow.js';
+import { chooseDesignArtifactOwner, type DesignOwnerSelection, type DesignTeamOwner } from '../designArtifactWrites.js';
 import { SourceMark } from './SourceMark.js';
 import { errorMessage, failureText, type PresentDesignFailure, type DesignHandoff } from '../designMessages.js';
 import { readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
@@ -18,6 +22,10 @@ import { SpecimenApp, SpecimenKit, SpecimenLadder, SpecimenMarketing, SpecimenPh
 import { blendPlanRows, designMarkdownSections, specimenPalette, specimenTokens, swapBlendChoice, type DesignBlendOffer } from './designSystemsModel.js';
 import { say, sayCount } from '../designText.js';
 import { sayNodes } from '../designTextNodes.js';
+
+export type DesignSystemOwnerChoice = Pick<RenderContext, 'hostApi' | 'surface'> & Readonly<{
+    initial?: DesignOwnerSelection;
+}>;
 
 export type DesignSoulPreviewProps = Readonly<{
     outcome: DesignBlendOutcome;
@@ -39,8 +47,10 @@ export type DesignSoulPreviewProps = Readonly<{
     onBack?(): void;
     onShare?(): Promise<unknown>;
     onDuplicate?(): Promise<void>;
+    /** The standalone draft lets its author choose an owner. A Project supplies its own owner. */
+    ownership?: DesignSystemOwnerChoice;
     /** Absent for a saved system, which the preview only shows. */
-    onSave?(outcome: DesignBlendOutcome): Promise<void>;
+    onSave?(outcome: DesignBlendOutcome, owner?: DesignTeamOwner): Promise<void>;
     /**
      * Ask an agent to adjust the soul, through the host's Session handoff; returns the owner’s delivery result so refused input remains editable.
      * Absent where no handoff is offered: the composer is not drawn.
@@ -98,6 +108,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     );
     const [menu, setMenu] = useState<DesignAspectV1 | null>(props.initialMenu ?? null);
     const [busy, setBusy] = useState(false);
+    const [ownerSelection, setOwnerSelection] = useState(props.ownership?.initial);
     const [duplicating, setDuplicating] = useState(false);
     const [message, setMessage] = useState<string>();
     const [target, setTarget] = useState<(typeof PREVIEW_TARGETS)[number][0]>('app');
@@ -133,10 +144,21 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         setOutcome(current => ({ ...current, result: previous }));
         setHistory(current => current.slice(0, -1));
     };
+    const chooseOwner = async () => {
+        if (!props.ownership || busy) return;
+        setBusy(true);
+        setMessage(undefined);
+        try {
+            const selected = await chooseDesignArtifactOwner(props.ownership.hostApi, 'create', props.signal, ownerSelection?.owner ?? undefined);
+            if (selected) setOwnerSelection(selected);
+        } catch (error) {
+            setMessage(await failureText(error, say('plugins.design.ui.theOwnerPickerCouldNot', 'The owner picker could not open.'), props.presentFailure, props.signal));
+        } finally { setBusy(false); }
+    };
     const save = () => {
         setBusy(true);
         setMessage(undefined);
-        void props.onSave?.(outcome).catch(async error =>
+        void props.onSave?.(outcome, ownerSelection?.owner ?? undefined).catch(async error =>
             setMessage(await failureText(error, say('plugins.design.ui.theDesignSystemCouldNotBe', 'The design system could not be saved.'), props.presentFailure, props.signal))).finally(() => setBusy(false));
     };
 
@@ -237,6 +259,11 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
             <header className="dss-pvbar">
                 {props.onBack ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.back', 'Back')} onClick={props.onBack}><DesignIcon name="back" /></button> : null}
                 <h1 className="dss-wt">{props.title}</h1>
+                {props.ownership ? <div className="dss-owner">
+                    <PluginUiProvider hostApi={props.ownership.hostApi} context={props.ownership.surface}>
+                        <DesignOwnerRow compact label={ownerSelection?.label} disabled={busy} onPress={() => void chooseOwner()} />
+                    </PluginUiProvider>
+                </div> : null}
                 {phone || props.mainPage || !references.length ? null : badge}
                 {history.length && !phone && !props.mainPage ? <span className="dss-edits">{sayCount(history.length, ['plugins.design.ui.1Change', '1 change'], ['plugins.design.ui.changes', '{count} changes'])}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />{say('plugins.design.ui.undo', 'Undo')}</button></span> : null}
                 <span className="sp" />

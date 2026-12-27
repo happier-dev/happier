@@ -13,8 +13,8 @@ import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_S
 import { DiscussionReplyInputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectPagesListOutputV1Schema, REGISTRY_SOURCE_CREATE_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type DiscussionOpenedMessageV1, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
-import { createPluginTestkit, SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
-import type { ArtifactReviewAnchorV1, PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { createPluginTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { ArtifactReviewAnchorV1, PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { configuration } from '../../../../../apps/cli/src/configuration';
@@ -47,6 +47,7 @@ import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { DESIGN_PAGE_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID, DESIGN_STUDIO_ID } from './designPage.js';
 import type { DesignStudioLaunch } from './designStudioRoutes.js';
+import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { buildDesignCommentParts } from './editor/designCollaboration.js';
 
 type StudioScenario = Readonly<{
@@ -262,30 +263,32 @@ async function mountStudio(scenario: StudioScenario = {}) {
   const openSurface = vi.fn<PluginUiHostApi['openSurface']>(async () => undefined);
   const openResource = vi.fn(async () => undefined);
   const publishCurrentUiContext = vi.fn<PluginUiHostApi['publishCurrentUiContext']>();
-  let pushContext:
-    | ((surface: { colorScheme: 'light' | 'dark'; postedGifRevision?: number }) => void)
-    | undefined;
-  const watchContext = vi.fn(async (listener: typeof pushContext) => {
-    pushContext = listener;
-    return { dispose: () => {} };
+  let surface = createSurfaceContextFixture({
+    mount: scenario.fileViewer ? {
+      kind: 'destination',
+      destination: { localId: scenario.fileViewer.owner === 'project'
+        ? DESIGN_PROJECT_REPO_FILE_VIEWER_ID : DESIGN_SESSION_REPO_FILE_VIEWER_ID },
+      container: 'detailsTab',
+    } : { kind: 'page' },
+    target: scenario.fileViewer?.owner === 'session'
+      ? { kind: 'session', sessionId: 'session' }
+      : { kind: scenario.fileViewer?.owner ?? 'app' },
+    accountScope: { serverId: 'home', accountId: 'person' },
+    colorScheme: 'light',
+    ...(scenario.resolveExpression ? { postedGifRevision: 0 } : {}),
   });
+  const listeners = new Set<(surface: SurfaceContext) => void>();
+  const watchContext = vi.fn<PluginUiHostApi['watchContext']>(async listener => {
+    listeners.add(listener);
+    return { dispose: () => { listeners.delete(listener); } };
+  });
+  const pushContext = (update: Partial<SurfaceContext>) => {
+    surface = { ...surface, ...update };
+    for (const listener of listeners) listener(surface);
+  };
   await act(() =>
     mountDesignPageFixture({
-      surface: {
-        mount: scenario.fileViewer ? {
-          kind: 'destination',
-          destination: { localId: scenario.fileViewer.owner === 'project'
-            ? DESIGN_PROJECT_REPO_FILE_VIEWER_ID : DESIGN_SESSION_REPO_FILE_VIEWER_ID },
-          container: 'detailsTab',
-        } : { kind: 'page' },
-        target: scenario.fileViewer?.owner === 'session'
-          ? { kind: 'session', sessionId: 'session' }
-          : { kind: scenario.fileViewer?.owner ?? 'app' },
-        accountScope: { serverId: 'home', accountId: 'person' },
-        colorScheme: 'light',
-        theme: SURFACE_CONTEXT_THEME_FIXTURE,
-        ...(scenario.resolveExpression ? { postedGifRevision: 0 } : {}),
-      },
+      surface,
       ...(scenario.subPath === undefined ? {} : { subPath: scenario.subPath }),
       ...(scenario.fileViewer ? { launchInput: { workspaceFile: scenario.fileViewer.checkout } }
         : scenario.launchInput ? { launchInput: scenario.launchInput } : {}),
@@ -338,7 +341,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     }),
   );
   const setColorScheme = (colorScheme: 'light' | 'dark') =>
-    act(async () => pushContext?.({ colorScheme }));
+    act(async () => pushContext({ colorScheme }));
   return {
     root,
     unmount,
@@ -356,7 +359,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
         await setColorScheme('light');
       }
     },
-    setPostedGifRevision: (revision: number) => act(async () => pushContext?.({ colorScheme: 'light', postedGifRevision: revision })),
+    setPostedGifRevision: (revision: number) => act(async () => pushContext({ colorScheme: 'light', postedGifRevision: revision })),
   };
 }
 
@@ -2685,7 +2688,11 @@ it('retains the selected Unsplash photo and credit after repo reopen, offline vi
   expect(svg).not.toContain('images.unsplash.com');
 });
 
-it('extracts repository evidence from the checkout selected in the Home starter', async () => {
+it.each(['keep Team', 'switch to Yours'] as const)(
+  'extracts evidence from the selected checkout and saves a Team-launched standalone system (%s)', async (destination) => {
+  const owner = { kind: 'team', teamId: 'team-1' } as const;
+  const selectActionInput = vi.fn<PluginUiHostApi['selectActionInput']>()
+    .mockResolvedValue({ kind: 'artifactOwner', label: 'Yours', owner: null });
   const checkout = { serverId: 'home', workspaceId: 'landing-alternate', machineId: 'remote', rootPath: '/work/alternate' };
   const makeProject = (workspaceAddress: typeof checkout, label: string) => ({
     serverId: 'home', rootPath: workspaceAddress.rootPath, label, machineId: workspaceAddress.machineId,
@@ -2695,11 +2702,18 @@ it('extracts repository evidence from the checkout selected in the Home starter'
   });
   const { root, executeAction } = await mountStudio({
     subPath: 'systems/create',
+    launchInput: { owner, ownerLabel: 'Platform' },
+    selectActionInput,
     projects: [
       makeProject({ ...checkout, workspaceId: 'landing-primary', machineId: 'main', rootPath: '/work/primary' }, 'Landing primary'),
       makeProject(checkout, 'Landing alternate'),
     ],
-    workAction: async id => { throw new Error(id); },
+    workAction: async id => {
+      if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: extractDesignEvidence({
+        source: 'repo', locator: checkout.rootPath, revision: 'r1', designMarkdown: '# Alternate Soul',
+      }) };
+      throw new Error(id);
+    },
   });
   const sourceCard = [...root.querySelectorAll('button')].find(row => row.textContent?.startsWith('Repo'));
   expect(sourceCard).toBeDefined();
@@ -2711,6 +2725,31 @@ it('extracts repository evidence from the checkout selected in the Home starter'
   await act(async () => button(root, 'Extract').click());
   expect(executeAction).toHaveBeenCalledWith(
     DESIGN_ACTION_IDS.extractCheckout, { kind: 'repo', checkout: { projectKey: 'landing', workspace: checkout } }, expect.anything(),
+  );
+  expect(executeAction.mock.calls.some(([id]) => id === 'artifact.create')).toBe(false);
+  const ownerRow = [...root.querySelectorAll<HTMLElement>('.dss-pvbar button, .dss-pvbar [role="button"]')]
+    .find(row => row.textContent?.startsWith('Owner'));
+  const initialLabel = ownerRow?.textContent;
+  expect(selectActionInput).not.toHaveBeenCalled();
+  if (destination === 'switch to Yours') {
+    expect(ownerRow).toBeDefined();
+    await act(async () => ownerRow!.click());
+    expect(selectActionInput).toHaveBeenCalledExactlyOnceWith({
+      hostAction: { action: 'artifact.create', projection: 'artifactOwner' }, purpose: 'create', owner,
+    }, expect.anything());
+    expect(ownerRow?.textContent).toContain('Yours');
+  }
+  await act(async () => button(root, 'Save design system').click());
+  expect(selectActionInput).toHaveBeenCalledTimes(destination === 'keep Team' ? 0 : 1);
+  expect(initialLabel).toContain('Platform');
+  expect(executeAction).toHaveBeenCalledWith(
+    'artifact.create',
+    {
+      ...(destination === 'keep Team' ? { owner } : {}),
+      header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'New design system' },
+      body: expect.stringContaining('Alternate Soul'),
+    },
+    expect.anything(),
   );
 });
 

@@ -13,8 +13,10 @@ import { say } from './designText.js';
 
 export type DesignTeamOwner = Extract<NonNullable<ReturnType<typeof ArtifactActionInputSchemasV1['artifact.create']['parse']>['owner']>, { kind: 'team' }>;
 
+export type DesignOwnerSelection = Readonly<{ owner: DesignTeamOwner | null; label: string }>;
+
 export async function chooseDesignArtifactOwner(host: Partial<Pick<PluginUiHostApi, 'selectActionInput'>> | undefined,
-    purpose: 'create' | 'copy', signal: AbortSignal, owner?: DesignTeamOwner) {
+    purpose: 'create' | 'copy', signal: AbortSignal, owner?: DesignTeamOwner): Promise<DesignOwnerSelection | null> {
     if (!host?.selectActionInput) return { owner: null, label: say('plugins.design.ui.yours', 'Yours') } as const;
     const selected = await host.selectActionInput({ hostAction: { action: 'artifact.create', projection: 'artifactOwner' },
         purpose, ...(owner ? { owner } : {}) }, { signal });

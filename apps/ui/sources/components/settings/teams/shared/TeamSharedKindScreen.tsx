@@ -1,9 +1,11 @@
 import * as React from 'react';
 import type { ScrollViewProps } from 'react-native';
 
+import { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID, designStudioSystemsPath } from '@happier-dev/plugins-design';
 import { deriveArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { projectPluginUiOpenSurfaceFailureCauseV1 } from '@happier-dev/protocol/plugins/ui/client';
 import {
   TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1,
   type TeamSharedResourceCollectionRefV1,
@@ -25,6 +27,7 @@ import { workflowReferenceHeaderTitle } from '@/components/workflows/presentatio
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { useTeamSharedDiscussions } from '@/components/discussions/useTeamSharedDiscussions';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { projectSourceRoute } from '@/components/projects/sources/projectSourceNavigation';
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
 import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
@@ -46,9 +49,11 @@ import { useTeamSharedMachinePresets } from '@/hooks/teams/useTeamSharedMachineP
 import { useTeamSharedMachines } from '@/hooks/teams/useTeamSharedMachines';
 import { useTeamSharedSavedSecrets } from '@/hooks/teams/useTeamSharedSavedSecrets';
 import { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedResourcesSummary';
+import { Modal } from '@/modal';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { getApprovalProfileCatalogRows } from '@/sync/engine/settings/approvalProfileCatalog';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { getTeamSharedResourcesSummarySnapshot, subscribeTeamsSnapshots } from '@/sync/store/teams/teamsSnapshots';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
@@ -213,7 +218,12 @@ function useTeamSharedKindStart(context: TeamSectionContext) {
   const router = useRouter();
   const execution = useMountedActionExecution(context.scope);
   const { execute, ready } = execution;
-  const isReady = (kind: TeamSharedKindListKey) => TEAM_SHARED_KIND_PRESENTATION[kind].create !== 'approvalProfile' || ready;
+  const navigation = usePluginSurfaceDestinationNavigationBinding();
+  const isReady = (kind: TeamSharedKindListKey) => {
+    const create = TEAM_SHARED_KIND_PRESENTATION[kind].create;
+    if (create === 'designSystem') return navigation?.targetKind === 'app';
+    return create !== 'approvalProfile' || ready;
+  };
   const start = (kind: TeamSharedKindListKey) => {
     const create = teamSharedKindCreate(context, kind);
     if (!create) return;
@@ -229,6 +239,21 @@ function useTeamSharedKindStart(context: TeamSectionContext) {
       showBotTemplateDraftNew(context.scope, { kind: 'team', teamId: context.address.teamId }, execution, (draft) => {
         router.pushRetainingCurrent(buildBotTemplateEditorRoute(draft));
       });
+    } else if (create === 'designSystem') {
+      if (!navigation) return;
+      const showFailure = (failure: unknown) =>
+        Modal.alert(resolveActionExecutionErrorMessage(failure, t('common.unavailable')));
+      void Promise.resolve(navigation.openSurface({
+        destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID },
+        subPath: designStudioSystemsPath('create'),
+        input: { owner: { kind: 'team', teamId: context.address.teamId }, ownerLabel: context.team.name },
+      }, context.scope)).then(outcome => {
+        if (!outcome.ok) showFailure({
+          ok: false,
+          errorCode: outcome.code,
+          failureCause: projectPluginUiOpenSurfaceFailureCauseV1(outcome.reason),
+        });
+      }, showFailure);
     } else {
       router.pushRetainingCurrent(teamArtifactCreatePath(create.href, context.address) as never);
     }
@@ -263,7 +288,7 @@ export function TeamSharedNewMenu({ context, kinds, testID }: Readonly<{
       items={kinds.map((kind) => ({
         id: kind,
         testID: `${testID}:${kind}`,
-        title: t(TEAM_SHARED_KIND_PRESENTATION[kind].title),
+        title: t(TEAM_SHARED_KIND_PRESENTATION[kind].createTitle ?? TEAM_SHARED_KIND_PRESENTATION[kind].title),
         icon: <Icon name={TEAM_SHARED_KIND_PRESENTATION[kind].icon} />,
         disabled: !isReady(kind),
       }))}

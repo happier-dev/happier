@@ -9,6 +9,7 @@ import type { TeamSharedResourceSummaryRowV1 } from '@happier-dev/protocol/teams
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { act } from 'react-test-renderer';
+import { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID } from '@happier-dev/plugins-design';
 
 import {
   collectRenderedTestIds,
@@ -217,7 +218,7 @@ describe('Team overview: Shared with this Team', () => {
     capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }),
   }) };
   const NEW = 'team-overview-shared-new';
-  const CREATABLE = ['workflows', 'documents', 'presets', 'roles', 'crews', 'approvalProfiles', 'skills', 'botTemplates'] as const;
+  const CREATABLE = ['workflows', 'documents', 'presets', 'roles', 'crews', 'approvalProfiles', 'skills', 'designs', 'botTemplates'] as const;
 
   it.each([
     ['one kind shared', 1, ['team-overview-shared:machines']],
@@ -244,6 +245,39 @@ describe('Team overview: Shared with this Team', () => {
     expect(editor.pathname).toBe('/settings/prompts/docs/new');
     expect(editor.searchParams.get('serverId')).toBe(serverId);
     expect(editor.searchParams.get('teamId')).toBe('team-1');
+    await screen.unmount();
+  });
+
+  it('opens the ordinary Design System editor for the addressed Team', async () => {
+    const serverId = await addHome([]);
+    harness.answer(serverId, '/v1/teams/get', manager);
+    const { PluginSurfaceDestinationNavigationBindingProvider } =
+      await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+    const navigation = {
+      targetKind: 'app' as const,
+      registerOwner: () => () => {},
+      openSurface: vi.fn<import('@/components/plugins/surfaces/openPluginSurface').PluginSurfaceOpenHandler>()
+        .mockResolvedValue({ ok: true }),
+    };
+    const screen = await renderScreen(
+      <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
+        <InPanes serverId={serverId} teamId="team-1" />
+      </PluginSurfaceDestinationNavigationBindingProvider>,
+    );
+    await vi.waitFor(() => expect(ids(screen)).toContain(NEW));
+    await screen.pressByTestIdAsync(NEW);
+    await vi.waitFor(() => expect(ids(screen)).toContain(`${NEW}:designs`));
+    await screen.pressByTestIdAsync(`${NEW}:designs`);
+    await vi.waitFor(() => {
+      expect(navigation.openSurface.mock.calls.map(([request, account]) => [request, account])).toEqual([[
+        {
+          destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID },
+          subPath: 'systems/create',
+          input: { owner: { kind: 'team', teamId: 'team-1' }, ownerLabel: 'Platform' },
+        },
+        { serverId, accountId: 'account-ada' },
+      ]]);
+    });
     await screen.unmount();
   });
 

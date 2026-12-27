@@ -10,6 +10,7 @@ export function mountDesignPageFixture(context: unknown): Promise<void> {
             // Design V2 publishes selection context (d57ceda6022); model that host boundary here.
             ...fixture.hostApi,
             publishCurrentUiContext: fixture.hostApi.publishCurrentUiContext ?? (() => {}),
+            readResource: fixture.hostApi.readResource ?? (async () => { throw new Error('Unexpected Resource read'); }),
             watchResource: fixture.hostApi.watchResource ?? (async () => ({ dispose: () => {} })),
         },
     });

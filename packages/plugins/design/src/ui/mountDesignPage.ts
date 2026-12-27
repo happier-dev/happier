@@ -21,7 +21,7 @@ import { duplicateDesignArtifact } from './designArtifactWrites.js';
 import { createDesignExpressionHost } from './designExpressionHost.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput, type DesignRefinementNote } from './mountDesignEditor.js';
 import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
-import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, type PublishedDesignSystemScope } from './designStudioRoutes.js';
+import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, type PublishedDesignSystemScope } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './editor/designNavigation.js';
 import type { DesignPanelMix } from './designPanelCard.js';
@@ -399,6 +399,17 @@ export async function mountDesignPage(context: RenderContext) {
     function goHome() {
         const socialDraft = readDesignSocialDraft(launchInput);
         void hostApi.openSurface(DESIGN_HOME_ID, socialDraft ? { socialDraft } : undefined, options).catch(unavailable);
+    }
+
+    function standaloneSystemDraft() {
+        const initial = readDesignStudioOwner(launchInput);
+        return {
+            ownership: { hostApi, surface: context.surface, ...(initial ? { initial } : {}) },
+            leave: () => {
+                if (initial && hostApi.pageBack) void hostApi.pageBack(options).catch(unavailable);
+                else goHome();
+            },
+        };
     }
 
     /** One Studio view at a time beside the canvas host: the saved Soul preview, the import, or a Project flow. */
@@ -1165,13 +1176,13 @@ export async function mountDesignPage(context: RenderContext) {
                 onImported: id => { void open(id, { followLocation: true }).catch(unavailable); },
             });
         } else {
-            showStudioView({ kind: 'import', serverId, onBack: goHome, onSaved: finishSystemSave });
+            const { ownership, leave } = standaloneSystemDraft();
+            showStudioView({ kind: 'import', serverId, ownership, onBack: leave, onSaved: finishSystemSave });
         }
     } else if (route?.kind === 'systems') {
+        const { ownership, leave } = standaloneSystemDraft();
         showStudioView({
-            kind: 'project', serverId, flow: route.flow,
-            onSaved: finishSystemSave,
-            onLeave: goHome,
+            kind: 'project', serverId, flow: route.flow, ownership, onSaved: finishSystemSave, onLeave: leave,
         });
     } else if (route?.kind === 'project') {
         // A restored page has lost the Project facts the tab passed; the tab reopens the flow with them.

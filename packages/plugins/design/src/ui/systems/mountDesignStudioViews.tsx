@@ -39,7 +39,7 @@ import type {
   PublishedDesignSystemScope,
 } from '../designStudioRoutes.js';
 import { DesignCheckoutPicker, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
-import { DesignSoulPreview } from './DesignSoulPreview.js';
+import { DesignSoulPreview, type DesignSystemOwnerChoice } from './DesignSoulPreview.js';
 import { DesignSystemsSurface as Shell, SavedDesignSystemPreview } from './SavedDesignSystemPreview.js';
 import {
   blendDesignReferences,
@@ -196,10 +196,11 @@ function ImportDesign({
   signal,
   presentFailure,
   appearance,
+  ownership,
   serverId,
   onBack,
   onSaved,
-}: StudioViewBase & Readonly<{ serverId: string; onSaved(artifactId: string): void }>) {
+}: StudioViewBase & Readonly<{ serverId: string; ownership?: DesignSystemOwnerChoice; onSaved(artifactId: string): void }>) {
   const { phone, mode } = useDesignAppearance(appearance);
   const file = useRef<HTMLInputElement>(null);
   const [choosingCheckout, setChoosingCheckout] = useState(false);
@@ -255,8 +256,9 @@ function ImportDesign({
           initialMode={mode}
           saveLabel={say('plugins.design.ui.saveDesignSystem', 'Save design system')}
           onBack={() => setImported(undefined)}
-          onSave={async (outcome) => {
-            const created = await createDesignSystemArtifact(executeAction, imported.title, outcome.result.system, signal);
+          ownership={ownership}
+          onSave={async (outcome, owner) => {
+            const created = await createDesignSystemArtifact(executeAction, imported.title, outcome.result.system, signal, owner);
             onSaved(created.artifactId);
           }}
         />
@@ -443,6 +445,7 @@ function ProjectFlow({
     flow: DesignProjectSystemFlow;
     registryHost?: DesignRegistryHost;
     initialRepoEvidence?: DesignEvidenceV1;
+    ownership?: DesignSystemOwnerChoice;
     onSaved(artifactId: string): void;
     onLeave(): void;
   }>) {
@@ -462,6 +465,7 @@ export type DesignStudioView =
   | Readonly<{
       kind: 'import';
       serverId: string;
+      ownership?: DesignSystemOwnerChoice;
       onBack(): void;
       onSaved(artifactId: string): void;
     }>
@@ -486,6 +490,7 @@ export type DesignStudioView =
       project?: DesignStudioProject;
       flow: DesignProjectSystemFlow;
       initialRepoEvidence?: DesignEvidenceV1;
+      ownership?: DesignSystemOwnerChoice;
       onSaved(artifactId: string): void;
       onLeave(): void;
     }>;

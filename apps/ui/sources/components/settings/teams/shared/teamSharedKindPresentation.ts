@@ -36,7 +36,8 @@ export type TeamSharedKindPresentation = Readonly<{
     order: number;
     description?: TranslationKeyNoParams;
     artifact?: TeamSharedArtifactQuery;
-    create?: Readonly<{ href: string }> | 'approvalProfile' | 'botTemplate';
+    create?: Readonly<{ href: string }> | 'approvalProfile' | 'botTemplate' | 'designSystem';
+    createTitle?: TranslationKeyNoParams;
     /**
      * Where this kind's existing share flow starts, offered as "Share a …" beside its list (lab L12-documents). A kind
      * whose records share only from their own Share menu has none, and shows no button (TEAM-SETUP ruling 11-20).
@@ -99,7 +100,8 @@ const EXACT_KINDS = {
         create: { href: SKILLS_NEW_ROUTE } },
     designs: { icon: 'palette', title: 'artifacts.browser.kindOne.design', order: 20,
         description: 'artifacts.browser.description',
-        artifact: { teamResourceKind: 'otherArtifacts', kinds: DESIGN_ARTIFACT_KINDS_V1 } },
+        artifact: { teamResourceKind: 'otherArtifacts', kinds: DESIGN_ARTIFACT_KINDS_V1 },
+        create: 'designSystem', createTitle: 'artifacts.browser.kindOne.designSystem' },
     botTemplates: { icon: 'robot', title: 'botTemplates.storeTitle', order: 21, description: 'botTemplates.storeDescription',
         artifact: { teamResourceKind: 'otherArtifacts', kinds: [BOT_TEMPLATE_ARTIFACT_KIND_V1] },
         create: 'botTemplate' },

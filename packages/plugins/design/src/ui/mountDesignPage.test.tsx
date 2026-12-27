@@ -2,7 +2,8 @@
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -42,8 +43,8 @@ function studioFixture(width: number) {
         ownerAccountId: 'owner', access: 'owner', body: JSON.stringify(work),
         revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 };
     const context = {
-        surface: { mount: { kind: 'page' }, target: { kind: 'app' },
-            accountScope: { serverId: 'home', accountId: 'owner' } },
+        surface: createSurfaceContextFixture({ mount: { kind: 'page' }, target: { kind: 'app' },
+            accountScope: { serverId: 'home', accountId: 'owner' }, colorScheme: 'light' }),
         launchInput: STUDIO_PROJECT, subPath: 'work/work', signal: lifetime.signal,
     };
     const discussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
@@ -1214,6 +1215,64 @@ async function pickFile(root: HTMLElement, file: File) {
 }
 const pressText = (root: HTMLElement, text: string) =>
     act(async () => [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === text)!.click());
+
+it.each([
+    [390, 'direct'],
+    [390, 'team launch'],
+    [1440, 'team'],
+    [1440, 'cancelled'],
+] as const)('saves imported design systems to the displayed destination at %ipx (%s)', async (width, choice) => {
+    const { root, context, artifact } = studioFixture(width);
+    const owner = { kind: 'team', teamId: 'team' } as const;
+    const selectActionInput = vi.fn(async () => choice === 'cancelled'
+        ? { kind: 'cancelled' as const }
+        : { kind: 'artifactOwner' as const, label: 'Platform', owner });
+    const writes: Array<ReturnType<typeof ArtifactActionInputSchemasV1['artifact.create']['parse']>> = [];
+    const replacePageLocation = vi.fn(async (subPath: string) => ({ subPath }));
+    await act(() => mountDesignPageFixture({
+        ...context, subPath: 'import',
+        ...(choice === 'team launch' ? { launchInput: { owner, ownerLabel: 'Platform' } } : {}),
+        hostApi: {
+            selectActionInput, replacePageLocation,
+            executeAction: async (id: string, input: unknown) => {
+                if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+                if (id === 'artifact.create') {
+                    writes.push(ArtifactActionInputSchemasV1['artifact.create'].parse(input));
+                    return { artifactId: 'harbor', revision: artifact.revision };
+                }
+                if (id === 'artifact.get') {
+                    const written = writes[0];
+                    return { artifact: { ...artifact, ...written, artifactId: 'harbor' } };
+                }
+                throw new Error(id);
+            },
+        },
+    }));
+    await chooseFile(root, 'DESIGN.md', async () => '# Harbor\n\n## Voice\nCalm.');
+    const ownerRow = [...root.querySelectorAll<HTMLElement>('.dss-pvbar button, .dss-pvbar [role="button"]')]
+        .find(row => row.textContent?.startsWith('Owner'));
+    const initialLabel = ownerRow?.textContent;
+    expect(selectActionInput).not.toHaveBeenCalled();
+    if (choice === 'team' || choice === 'cancelled') {
+        expect(ownerRow).toBeDefined();
+        await act(async () => ownerRow!.click());
+        expect(selectActionInput).toHaveBeenCalledExactlyOnceWith({
+            hostAction: { action: 'artifact.create', projection: 'artifactOwner' }, purpose: 'create',
+        }, { signal: expect.anything() });
+        expect(ownerRow?.textContent).toContain(choice === 'team' ? 'Platform' : 'Yours');
+        expect(writes).toEqual([]);
+    }
+    await pressText(root, width === 390 ? 'Save' : 'Save design system');
+    expect(selectActionInput).toHaveBeenCalledTimes(choice === 'team' || choice === 'cancelled' ? 1 : 0);
+    expect(initialLabel).toContain(choice === 'team launch' ? 'Platform' : 'Yours');
+    const savesToTeam = choice === 'team' || choice === 'team launch';
+    expect(writes).toEqual([expect.objectContaining({
+        header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: expect.any(String) },
+        ...(savesToTeam ? { owner } : {}),
+    })]);
+    if (!savesToTeam) expect(writes[0]).not.toHaveProperty('owner');
+    expect(replacePageLocation).toHaveBeenCalledWith('system/harbor', expect.anything());
+});
 
 it.each(['opening a system', 'importing a Figma file', 'finding a checkout', 'saving an imported system'] as const)(
     'says in the host’s words why %s was refused', async (step) => {
