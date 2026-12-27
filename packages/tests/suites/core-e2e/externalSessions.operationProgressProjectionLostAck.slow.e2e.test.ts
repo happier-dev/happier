@@ -8,7 +8,6 @@ import {
   ExternalSessionOperationRecordV1Schema,
   ExternalSessionOperationSharedPresentationV1Schema,
   ExternalSessionOperationStateV1Schema,
-  openSessionOwnerMetadataEnvelopeV1,
   projectExternalSessionOperationProgressV1,
   projectExternalSessionOperationSharedPresentationV1,
   SessionMetadataTuplePatchV1Schema,
@@ -22,8 +21,10 @@ import {
   resolveExternalSessionOperationRecordsDirectory,
   writeExternalSessionOperationRecord,
 } from '../../../../apps/cli/src/session/actions/externalSessions/operationRecordStore';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { tryDecryptSessionOwnerMetadata } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import {
   replaceTestDaemonWithoutStoppingSessions,
   startTestDaemon,
@@ -293,18 +294,20 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
         ],
       );
     expect(committedPresentation).toEqual(expectedPresentation);
-    const committedOwnerMetadata = openSessionOwnerMetadataEnvelopeV1({
-      accountMode: 'e2ee',
-      envelope: committedSession.ownerMetadata,
-      material: { type: 'legacy', secret },
+    const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({
+      auth: { ...auth, token: seeded.token },
+      mode: 'legacy',
+    }));
+    if (!credentials) throw new Error('Expected the daemon fixture credentials');
+    const committedOwnerMetadata = tryDecryptSessionOwnerMetadata({
+      accountEncryptionMode: 'e2ee',
+      rawSession: committedSession,
+      credentials,
     });
-    expect(committedOwnerMetadata.ok).toBe(true);
-    if (!committedOwnerMetadata.ok) {
-      throw new Error(`Expected readable owner metadata (${committedOwnerMetadata.reason})`);
-    }
+    if (!committedOwnerMetadata) throw new Error('Expected readable owner metadata');
     expect(
       ExternalSessionOperationStateV1Schema.parse(
-        committedOwnerMetadata.ownerMetadata.runtime?.externalSessionOperationV1,
+        committedOwnerMetadata.runtime?.externalSessionOperationV1,
       ),
     ).toEqual({
       v: 1,
