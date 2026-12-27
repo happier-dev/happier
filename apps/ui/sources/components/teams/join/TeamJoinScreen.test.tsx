@@ -58,6 +58,7 @@ import {
     listServerProfiles,
     setActiveServerId,
     setServerProfileIdentityForUrl as setIdentity,
+    upsertServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { TeamInvitationAcceptResultV1Schema, TeamInvitationPreviewResultV1Schema, createTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
@@ -934,7 +935,7 @@ describe('TeamJoinScreen', () => {
     });
 
     /** A current link: the Home's own strict descriptor, as the join producer emits it. */
-    function currentLinkCarrier(identity: string, url: string): string {
+    function currentLinkCarrier(identity: string, url: string, endpointUrl = url): string {
         return JSON.stringify({
             kind: 'descriptor',
             authority: 'trusted_enrollment',
@@ -943,7 +944,7 @@ describe('TeamJoinScreen', () => {
                 homeServerIdentityId: identity,
                 canonicalServerUrl: url,
                 revision: 1,
-                endpoints: [{ kind: 'https', url }],
+                endpoints: [{ kind: 'https', url: endpointUrl }],
             },
         });
     }
@@ -1043,6 +1044,42 @@ describe('TeamJoinScreen', () => {
         expect(rendered.findByTestId('team-join-unknown-home')).toBeNull();
         expect(rendered.findByTestId('team-join-unreachable-home')).toBeNull();
         expect(listServerProfiles().some((profile) => profile.serverIdentityId === 'srv_fresh_home')).toBe(true);
+    });
+
+    it.each([
+        ['the address the link leads to', 'https://fresh-home.example'],
+        ['its own local address', 'http://fresh-home.localhost:3019'],
+    ])('opens the invitation of the Home this App starts with before that Home is known otherwise (%s)', async (_label, startupUrl) => {
+        // A build or the page's own address gives a first open this entry; nobody has asked that Home who it is yet.
+        await upsertServerProfile({ serverUrl: startupUrl, source: 'stack-env' });
+        runtimeFetchMock.mockImplementation(freshHomeJoinFetch('srv_fresh_home'));
+        const homeTarget = currentLinkCarrier('srv_fresh_home', startupUrl, 'https://fresh-home.example');
+        const rendered = await renderScreen(<TeamJoinScreen token={TOKEN} {...boundTarget(homeTarget)} />);
+
+        await waitForTestId(rendered, 'team-auth-entry-action:email_password');
+        expect(listServerProfiles().filter((profile) => profile.serverUrl === startupUrl)).toEqual([expect.objectContaining({
+            serverUrl: startupUrl, serverIdentityId: 'srv_fresh_home', source: 'stack-env',
+        })]);
+    });
+
+    it('gives the Home this App starts with no identity from a link that only claims its address', async () => {
+        const startupUrl = 'https://startup-home.example';
+        await upsertServerProfile({ serverUrl: startupUrl, source: 'stack-env' });
+        const foreign = freshHomeJoinFetch('srv_foreign_home');
+        const startup = freshHomeJoinFetch('srv_startup_home');
+        runtimeFetchMock.mockImplementation(async (input: string) => (
+            await (new URL(input).origin === startupUrl ? startup : foreign)(input)
+        ));
+        const homeTarget = currentLinkCarrier('srv_foreign_home', startupUrl, 'https://foreign-home.example');
+        const rendered = await renderScreen(<TeamJoinScreen token={TOKEN} {...boundTarget(homeTarget)} />);
+
+        await waitForHomeGovernance(() => expect(rendered.findByTestId('team-join-acquiring-home')).toBeNull());
+        await settle();
+        expect(listServerProfiles().filter((profile) => profile.serverUrl === startupUrl)).toHaveLength(1);
+        expect(listServerProfiles().filter((profile) => profile.serverIdentityId === 'srv_foreign_home'
+            || profile.legacyServerIds?.includes('srv_foreign_home'))).toEqual([]);
+        expect(runtimeFetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)
+            .filter((path) => path === '/v1/auth/entry' || path.startsWith('/v1/team-invitations'))).toEqual([]);
     });
 
     it('never presents the invitation to endpoints that answer as a different Home', async () => {

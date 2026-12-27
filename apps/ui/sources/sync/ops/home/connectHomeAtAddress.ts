@@ -367,7 +367,7 @@ async function connectAtPreparedAddress(
             });
             return profile;
         }
-        const saved = await adoptHomeProfile({
+        const adopted = await adoptHomeProfile({
             descriptor: (followsNewLink ? advisoryDescriptor : existing?.homeConnectionDescriptor) ?? advisoryDescriptor ?? {
                 serverUrl: canonicalServerUrl,
                 canonicalServerUrl,
@@ -379,6 +379,14 @@ async function connectAtPreparedAddress(
             ...(advisoryDescriptor ? { descriptorAuthority: 'advisory' as const } : {}),
             ...(addressSelection ? { addressSelection } : {}),
         }, signal);
+        // A link's description leaves an unused startup entry without its identity. The link only claims that
+        // entry's address, so the address itself must have answered as this Home before it gets one.
+        const entryAnswered = learnedIdentity && !adopted.serverIdentityId
+            && (createServerUrlComparableKey(canonicalServerUrl) === createServerUrlComparableKey(enteredUrl)
+                || await answersAsHome(canonicalServerUrl, learnedIdentity, signal));
+        const saved = entryAnswered
+            ? await setServerProfileIdentityForUrl(canonicalServerUrl, learnedIdentity) ?? adopted
+            : adopted;
         // The admitted endpoint already returned a public feature snapshot. Share it with
         // the profile's consumers only when they will use that same endpoint.
         if (createServerUrlComparableKey(resolveHomeConnectionAddress(saved)) === createServerUrlComparableKey(enteredUrl)) {
