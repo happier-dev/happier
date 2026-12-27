@@ -194,6 +194,38 @@ describe('Team › Seats', () => {
     await screen.unmount();
   });
 
+  describe.each(['ios', 'android'] as const)('Team billing status on %s', (platform) => {
+    it.each(['pending', 'scheduled'] as const)('shows %s cancellation without billing controls', async (status) => {
+      Platform.OS = platform;
+      const serverId = await home({ viewRoster: true, manageOwners: true });
+      const periodEndsAt = '2027-01-24T12:00:00.000Z';
+      const endsOn = `planSurface.planEndsLine(date=${formatPlanDate(Date.parse(periodEndsAt))})`;
+      harness.answer(serverId, SEATS_PATH, { body: seats({
+        nextBillSeatCount: 6,
+        billingActions: {
+          ...billingActions, periodEndsAt,
+          cancellationAvailable: status === 'pending',
+          cancellationPending: status === 'pending',
+          cancellationScheduled: status === 'scheduled',
+        },
+      }) });
+      const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+      try {
+        await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-person:account-nora'));
+        const copy = screen.getTextContent();
+        expect(copy).toContain(status === 'pending' ? 'teams.billing.cancellationPending' : 'teams.billing.cancellationScheduled');
+        if (status === 'scheduled') expect(copy).toContain(endsOn);
+        expect(copy).not.toContain('$144');
+        expect(ids(screen)).not.toContain('team-seats-sub');
+        expect(ids(screen)).not.toContain('team-billing-portal');
+        expect(ids(screen)).not.toContain('team-billing-cancel');
+        expect(ids(screen)).not.toContain('team-seats-checkout');
+      } finally {
+        await screen.unmount();
+      }
+    });
+  });
+
   it('shows Team Free what Team adds instead of seats and guests', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, activeMemberCount: 2, activeGuestCount: 0, pendingRequests: [] }) });

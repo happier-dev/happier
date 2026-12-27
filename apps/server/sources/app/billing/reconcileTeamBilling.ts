@@ -422,7 +422,8 @@ async function reconcileTeamSubscription(
         }
         await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms, paid, new Date());
         await writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
-            planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true });
+            planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true,
+        }, { billingQuantityChanged: quantityChanged });
         await scheduleNextTeamSeatConfirmationInTx(tx, teamId);
     }, converting);
     // The epoch protects the Home's projection. A quantity write that reached Polar after a seat

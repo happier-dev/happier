@@ -104,7 +104,7 @@ export async function earnCustomerReferralRewardInTx(tx: Tx, input: Readonly<{
     await recordPolarFirstMonthRedemptionsBatchInTx(tx, pendingRedemptions);
     let referrer: ReferralCreditRecipient | undefined;
     for (const { initial } of candidates) {
-        referrer = await recordRewardInTx(tx, initial, attribution.referralCode, invoices, batchCtx) ?? referrer;
+        referrer = await recordRewardInTx(tx, initial, attribution.referralCode, batchCtx) ?? referrer;
     }
     return referrer;
 }
@@ -161,7 +161,7 @@ export async function earnTeamCustomerReferralRewardsInTx(
     }
     await recordPolarFirstMonthRedemptionsBatchInTx(tx, pendingRedemptions);
     for (const { initial, referralCode } of matched) {
-        const referrer = await recordRewardInTx(tx, initial, referralCode, invoices, batchCtx);
+        const referrer = await recordRewardInTx(tx, initial, referralCode, batchCtx);
         if (referrer) referrers.set(referrer.id, referrer);
     }
     return [...referrers.values()];
@@ -273,20 +273,13 @@ async function recordRewardInTx(
     tx: Tx,
     initial: ReferralInvoice,
     referralCode: string,
-    invoices: readonly ReferralInvoice[],
-    batchCtx?: ReferralRewardBatchContext,
+    batchCtx: ReferralRewardBatchContext,
 ) {
     const firstOrderId = initial.order.id;
-    const existing = batchCtx
-        ? batchCtx.existingByFirstOrderId.get(firstOrderId) ?? null
-        : await tx.customerReferralReward.findUnique({
-            where: { firstOrderId }, select: { state: true, renewalOrderId: true },
-        });
+    const existing = batchCtx.existingByFirstOrderId.get(firstOrderId) ?? null;
     if (existing && existing.state !== 'pending' && existing.state !== 'qualified') return;
     const renewalInvoice = existing?.renewalOrderId
-        ? (batchCtx
-            ? batchCtx.invoiceByOrderId.get(existing.renewalOrderId)
-            : invoices.find(({ order }) => order.id === existing.renewalOrderId))
+        ? batchCtx.invoiceByOrderId.get(existing.renewalOrderId)
         : undefined;
     const reversed = isReversedPolarReferralOrder(initial.order)
         ? initial
@@ -294,19 +287,14 @@ async function recordRewardInTx(
     if (reversed) {
         if (existing) {
             await revokeUnusedReferralRewardsForOrderInTx(tx, reversed.order.id);
-            if (batchCtx) {
-                existing.state = 'revoked';
-            }
+            existing.state = 'revoked';
         }
         return;
     }
     if (existing?.state === 'qualified' || !isSettledUsdOrder(initial.order)) return;
-    const renewal = batchCtx
-        ? (initial.order.subscription_id
-            ? batchCtx.settledRenewalsBySubscriptionId.get(initial.order.subscription_id)?.find(({ at }) => at > initial.at)
-            : undefined)
-        : invoices.find(({ order, at }) => order.billing_reason === 'subscription_cycle'
-            && order.subscription_id === initial.order.subscription_id && at > initial.at && isSettledUsdOrder(order));
+    const renewal = initial.order.subscription_id
+        ? batchCtx.settledRenewalsBySubscriptionId.get(initial.order.subscription_id)?.find(({ at }) => at > initial.at)
+        : undefined;
     return recordVerifiedReferralMilestoneInternalInTx(tx, firstOrderId, referralCode, renewal && {
         id: renewal.order.id, amount: renewal.amount, at: new Date(renewal.at),
     }, existing, batchCtx);

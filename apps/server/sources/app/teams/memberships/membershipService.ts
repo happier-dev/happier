@@ -88,6 +88,21 @@ type TeamMemberAdmissionParams = Readonly<{
     env?: NodeJS.ProcessEnv;
 }>;
 
+/** Move a waiting request into billing once, and wake its Team readers when it changes. */
+export async function approveWaitingTeamSeatRequestInTx(
+    tx: Tx, input: Readonly<{ teamId: string; requestId: string; publishChange?: boolean }>,
+): Promise<boolean> {
+    const approved = await tx.teamSeatRequest.updateMany({
+        where: { id: input.requestId, teamId: input.teamId, status: "pending_approval" },
+        data: { status: "pending_confirmation" },
+    });
+    if (approved.count === 0) return false;
+    if (input.publishChange !== false) {
+        await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: "unchanged" });
+    }
+    return true;
+}
+
 /**
  * Record one pending paid-seat intent without granting the requested role. While it waits for an owner, an
  * administrator's later choice replaces it; an invitation or a directory only repeats its own request.
@@ -116,9 +131,11 @@ export async function queueTeamSeatRequestInTx(
         if (!sameSource) return { ok: false, error: "team_seat_request_conflict" };
         if (context !== undefined
             || (previous.requestedRole === input.requestedRole && previous.historyAccess === input.historyAccess)) {
-            if (seatApproved) await tx.teamSeatRequest.updateMany({
-                where: { id: previous.id, status: "pending_approval" }, data: { status: "pending_confirmation" },
-            });
+            if (seatApproved && previous.status === "pending_approval") {
+                await approveWaitingTeamSeatRequestInTx(tx, {
+                    teamId: input.teamId, requestId: previous.id, publishChange: input.publishChange,
+                });
+            }
             return { ok: true, outcome: "seat_pending", requestId: previous.id, seatApproved };
         }
         // Billing is already adding the seat as it was asked for.
@@ -445,9 +462,11 @@ export async function fitTeamMembershipsToPurchasedSeatsInTx(
         select: { id: true, accountId: true, role: true, status: true, sessionAccessStartsAt: true },
     });
     if (seated.length <= input.purchasedSeats) return;
-    const owners = seated.filter(member => member.role === "owner");
-    const otherMembers = seated.filter(member => member.role !== "owner");
-    const overflow = [...owners, ...otherMembers].slice(input.purchasedSeats);
+    // Reserve one seat for the earliest owner, then fit everyone else in join order.
+    const survivingOwner = seated.find(member => member.role === "owner");
+    const overflow = survivingOwner
+        ? seated.filter(member => member !== survivingOwner).slice(input.purchasedSeats - 1)
+        : seated.slice(input.purchasedSeats);
     await writeTeamMembershipRolesInTx(tx, { teamId: input.teamId, members: overflow, role: "guest" });
     // A previous plan's request cannot authorize a charge on this purchase.
     for (const members of portableQueryChunks({ values: overflow, bindingsPerValue: 1, fixedBindings: 1 })) {

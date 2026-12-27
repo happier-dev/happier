@@ -394,6 +394,9 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(response.statusCode, response.body).toBe(200);
         return response.json();
     };
+    const readTeamChangeCursor = async (accountId: string) => (await db.accountChange.findUniqueOrThrow({
+        where: { accountId_kind_entityId: { accountId, kind: "account", entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } },
+    })).cursor;
     const readPlan = async (accountId: string) => {
         const response = await app.inject({ method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": accountId } });
         expect(response.statusCode, response.body).toBe(200);
@@ -988,6 +991,53 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(approved.json(), approved.body).toMatchObject({ status: "confirmed" });
     });
 
+    it("tells a second billing owner when a request is rejected", async () => {
+        const [owner, otherOwner, joining] = await Promise.all(["owner", "other-owner", "joining"].map(name =>
+            createAccount({}, `seat-rejected-${name}@example.test`)));
+        const teamId = await createTeam("Two owners deciding seats", owner, [otherOwner]);
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: otherOwner } }, data: { role: "owner" } });
+        await buy(teamId, owner);
+        const requestId = await requestSeat(teamId, owner, joining);
+        expect((await readSeats(teamId, otherOwner)).pendingRequests).toMatchObject([{ id: requestId, status: "pending_approval" }]);
+        const decide = () => post("/v1/teams/seats/requests/decide", owner, { v: 1, teamId, requestId, decision: "reject" });
+        const before = await readTeamChangeCursor(otherOwner);
+
+        const rejected = await decide();
+        expect(rejected.json()).toMatchObject({ status: "cancelled" });
+        const after = await readTeamChangeCursor(otherOwner);
+        expect(after).toBeGreaterThan(before);
+        expect((await readSeats(teamId, otherOwner)).pendingRequests).toEqual([]);
+
+        expect((await decide()).statusCode).toBe(404);
+        expect(await readTeamChangeCursor(otherOwner)).toBe(after);
+    });
+
+    it.each(["request decision", "direct add"])("tells a second billing owner when a %s starts waiting for Polar", async route => {
+        const [owner, otherOwner, joining] = await Promise.all(["owner", "other-owner", "joining"].map(name =>
+            createAccount({}, `seat-waiting-${name}@example.test`)));
+        const teamId = await createTeam("Two owners waiting for billing", owner, [otherOwner]);
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: otherOwner } }, data: { role: "owner" } });
+        await buy(teamId, owner);
+        const requestId = await requestSeat(teamId, owner, joining);
+        expect((await readSeats(teamId, otherOwner)).pendingRequests).toMatchObject([{ id: requestId, status: "pending_approval" }]);
+        const before = await readTeamChangeCursor(otherOwner);
+        polar.state.unitChangesDown = true;
+        const decide = () => route === "request decision"
+            ? approve(teamId, owner, requestId)
+            : post("/v1/teams/members/add", owner, {
+                v: 1, teamId, accountId: joining, role: "member", historyAccess: "from_membership", approveSeat: true, renewalShown: true,
+            });
+
+        const expectedStatus = route === "request decision" ? 502 : 200;
+        expect((await decide()).statusCode).toBe(expectedStatus);
+        const after = await readTeamChangeCursor(otherOwner);
+        expect(after).toBeGreaterThan(before);
+        expect((await readSeats(teamId, otherOwner)).pendingRequests).toMatchObject([{ id: requestId, status: "pending_confirmation" }]);
+
+        expect((await decide()).statusCode).toBe(expectedStatus);
+        expect(await readTeamChangeCursor(otherOwner)).toBe(after);
+    });
+
     it("adds and charges each new person at once after an owner lets new seats through", async () => {
         const [owner, admin] = [await createAccount(), await createAccount()];
         const teamId = await createTeam("Automatic Team", owner, []);
@@ -1156,6 +1206,45 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         ]);
         if (order === "non-monthly first") polar.reverseSubscriptionList();
         expect(polar.owedOnNextBill(teamId)).toBe(0);
+    });
+
+    it("keeps the original member when a late joiner becomes a second owner during checkout", async () => {
+        const [owner, first, late] = await Promise.all(["owner", "first", "late"].map(name =>
+            createAccount({}, `conversion-promoted-${name}@example.test`)));
+        const teamId = await createTeam("Team promotes during checkout", owner, [first]);
+        const checkout = await post(`/v1/teams/${teamId}/billing/checkout`, owner);
+        expect(checkout.statusCode, checkout.body).toBe(200);
+        // Keep the join order distinct at the database's timestamp resolution.
+        await db.teamMembership.updateMany({ where: { teamId }, data: { createdAt: new Date(Date.now() - DAY_MS) } });
+        const joined = await post("/v1/teams/members/add", owner, {
+            v: 1, teamId, accountId: late, role: "member", historyAccess: "from_membership",
+        });
+        expect(joined.statusCode, joined.body).toBe(200);
+        const lateMembership = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId, accountId: late } }, select: { id: true },
+        });
+        const promoted = await post("/v1/teams/members/role/set", owner, {
+            v: 1, teamId, membershipId: lateMembership.id, role: "owner",
+        });
+        expect(promoted.statusCode, promoted.body).toBe(200);
+
+        const subscription = polar.pay(checkout.json().checkoutId);
+        await deliver(teamId, "subscription.created");
+
+        expect(subscription.units).toBe(2);
+        expect(polar.unitChangeAttempts()).toBe(0);
+        expect(polar.charges(teamId)).toEqual([{ reason: "subscription_create", amount: 2 * SEAT_CENTS, paid: true }]);
+        expect(await db.teamMembership.findMany({ where: { teamId }, select: { accountId: true, role: true } })).toEqual(
+            expect.arrayContaining([
+                { accountId: owner, role: "owner" },
+                { accountId: first, role: "member" },
+                { accountId: late, role: "guest" },
+            ]),
+        );
+        expect(await readSeats(teamId, owner)).toMatchObject({
+            paidSeats: 2, activeGuestCount: 1,
+            pendingRequests: [{ accountId: late, requestedRole: "owner", status: "pending_approval" }],
+        });
     });
 
     it.each(["payment webhook", "checkout receipt", "owner refresh", "scheduled comparison"])(
@@ -1936,8 +2025,10 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             expect(polar.live(teamId).units).toBe(2);
         });
 
-        it("reads Polar’s next bill after a failed reduction and after reconciliation", async () => {
+        it("tells the other owner about the next bill after a failed reduction and reconciliation", async () => {
             const { owner, members, teamId } = await startTeam(3);
+            const otherOwner = members[1]!;
+            await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: otherOwner } }, data: { role: "owner" } });
             const membership = await db.teamMembership.findFirstOrThrow({
                 where: { teamId, accountId: members[0]! }, select: { id: true },
             });
@@ -1947,12 +2038,18 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             expect(removed.statusCode, removed.body).toBe(200);
             await vi.waitFor(() => expect(polar.unitChangeAttempts()).toBeGreaterThan(attempts));
             expect(polar.live(teamId)).toMatchObject({ units: 3, pendingUnits: null });
-            expect.soft(await readSeats(teamId, owner)).toMatchObject({ activeMemberCount: 2, nextBillSeatCount: 3 });
+            expect(await readSeats(teamId, otherOwner)).toMatchObject({ activeMemberCount: 2, nextBillSeatCount: 3 });
+            const beforeRecovery = await readTeamChangeCursor(otherOwner);
 
             polar.state.unitChangesDown = false;
             await deliver(teamId);
             expect(polar.live(teamId)).toMatchObject({ units: 3, pendingUnits: 2 });
-            expect(await readSeats(teamId, owner)).toMatchObject({ activeMemberCount: 2, nextBillSeatCount: 2 });
+            expect(await readSeats(teamId, otherOwner)).toMatchObject({ activeMemberCount: 2, nextBillSeatCount: 2 });
+            const afterRecovery = await readTeamChangeCursor(otherOwner);
+            expect(afterRecovery).toBeGreaterThan(beforeRecovery);
+
+            await deliver(teamId);
+            expect(await readTeamChangeCursor(otherOwner)).toBe(afterRecovery);
         });
 
         it("lowers the next bill although Polar's order list fails, and records the payment later", async () => {

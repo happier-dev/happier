@@ -31,6 +31,7 @@ export async function writeTeamPlanStateInTx(
     tx: Tx,
     teamId: string,
     next: Readonly<{ paidSeats?: number; planEndsAt: Date | null; planVoiceBillingBlocked: boolean; planCancellationScheduled?: boolean }>,
+    options?: Readonly<{ billingQuantityChanged: boolean }>,
 ): Promise<void> {
     const current = await tx.team.findUnique({
         where: { id: teamId }, select: { paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true, planCancellationScheduled: true },
@@ -42,7 +43,12 @@ export async function writeTeamPlanStateInTx(
     const changedBillingBlocked = next.planVoiceBillingBlocked !== current.planVoiceBillingBlocked;
     const changedCancellation = next.planCancellationScheduled !== undefined
         && next.planCancellationScheduled !== current.planCancellationScheduled;
-    if (!changedEntitlement && !changedBillingBlocked && !changedCancellation) return;
+    if (!changedEntitlement && !changedBillingBlocked && !changedCancellation) {
+        if (options?.billingQuantityChanged) {
+            await publishTeamChangedInTx(tx, { teamId, discussions: "unchanged" });
+        }
+        return;
+    }
     const accounts = await tx.teamMembership.findMany({
         where: { teamId, status: "active" }, select: { accountId: true },
     });
