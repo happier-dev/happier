@@ -6,6 +6,7 @@ import { readMessageDisplayText } from "@happier-dev/session-core/messages";
 
 import {
     runSessionMessagesPagePipeline,
+    SessionMessagePageResponseError,
     type SessionMessagesEncryption,
     type SessionMessagesEncryptionMode,
 } from './sessionMessagesPagePipeline';
@@ -131,18 +132,14 @@ export function compareHistoryRowsNewestFirst(a: SessionMessageHistoryRemoteRow,
     return b.messageId.localeCompare(a.messageId);
 }
 
-function classifyHistoryPageFailure(status: number | null): 'unsupported' | 'error' {
-    if (status === null) return 'error';
-    // Old servers reject the role/roles filter outright; a 2xx body this client cannot parse is
-    // an equally unsupported response shape. Everything else is transient.
-    //
-    // 404 is deliberately NOT unsupported: this page is only ever requested against a server that
-    // advertises `capabilities.session.messages.role`, so the route exists and a 404 can only mean
-    // the session is not visible to the scope that issued the request (`checkSessionAccess`).
-    // Classifying it as unsupported permanently latched `hasMore: false` on the process-global
-    // history record, silently killing navigation and composer history for that session.
-    if (status === 400 || status === 405 || status === 501) return 'unsupported';
-    return status >= 200 && status < 300 ? 'unsupported' : 'error';
+function classifyHistoryPageFailure(error: unknown): 'unsupported' | 'error' {
+    if (!(error instanceof SessionMessagePageResponseError)) return 'error';
+    // Older servers can reject the role filter or return an incompatible response shape.
+    // A 404 isn't one of them: the route exists here, so it means this Session isn't visible to the reader.
+    if (error.code === 'invalid_response' || error.status === 400 || error.status === 405 || error.status === 501) {
+        return 'unsupported';
+    }
+    return 'error';
 }
 
 export async function fetchUserMessageHistoryPage(params: Readonly<{
@@ -182,7 +179,6 @@ export async function fetchUserMessageHistoryPage(params: Readonly<{
         ...(beforeSeq !== null ? { beforeSeq } : {}),
     });
 
-    const transport: { lastResponseStatus: number | null } = { lastResponseStatus: null };
     try {
         const page = await runSessionMessagesPagePipeline({
             sessionId,
@@ -199,11 +195,7 @@ export async function fetchUserMessageHistoryPage(params: Readonly<{
             lifecyclePolicy: 'suppress',
             sessionEncryptionMode,
             getSessionEncryption: params.getSessionEncryption,
-            request: async (path) => {
-                const response = await params.request(path);
-                transport.lastResponseStatus = typeof response?.status === 'number' ? response.status : null;
-                return response;
-            },
+            request: params.request,
             sessionReceivedMessages: new Map<string, Map<string, number>>(),
             applyMessages: () => undefined,
             log: SILENT_HISTORY_PAGE_LOG,
@@ -222,7 +214,7 @@ export async function fetchUserMessageHistoryPage(params: Readonly<{
             hasMore: page.page.hasMore === true,
             nextBeforeSeq: typeof page.page.nextBeforeSeq === 'number' ? page.page.nextBeforeSeq : null,
         };
-    } catch {
-        return { status: classifyHistoryPageFailure(transport.lastResponseStatus) };
+    } catch (error) {
+        return { status: classifyHistoryPageFailure(error) };
     }
 }
