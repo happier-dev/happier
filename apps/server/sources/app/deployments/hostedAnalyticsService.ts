@@ -330,6 +330,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     where: { key: { in: duplicateKeys } },
                     select: { key: true, value: true },
                 });
+                if (remaining.length) publishCommittedChange(environmentId);
                 const values = new Map(remaining.map(({ key, value }) => [key, value]));
                 const groups = groupClaimKeys([...values.keys()], key => values.get(key)!);
                 const submitted = new Set([...groups.keys()].map(value => readSubmittedClaim(value).submission));
@@ -480,6 +481,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             return original ? formatUtcUsagePeriod(original.createdAt) : key.period;
         };
         const cleanupSubmissionKeys: string[] = [];
+        let confirmed = 0;
         try {
             const refund = async (chargeKeys: string[]) => {
                 if (!chargeKeys.length) return;
@@ -518,7 +520,11 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             }
             const unwritten = stored ? fresh.filter(claim => !stored.has(claim.event.id)) : [];
             const settledClaims = stored ? fresh.filter(claim => stored.has(claim.event.id)) : fresh;
-            if (stored) cleanupSubmissionKeys.push(...settledClaims.filter(claim => prepaidClaims.has(claim.key)).map(claim => claim.key));
+            if (stored) {
+                const recovered = settledClaims.filter(claim => prepaidClaims.has(claim.key));
+                cleanupSubmissionKeys.push(...recovered.map(claim => claim.key));
+                confirmed = recovered.length;
+            }
             if (!unwritten.length) cleanupSubmissionKeys.push(batchKey);
             try {
                 await refund(settledClaims.filter(claim => !prepaidClaims.has(claim.key)).map(claim => claim.key));
@@ -530,10 +536,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
 
             let accepted: number | undefined;
             let failure: unknown;
-            let confirmed = 0;
             try {
                 ({ accepted } = await clickhouse.ingest(partition, unwritten.map(claim => claim.event), queryId, writeBefore));
-                confirmed = accepted;
+                confirmed += accepted;
             } catch (error) {
                 failure = error;
             }
@@ -550,7 +555,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                             return false;
                         });
                     const written = await clickhouse.existingEventIds(partition, unwritten.map(claim => claim.event.id));
-                    confirmed = written.size;
+                    confirmed += written.size;
                     cleanupSubmissionKeys.push(...unwritten.filter(claim => written.has(claim.event.id)).map(claim => claim.key));
                     if (!quiescent) return storeUnavailable;
                     cleanupSubmissionKeys.push(batchKey);
@@ -559,9 +564,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
                 }
             }
-            if (confirmed > 0) publishCommittedChange(environmentId);
             return accepted === undefined ? storeUnavailable : { status: 200, body: { ok: true, accepted } };
         } finally {
+            if (confirmed > 0) publishCommittedChange(environmentId);
             try {
                 await deleteSubmittedClaims(groupClaimKeys(cleanupSubmissionKeys, valueOf));
             } catch {

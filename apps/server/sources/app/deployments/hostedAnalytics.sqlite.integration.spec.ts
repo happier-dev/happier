@@ -1750,6 +1750,87 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(writes).toHaveLength(0);
     });
 
+    it.each(['the failing request', 'a replay'])('wakes only interested hosted Analytics readers after %s confirms a stored row', async confirmation => {
+        await start();
+        const stopSocket = startSocket(app);
+        const address = await app.listen({ port: 0, host: '127.0.0.1' });
+        const f = await fixture();
+        const unrelated = await fixture();
+        const daemonToken = await createAccountTokenForTests(f.ownerId, { kind: 'terminal', authority: 'account_automation' });
+        const open = (token: string, clientPurpose?: 'sync') => connectSocket(address, {
+            path: '/v1/updates', transports: ['websocket'], reconnection: false,
+            auth: { ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                token, clientType: 'user-scoped', ...(clientPurpose ? { clientPurpose } : {}) },
+        });
+        const readers = [open(f.token, 'sync'), open(daemonToken), open(unrelated.token, 'sync')];
+        try {
+            await Promise.all(readers.map(socket => new Promise<void>((ready, fail) => {
+                socket.once('connect', ready);
+                socket.once('connect_error', fail);
+            })));
+            const targets = [f, { ...f, token: daemonToken }, unrelated];
+            const refreshes = await Promise.all(readers.map(async (socket, index) => {
+                const target = targets[index]!;
+                const subscriptionId = randomUUID();
+                expect(await socket.timeout(1500).emitWithAck(HOSTED_ANALYTICS_WATCH_EVENT_V1, {
+                    v: 1, subscriptionId, serverId, environmentId: target.environmentId, active: true,
+                })).toEqual({ ok: true });
+                const initial = await query(target);
+                expect(initial.statusCode, initial.body).toBe(200);
+                expect(initial.json()).toMatchObject({ ok: true, result: { totalEvents: 0 } });
+                const refresh = vi.fn(async (hint: unknown) => ({ hint, response: (await query(target)).json() }));
+                socket.on(HOSTED_ANALYTICS_CHANGED_EVENT_V1, refresh);
+                return { refresh, subscriptionId };
+            }));
+
+            queryLogUnavailable = true;
+            loseInsertResponse = true;
+            if (confirmation === 'a replay') {
+                onInsert = async () => {
+                    onReadExisting = async () => {
+                        onReadExisting = undefined;
+                        throw new Error('connection lost during the first recovery read');
+                    };
+                };
+            }
+            const events = [{ id: randomUUID(), name: 'purchase', actorId }];
+            const send = () => ingest(f, { origin }, events);
+            const first = await send();
+            expect(first.statusCode, first.body).toBe(503);
+            expect(first.json()).toMatchObject({ ok: false, code: 'analytics_store_unavailable' });
+            expect(writes).toEqual([[expect.objectContaining({ id: events[0]!.id })]]);
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+            if (confirmation === 'a replay') {
+                queryLogUnavailable = false;
+                terminalInsertIds.add(lastInsertId);
+                const replay = await send();
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toMatchObject({ ok: true, accepted: 0 });
+            }
+            for (const { refresh, subscriptionId } of refreshes.slice(0, 2)) {
+                await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith({ v: 1, subscriptionId }));
+                await expect(refresh.mock.results[0]?.value).resolves.toMatchObject({
+                    response: { ok: true, result: { totalEvents: 1 } },
+                });
+            }
+
+            const duplicate = await send();
+            expect(duplicate.statusCode, duplicate.body).toBe(200);
+            expect(duplicate.json()).toMatchObject({ ok: true, accepted: 0 });
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+            expect(writes).toHaveLength(1);
+            // Give the asynchronous socket delivery a chance to deliver an unexpected wake.
+            await new Promise(resolve => setTimeout(resolve, 100));
+            const [viewer, computer, other] = refreshes;
+            expect(viewer!.refresh).toHaveBeenCalledTimes(1);
+            expect(computer!.refresh).toHaveBeenCalledTimes(1);
+            expect(other!.refresh).not.toHaveBeenCalled();
+        } finally {
+            for (const socket of readers) socket.disconnect();
+            await stopSocket();
+        }
+    });
+
     it('wakes demanded browser and daemon hosted Analytics reads after ingest and actor erasure', async () => {
         process.env.HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST = '2';
         await start();
