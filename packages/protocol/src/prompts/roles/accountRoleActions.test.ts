@@ -4,6 +4,7 @@ import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
 import { prepareAccountRoleArtifactDeletionV1, createAccountRoleActionExecutorV1, createRoleArtifactStoreV1, createRoleSourceReaderV1, projectAccountRoleActionRefusalV1, RoleActionRefusalV1, type RoleArtifactStoreV1 } from './accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
+import { RoleActionOutputSchemasV1 } from './roleActionsV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { applyRoleOverrideMutationV1, StoredRoleOverrideCatalogV1Schema, type RoleOverrideCatalogV1, type RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
 import { readLegacyRoleInventoryV1 } from '../../account/settings/rolesV1Migration.js';
@@ -442,6 +443,21 @@ describe('Account Role Action refusal projection', () => {
     await execute({ actionId: 'roles.override.reset', input: { roleId: 'scout' }, context });
     expect(catalog.overrides).toEqual({ builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Keep') } });
     expect(settingsWrites).toBe(0);
+  });
+  it('shows a person’s changes beside the Role they belong to', async () => {
+    let catalog: RoleOverrideCatalogV1 = { overrides: {} };
+    const execute = createAccountRoleActionExecutorV1({ generateId: () => 'role',
+      readSettingsOverrides: async () => ({ status: 'ready', overrides: catalog.overrides }),
+      mutateAccountRoleOverrides: async (mutation: RoleOverrideMutationV1) => { catalog = applyRoleOverrideMutationV1(catalog, mutation); },
+    });
+    const change = { roleId: 'orchestrator', workspaceWrites: 'allow', secondOpinion: 'encouraged' } as const;
+    const get = async () => RoleActionOutputSchemasV1['roles.get'].parse(await execute({ actionId: 'roles.get', input: { roleId: 'orchestrator' }, context }));
+    await execute({ actionId: 'roles.override.set', input: change, context });
+    expect(await get()).toMatchObject({ role: BUILT_IN_ROLES_V1.orchestrator, override: change });
+    const listed = RoleActionOutputSchemasV1['roles.list'].parse(await execute({ actionId: 'roles.list', input: {}, context })).items;
+    expect(listed.filter(item => item.override)).toEqual([expect.objectContaining({ roleId: 'orchestrator', override: change })]);
+    await execute({ actionId: 'roles.override.reset', input: { roleId: 'orchestrator' }, context });
+    expect((await get()).override).toBeUndefined();
   });
   it('preserves an unavailable Role read while keeping built-in reads available', async () => {
     const h = createHarness();

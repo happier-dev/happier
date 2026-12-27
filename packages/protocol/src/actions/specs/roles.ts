@@ -72,7 +72,7 @@ export const ROLE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       'session.notes.set': ['Set Session notes', 'Write the notes a lead session keeps for the work it hands out.', { titleKey: 'workflows.actionTitles.sessionNotes' }],
       'session.roles.apply_to_reports': ['Apply roles to Sessions under it', 'Give the sessions under a lead session the roles the lead uses now.', { titleKey: 'workflows.actionTitles.sessionRolesApply' }],
       'roles.list': ['List roles', 'See your roles: the built-in ones, the ones you made and the ones shared with you.', { titleKey: 'workflows.actionTitles.roleList' }],
-      'roles.get': ['Read role', 'See one role: its instructions, the agent it runs on and how it runs.', { titleKey: 'workflows.actionTitles.roleGet' }],
+      'roles.get': ['Read role', 'See one role: its instructions, the agent it runs on, how it runs and your changes to it.', { titleKey: 'workflows.actionTitles.roleGet' }],
       'roles.create': ['Create role', 'Add a role of your own with its instructions and how it runs.', { titleKey: 'workflows.actionTitles.roleCreate' }],
       'roles.update': ['Update role', 'Change one of your roles.', { titleKey: 'workflows.actionTitles.roleUpdate' }],
       'roles.delete': ['Delete role', 'Remove one of your roles. Work that already started with it keeps going.', { titleKey: 'workflows.actionTitles.roleDelete' }],

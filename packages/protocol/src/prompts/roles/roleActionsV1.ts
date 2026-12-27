@@ -34,6 +34,8 @@ const RoleArtifactRevisionV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export const RoleActionEntryV1Schema = lazyZodSchema(() => z.strictObject({
   roleId: z.string().check(z.minLength(1)), role: RoleArtifactV1Schema,
+  /** The reader's own changes, which apply on top of `role`. */
+  override: z.optional(RoleInstructionsOverrideV1Schema),
   revision: z.optional(RoleArtifactRevisionV1Schema),
   shared: z.boolean(),
   viewOnly: z.boolean(),

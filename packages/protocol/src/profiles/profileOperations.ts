@@ -361,9 +361,10 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       const opened = inventory();
       if (opened.status !== 'ready') return opened;
       const query = (input.query ?? '').trim().toLocaleLowerCase();
-      const visible = ports.readVisibleProfiles?.() ?? opened.profiles;
+      // The hosts' visible presets already hold the built-in ones.
+      const visible = ports.readVisibleProfiles?.() ?? [...Object.values(BUILT_IN_SESSION_PRESETS), ...opened.profiles];
       if ('status' in visible) return visible;
-      const matches = [...Object.values(BUILT_IN_SESSION_PRESETS), ...visible].filter(profile => `${profile.name}\n${profile.description ?? ''}`.toLocaleLowerCase().includes(query));
+      const matches = visible.filter(profile => `${profile.name}\n${profile.description ?? ''}`.toLocaleLowerCase().includes(query));
       const profiles = [];
       for (const profile of matches) {
         const item = mapAiLaunchProfileToListItemV1(profile, { agentIds: ports.agentIds ?? [] });

@@ -6,6 +6,7 @@ import { EnvironmentVariableSchema, EnvVarRequirementSchema } from './environmen
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { SESSION_PRESET_BODY_VERSION } from './v2/schema.js';
 import { getBuiltInBackendProfile } from './builtInBackendProfiles.js';
+import { readBuiltInSessionPreset } from './visibilityV1.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
 import { isLaunchProfileV2, readAiLaunchProfileRecords } from './read.js';
 import { listAccountSettingsSavedSecretReferences } from '../account/settings/savedSecretMutationOwner.js';
@@ -140,6 +141,18 @@ describe('Profile semantic operations', () => {
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 1 }) });
     expect(owner.search({ query: 'Azure' })).toMatchObject({ status: 'listed', complete: true,
       profiles: [{ profile: { id: 'azure-openai', name: 'Azure OpenAI', isBuiltIn: true }, location: { kind: 'builtin' } }] });
+  });
+  it('finds a built-in preset once when the visible presets already hold it', () => {
+    const code = readBuiltInSessionPreset('builtin:code');
+    if (!code) throw new Error('canonical_builtin_missing');
+    const search = (visible?: readonly (typeof code)[]) => createProfileOperations({
+      readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 'absent' }),
+      ...(visible ? { readVisibleProfiles: () => visible } : {}),
+      writeRecord: async input => ({ status: 'updated', id: input.record.id, revision: 1 }),
+      deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 1 }) }).search({ query: code.name });
+    for (const found of [search([code]), search()]) {
+      expect(found).toMatchObject({ status: 'listed', profiles: [{ profile: { id: code.id } }] });
+    }
   });
   it('refuses selection and search when the captured visible inventory evidence is unavailable', () => {
     const owner = createProfileOperations({ readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 'absent' }),

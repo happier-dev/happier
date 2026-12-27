@@ -10,7 +10,7 @@ import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import { buildRoleArtifactHeaderV1, readStoredRoleBodyV1, RoleArtifactV1Schema, type RoleArtifactV1 } from './roleArtifactV1.js';
 import { RoleActionInputSchemasV1, type RoleActionEntryV1, type RoleSourceDiagnosticV1 } from './roleActionsV1.js';
 import type { PluginRoleContributionV1 } from './rolesV1.js';
-import type { RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
+import type { AccountRoleOverridesReadV1, RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
 import { listRolesLeftOutV1, type RoleLeftOutV1 } from './roleLeftOutV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -305,11 +305,20 @@ export async function retainLegacyRoleArtifactsV1(params: Readonly<{
 export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParamsV1 & Readonly<{
   artifactStore?: RoleArtifactStoreV1;
   readRoleSources?: RoleSourceReaderV1;
+  readSettingsOverrides?: (signal?: AbortSignal) => AccountRoleOverridesReadV1 | Promise<AccountRoleOverridesReadV1>;
   generateId: () => string;
   mutateRawAccountSettings?: RawRoleSettingsMutationV1;
   mutateAccountRoleOverrides?: (mutation: RoleOverrideMutationV1, context: ActionExecutorContext) => Promise<void>;
 }>): NonNullable<ActionExecutorDeps['roleActionExecute']> {
   const listEntries = params.readRoleSources ?? createRoleSourceReaderV1(params);
+  const readWithOverrides = async (signal?: AbortSignal, options?: Parameters<RoleSourceReaderV1>[1]) => {
+    const [source, overrides] = await Promise.all([listEntries(signal, options), params.readSettingsOverrides?.(signal)]);
+    if (overrides?.status !== 'ready') return source;
+    return { ...source, entries: source.entries.map(entry => {
+      const override = overrides.overrides[entry.roleId];
+      return override ? { ...entry, override } : entry;
+    }) };
+  };
   const retainLegacy = async (context: ActionExecutorContext) => {
     const { signal } = context;
     const savedBy = artifactSavedByFromActionContextV1(context);
@@ -324,10 +333,10 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
   return async ({ actionId, input, context }) => {
     context.signal?.throwIfAborted();
     RoleActionInputSchemasV1[actionId].parse(input);
-    if (actionId === 'roles.list') { const source = await listEntries(context.signal); return { items: source.entries, diagnostics: source.diagnostics }; }
+    if (actionId === 'roles.list') { const source = await readWithOverrides(context.signal); return { items: source.entries, diagnostics: source.diagnostics }; }
     if (actionId === 'roles.get') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
-      const source = await listEntries(context.signal, { roleIds: [request.roleId] });
+      const source = await readWithOverrides(context.signal, { roleIds: [request.roleId] });
       const entry = source.entries.find((item) => item.roleId === request.roleId);
       const roleLeftOut = entry ? undefined : listRolesLeftOutV1(source).find(item => item.roleId === request.roleId);
       if (roleLeftOut) throw new RoleActionRefusalV1('role_target_unavailable', { roleLeftOut });
