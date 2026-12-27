@@ -696,6 +696,43 @@ describe('createActionExecutor (review.start)', () => {
     expect(review?.sourceSessionId).toBe(caller === 'detached workflow' ? undefined : 's1');
     if (caller !== 'direct') expect(childRunId).not.toBe('visible-run');
   });
+  it.each([
+    { reviews: 'changes', origin: undefined, expected: 's1' },
+    { reviews: 'changes', origin: 'other-session', expected: 's1' },
+    // The Home accepts only an own Session as a Run's origin; without a saved diff nothing needs one.
+    { reviews: 'repository', origin: undefined, expected: undefined },
+  ] as const)('lets reviewers of a Workflow\'s Review read the saved diff of the Session it names ($reviews, from $origin)', async ({ reviews, origin, expected }) => {
+    const source = { kind: 'workingTree', area: 'both' } as const;
+    const captures: unknown[] = [];
+    const starts: unknown[] = [];
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => createInMemoryReviewRecordPortV1(),
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-1' } }),
+      scmActionExecute: async ({ input }) => {
+        captures.push((input as { sessionId?: string }).sessionId);
+        return { success: true, comparison: { id: comparisonId, source, repository: { rootPath: '/repo' },
+          endpoints: { before: '1'.repeat(40), after: '2'.repeat(40) },
+          inventory: { state: 'complete', files: [], reasons: [] }, freshness: 'current' }, metadata: { source, sourceKey: comparisonId } };
+      },
+      workflowAction: async invocation => {
+        starts.push(invocation.context.defaultSessionId);
+        return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { sessionId: 's1', cwd: '/repo', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }], steps: [{ kind: 'review', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review.' }],
+      ...(reviews === 'repository' ? { scope: 'repository' } : {}) }, {
+      surface: 'ui', ...(origin ? { defaultSessionId: origin } : {}), executionRunTargetMachineId: 'machine-1',
+      agentStartContext: workflowStartContext,
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo' } },
+      actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+    });
+    expect(captures).toEqual(reviews === 'repository' ? [] : ['s1']);
+    expect(starts, JSON.stringify(result)).toEqual([expected]);
+  });
   it.each([false, true])('keeps the committed Workflow and exposes a typed link refusal (refused=%s)', async linkFails => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
     let metadata: unknown;

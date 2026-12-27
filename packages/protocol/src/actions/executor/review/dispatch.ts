@@ -594,8 +594,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             transcript?.ok ? transcript.instructions : undefined, title);
           // The child Workflow consumes the same resolved Machine/workspace as
           // this Review; retain the original signed target for every effect.
+          // A saved diff lies with the Session it was taken from; reviewers find it through their Run's origin.
+          const originSessionId = sessionId ?? (reviewInput.comparisonId ? sourceSessionId : undefined);
           const workflowContext = { ...ctx,
-            ...(sessionId ? { defaultSessionId: sessionId } : {}),
+            ...(originSessionId ? { defaultSessionId: originSessionId } : {}),
             ...(workflowScope ? { workflowStartSessionScope: workflowScope } : {}),
             ...(comparisonTarget && comparisonCwd ? { workflowStartProject: comparisonTarget.project ?? {
               machineId: comparisonTarget.machineId, directory: comparisonCwd,
