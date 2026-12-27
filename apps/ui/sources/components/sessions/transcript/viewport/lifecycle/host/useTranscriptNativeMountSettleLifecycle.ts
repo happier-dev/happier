@@ -11,6 +11,7 @@ type MutableRef<T> = { current: T };
 export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
     /** The content height render currently holds (the last committed value). */
     committedListContentHeight: number;
+    continuationHeight: number;
     composerInsetHeightRef: MutableRef<number>;
     entryRestoreOwner: Pick<EntryRestoreOwner, 'hasOpenTransaction'>;
     jumpToSeqActive: boolean;
@@ -29,6 +30,7 @@ export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
 }>) {
     const {
         committedListContentHeight,
+        continuationHeight,
         composerInsetHeightRef,
         entryRestoreOwner,
         jumpToSeqActive,
@@ -151,8 +153,8 @@ export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
 
     // The measured height always lands in `listContentHeightRef`; this decides whether it is also
     // committed as render state, which re-renders the whole transcript host. Open placement and a
-    // route jump read every height. Afterwards native reads none, and web reads it only for an open
-    // entry-restore transaction, the open Find ruler, and whether the transcript fits the pane.
+    // route jump read every height. Settled native history needs only scrollability changes.
+    // Web also needs the pane fit, an open entry restore and the Find ruler.
     // The jump-to-bottom and visible-range effects of an uncommitted height are applied without a
     // render by the caller (`observeUncommittedContentHeight`).
     const committedListContentHeightRef = React.useRef(committedListContentHeight);
@@ -160,7 +162,11 @@ export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
     const shouldCommitContentHeightState = React.useCallback((height: number) => {
         if (sessionOpenLatch.initialFillStatus() !== 'done') return true;
         if (jumpToSeqActive) return true;
-        if (platformOS !== 'web') return false;
+        if (platformOS !== 'web') {
+            const scrollable = (px: number) =>
+                resolveTranscriptPaneFit(px - continuationHeight, listLayoutHeightRef.current) === 'scrollable';
+            return scrollable(committedListContentHeightRef.current) !== scrollable(height);
+        }
         const phase = sessionOpenLatch.phase();
         if (phase !== 'done' && phase !== 'disarmed') return true;
         if (entryRestoreOwner.hasOpenTransaction(sessionId)) return true;
@@ -169,6 +175,7 @@ export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
         return resolveTranscriptPaneFit(committedListContentHeightRef.current, layoutHeight)
             !== resolveTranscriptPaneFit(height, layoutHeight);
     }, [
+        continuationHeight,
         entryRestoreOwner,
         jumpToSeqActive,
         listLayoutHeightRef,

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 
 import { sync } from '@/sync/sync';
+import { resolveTranscriptPaneFit } from '@/components/sessions/transcript/viewport/lifecycle/transcriptPaneFit';
 import { resolveDetachedInputAnchorCaptureState } from '@/components/sessions/transcript/viewport/prepend/host/useTranscriptViewportAnchorCaptureHost';
 import {
     type TranscriptViewportTelemetryObservationReason,
@@ -263,7 +264,6 @@ export type TranscriptScrollObservationHostDeps = Readonly<{
     updateNativeViewportPaintObserved: (value: boolean) => void;
     viewportCommandController: Readonly<{ activeOwner(): TranscriptViewportOwner }>;
     wantsPinnedRef: MutableRef<boolean>;
-    composerInsetHeightRef: MutableRef<number>;
     routeJumpSeq: number | null;
     runEntryRestoreAttempt: () => void;
     scheduleViewportAnchorCaptureRef: MutableRef<(state: TranscriptViewportChangeState, options?: Readonly<{ suppressAnchorCapture?: boolean }>) => void>;
@@ -1218,7 +1218,7 @@ export function useTranscriptScrollObservationHost(
             : params.distanceFromBottom;
         const scrollable = usesWebDomMetrics
             ? isWebTranscriptScrollable(params.webMetrics!, 16)
-            : layoutHeight > 0 && contentHeight > layoutHeight + 16;
+            : resolveTranscriptPaneFit(contentHeight, layoutHeight) === 'scrollable';
         const followGateOpen = deps.platformOS === 'web'
             ? !(deps.wantsPinnedRef.current && distanceFromBottom <= deps.pinThresholdPx)
             : deps.bottomFollowModeStateRef.current.mode !== 'following' && !deps.wantsPinnedRef.current;
@@ -1499,9 +1499,8 @@ export function useTranscriptScrollObservationHost(
         commitLayoutHeight: (height: number) => {
             deps.listLayoutHeightRef.current = height;
             deps.setListLayoutHeight(height);
-            // A settled web transcript keeps streamed heights in the ref only; a new pane height is
-            // judged against the current content, in the same render.
-            if (deps.platformOS === 'web') deps.setListContentHeight(deps.listContentHeightRef.current);
+            // Judge the resized pane against the latest measured height in the same render.
+            deps.setListContentHeight(deps.listContentHeightRef.current);
         },
         observeMountSettleMetrics: () => {
             deps.observeMountSettleMetrics({
@@ -1525,7 +1524,6 @@ export function useTranscriptScrollObservationHost(
         deps.listLayoutHeightRef,
         deps.lastPinOffsetForIntentRef,
         deps.observeMountSettleMetrics,
-        deps.platformOS,
         deps.recordNativeVisibleWindowTelemetry,
         deps.recordViewportTelemetryEvent,
         deps.resolveViewportTelemetryMode,
@@ -1593,7 +1591,6 @@ export function useTranscriptScrollObservationHost(
     ]);
     const onContentSizeChange = React.useCallback((_: number, h: number) => {
         const contentSizeObservation = deps.measurementHost.observeContentSizeChange({
-            composerInsetHeight: deps.composerInsetHeightRef.current,
             latestCommittedActivityKey: deps.latestCommittedActivityKey ?? null,
             platform: deps.platformOS === 'web' ? 'web' : 'native',
             previousMeasuredContentHeight: deps.listContentHeightRef.current,
@@ -1608,7 +1605,6 @@ export function useTranscriptScrollObservationHost(
             shouldRestoreNativeEntry: deps.sessionEntryViewportRef.current?.shouldFollowBottom === false,
         }, contentSizeObservationApplierEffects);
     }, [
-        deps.composerInsetHeightRef,
         deps.latestCommittedActivityKey,
         deps.listContentHeightRef,
         deps.listLayoutHeightRef,

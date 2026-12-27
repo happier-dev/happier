@@ -273,6 +273,10 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     });
     const [listLayoutWidthBucket, setListLayoutWidthBucket] = React.useState(resolveInitialTranscriptRowWidthBucket);
     const [listContentHeight, setListContentHeight] = React.useState(0);
+    // The continuation itself can be the only overflow. Count just the transcript for this decision
+    // or mounting the action hides it again on a nearly full screen.
+    const [continuationHeight, setContinuationHeight] = React.useState(0);
+    const historyContentHeight = listContentHeight - continuationHeight;
     const [nativeMountSettleStable, setNativeMountSettleStable] = React.useState(false);
     const [nativeMountSettleDeadlineReached, setNativeMountSettleDeadlineReached] = React.useState(false);
     const [nativeInitialViewportPendingObservation, setNativeInitialViewportPendingObservation] = React.useState(false);
@@ -1360,6 +1364,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         shouldCommitContentHeightState,
     } = useTranscriptNativeMountSettleLifecycle({
         committedListContentHeight: listContentHeight,
+        continuationHeight,
         composerInsetHeightRef,
         entryRestoreOwner,
         jumpToSeqActive: props.jumpToSeq != null,
@@ -1778,7 +1783,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         attemptEntryRestoreRef,
         closeEntryViewportOwnership,
         committedMessagesCount: props.committedMessagesCount,
-        composerInsetHeightRef,
         currentSessionIdRef,
         decomposedItems,
         displayItemsLength: displayItems.length,
@@ -1790,6 +1794,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         initialFillAbortRef,
         invalidateViewportAnchorCapture,
         isLoaded: props.isLoaded,
+        hasMoreOlderRef,
         isScrollable: isScrollableForEntryHost,
         isViewportAnchorSeqLoaded,
         isViewportNearOlderEdge,
@@ -2013,6 +2018,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     React.useLayoutEffect(() => {
         flushPendingJumpSeqViewportPromotionForExitRef.current = flushPendingJumpSeqViewportPromotionForExit;
     }, [flushPendingJumpSeqViewportPromotionForExit]);
+    const historyScrollable = resolveTranscriptPaneFit(historyContentHeight, listLayoutHeight) === 'scrollable';
     const isScrollable = React.useCallback((): boolean => {
         // On web, list content height can include collapsed/offscreen subtrees (e.g. tool-call group bodies),
         // which can cause false positives. Prefer DOM scroll metrics when available.
@@ -2026,8 +2032,8 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                 // fall through to measurement-based heuristic
             }
         }
-        return resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable';
-    }, [listContentHeight, listLayoutHeight, resolveWebScrollMetrics]);
+        return historyScrollable;
+    }, [historyScrollable, resolveWebScrollMetrics]);
     useCommittedTranscriptRef(isScrollableRef, isScrollable);
     // Initial fill has already advanced the sole older cursor and reported that more rows
     // exist, but a short viewport cannot produce the threshold observation that normally arms
@@ -2035,11 +2041,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     // cursor, retry path, or fill loop here. On web, read DOM scrollability in a layout effect
     // rather than forcing a synchronous Blink layout reflow inside every React render.
     const needsContinueOlderPaginationCheck = !targetWindowActive && olderPagination.hasMore;
-    // The continuation itself can be the only overflow. Count just the transcript for this decision
-    // or mounting the action hides it again on a nearly full screen.
-    const [continuationHeight, setContinuationHeight] = React.useState(0);
-    const historyContentHeight = listContentHeight - continuationHeight;
-    const historyScrollable = resolveTranscriptPaneFit(historyContentHeight, listLayoutHeight) === 'scrollable';
     const [webOlderPaginationScrollable, setWebOlderPaginationScrollable] = React.useState<boolean | null>(null);
     const webOlderPaginationLastCheckedRef = React.useRef<Readonly<{
         sessionId: string;
@@ -2177,7 +2178,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         commitJumpToBottomDistanceForVisibility: commitJumpToBottomDistanceFromScrollObservation,
         commitScrollPinEvent: commitScrollPinEventFromScrollObservation,
         commitScrollPinState,
-        composerInsetHeightRef,
         currentSessionIdRef,
         dispatchViewportLifecycleEvent,
         emitViewportChange,

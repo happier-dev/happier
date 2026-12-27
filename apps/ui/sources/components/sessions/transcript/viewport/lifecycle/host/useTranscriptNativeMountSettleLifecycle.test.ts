@@ -50,6 +50,7 @@ function createHarness(overrides?: Readonly<{ platformOS?: string }>) {
 
     const params = {
         committedListContentHeight: 900,
+        continuationHeight: 0,
         entryRestoreOwner: createEntryRestoreOwner(),
         transcriptFindOpenRef: { current: false },
         composerInsetHeightRef: { current: 0 },
@@ -162,6 +163,29 @@ describe('useTranscriptNativeMountSettleLifecycle', () => {
         expect(harness.setNativeMountSettleDeadlineReached).not.toHaveBeenCalled();
         expect(harness.nativeMountSettleDeadlineReachedRef.current).toBe(false);
 
+        await hook.unmount();
+    });
+
+    it('publishes native history fit changes, excluding the continuation itself from overflow', async () => {
+        const { params } = createHarness();
+        const latch = params.sessionOpenLatch;
+        latch.arm({ entryKind: 'bottom', nativeFirstPaintFallbackDelayMs: 450, nowMs: Date.now(), platform: 'native',
+            sessionId: SESSION_ID, shouldFollowBottom: true, webOpenPhaseDeadlineDelayMs: 30_000 });
+        latch.markInitialFillInProgress(SESSION_ID);
+        latch.onInitialFillSettled({ nowMs: Date.now(), sessionId: SESSION_ID });
+        let committed = 900;
+        let banner = 0;
+        const hook = await renderHook(() => useTranscriptNativeMountSettleLifecycle({
+            ...params, committedListContentHeight: committed, continuationHeight: banner,
+        }));
+        const publish = (height: number) => hook.getCurrent().shouldCommitContentHeightState(height);
+        expect(publish(1200)).toBe(false);
+        expect(publish(580)).toBe(true);
+        committed = 680;
+        banner = 100;
+        await hook.rerender();
+        expect(publish(700)).toBe(false);
+        expect(publish(717)).toBe(true);
         await hook.unmount();
     });
 
