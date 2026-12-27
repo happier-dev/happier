@@ -221,7 +221,7 @@ export async function runFullRuntimeMigration({
                 if (refusal) throw refusal;
             }
         }
-        const deployAll = async () => await deployServerMigrations({
+        const deployAll = async (): Promise<void> => { await deployServerMigrations({
             migrationsDir: migrationRoot,
             schemaPath,
             provider,
@@ -229,7 +229,7 @@ export async function runFullRuntimeMigration({
             env,
             createClient,
             deploy: (stage, progress) => deploy(stage.schemaPath!, progress?.onPrismaStdoutLine),
-        });
+        }); };
         if (provider !== 'mysql') {
             await deployAll();
             return 0;
