@@ -239,11 +239,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       agent: {
         backendMode: 'appServer',
         providerSessionId: 'thread-1',
-      },
-    });
-    expect(session.runtimeDescriptorV1?.agent).not.toHaveProperty('appServerTransport');
-    expect(session.runtimeDescriptorV1).not.toMatchObject({
-      agent: {
+        appServerTransport: 'daemonProxy',
         agentExtra: {
           runtimeHandle: { appServerTransport: 'daemonProxy' },
         },

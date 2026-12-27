@@ -1235,6 +1235,7 @@ export async function openCodexNativeAppServerConversation(
   const homePath = appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv);
   const runtimeDescriptorV1 = buildCodexAgentRuntimeDescriptorV1({
     backendMode: 'appServer',
+    appServerTransport,
     // Opening can move the conversation to a thread of its own.
     providerSessionId: runtime.identity.read().providerSessionId ?? providerSessionId,
     home: runtimeDescriptor?.home,

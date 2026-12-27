@@ -10,11 +10,12 @@ import { writeProviderSessionIdSessionState } from '@happier-dev/agents/session/
 import type {
   AgentExecutionRunConversationEventV1,
   AgentSessionModelsSource,
+  AgentSessionRuntime,
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createCodexNativeAppServerSessionRuntime } from './native.js';
+import { createCodexNativeAppServerSessionRuntime, openCodexNativeAppServerConversation } from './native.js';
 import { startCodexAppServerRuntime, type CodexAppServerRuntimeHost } from './runtime.js';
 import {
   withCodexNativeAttachFixture as withFixture,
@@ -59,6 +60,48 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 describe('native Codex attachment preparation', () => {
+  it('reopens the linked conversation on the same server after stopping it', async () => {
+    let descriptor: AgentSessionRuntime['runtimeDescriptorV1'];
+    let serverClosed = false;
+    await withFixture(async ({ exec, nativeLaunches, openConfiguredSession, requests }) => {
+      const spawnClient = exec.clients.spawn;
+      exec.clients.spawn = async (request, options) => {
+        if (serverClosed && request.launch.args?.join(' ') === 'app-server proxy') {
+          throw Object.assign(new Error('Shared app-server socket is closed'), { code: 'ENOENT' });
+        }
+        return await spawnClient(request, options);
+      };
+      for (const id of ['first', 'after-reopen']) {
+        const session = await openConfiguredSession('retained-thread');
+        try {
+          await expect(session.send({ inputIds: [id], input: { text: id },
+            delivery: { kind: 'newTurn', turnId: id } })).resolves.toMatchObject({ status: 'admitted' });
+          descriptor = session.runtimeDescriptorV1;
+          expect(descriptor).toBeDefined();
+        } finally {
+          await session.dispose();
+        }
+      }
+      expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(2);
+      serverClosed = true;
+      const reopen = openConfiguredSession('retained-thread').then(async runtime => {
+        await runtime.dispose();
+      });
+      await expect.soft(reopen).rejects.toMatchObject({ code: 'agent_startup_transport_failed' });
+      expect(nativeLaunches).toHaveLength(0);
+    }, {
+      appServerTransport: 'daemonProxy',
+      sessionFactory: {
+        open(request, context) {
+          return openCodexNativeAppServerConversation(
+            descriptor ? { ...request, runtimeDescriptorV1: descriptor } : request,
+            context,
+          );
+        },
+      },
+    });
+  });
+
   it('reports the rollout file from the materialized native thread in its isolated home', async () => {
     await withFixture(async ({ openConfiguredSession, directory }) => {
       const session = await openConfiguredSession();
