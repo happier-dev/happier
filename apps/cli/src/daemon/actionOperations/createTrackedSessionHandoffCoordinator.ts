@@ -44,7 +44,7 @@ import type { ActionOperationOwnerUpdate } from './actionOperationTypes';
 import { coordinateTrackedSessionHandoff } from './sessionHandoffCoordinator';
 import { resolveSessionHandoffWorkspaceContext } from './sessionHandoffWorkspaceContext';
 import { buildTrackedSessionHandoffMachineCall } from './trackedSessionHandoffMachineCall';
-import { moveExternalSessionLink } from '@/session/handoff/moveExternalSessionLink';
+import { settleExternalSessionHandoffLink } from '@/session/handoff/settleExternalSessionHandoffLink';
 import { createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import { prepareSessionHandoffRequesterBootstrap } from '@/session/handoff/prepareSessionHandoffRequesterBootstrap';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
@@ -532,7 +532,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
 
     let spawnResult: unknown;
     let spawnNonce: string | null = null;
-    let movedLink: Pick<Parameters<typeof moveExternalSessionLink>[0], 'target' | 'movedAtMs'> | undefined;
+    let linkRelocation: Parameters<typeof settleExternalSessionHandoffLink>[0]['relocation'] | undefined;
     const root = hostInput.context?.externalActionExecutionAuthorization;
     let admittedContinuation: Readonly<{
       handoffId: string;
@@ -740,10 +740,14 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
           prepared: prepared as PreparedHandoffTarget,
           ...(stateTransfer ? { stateTransfer } : {}),
         });
-        if (source.sessionStorageMode === 'direct' && prepared.remoteSessionId && prepared.directSource) {
-          movedLink = { movedAtMs: Date.now(), target: { machineId: targetMachineId,
-            remoteSessionId: prepared.remoteSessionId, source: prepared.directSource,
-            ...(options.runtimeDescriptorV1 ? { runtimeDescriptorV1: options.runtimeDescriptorV1 } : {}) } };
+        if (source.sessionStorageMode === 'direct') {
+          if (prepared.resume.transcriptStorage === 'persisted') {
+            linkRelocation = null;
+          } else if (prepared.remoteSessionId && prepared.directSource) {
+            linkRelocation = { movedAtMs: Date.now(), target: { machineId: targetMachineId,
+              remoteSessionId: prepared.remoteSessionId, source: prepared.directSource,
+              ...(options.runtimeDescriptorV1 ? { runtimeDescriptorV1: options.runtimeDescriptorV1 } : {}) } };
+          }
         }
         spawnResult = await rpc(
           targetMachineId,
@@ -774,9 +778,9 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         if (settled.type !== 'success' || settled.sessionId !== expectedSessionId) {
           return projectTargetResumeRefusal(settled, 'session_handoff_target_unconfirmed');
         }
-        if (movedLink) {
+        if (linkRelocation !== undefined) {
           try {
-            await moveExternalSessionLink({ credentials, sessionId: expectedSessionId, ...movedLink });
+            await settleExternalSessionHandoffLink({ credentials, sessionId: expectedSessionId, relocation: linkRelocation });
           } catch (error) {
             return { ok: false, ...normalizeActionExecutorThrownError(error, 'session.handoff.link') };
           }
