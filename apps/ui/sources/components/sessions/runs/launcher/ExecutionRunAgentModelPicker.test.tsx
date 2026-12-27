@@ -69,7 +69,7 @@ it.each([
     const choice = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: [agent], executionRunsBackends: {},
         reviewEngines: [{ engineId: agent, value: `agent:${pluginId}/${agent}`, label: agent, enabled: true,
             available: true, capabilities: { structuredNarration: false } }] })[0]!;
-    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token;
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token!;
     const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}><ModalProvider>
         <ExecutionRunAgentModelPicker choice={choice} sessionId={null} serverId={serverId} machineId={machineId}
             cwd={cwd} providerProtocols={[]} actionInput={{ connectedServices }}

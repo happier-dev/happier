@@ -206,7 +206,8 @@ export async function startRealCliCheck(testDir: string) {
         const conversation = await readConversation();
         const ran = await account.readSessionMetadata(sessionId);
         // What the Session itself recorded, not what was asked for; most Agents have one route and record none.
-        const route = readRuntimeDescriptorV1(ran.runtimeDescriptorV1)?.agent.backendMode;
+        const recordedRoute = readRuntimeDescriptorV1(ran.runtimeDescriptorV1)?.agent.backendMode;
+        const route = typeof recordedRoute === 'string' ? recordedRoute : null;
         about += `, ran ${readSessionModelCatalogV1(ran)?.currentModelId ?? 'a model it did not name'}, route ${route ?? 'not recorded'}`;
         assertCheckedRoute(agentId, route);
         if (!conversation) throw new Error('First turn: the Session has no vendor conversation id');
@@ -237,7 +238,7 @@ export async function startRealCliCheck(testDir: string) {
         expectReply('Reopen', await ask('Which word did I ask you to remember? Do not use any tools. Reply with exactly that word and nothing else.'), word);
         const reopened = await readConversation();
         if (reopened !== conversation) throw new Error(`Reopen: vendor conversation changed from ${conversation} to ${reopened}`);
-        return { agentId, status: 'passed', detail: about, route: route ?? null };
+        return { agentId, status: 'passed', detail: about, route };
       } catch (error) {
         throw new Error(`${error instanceof Error ? error.message : String(error)} (${about})`, { cause: error });
       } finally {

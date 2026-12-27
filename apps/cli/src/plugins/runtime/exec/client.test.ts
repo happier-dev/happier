@@ -331,7 +331,7 @@ describe('A.13p spawned protocol client runtime', () => {
                 hooks: {
                     async onMessage(_message, { phase }) {
                         if (phase === 'incoming') await replyHook;
-                        return 'pass';
+                        return 'pass' as const;
                     },
                 },
             });

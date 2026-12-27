@@ -604,7 +604,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       resumePromptMode: 'standard',
       explicitResumePromptMode: 'off',
       customResumePrompt: null,
-      resolveInterruption: () => 'provider_failed_turn',
+      resolveInterruption: () => 'provider_failed_turn' as const,
     } as const;
     await createConnectedServiceContinuationHandler(request)({
       sessionId, attemptId: 'by-hand', action: 'hot_applied', switchReason: 'manual', endedWait: recovery,

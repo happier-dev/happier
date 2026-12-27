@@ -194,6 +194,7 @@ describe('resolveReplaySeedDraft — empty source vs failed retrieval', () => {
       credentials: CREDENTIALS,
       cwd: '/workspace',
       source: { sourceSessionId: SESSION_ID, forkPoint: { type: 'seq', upToSeqInclusive: 7 } },
+      agentHintAgentId: 'claude',
       maxSeedChars: 800, candidateLimit: 8,
       summaryRunner: LlmTaskRunnerChoiceV1Schema.parse({
         v: 1, modelSelection: { agentTargetKey: 'agent:happier.agent.muse/muse', providerConnectionId: null, modelId: 'default' },
