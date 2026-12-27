@@ -6,6 +6,8 @@ import { LocalServiceLoopbackHostV1Schema } from '../hosts.js';
 import { LocalServicePreviewDiagnosticV1Schema } from './diagnostics/v1.js';
 import { LocalServiceInventoryEntryActionTargetV1Schema, LocalServiceManagedServiceActionTargetV1Schema } from '../actions/v1.js';
 
+export const LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH = 256;
+
 export type LocalServiceDeclarationPreviewLocatorV1 = Readonly<{ serverId: string; machineId: string; targetId: string }>;
 
 /** Private UI route consumer opens this stable target through the existing preview Action.
@@ -110,7 +112,7 @@ export function refineLocalServicePreviewServiceBindingV1(
 }
 
 const LocalServicePreviewResourceShapeV1Schema = lazyZodSchema(() => z.strictObject({
-    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH)),
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     serviceTarget: z.optional(LocalServicePreviewServiceTargetV1Schema),
     // Set by the daemon only for an exact inventory occurrence owned by this Session.
@@ -176,7 +178,7 @@ export type DaemonLocalServicePreviewAdmissionResponseV1 = z.infer<typeof Daemon
 
 export const LocalServicePreviewNativeDirectDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), kind: z.literal('iroh_preview'),
-  previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+  previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH)),
   machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
 }));
 export type LocalServicePreviewNativeDirectDescriptorV1 = z.infer<typeof LocalServicePreviewNativeDirectDescriptorV1Schema>;
@@ -199,7 +201,7 @@ export type LocalServicePreviewAccessUrlV1 = z.infer<typeof LocalServicePreviewA
 // the canonical render contract the UI preview domain consumes: `accessUrl` is null when
 // no served dev server URL could be minted (surface stays unavailable, never crashes).
 export const LocalServicePreviewSnapshotRowV1Schema = lazyZodSchema(() => z.strictObject({
-    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH)),
     resource: LocalServicePreviewResourceV1Schema,
     accessUrl: z._default(z.nullable(LocalServicePreviewAccessUrlV1Schema), null),
     expiresAt: z._default(z.nullable(z.number().check(z.int(), z.nonnegative())), null),
@@ -242,7 +244,7 @@ export type DaemonLocalServicePreviewSnapshotResponseV1 = z.infer<
 export const LocalServicePreviewTokenV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('preview_access'),
     tokenId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH)),
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     issuedAt: z.number().check(z.int(), z.nonnegative()),
@@ -293,7 +295,7 @@ export type DaemonLocalServicePreviewOpenOrCreateResponseV1 = z.infer<
 
 export const DaemonLocalServicePreviewRevokeRequestV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH)),
     serviceTarget: z.optional(LocalServicePreviewServiceTargetV1Schema),
   }).check(z.superRefine(refineLocalServicePreviewServiceBindingV1)));
 export type DaemonLocalServicePreviewRevokeRequestV1 = z.infer<
@@ -302,7 +304,7 @@ export type DaemonLocalServicePreviewRevokeRequestV1 = z.infer<
 
 export const DaemonLocalServicePreviewRevokeResponseV1Schema = lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
-    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH)),
     revoked: z.boolean(),
     snapshot: LocalServicePreviewSnapshotV1Schema,
   }));

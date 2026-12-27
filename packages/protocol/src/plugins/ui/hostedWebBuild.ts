@@ -1,4 +1,6 @@
+import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH } from '../../local/services/preview/v1.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 export const PluginHostedWebRuntimeModeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -27,7 +29,7 @@ export type PluginHostedWebRuntimeModeV1 =
  * owner so the correlation never silently misses or crosses sessions (Phase 6.1).
  */
 export function sanitizePluginHostedWebPreviewIdPart(value: string): string {
-  return value.trim().replace(/[^a-zA-Z0-9._:-]+/gu, '-');
+  return encodeURIComponent(value);
 }
 
 export function buildPluginHostedWebStaticAssetPreviewId(input: Readonly<{
@@ -36,11 +38,9 @@ export function buildPluginHostedWebStaticAssetPreviewId(input: Readonly<{
   sessionId: string;
   machineId: string;
 }>): string {
-  return [
-    'plugin-static',
-    sanitizePluginHostedWebPreviewIdPart(input.pluginId),
-    sanitizePluginHostedWebPreviewIdPart(input.contributionId),
-    sanitizePluginHostedWebPreviewIdPart(input.sessionId),
-    sanitizePluginHostedWebPreviewIdPart(input.machineId),
-  ].join(':');
+  const parts = [input.pluginId, input.contributionId, input.sessionId, input.machineId];
+  const previewId = ['plugin-static', ...parts.map(sanitizePluginHostedWebPreviewIdPart)].join(':');
+  if (previewId.length <= LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH) return previewId;
+  // Valid component ids can exceed the preview wire budget when combined.
+  return `plugin-static-sha256:${computeSha256HexDigest(previewId)}`;
 }

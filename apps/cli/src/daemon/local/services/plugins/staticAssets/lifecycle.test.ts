@@ -194,6 +194,31 @@ describe('hosted-web static asset lifecycle', () => {
         expect(listLocalServicePreviewResources(registry)).toEqual([]);
     });
 
+    it('keeps slash and hyphen surface previews independently registered and removable', async () => {
+        const registry = createLocalServicePreviewRegistry();
+        const lifecycle = createHostedWebStaticAssetLifecycle({
+            registerPreview: (resource) => registerLocalServicePreview(registry, resource),
+            unregisterPreview: (previewId) => unregisterLocalServicePreview(registry, previewId),
+            verifyArtifact: () => ({ ok: true as const }),
+        });
+        const slash = contribution({ contributionId: 'panel/main' });
+        const hyphen = contribution({ contributionId: 'panel-main' });
+        try {
+            const { active, diagnostics } = await lifecycle.sync([slash, hyphen]);
+            expect(diagnostics).toEqual([]);
+            expect(active).toHaveLength(2);
+            expect(listLocalServicePreviewResources(registry).map(({ previewId }) => previewId).sort())
+                .toEqual(active.map(({ previewId }) => previewId).sort());
+            const { active: remaining } = await lifecycle.sync([hyphen]);
+            expect(listLocalServicePreviewResources(registry)).toEqual([
+                expect.objectContaining({ previewId: remaining[0]?.previewId }),
+            ]);
+            expect((await fetch(remaining[0]!.baseUrl)).status).toBe(200);
+        } finally {
+            await lifecycle.stop();
+        }
+    });
+
     it('restarts changed contributions and unregisters removed contributions', async () => {
         const registry = createLocalServicePreviewRegistry();
         const lifecycle = createHostedWebStaticAssetLifecycle({
