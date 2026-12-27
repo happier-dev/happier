@@ -524,12 +524,13 @@ pending queue. The first one says that it waits for the usage limit and when the
 limit resets. Happier delivers your queued messages after the reset instead of its
 own continuation prompt. **Send now** sends a message at once, and once that turn
 goes through, the wait is over.
-Archiving the Session, removing the computer it runs on, or switching the Session
-to another account also ends the wait. A Session that you switch goes on with the
-new account. With the resume prompt set to **Off**, Happier adds no prompt, but a
-stopped Session still starts for the message in its queue. **Cancel** on a stopped
-Session starts nothing: the message stays queued, as on any stopped Session, and
-**Send now** sends it.
+Archiving the Session or removing the computer it runs on also ends the wait.
+When a switch succeeds, the Session goes on with the new account and ends its
+wait for the old account. If the switch fails and the original account is
+restored, the Session keeps waiting for its reset. With the resume prompt set to
+**Off**, Happier adds no prompt, but a stopped Session still starts for the
+message in its queue. **Cancel** on a stopped Session starts nothing: the message
+stays queued, as on any stopped Session, and **Send now** sends it.
 
 When a session resumes after waiting for a reset, Happier sends the configured
 continuation prompt. Once it is accepted into Pending, its normal queue and
