@@ -12,7 +12,7 @@ import { hashContent } from './postHash.js';
 import {
     campaignFields, cloudCredential, closed, collection, historyError, isReconciledFailure, isSocialQueuePost, jsonValue, parts, postRefs, publicationFields, readScheduledPostHistoryPage, recordedPosts, recordedPublicationTime,
     recordPublication, retainedScheduledPublication, savedPost, scheduledDraftContent, scheduledPosts, scheduledProject, scheduledPublicationClaim,
-    selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, validatedCalendarDayFilter, withScheduledDraft, type ScheduledCalendarRange,
+    selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, validatedCalendarDayFilter, withScheduledDraft, withScheduledOutcome, type ScheduledCalendarRange,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
 import { socialCalendarDate } from './postDates.js';
@@ -434,18 +434,12 @@ async function sendSaved(
     const row = saved.value;
     const publication = approvedDraft ? withScheduledDraft(row, approvedDraft) : row;
     const { signal, invokedAtMs, store } = execution;
-    const activeDraft = draftRevision === undefined || row.activeDraftRevision === undefined
-        || row.activeDraftRevision === draftRevision;
     const initialOutcome = selectedScheduledOutcome(row, draftRevision);
     const resume = retainedScheduledPublication(initialOutcome);
     let stored = row;
     let revision = saved.revision;
     const writeOutcome = async (outcome: JsonValue) => {
-        const next = { ...stored,
-            ...(activeDraft ? { outcome } : {}),
-            ...(draftRevision === undefined || !stored.approvedDrafts ? {} : { approvedDrafts: stored.approvedDrafts.map(draft =>
-                draft.triggerRevision === draftRevision ? { ...draft, outcome } : draft) }),
-        };
+        const next = withScheduledOutcome(stored, outcome, draftRevision);
         const result = await store.put(next, revision, signal);
         stored = next;
         revision = result.revision;

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
 import { readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
-import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/scheduled-posts';
+import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, SOCIAL_PLUGIN_ID, withScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX } from '@/app/kv/accountScopedKv';
 import { acquireUserKvRowLockInTx } from '@/app/kv/kvMutate';
@@ -230,12 +230,7 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     const prior = selected ? selected.outcome : row.outcome;
     if (isDeepStrictEqual(prior, input.outcome)) return true;
     if (!isSocialPublicationInProgress(prior)) return false;
-    const next = scheduledPosts.schema.parse({ ...row,
-        ...(row.activeDraftRevision === undefined || row.activeDraftRevision === input.triggerRevision
-            ? { outcome: input.outcome } : {}),
-        ...(input.triggerRevision !== null && row.approvedDrafts ? { approvedDrafts: row.approvedDrafts.map(draft =>
-            draft.triggerRevision === input.triggerRevision ? { ...draft, outcome: input.outcome } : draft) } : {}),
-    });
+    const next = scheduledPosts.schema.parse(withScheduledOutcome(row, input.outcome, input.triggerRevision ?? undefined));
     const key = scheduledSocialKey(input.id);
     const updated = await tx.userKVStore.updateMany({ where: { accountId, key, version: current.revision },
         data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } } });

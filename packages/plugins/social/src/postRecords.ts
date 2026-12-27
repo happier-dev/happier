@@ -129,6 +129,18 @@ export function selectedScheduledOutcome(value: ReturnType<typeof scheduledPosts
     return asObject(outcome).status === 'cancelled' ? null : outcome;
 }
 
+/** Write the outcome of the selected draft or of a manual publication of the current post. */
+export function withScheduledOutcome<Outcome>(value: ScheduledPostValue, outcome: Outcome, triggerRevision?: number) {
+    const activeDraft = triggerRevision === undefined || value.activeDraftRevision === undefined
+        || value.activeDraftRevision === triggerRevision;
+    return {
+        ...value,
+        ...(activeDraft ? { outcome } : {}),
+        ...(triggerRevision === undefined || !value.approvedDrafts ? {} : { approvedDrafts: value.approvedDrafts.map(draft =>
+            draft.triggerRevision === triggerRevision ? { ...draft, outcome } : draft) }),
+    };
+}
+
 export function collection(context: PluginInvocationContext) {
     return requireAccountStorage(context, {
         code: 'social_storage_unavailable', message: 'Social post history is unavailable.',

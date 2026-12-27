@@ -186,12 +186,17 @@ describe('Growth worker SQLite execution', () => {
     let observedSql: string[] | null = null;
     let failSocialHistoryWrite = false;
     let failSocialRepair = false;
+    let failSocialRunSettlement = false;
     let socialHistoryWrites = 0;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-growth-worker-', initAuth: true,
             initEncrypt: true, initFiles: true, env,
             onSqliteStatementAttempt(sql) {
                 observedSql?.push(sql);
+                if (failSocialRunSettlement && sql.includes('UPDATE') && sql.includes('AutomationRun') && sql.includes('finishedAt')) {
+                    failSocialRunSettlement = false;
+                    throw new Error('injected_social_run_settlement_failure');
+                }
                 if (failSocialHistoryWrite && sql.includes('UPDATE') && sql.includes('UserKVStore')) {
                     socialHistoryWrites++;
                     if (socialHistoryWrites === 2 || (failSocialRepair && socialHistoryWrites === 3)) {
@@ -207,6 +212,7 @@ describe('Growth worker SQLite execution', () => {
         observedSql = null;
         failSocialHistoryWrite = false;
         failSocialRepair = false;
+        failSocialRunSettlement = false;
         socialHistoryWrites = 0;
         await worker?.stop();
         vi.useRealTimers();
@@ -1709,7 +1715,13 @@ describe('Growth worker SQLite execution', () => {
             } finally { await host.dispose(); }
         });
 
-    it.each(['due', 'due_staged', 'due_history_write_failure', 'due_history_recovery', 'manual', 'manual_partial'] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
+    it.each([
+        'due', 'due_saved_history_recovery', 'due_staged', 'due_history_write_failure', 'due_history_recovery',
+        'manual', 'manual_partial', 'manual_edited_history_write_failure', 'manual_edited_history_recovery',
+    ] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
+        const scheduled = mode.startsWith('due');
+        const manualEdited = mode === 'manual_edited_history_write_failure' || mode === 'manual_edited_history_recovery';
+        const recoverReceipt = mode === 'due_history_recovery' || mode === 'manual_edited_history_recovery';
         const owner = await account('pro');
         const selectedTeam = await db.team.create({ data: { name: `Selected ${randomUUID()}`, paidSeats: 1 } });
         await db.teamMembership.create({ data: { teamId: selectedTeam.id, accountId: owner.id,
@@ -1729,8 +1741,7 @@ describe('Growth worker SQLite execution', () => {
             displayName: 'Social', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
         await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: selectedTeam.id,
             createdByAccountId: owner.id } });
-        const due = new Date(Date.now() + (mode === 'due' || mode === 'due_staged' || mode === 'due_history_write_failure'
-            || mode === 'due_history_recovery' ? -1_000 : 60_000));
+        const due = new Date(Date.now() + (scheduled ? -1_000 : 60_000));
         const definition = JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
             v: 2, templateVersion: 1, triggerEvidence: null,
             workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
@@ -1746,13 +1757,17 @@ describe('Growth worker SQLite execution', () => {
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: due, nextRunAt: due } },
         } });
-        if (mode === 'due_staged') {
+        if (mode === 'due_staged' || manualEdited) {
             await db.automationTrigger.updateMany({ where: { automationId: automation.id }, data: { revision: 1 } });
         }
+        const editedDraft = { triggerRevision: 1, parts: [{ text: 'Approved edit' }], scheduledAt: due.getTime(),
+            cloudCredential: { resourceId, revision: 1 }, outcome: null };
         expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId, teamId: selectedTeam.id,
             account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
-            parts: mode === 'manual_partial' ? [{ text: 'First post' }, { text: 'Remaining post' }]
-                : [{ text: 'Hello from hosted growth worker' }], scheduledAt: due.getTime(),
+            parts: manualEdited ? editedDraft.parts
+                : mode === 'manual_partial' ? [{ text: 'First post' }, { text: 'Remaining post' }]
+                    : [{ text: 'Hello from hosted growth worker' }], scheduledAt: due.getTime(),
+            ...(manualEdited ? { activeDraftRevision: 1, approvedDrafts: [editedDraft] } : {}),
             ...(mode === 'due_staged' ? { activeDraftRevision: 0, approvedDrafts: [
                 { triggerRevision: 0, parts: [{ text: 'Hello from hosted growth worker' }], scheduledAt: due.getTime(),
                     cloudCredential: { resourceId, revision: 1 } },
@@ -1770,10 +1785,10 @@ describe('Growth worker SQLite execution', () => {
                 : new Response(JSON.stringify({ data: { id: `tweet-${providerCalls}` } }),
                     { status: 201, headers: { 'content-type': 'application/json' } });
         });
-        if (mode === 'due_history_write_failure' || mode === 'due_history_recovery') failSocialHistoryWrite = true;
-        if (mode === 'due_history_recovery') failSocialRepair = true;
-        if (mode === 'due' || mode === 'due_staged' || mode === 'due_history_write_failure'
-            || mode === 'due_history_recovery') {
+        failSocialHistoryWrite = mode === 'due_history_write_failure' || manualEdited || recoverReceipt;
+        failSocialRepair = recoverReceipt;
+        failSocialRunSettlement = mode === 'due_saved_history_recovery';
+        if (scheduled) {
             expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         } else {
             expect(await runAutomationNow({ accountId: owner.id, automationId: automation.id,
@@ -1782,21 +1797,27 @@ describe('Growth worker SQLite execution', () => {
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
             select: { id: true, assignments: { select: { machineId: true } } } });
         expect(run.assignments).toEqual([]);
-        if (mode === 'due_history_recovery') {
-            await vi.waitFor(async () => expect(await db.automationRunEvent.findFirst({ where: {
-                runId: run.id, type: 'social_publication_receipt',
-            } })).not.toBeNull(), { timeout: 3_000 });
+        if (recoverReceipt || mode === 'due_saved_history_recovery') {
+            if (recoverReceipt) {
+                await vi.waitFor(async () => expect(await db.automationRunEvent.findFirst({ where: {
+                    runId: run.id, type: 'social_publication_receipt',
+                } })).not.toBeNull(), { timeout: 3_000 });
+            } else {
+                await vi.waitFor(() => expect(failSocialRunSettlement).toBe(false), { timeout: 3_000 });
+            }
             await worker.stop();
+            const beforeRecovery = await store.readScheduledSocialPost(scheduledPostId);
+            expect(beforeRecovery).toMatchObject(recoverReceipt
+                ? { revision: 2, value: { outcome: { code: 'publish_in_progress' } } }
+                : { revision: 3, value: { outcome: { status: 'published', posts: [{ id: 'tweet-1' }] } } });
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
                 .toEqual({ state: 'running' });
             await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(0) } });
             expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
-            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
-                .toEqual({ state: 'succeeded' });
-            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
-                .toMatchObject({ status: 'published', posts: [{ id: 'tweet-1' }] });
-            expect(fetch).toHaveBeenCalledTimes(1);
-            return;
+            expect(await store.readScheduledSocialPost(scheduledPostId)).toMatchObject({
+                revision: 3, value: { outcome: { status: 'published', posts: [{ id: 'tweet-1' }] } },
+            });
+            if (!recoverReceipt) expect(await store.readScheduledSocialPost(scheduledPostId)).toEqual(beforeRecovery);
         }
         await vi.waitFor(async () => {
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
@@ -1848,7 +1869,14 @@ describe('Growth worker SQLite execution', () => {
             expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
         }
         expect(fetch).toHaveBeenCalledTimes(1);
-        if (mode === 'manual') {
+        if (manualEdited) {
+            expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({ text: 'Approved edit' });
+            const history = await store.readScheduledSocialPost(scheduledPostId);
+            expect(history).toMatchObject({ revision: 3,
+                value: { activeDraftRevision: 1, outcome: { status: 'published', posts: [{ id: 'tweet-1' }] } } });
+            expect(history?.value.approvedDrafts).toEqual([editedDraft]);
+        }
+        if (mode === 'manual' || manualEdited) {
             await vi.waitFor(async () => expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id },
                 select: { enabled: true } })).toEqual({ enabled: false }), { timeout: 3_000 });
             await runAutomationScheduleWorkerPass({ now: new Date(due.getTime() + 1) });

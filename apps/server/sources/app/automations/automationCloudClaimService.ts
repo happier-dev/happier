@@ -17,7 +17,7 @@ import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from
 import { createHostedGrowthStore, readGrowthPlacementForAdmissionInTx, readScheduledSocialPostInTx,
     repairScheduledSocialPostReceiptInTx, type GscSnapshot } from '@/app/growth/growthStore';
 import { decryptString, encryptString } from '@/modules/encrypt';
-import { retainedScheduledPublication, selectedScheduledDraft } from '@happier-dev/plugins-social/scheduled-posts';
+import { retainedScheduledPublication, selectedScheduledDraft, selectedScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -461,10 +461,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 const matching = selected != null && saved?.automationId === run.automationId && saved.siteId === run.cloudSiteId
                     && (saved.teamId ?? null) === run.cloudTeamId
                     && selected.scheduledAt === socialCause?.causeScheduledFor;
-                const outcome = matching && saved && selected
-                    ? 'outcome' in selected ? selected.outcome
-                        : saved.activeDraftRevision === scheduledCause?.causeTriggerRevision ? saved.outcome : null
-                    : null;
+                const outcome = matching && saved
+                    ? selectedScheduledOutcome(saved, scheduledCause?.causeTriggerRevision) : null;
                 const status = outcome && typeof outcome === 'object' && !Array.isArray(outcome)
                     && 'status' in outcome ? outcome.status : null;
                 const errorCode = status === 'failed' && outcome && typeof outcome === 'object'
