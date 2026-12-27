@@ -78,8 +78,8 @@ export async function resolveAuthEmailReadiness(input: Readonly<{
 }
 
 /**
- * Startup-registered link-target owner for callers that only hold the process environment (feature
- * projection, Home governance). The API composition registers the same resolver its mail routes use.
+ * Startup-registered link-target owner for callers that only hold the process environment (Home
+ * configuration and Home governance). The API composition registers the same resolver its mail routes use.
  */
 let processApplicationLinkTarget: ResolveAuthEmailApplicationLinkTarget | null = null;
 

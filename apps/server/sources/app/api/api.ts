@@ -266,7 +266,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     const resolveAuthEmailApplicationLinkTarget = params.resolveAuthEmailApplicationLinkTarget
         ?? createHomeMailLinkTargetResolver({ continuityStore: params.homeConnectionDescriptorContinuityStore });
     // The one mail-readiness owner reads the same link target the mail routes render from, for the
-    // routes below and for environment-only readers (feature projection, Home governance).
+    // routes below and for environment-only readers such as Home governance.
     const isAuthEmailReady = async () => await resolveAuthEmailReadiness({
         transportReady: await authEmail.delivery.isReady(),
         resolveApplicationLinkTarget: resolveAuthEmailApplicationLinkTarget,
@@ -314,6 +314,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     featuresRoutes(typed, {
         resolveHomeSearchCapability: params.resolveHomeSearchCapability,
         homeConnectionDescriptorContinuityStore: params.homeConnectionDescriptorContinuityStore,
+        resolveAuthEmailApplicationLinkTarget,
     });
     bugReportDiagnosticsRoutes(typed);
     sessionPendingRoutes(typed);

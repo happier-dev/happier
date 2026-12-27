@@ -24,10 +24,13 @@ export function createHomeAuthEmailDelivery(): AuthEmailDelivery {
 export function createHomeMailLinkTargetResolver(params: Readonly<{
     continuityStore: HomeConnectionDescriptorContinuityStore | null | undefined;
     readDescriptor?: Parameters<typeof resolveTeamJoinLinkTarget>[2];
-}>): ResolveAuthEmailApplicationLinkTarget {
-    return async (env) => await resolveTeamJoinLinkTarget(
+}>): (
+    env?: Parameters<ResolveAuthEmailApplicationLinkTarget>[0],
+    readDescriptor?: Parameters<typeof resolveTeamJoinLinkTarget>[2],
+) => ReturnType<ResolveAuthEmailApplicationLinkTarget> {
+    return async (env, readDescriptor = params.readDescriptor) => await resolveTeamJoinLinkTarget(
         { ...(env ?? await readHomeConfigEnv()) },
         params.continuityStore,
-        params.readDescriptor,
+        readDescriptor,
     );
 }
