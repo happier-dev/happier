@@ -1559,7 +1559,11 @@ describe('createCliActionExecutor', () => {
     const executor = createPlainExecutor({
       rawSession: {
         metadata: {
-          sessionModesV1: {
+          flavor: 'opencode',
+          sessionModesV2: {
+            v: 2,
+            agentId: 'opencode',
+            updatedAt: 1,
             currentModeId: 'build',
             availableModes: [
               { id: 'build', name: 'Build' },
@@ -1605,7 +1609,12 @@ describe('createCliActionExecutor', () => {
       metadataVersion: 1,
       encryptionMode: 'plain',
       metadata: JSON.stringify({
-        sessionModesV1: {
+        flavor: 'opencode',
+        sessionModesV2: {
+          v: 2,
+          agentId: 'opencode',
+          updatedAt: 1,
+          currentModeId: 'build',
           availableModes: [
             { id: 'build', name: 'Build' },
             { id: 'plan', name: 'Plan' },

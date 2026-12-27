@@ -474,7 +474,7 @@ it.each(['account', 'terminal'] as const)(
       expect.soft(reconnectSend).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'reconnect-input' } });
       expect.soft(reconnectSend.ok && reconnectSend.result).not.toHaveProperty('startFailure');
       expect.soft(keptAtHome).toEqual([expect.objectContaining({ localId: 'reconnect-input',
-        requestedAction: { v: 1, kind: 'send_now' } })]);
+        requestedAction: { v: 1, kind: 'steer_if_active' }, resumeWhenAvailable: true })]);
       expect.soft(asked).toEqual(['/v1/actions/session.open/execution-authorization', `/v2/sessions/${sessionId}/pending`, '/v1/actions/session.open']);
       refusal = undefined;
       // Their Agent can't lift this person's own Stop there: nothing is asked of the Home or of that computer.
