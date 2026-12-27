@@ -2,6 +2,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { resolveSessionSectionDisplayTitle, type SessionSection } from '@/sync/domains/session/organization/sections';
 import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
+import { HappyError } from '@/utils/errors/errors';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSessionSectionArchiveOutcome } from './sessionSectionArchiveOutcome';
 
@@ -22,9 +23,11 @@ export function describeSessionFolderWriteFailure(error: unknown, kind: 'section
 }
 
 export function presentSessionFolderWriteFailure(error: unknown): void {
+  // The organization writers already say a full pin list or an unavailable Home in the App's words; a bare code is not a sentence.
+  const said = error instanceof HappyError && error.message !== error.code ? error.message : null;
   Modal.alert(
     readActionApprovalRequestCreatedError(error) ? t('toolView.approvalRequested.title') : t('common.error'),
-    describeSessionFolderWriteFailure(error, 'section', t('errors.unknownError')),
+    describeSessionFolderWriteFailure(error, 'section', said ?? t('errors.unknownError')),
   );
 }
 
