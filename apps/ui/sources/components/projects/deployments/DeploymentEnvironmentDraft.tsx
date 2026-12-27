@@ -1574,7 +1574,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     // wait is said (DESIGN-ACCEPT-3): an image draft's image and port, then the new Project's name.
     const imageDraft = definitionKind === 'image' && (props.copyFrom === undefined || props.copyFrom === null) && props.catalogApp == null;
     const definitionWaitingFor =
-      imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
+      domainChoices?.missingRequired ? t('capabilities.store.appPage.domainRequired')
+      : domainChoices?.invalidKeys.size ? t('capabilities.store.appPage.domainInvalid')
+      : missingVariable !== null ? t('session.actionsDraft.validation.requiredField', { field: missingVariable })
+      : imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
       : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
       : definitionKind === 'folder' && !props.copyFrom && folderPath === null ? t('newApp.deploy.configureNeeds.folder')
       : effectiveRepository != null && !storedDefinition && !props.copyFrom && branch === null ? t('newApp.deploy.configureNeeds.branch')

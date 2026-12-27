@@ -424,6 +424,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     const reviewDigest = 'R'.repeat(43);
     const { readHappierAppCatalogItemV1 } = await import('@happier-dev/protocol/registries/formats/happierAppCatalog');
     const { readStoreAppTemplate } = await import('@/components/store/presets/storePresetDoor');
+    const { t } = await import('@/text');
     const catalogEntry = readStoreAppTemplate(readHappierAppCatalogItemV1({
       sourceId: 'apps', fetchedAt: 1, itemId: 'plausible',
       catalog: { schemaVersion: 1, apps: [{ itemId: 'plausible', app: { ...catalogTemplate(title, [...domains]),
@@ -488,6 +489,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         expect(screen.findByTestId('project-deployments.draft.map.code')).not.toBeNull();
         expect(screen.findByTestId(domainTestId)).not.toBeNull();
         expect(frame().primary.disabled).toBe(true);
+        expect(frame().waitingFor).toBe(t('capabilities.store.appPage.domainRequired'));
         await act(async () => frame().press());
         expect(authored).toHaveLength(0);
         await act(async () => screen.changeTextByTestId(domainTestId, 'app.example.test'));
@@ -497,6 +499,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       }
       if (umami) {
         expect(frame().primary.disabled).toBe(true);
+        expect(frame().waitingFor).toBe(t('session.actionsDraft.validation.requiredField', { field: 'POSTGRES_DB' }));
         await act(async () => frame().press());
         expect(authored).toHaveLength(0);
         await act(async () => screen.changeTextByTestId(databaseField, '   '));
