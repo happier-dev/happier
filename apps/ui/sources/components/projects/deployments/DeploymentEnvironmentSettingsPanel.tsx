@@ -614,14 +614,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
           ) : undefined}
         >
           {/* The checks the person saved for this Environment are listed whether or not it has deployed yet (R17-D3). */}
-          <EnvironmentCheckRows {...props} testID={section('checks-alerts')} />
-          <Item
-            testID={`${section('checks-alerts')}.alerts`}
-            title={t('projects.deployments.alertsRow')}
-            {...(checkSetup
-              ? { showChevron: true, onPress: () => setOpeningCheckSetup(true) }
-              : { mode: 'info' as const })}
-          />
+          <EnvironmentCheckRows {...props} testID={section('checks-alerts')}
+            onAddCheck={checkSetup ? () => setOpeningCheckSetup(true) : undefined} />
           {openingCheckSetup && checkSetup ? (
             // One surface: the check's own form opens on the controller; its waits and refusals stand in this section (R10-D1).
             <AddCheckSetup
@@ -742,20 +736,33 @@ type SectionProps = Readonly<{
 }>;
 
 /** The person's saved checks, then what colleagues set up here (D42), then what Health says. */
-function EnvironmentCheckRows(props: SectionProps) {
+function EnvironmentCheckRows(props: SectionProps & Readonly<{ onAddCheck?: () => void }>) {
   const environmentId = props.detail.environment.id;
+  const router = useRouter();
+  const saved = useDeploymentSavedChecks(props.lifetime ?? null, environmentId, props.demand.mounted && props.demand.visible,
+    props.environmentTitle(environmentId) ?? undefined);
+  // A check's page changes the alert choice; only an Environment without a check starts with one.
+  const alertsHref = saved.alerts?.href ?? saved.rows[0]?.href;
+  const openAlerts = alertsHref === undefined ? props.onAddCheck : () => router.push(alertsHref as never);
   const shared = useSharedServiceChecks(props.lifetime ?? null, environmentId,
     props.demand.mounted && props.demand.visible && props.demand.focused,
     props.environmentTitle(environmentId) ?? props.detail.content?.name ?? environmentId);
   return (
     <>
-      <SavedCheckRows {...props} />
+      <SavedCheckRows saved={saved} scope={props.lifetime?.scope ?? null} testID={props.testID} />
       {shared.rows.flatMap(row => row.definitionFacts.kind !== 'available' ? [] : row.definitionFacts.checks.map(({ checkId }) =>
         <SharedCheckRow key={`${row.key}:${checkId}`} row={row} checkId={checkId} testID={props.testID} />))}
       {Array.from({ length: shared.expected }, (_, index) => <SkeletonItem key={`pending:${index}`} testID={`${props.testID}.shared.pending`} />)}
       <SharedServiceCheckIssues checks={shared} testID={`${props.testID}.shared`} />
       {/* Health says what the one Health owner says, deployed or not ("Not checked" until something reads it). */}
       <ChecksRows {...props} />
+      <Item
+        testID={`${props.testID}.alerts`}
+        title={t('projects.deployments.alertsRow')}
+        detail={saved.alerts === null ? undefined : saved.alerts.channelCount === 0 ? t('common.off')
+          : t('projects.deployments.monitoring.alertChannels', { count: saved.alerts.channelCount })}
+        {...(openAlerts ? { showChevron: true, onPress: openAlerts } : { mode: 'info' as const })}
+      />
     </>
   );
 }
@@ -803,16 +810,13 @@ function SharedCheckRow(props: Readonly<{ row: SharedServiceCheckRow; checkId: s
 }
 
 /** The scoped owner supplies each saved check's latest observation and exact destination. */
-function SavedCheckRows(props: SectionProps) {
-  const { environment } = props.detail;
-  const presented = props.demand.mounted && props.demand.visible;
-  const saved = useDeploymentSavedChecks(props.lifetime ?? null, environment.id, presented,
-    props.environmentTitle(environment.id) ?? undefined);
+function SavedCheckRows(props: Readonly<{ saved: ReturnType<typeof useDeploymentSavedChecks>; scope: ServerAccountScope | null; testID: string }>) {
+  const { saved } = props;
   return (
     <>
       {saved.rows.map(row => (
         <SavedCheckRow key={`${row.source.automationId}:${row.source.triggerId}:${row.check.checkId}`}
-          saved={row} scope={props.lifetime?.scope ?? null} testID={`${props.testID}.saved.${row.check.checkId}`} />
+          saved={row} scope={props.scope} testID={`${props.testID}.saved.${row.check.checkId}`} />
       ))}
       {saved.unread ? <SurfaceStateCard testID={`${props.testID}.saved.unread`} size="line" kind="unavailable"
         title={t('projects.deployments.monitoring.widgetChecksUnread')}

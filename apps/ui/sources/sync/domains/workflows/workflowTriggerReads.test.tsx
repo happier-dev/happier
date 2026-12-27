@@ -224,7 +224,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
                     checkId: 'app-http', kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
                     binding: { kind: 'healthCheck' }, config: { endpoint: 'http://127.0.0.1:8080/health', expectStatus: 200 },
                     periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1,
-                }] },
+                }], alerts: { channels: [{ channelId: 'happier.outbound-notify/ntfy' }], phases: ['open', 'recovered'] } },
                 filter: null, maximumObservationAgeMs: null,
                 observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
                     machineId: 'alternate', pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, materializationId: 'services',
@@ -320,6 +320,13 @@ describe('Account trigger reads through real Action and Automation owners', () =
             return { path: url.pathname, hostedWorkflowSite: url.searchParams.get('hostedWorkflowSite'), input: request.input };
         });
         await waitForHomeGovernance(() => expect(checkRow()).not.toBeNull());
+        // Alerts says what is chosen now and leads to the check that holds the choice, not to a new check.
+        const alertsRow = 'project-deployments.environment.settings.checks-alerts.alerts';
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Alerts projects.deployments.monitoring.alertChannels'));
+        expect(hook.getCurrent().alerts?.channelCount).toBe(1);
+        const { router } = await import('expo-router');
+        await screen.pressByTestIdAsync(alertsRow);
+        expect(vi.mocked(router.push)).toHaveBeenLastCalledWith(hook.getCurrent().rows[0]?.href);
         const publications = observed.mock.calls.length;
         await act(async () => push(1, healthResultCheckpointKey('production')));
         expect(kvReads()).toBe(1);

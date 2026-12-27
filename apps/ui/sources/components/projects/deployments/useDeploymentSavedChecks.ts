@@ -45,8 +45,16 @@ export function useDeploymentSavedChecks(
             ...(homeChecks ?? []).flatMap(home => home.source.checks.map(check => row({ ...home, observer: null }, check, observedHomeCheck(home, check.checkId)))),
         ];
     }, [sources, homeChecks, environmentId, environmentName, result]);
+    // Each check source holds its own alert choice; a check's page is where that choice is changed.
+    const alerts = React.useMemo(() => {
+        const choosing = [...(sources ?? []), ...(homeChecks ?? [])].filter(({ source }) => source.alerts !== undefined);
+        return choosing.length === 0 ? null : {
+            channelCount: new Set(choosing.flatMap(({ source }) => (source.alerts?.channels ?? []).map(channel => JSON.stringify(channel)))).size,
+            href: rows.find(({ source }) => choosing.some(({ triggerId }) => triggerId === source.triggerId))?.href,
+        };
+    }, [sources, homeChecks, rows]);
     return { status: snapshot?.definitions.status ?? 'loading', failure: snapshot?.definitions.failure,
-        unread: snapshot !== undefined && savedChecksUnread(snapshot), rows, retry };
+        unread: snapshot !== undefined && savedChecksUnread(snapshot), rows, alerts, retry };
 }
 
 export function useDeploymentSavedCheckSnapshot(
