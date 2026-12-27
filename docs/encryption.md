@@ -947,6 +947,11 @@ or a Run stored as Plain, stays readable and ends the claim with
 `waiting_for_keys`. The same rule applies where a computer passes on Run content
 by itself: to the Session that started the Run, as an automatic reply, or to
 close a preview. An Account mode change seals the copies of existing Runs the same way.
+In 0.3 development, the App also converts a retained Workflow Run's ordered
+step destination rows with their root invocation. The Home writes both in the
+Account conversion transaction. The digest stays valid because it covers the
+opened step content. Runs with these rows require matching App and Home builds
+for conversion.
 A predecessor Home's true currentness-route 404 may fall back to its mode route
 for descriptive mode only. That fallback never grants a currentness identity.
 Artifact owner reads compare stored mode with this admitted mode. Signed Artifact

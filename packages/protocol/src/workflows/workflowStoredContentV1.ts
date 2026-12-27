@@ -456,6 +456,19 @@ function digestWorkflowDestinations(destinations: readonly WorkflowRunDestinatio
   return bytesToHex(sha256(new TextEncoder().encode(createCanonicalJsonSigningInput(destinations))));
 }
 
+export function sealWorkflowDestinationProgressV1(params: Readonly<{
+  accountId: string;
+  runId: string;
+  ordinal: number;
+  content: WorkflowRunDestinationProgressV1;
+}> & WorkflowStoredEnvelopeSealModeV1): string {
+  const { accountId, runId, ordinal, content } = params;
+  const binding = { v: 1 as const, purpose: 'run_destination' as const, accountId, runId, ordinal };
+  return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowStoredEnvelopeV1({
+    ...params, binding, payload: { v: 2, binding, content },
+  }));
+}
+
 export function prepareWorkflowDestinationPublicationV1(params: Readonly<{
   accountId: string;
   runId: string;
@@ -466,19 +479,15 @@ export function prepareWorkflowDestinationPublicationV1(params: Readonly<{
   progress: WorkflowProgressEnvelopeV1;
   destinationWrites: readonly WorkflowRunDestinationWriteV1[];
 }> {
-  const { accountId, runId, progress, previous, changedDestinationOrdinals } = params;
+  const { progress, previous, changedDestinationOrdinals } = params;
   const stepProgress = progress.stepProgress;
   if (!stepProgress?.destinations) return { progress, destinationWrites: [] };
   const { destinations, ...counts } = stepProgress;
   const old = previous?.destinationSnapshotDigest ? previous.stepProgress?.destinations : undefined;
   if (old && old.length !== destinations.length) throw new Error('workflow_destination_catalog_changed');
-  const sealOrdinal = (ordinal: number): WorkflowRunDestinationWriteV1 => {
-    const content = destinations[ordinal]!;
-    const binding = { v: 1 as const, purpose: 'run_destination' as const, accountId, runId, ordinal };
-    return { ordinal, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowStoredEnvelopeV1({
-      ...params, binding, payload: { v: 2, binding, content },
-    })) };
-  };
+  const sealOrdinal = (ordinal: number): WorkflowRunDestinationWriteV1 => ({
+    ordinal, contentEnvelope: sealWorkflowDestinationProgressV1({ ...params, ordinal, content: destinations[ordinal]! }),
+  });
   const destinationWrites = old && changedDestinationOrdinals !== undefined
     ? [...new Set(changedDestinationOrdinals)]
       .filter((ordinal) => Number.isInteger(ordinal) && ordinal >= 0 && ordinal < destinations.length)

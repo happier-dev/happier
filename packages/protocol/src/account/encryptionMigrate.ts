@@ -107,6 +107,7 @@ import {
 import {
   WorkflowRunAutomationOriginV1Schema,
   WorkflowRunDirectOriginV1Schema,
+  WorkflowRunDestinationWriteV1Schema,
   WorkflowRunInvocationIndexV1Schema,
 } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
@@ -385,6 +386,9 @@ const AutomationsMigrationItemSchema = lazyZodSchema(() => z.strictObject({
     triggerDefinitionEnvelopes: AutomationTriggerDefinitionEnvelopesMigrationSchema,
   }));
 
+const WorkflowDestinationMigrationEnvelopesSchema = lazyZodSchema(() =>
+  z.array(WorkflowRunDestinationWriteV1Schema.shape.contentEnvelope));
+
 /**
  * One immutable retained-Run private-content transition. Run
  * revision is the canonical monotonic Run-row currentness boundary;
@@ -403,6 +407,7 @@ export const AccountEncryptionMigrateWorkflowRunDirectiveSchema = lazyZodSchema(
     expectedContentRevision: WorkflowRunInvocationIndexV1Schema.shape.contentRevision,
     sourceContentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
     contentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
+    destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
   })),
 }));
 export type AccountEncryptionMigrateWorkflowRunDirective = z.infer<typeof AccountEncryptionMigrateWorkflowRunDirectiveSchema>;
@@ -463,6 +468,7 @@ export const AccountEncryptionMigrateAutomationsInventoryResponseSchema = lazyZo
       invocations: z.array(z.strictObject({
         index: WorkflowRunInvocationIndexV1Schema,
         contentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
+        destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
       })),
     })),
   }))).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS)),

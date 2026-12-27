@@ -1238,7 +1238,7 @@ function validateWorkflowDestinationWrites(params: Readonly<{
     }
 }
 
-async function writeWorkflowDestinationsInTx(tx: Tx, rootRecordId: string, writes: readonly WorkflowRunDestinationWriteV1[]) {
+export async function writeWorkflowDestinationsInTx(tx: Tx, rootRecordId: string, writes: readonly WorkflowRunDestinationWriteV1[]) {
     if (writes.length === 1) {
         const [write] = writes;
         await tx.workflowRunDestination.upsert({
@@ -1248,7 +1248,7 @@ async function writeWorkflowDestinationsInTx(tx: Tx, rootRecordId: string, write
         });
         return;
     }
-    // Callers hold the Run publication lock and have won the root revision CAS.
+    // The caller has fenced publication and won the root revision CAS.
     // Replace only the named ordinals before the transaction exposes the new root.
     for (const rows of portableQueryChunks({ values: writes, bindingsPerValue: 3 })) {
         await tx.workflowRunDestination.deleteMany({

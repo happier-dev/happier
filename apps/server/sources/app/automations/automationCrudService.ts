@@ -44,7 +44,7 @@ import {
     assertWorkflowStoredEnvelopeOuterForMode,
     WorkflowStoredContentError,
 } from "@/app/workflows/runs/storedContent";
-import { invocationSelect, projectInvocation, type InvocationRow } from "@/app/workflows/workflowRunService";
+import { invocationSelect, projectInvocation, writeWorkflowDestinationsInTx, type InvocationRow } from "@/app/workflows/workflowRunService";
 import {
     readWorkflowRunKeyProjectionsInTx,
     replaceWorkflowRunKeyEnvelopesInTx,
@@ -53,7 +53,7 @@ import {
 import { ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS, ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, AccountEncryptionMigrateAutomationsDirectiveSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCloudGscTargetSchema, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import { AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
@@ -2799,12 +2799,16 @@ function isPreCutWorkflowMigrationRun(row: AutomationAccountEncryptionMigrationR
         && envelope.v !== null && !Array.isArray(envelope.v) && envelope.v.v === 1;
 }
 
+type MigrationInvocationRow = InvocationRow & {
+    destinations: WorkflowRunDestinationWriteV1[];
+};
+
 async function loadWorkflowRunInvocationsByRunIdInTx(
     tx: Tx,
     runIds: readonly string[],
     options?: Readonly<{ ordered?: boolean }>,
-): Promise<Map<string, InvocationRow[]>> {
-    const byRunId = new Map<string, InvocationRow[]>();
+): Promise<Map<string, MigrationInvocationRow[]>> {
+    const byRunId = new Map<string, MigrationInvocationRow[]>();
     if (runIds.length === 0) return byRunId;
     const uniqueRunIds = [...new Set(runIds)];
     for (const chunk of automationPortableQueryChunks({
@@ -2815,7 +2819,10 @@ async function loadWorkflowRunInvocationsByRunIdInTx(
         const rows = await tx.workflowRunInvocation.findMany({
             where: { runId: { in: [...chunk] } },
             ...(options?.ordered ? { orderBy: [{ sequence: "asc" }, { id: "asc" }] } : {}),
-            select: invocationSelect,
+            select: {
+                ...invocationSelect,
+                destinations: { select: { ordinal: true, contentEnvelope: true }, orderBy: { ordinal: "asc" } },
+            },
         });
         for (const row of rows) {
             const existing = byRunId.get(row.runId);
@@ -2885,6 +2892,12 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
                 raw: invocation.contentEnvelope,
                 binding: workflowInvocationStoredBinding(params.accountId, invocation),
             });
+            for (const { ordinal, contentEnvelope } of invocation.destinations) {
+                assertWorkflowStoredEnvelopeOuterForMode({
+                    raw: contentEnvelope, mode: fence.account.currentness.encryptionMode,
+                    binding: { v: 1, purpose: "run_destination", accountId: params.accountId, runId: row.id, ordinal },
+                });
+            }
         }
         if (row.workflowCustodyState !== null && row.workflowAcceptedSnapshotEnvelope !== null) {
             workflowKeyCensusRunIds.push(row.id);
@@ -2916,6 +2929,9 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
                     keyCensus: keyCensusByRunId.get(row.id)!,
                     invocations: invocations.map((invocation) => ({
                         index: projectInvocation(invocation), contentEnvelope: invocation.contentEnvelope,
+                        ...(invocation.destinations.length ? {
+                            destinationEnvelopes: invocation.destinations.map(({ contentEnvelope }) => contentEnvelope),
+                        } : {}),
                     })),
                 },
             } : {}),
@@ -4077,7 +4093,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
     const targetTriggerDefinitionsById = new Map<string, ReturnType<
         typeof validateAutomationTriggerDefinitionMigrationCandidate
     >>();
-    const workflowInvocationsByRunId = new Map<string, InvocationRow[]>();
+    const workflowInvocationsByRunId = new Map<string, MigrationInvocationRow[]>();
     const workflowRunIds = runRows
         .filter((row) => runsById.get(row.id)!.workflow !== undefined
             && row.workflowCustodyState !== null
@@ -4110,6 +4126,9 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         }
         for (const invocation of invocations) {
             const target = byId.get(invocation.id)!;
+            if (invocation.destinations.length !== (target.destinationEnvelopes?.length ?? 0)) {
+                return { status: "migration_incomplete" };
+            }
             if (invocation.contentEnvelope !== target.sourceContentEnvelope
                 || invocation.contentRevision.toString() !== target.expectedContentRevision) {
                 throw new AutomationAccountEncryptionMigrationConflictError();
@@ -4194,7 +4213,15 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                     for (const invocation of workflowInvocationsByRunId.get(row.id)!) {
                         const binding = workflowInvocationStoredBinding(params.accountId, invocation);
                         assertWorkflowStoredEnvelopeOuterForMode({ raw: invocation.contentEnvelope, mode: sourceMode!, binding });
-                        assertWorkflowStoredEnvelopeOuterForMode({ raw: byId.get(invocation.id)!.contentEnvelope, mode: params.toMode, binding });
+                        const target = byId.get(invocation.id)!;
+                        assertWorkflowStoredEnvelopeOuterForMode({ raw: target.contentEnvelope, mode: params.toMode, binding });
+                        for (const [index, { ordinal, contentEnvelope }] of invocation.destinations.entries()) {
+                            if (ordinal !== index) throw new WorkflowStoredContentError("invalid_input");
+                            const destinationBinding = { v: 1 as const, purpose: "run_destination" as const,
+                                accountId: params.accountId, runId: row.id, ordinal };
+                            assertWorkflowStoredEnvelopeOuterForMode({ raw: contentEnvelope, mode: sourceMode!, binding: destinationBinding });
+                            assertWorkflowStoredEnvelopeOuterForMode({ raw: target.destinationEnvelopes![index]!, mode: params.toMode, binding: destinationBinding });
+                        }
                     }
                 }
             }
@@ -4325,6 +4352,10 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                         contentRevision: { increment: 1 }, updatedAt: new Date() },
                 });
                 if (result.count !== 1) throw new AutomationAccountEncryptionMigrationConflictError();
+                if (invocation.destinationEnvelopes?.length) {
+                    await writeWorkflowDestinationsInTx(params.tx, invocation.id,
+                        invocation.destinationEnvelopes.map((contentEnvelope, ordinal) => ({ ordinal, contentEnvelope })));
+                }
             }
             try {
                 await replaceWorkflowRunKeyEnvelopesInTx(params.tx, {
@@ -4523,7 +4554,10 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
                 for (const invocation of invocations) {
                     const target = byId.get(invocation.id);
                     if (!target || invocation.contentRevision !== BigInt(target.expectedContentRevision) + 1n
-                        || invocation.contentEnvelope !== target.contentEnvelope) return { status: "mismatch" };
+                        || invocation.contentEnvelope !== target.contentEnvelope
+                        || invocation.destinations.length !== (target.destinationEnvelopes?.length ?? 0)
+                        || invocation.destinations.some(({ ordinal, contentEnvelope }, index) =>
+                            ordinal !== index || contentEnvelope !== target.destinationEnvelopes?.[index])) return { status: "mismatch" };
                     assertWorkflowStoredEnvelopeOuterForMode({ raw: invocation.contentEnvelope,
                         mode: params.toMode, binding: workflowInvocationStoredBinding(params.accountId, invocation) });
                 }
