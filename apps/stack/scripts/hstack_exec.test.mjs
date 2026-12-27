@@ -309,6 +309,13 @@ test('a run that names more than three test files goes to a worker, and stays he
   assert.equal(where('--', 'echo', ...files.slice(1), '--maxWorkers=2'), 'here');
   assert.equal(where('--', 'echo', ...files), 'worker');
   assert.equal(where('--local', '--', 'echo', ...files), 'here');
+  // On a busy host even one named test file goes to a worker.
+  execFileSync('git', ['config', 'happier.directTestMaxLoad', '999999'], { cwd: repo });
+  assert.equal(where('--', 'echo', files[0]), 'here');
+  execFileSync('git', ['config', 'happier.directTestMaxLoad', '0'], { cwd: repo });
+  assert.equal(where('--', 'echo', files[0]), 'worker');
+  assert.equal(where('--', 'echo', 'no-test-file'), 'here');
+  assert.equal(where('--local', '--', 'echo', files[0]), 'here');
 });
 
 test('a checkout without packages of its own runs with those of the main one, and with its own sources', t => {

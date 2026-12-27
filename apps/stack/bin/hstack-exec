@@ -75,6 +75,12 @@ parse() {
   if [ "$where$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
     if [ "$named" -gt 3 ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
+    # happier.directTestMaxLoad: at or above this one-minute load, named tests go to a worker too.
+    busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
+    load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
+    if [ "$where" = here ] && [ "$named" -gt 0 ] && [ -n "$busy" ] && [ -n "$load" ] && [ "$load" -ge "$busy" ]; then
+      say "load $load is at or above $busy; the named tests run on a worker, here with --local"; where=worker target=''
+    fi
   fi
   if [ -n "$base" ] && [ "$where" = here ]; then
     if [ "${HSTACK_RUNNING-}" = worker ]; then say '--base and --patch start a run on a worker, not inside one'; exit 64; fi
