@@ -628,8 +628,8 @@ device, such as one by the Session's Agent, can only name an account or own Agen
 before; the default, or another account, is refused with `connected_account_not_lent`.
 
 For a Run in their own Session, a guest with Full access can choose a Saved Secret or
-a Preset with a Saved Secret binding. The App seals the selected start environment for
-that Machine in `runSignIns`. The daemon puts only
+a Preset with a Saved Secret binding. The App and the guest's enrolled terminal seal
+the selected start environment for that Machine in `runSignIns`. The daemon puts only
 the matching environment in the same private handover it uses for a Review key. The
 Session consumes it for that one request from the person. The Run registers the
 selected values for transcript redaction before launching the Agent. Attached and

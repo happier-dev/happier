@@ -16,7 +16,7 @@ import { resolveTokenStartContext } from '../tokenStartContext';
 import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isHomeAdmittedPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
 import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -276,7 +276,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   const isPersonRunStart = (opts?: ExecutionRunActionTransportOptions) => {
     const runtime = opts?.runtimeAccountContext;
     return runtime && !runtime.actionRequestAttributionV1 && opts?.workDepth === undefined
-      && isHomeAdmittedPresentUserHostInvocation(runtime, EXECUTION_RUN_START_ACTION_ID_V1);
+      && (isHomeAdmittedPresentUserHostInvocation(runtime, EXECUTION_RUN_START_ACTION_ID_V1)
+        || isTypedTerminalCommand(runtime, EXECUTION_RUN_START_ACTION_ID_V1));
   };
 
   const readAdmittedResumeContext = (sessionId: string, opts?: ExecutionRunActionTransportOptions) => {
@@ -323,8 +324,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const environments = requester.runSignIns?.startEnvironments;
     const canLend = startsEncryptedForeignRunV1(binding) && isAdmittedForSessionHere(sessionId, opts)
       && !binding.sessionActionSource && !binding.workflowActionOrigin;
-    const startEnvironment = canLend && start && 'authentication' in binding && binding.authentication.kind === 'account'
-      && opts?.workDepth === undefined
+    const startEnvironment = canLend && start && isPersonRunStart(opts)
       ? selectRunStartEnvironmentV1(environments, {
         profileId: start.launchProfileId, secretReferenceOverlay: start.secretReferenceOverlay,
       })

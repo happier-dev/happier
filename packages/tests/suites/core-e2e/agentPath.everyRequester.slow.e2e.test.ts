@@ -457,6 +457,27 @@ describe('one message from the person who asks to the Agent and back', () => {
     },
   );
 
+  it.each(['a picked Saved Secret', 'a Preset binding'] as const)(
+    'starts a guest Run from their terminal with %s', async variant => {
+      const { askers } = computers.encrypted;
+      const { person } = askers['another person'];
+      const terminal = await person.actionsFromEnrolledCli(await fixture.enrollDaemon(person, { env: FEATURES }));
+      const sessionId = sessions.get(person);
+      expect(sessionId).toBeDefined();
+      const key = `${SYNTHETIC_CREDENTIAL_MARKER}${randomUUID()}`;
+      const selection = variant === 'a Preset binding'
+        ? await saveBoundPreset(person, key, 'Terminal Agent Preset') : await selectOwnAgentKey(person, key);
+      const instructions = `path-message-${randomUUID()}`;
+      const started = await terminal.execute('execution.run.start', {
+        ...selection, sessionId, intent: 'agent', backendTarget: agentTarget, instructions, modelSelection: null,
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      });
+      if (!started.ok) throw new Error(`Terminal start refused: ${JSON.stringify(started)}`);
+      const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+      await verifySelectedKey(['execution.run.get', { sessionId, runId, includeStructured: true }], person, instructions, key);
+    },
+  );
+
   it("uses the guest's selected Saved Secret for a Workflow Role's Run", async () => {
     const { askers, machine } = computers.encrypted;
     const { person } = askers['another person'];
