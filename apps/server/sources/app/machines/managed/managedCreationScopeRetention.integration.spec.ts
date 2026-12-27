@@ -36,7 +36,7 @@ describe('creation scope retention at the real archive owner', () => {
     let harness: LightSqliteHarness;
     const homeId = 'srv_creation_scope_retention';
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-scope-retention-',
-        env: { HAPPIER_SERVER_IDENTITY_ID: homeId } }); }, 120_000);
+        env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } }); }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
     it('admits bound local birth only on its controller and reserves the guest until that Session is archived', async () => {

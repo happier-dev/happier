@@ -868,7 +868,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
-    id: TEAM_COMPUTE_ACTION_IDS_V1.set, approval: { result: 'required' },
+    id: TEAM_COMPUTE_ACTION_IDS_V1.set, approval: { result: 'required', flow: 'deferred' },
     title: 'Save Team compute providers', description: 'Save the start order, state and limits for the Team.',
     safety: 'danger', changesAccount: true, sideEffectClass: 'write',
     cliPath: ['teams', 'compute', 'providers', 'set'], path: '/v1/teams/compute/providers/set',
@@ -912,7 +912,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
-    id: TEAM_COMPUTE_ACTION_IDS_V1.remove, approval: { result: 'required' },
+    id: TEAM_COMPUTE_ACTION_IDS_V1.remove, approval: { result: 'required', flow: 'deferred' },
     title: 'Remove a Team compute provider', description: 'Remove a Team provider after all its computers are gone.',
     safety: 'danger', changesAccount: true, sideEffectClass: 'write',
     cliPath: ['teams', 'compute', 'providers', 'remove'], path: '/v1/teams/compute/providers/remove',
@@ -933,7 +933,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('limit', 'Page size', { widget: 'integer' })] },
   }),
   homeDomainActionRow({
-    id: TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, approval: { result: 'required' },
+    id: TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, approval: { result: 'required', flow: 'deferred' },
     title: 'Stop a Team provider computer', description: 'Stop the computer and keep its files.',
     safety: 'danger', changesAccount: true, sideEffectClass: 'write',
     cliPath: ['teams', 'compute', 'machines', 'stop'], path: '/v1/teams/compute/machines/stop',
@@ -941,7 +941,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { fields: [TEAM_ID_FIELD, approvalField('managedId', 'Managed machine ID', { required: true })] },
   }),
   homeDomainActionRow({
-    id: TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, approval: { result: 'required' },
+    id: TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, approval: { result: 'required', flow: 'deferred' },
     title: 'Delete a Team provider computer', description: 'Delete the computer from the provider, including its local files.',
     safety: 'danger', changesAccount: true, sideEffectClass: 'danger', irreversible: true,
     confirmVerb: { key: 'common.delete', fallback: 'Delete' },

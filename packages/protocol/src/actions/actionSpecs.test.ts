@@ -442,6 +442,9 @@ const TEAM_NON_REFRESHABLE_DANGER_ACTION_ID_SET = new Set<ActionId>([
   TEAM_SETUP_RUN_ACTION_ID_V1,
   // Preparation returns partial outcomes from the answering app's captured encryption owner.
   'teams.members.history.prepare',
+  // The key lives only in the open request and is never kept for a later answer.
+  'teams.compute.providers.connect',
+  'teams.compute.providers.key.replace',
   'teams.credentials.test',
   'teams.credentials.externalKeys.create',
   'teams.credentials.externalKeys.authorize',
