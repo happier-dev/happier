@@ -1,5 +1,4 @@
 import type { WorkspaceManifest } from '@happier-dev/protocol';
-import type { ScmBackendRegistry } from '@/scm/registry';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 import { hashWorkspaceFile } from '../workspaceExportPackaging/hashWorkspaceFile';
@@ -8,7 +7,6 @@ import { stageWorkspaceDirectory, type StagedWorkspaceDirectory } from './stageW
 import { materializeStagedWorkspaceFileEntry } from './stageWorkspaceFileEntry';
 import { stageWorkspaceFileBlobFromFile, type StagedWorkspaceFileBlob } from './stageWorkspaceFileBlob';
 import { stageWorkspaceSymlink, type StagedWorkspaceSymlink } from './stageWorkspaceSymlink';
-import { verifyStagedWorkspace, type VerifyStagedWorkspaceResult } from './verifyStagedWorkspace';
 
 const STAGE_CONCURRENCY = 16;
 
@@ -20,7 +18,6 @@ export type StageWorkspaceEntriesResult = Readonly<{
     stagedDirectories: readonly StagedWorkspaceDirectory[];
     stagedSymlinks: readonly StagedWorkspaceSymlink[];
     stagedBlobs: readonly StagedWorkspaceFileBlob[];
-    verification: VerifyStagedWorkspaceResult;
 }>;
 
 export type WorkspaceExportBlobProvider = Readonly<{
@@ -33,7 +30,6 @@ export async function stageWorkspaceEntries(params: Readonly<{
     stagingRoot: WorkspaceStagingRoot;
     expectedManifest: WorkspaceManifest;
     blobProvider?: WorkspaceExportBlobProvider;
-    scmRegistry?: ScmBackendRegistry;
     assertCanContinue?: () => Promise<void>;
 }>): Promise<StageWorkspaceEntriesResult> {
     const fileEntries = params.expectedManifest.entries.filter(
@@ -124,19 +120,10 @@ export async function stageWorkspaceEntries(params: Readonly<{
         },
     );
 
-    const verification = await verifyStagedWorkspace({
-        workspaceDirectory: params.stagingRoot.workspaceDirectory,
-        blobsDirectory: params.stagingRoot.blobsDirectory,
-        expectedManifest: params.expectedManifest,
-        expectedBlobDigests: uniqueBlobDigests,
-        scmRegistry: params.scmRegistry,
-    });
-
     return {
         stagedDirectories,
         stagedSymlinks,
         stagedBlobs,
-        verification,
     };
 }
 

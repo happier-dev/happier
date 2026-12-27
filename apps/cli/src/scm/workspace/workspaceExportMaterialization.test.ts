@@ -1,17 +1,20 @@
 import { spawn } from 'node:child_process';
 import { access, chmod, lstat, mkdtemp, mkdir, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { createScmBackendRegistry } from '@/scm/registry';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { computeWorkspaceSyncRootFingerprint, readWorkspaceSyncRootObjectIdentity } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import { buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries } from './workspaceExportArtifacts';
+import { WORKSPACE_TRANSFER_STAGING_ROOT_PREFIX } from './workspaceExportStaging/createWorkspaceStagingRoot';
 import {
     abortWorkspaceTargetMaterializationAfterFailure,
     beginWorkspaceTargetMaterialization,
@@ -33,6 +36,11 @@ const naming = {
     stagingIdPrefix: 'staging',
 } as const;
 const registry = createScmBackendRegistry([]);
+
+function isStagedWorkspaceRoot(path: string): boolean {
+    return basename(path) === 'workspace' && basename(dirname(path)).startsWith(WORKSPACE_TRANSFER_STAGING_ROOT_PREFIX);
+}
+
 describe('workspace export materialization custody', () => {
     it.each([false, true])('refuses unavailable source integration metadata and restores the existing target (Git=%s)', async git => {
         const fixture = await mkdtemp(join(tmpdir(), 'workspace-export-missing-backend-'));
@@ -63,17 +71,65 @@ describe('workspace export materialization custody', () => {
             const built = await buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries({
                 entries: ['context.txt', ...Object.keys(links)].map(relativePath => ({ relativePath, sourcePath: join(source, relativePath) })),
             });
-            const materialized = await materializeWorkspaceExportArtifactsWithScmWorkspace({
+            let stagingRootReads = 0;
+            const materialized = await runWithWorkspaceSource({
+                ...localWorkspaceSource,
+                async readdir(path) {
+                    if (isStagedWorkspaceRoot(path)) stagingRootReads += 1;
+                    return await localWorkspaceSource.readdir(path);
+                },
+            }, () => materializeWorkspaceExportArtifactsWithScmWorkspace({
                 workspaceExportArtifacts: built.workspaceExportArtifacts,
                 targetPath: target,
                 conflictPolicy: 'replace_existing',
                 blobProvider: built.blobProvider,
                 registry,
                 naming,
-            });
+            }));
             await expect(readFile(join(target, 'read-context'), 'utf8')).resolves.toBe('context');
+            expect(stagingRootReads).toBe(1);
             for (const [name, destination] of Object.entries(links)) await expect(readlink(join(target, name))).resolves.toBe(destination);
             await materialized.custody.commit();
+        } finally {
+            await rm(fixture, { recursive: true, force: true });
+        }
+    });
+
+    it('refuses changed staged bytes before moving the existing target', async () => {
+        const fixture = await mkdtemp(join(tmpdir(), 'workspace-export-drift-'));
+        const source = join(fixture, 'source.txt');
+        const target = join(fixture, 'target');
+        const original = join(target, 'keep.txt');
+        try {
+            await mkdir(target);
+            await writeFile(original, 'original');
+            await writeFile(source, 'good');
+            const built = await buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries({
+                entries: [{ relativePath: 'new.txt', sourcePath: source }],
+            });
+            const originalContentsDuringScan: string[] = [];
+            await expect(runWithWorkspaceSource({
+                ...localWorkspaceSource,
+                async readdir(path) {
+                    if (isStagedWorkspaceRoot(path)) {
+                        const stagedFile = join(path, 'new.txt');
+                        expect(await readFile(stagedFile, 'utf8')).toBe('good');
+                        await writeFile(stagedFile, 'bad!');
+                        originalContentsDuringScan.push(await readFile(original, 'utf8'));
+                    }
+                    return await localWorkspaceSource.readdir(path);
+                },
+            }, () => materializeWorkspaceExportArtifactsWithScmWorkspace({
+                workspaceExportArtifacts: built.workspaceExportArtifacts,
+                targetPath: target,
+                conflictPolicy: 'replace_existing',
+                blobProvider: built.blobProvider,
+                registry,
+                naming,
+            }))).rejects.toThrow();
+            expect(originalContentsDuringScan).toEqual(['original']);
+            await expect(readFile(original, 'utf8')).resolves.toBe('original');
+            await expect(readdir(target)).resolves.toEqual(['keep.txt']);
         } finally {
             await rm(fixture, { recursive: true, force: true });
         }
