@@ -24,9 +24,14 @@ let nextId = 1;
 let sentOutcome = false;
 const abortController = new AbortController();
 
+function encodeStdioMessage(payload) {
+  // A subprocess may leave inherited stdout in the middle of a log line.
+  return '\n' + JSON.stringify(payload) + '\n';
+}
+
 function sendMessage(payload, cb) {
   if (useStdioIpc) {
-    process.stdout.write(JSON.stringify(payload) + '\n', cb);
+    process.stdout.write(encodeStdioMessage(payload), cb);
     return;
   }
   if (typeof process.send !== 'function' || !process.connected) {
@@ -190,7 +195,7 @@ if (useStdioIpc) {
   process.once('exit', (exitCode) => {
     if (sentOutcome) return;
     try {
-      writeSync(process.stdout.fd, JSON.stringify({ type: 'exit', exitCode }) + '\n');
+      writeSync(process.stdout.fd, encodeStdioMessage({ type: 'exit', exitCode }));
     } catch {
       // The parent can still observe process exit if the output pipe already closed.
     }

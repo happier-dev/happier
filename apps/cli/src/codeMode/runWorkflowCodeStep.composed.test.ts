@@ -419,17 +419,25 @@ describe('runWorkflowCodeStep', () => {
       spawn: spawnSpy,
     };
     const result = await runWorkflowCodeStep({
-      code: 'return { outcome: "continue", summary: "ran-in-sandbox" };',
+      code: `
+        const { spawnSync } = process.getBuiltinModule('node:child_process');
+        const child = spawnSync(process.execPath, ['-e', 'process.stdout.write("progress without newline")'], {
+          stdio: ['ignore', 'inherit', 'inherit'],
+        });
+        if (child.status !== 0) throw child.error ?? new Error('Progress subprocess failed');
+        return { outcome: 'continue', summary: 'ran-in-sandbox' };
+      `,
       placement: 'sandbox',
       workspaceSource,
       connection,
       timeoutMs: 10_000,
     });
     expect(spawnSpy).toHaveBeenCalledTimes(1);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.output).toEqual({ outcome: 'continue', summary: 'ran-in-sandbox' });
-    }
+    expect(result).toMatchObject({
+      ok: true,
+      output: { outcome: 'continue', summary: 'ran-in-sandbox' },
+      logs: 'progress without newline\n',
+    });
   });
 
   it.each(['machine', 'sandbox'] as const)('settles a %s worker while a descendant retains stdio', async (placement) => {
