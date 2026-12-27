@@ -134,6 +134,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
     let unresolvedConversations: readonly UnresolvedExternalConversation[] = [];
     const collector = createNativeUsageCollector({
         authority: input.authority, storage: input.storage, budgetRegistry: input.budgetRegistry,
+        workAttribution: { ...input.authority, installationId: input.installationId },
         ...(input.waitForExternalSessionIdentityBackfill ? {
             nativeSessionLinks: {
                 waitForBackfill: async () => {

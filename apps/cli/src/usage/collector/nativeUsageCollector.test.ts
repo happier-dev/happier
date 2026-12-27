@@ -18,6 +18,7 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
+import { projectMachineWorkSummary } from '@/daemon/machines/machineWorkSummary';
 import { createUsageObservationPublisher, NATIVE_USAGE_UPLOAD_WINDOW_ROWS } from '../createUsageObservationPublisher';
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
 import { type NativeUsageCaptureSource, type LegacyNativeUsageCaptureSource } from './nativeUsageCaptureState';
@@ -114,13 +115,15 @@ describe('consented native accounting collector', () => {
             { ...source, sourceId: 'stopped', sourceKey: 'stopped', consented: false },
         ] });
         const budgetRegistry = new ExecutionBudgetRegistry();
+        const workAttribution = { ...authority, installationId: 'installation' };
+        const guest = { accountId: 'guest-account', displayName: 'Guest' };
         let clock = 1_000;
         const activity = createManagedActivityInventory({ producers: [budgetRegistry.getLiveWorkProducer()], now: () => clock });
         const told: string[] = [];
         let historyChanged = () => {};
         let holdRead: Promise<void> | undefined;
         const collector = createNativeUsageCollector({
-            authority, storage, store, budgetRegistry,
+            authority, storage, store, budgetRegistry, workAttribution,
             discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
             readAccounting: async () => { await holdRead; return { ok: true, value: { outcome: 'unchanged' } }; },
             subscribeSource: async (_source, changed) => { historyChanged = () => changed(); return { dispose() {} }; },
@@ -143,11 +146,23 @@ describe('consented native accounting collector', () => {
             await vi.waitFor(() => expect(new Set(told)).toEqual(new Set(['allowed:complete', 'stopped:stopped'])));
             expect(await activity.readDecision()).toEqual(idle);
 
-            let release!: () => void;
-            holdRead = new Promise(resolve => { release = resolve; });
-            historyChanged();
-            expect(await activity.readDecision()).toEqual({ kind: 'busy', reasons: ['finite'] });
-            release();
+            const readSummary = async () => projectMachineWorkSummary({
+                inventory: await activity.read(), target: workAttribution, custodianAccountId: authority.accountId,
+                requesterIdentities: new Map([[guest.accountId, guest]]),
+            });
+            const guestSummary = { kind: 'current', requesters: [{ ...guest, sessions: 0, tasks: 1, terminals: 0 }] };
+            const read = Promise.withResolvers<void>();
+            holdRead = read.promise;
+            budgetRegistry.tryAcquireExecutionRun('guest-run', undefined, { ...workAttribution, accountId: guest.accountId });
+            try {
+                expect(await readSummary()).toEqual(guestSummary);
+                historyChanged();
+                expect(await activity.readDecision()).toMatchObject({ kind: 'busy', reasons: expect.arrayContaining(['finite']) });
+                expect(await readSummary()).toEqual(guestSummary);
+            } finally {
+                read.resolve();
+                budgetRegistry.releaseExecutionRun('guest-run');
+            }
             await collector.flushPending();
             await vi.waitFor(async () => expect(await activity.readDecision()).toEqual({ kind: 'idle', since: 60_000 }));
         } finally {
