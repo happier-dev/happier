@@ -851,7 +851,7 @@ async function createLocalVoiceAccountHarness() {
                     }));
                     if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                     if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({
-                        features: { voice: { enabled: true }, execution: { runs: { enabled: true } },
+                        features: { voice: { enabled: true, daemonInference: { enabled: true } }, execution: { runs: { enabled: true } },
                             machines: { enabled: true, liveStream: { enabled: true, serverRouted: { enabled: true } } } },
                         capabilities: { machines: { liveStream: { serverRouted: { caps: MachineLiveStreamRelayCapsV1Schema.parse({}), disabledReason: null } } },
                             session: { pendingInput: { protocolVersion: 1 } } },

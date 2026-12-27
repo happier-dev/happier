@@ -2,9 +2,9 @@ import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeR
 import { VoiceProviderOperationErrorCodeSchema } from '@happier-dev/protocol/voice/providerOperations';
 import { readMachineRequestReachabilityFailureCodeV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { isBrowserOffline, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { ScopedRpcSocketConnectionTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
-import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { isVoiceHomeUnreachableFailure } from '@/voice/runtime/voiceHomeUnreachableFailure';
 import { DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
 import { prepareDaemonVoiceInferenceSttSource } from '@/voice/input/prepareDaemonVoiceInferenceSttSource';
 import {
@@ -48,14 +48,8 @@ export function resolveRecordedAudioTranscriptionFailureReason(error: unknown): 
   const machineCode = readMachineRequestReachabilityFailureCodeV1(error);
   if (machineCode) return `stt_${machineCode}`;
   const code = readSafeVoiceRuntimeFailureCode(error);
-  const { failureCause } = readSafeVoiceRuntimeFailureFacts(error);
   if (code && RECORDED_AUDIO_STT_FAILURE_CODES.has(code)) return `stt_${code.toLowerCase()}`;
-  if (error instanceof ScopedRpcSocketConnectionTimeoutError
-    || (code === RPC_ERROR_CODES.OUTCOME_UNKNOWN && isBrowserOffline())
-    || code === SERVER_UNREACHABLE_ERROR_CODE
-    || (failureCause && 'errorCode' in failureCause && failureCause.errorCode === SERVER_UNREACHABLE_ERROR_CODE)) {
-    return SERVER_UNREACHABLE_ERROR_CODE;
-  }
+  if (isVoiceHomeUnreachableFailure(error)) return SERVER_UNREACHABLE_ERROR_CODE;
   return 'stt_failed';
 }
 

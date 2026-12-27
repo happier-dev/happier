@@ -318,7 +318,12 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
                 }
             } }).then(
                 () => resolve({ ok: false, reason: 'direct_turn_refused' }),
-                error => resolve({ ok: false, reason: 'direct_turn_refused', errorCode: readSafeVoiceRuntimeFailureCode(error) ?? undefined }),
+                error => resolve({
+                    ok: false,
+                    reason: 'direct_turn_refused',
+                    errorCode: readSafeVoiceRuntimeFailureCode(error) ?? undefined,
+                    details: error && typeof error === 'object' && 'details' in error ? error.details : undefined,
+                }),
             );
         });
     }

@@ -1014,17 +1014,17 @@ function logSessionTranscriptReadFailure(sessionId: string, error: unknown, issu
 }
 
 function createSessionMessageSubmitFailureError(
-    result: Pick<SubmitSessionUserMessageResult, 'errorCode' | 'errorMessage' | 'errorDetail' | 'wakeFailureReceipt'>,
+    result: Pick<SubmitSessionUserMessageResult, 'errorCode' | 'errorMessage' | 'errorDetail' | 'details' | 'wakeFailureReceipt'>,
     fallbackMessage: string,
 ): Error {
-    const { errorCode, errorMessage, errorDetail, wakeFailureReceipt } = result;
+    const { errorCode, errorMessage, errorDetail, details, wakeFailureReceipt } = result;
     const resolvedMessage = errorCode === 'action-conflict'
         ? t('session.pendingMessages.errors.actionConflict')
         : errorMessage ?? fallbackMessage;
     if (!errorCode) return new Error(resolvedMessage);
     return Object.assign(new Error(resolvedMessage, {
         cause: { ok: false, errorCode, error: resolvedMessage },
-    }), { code: errorCode, ...(wakeFailureReceipt ? { details: wakeFailureReceipt } : errorDetail ? { details: { errorDetail } } : {}) });
+    }), { code: errorCode, details: wakeFailureReceipt ?? (errorDetail ? { errorDetail } : details) });
 }
 
 type SyncSocketSessionHydrationReason = SocketSessionHydrationReason;

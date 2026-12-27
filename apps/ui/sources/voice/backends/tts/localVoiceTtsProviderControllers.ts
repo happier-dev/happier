@@ -50,7 +50,7 @@ export type LocalVoiceTtsRequest = Readonly<{
     waitForPlayback?: () => Promise<boolean>;
     /**
      * Surface a non-fallback TTS synthesis/playback failure to the runtime as a
-     * recoverable `tts_failed` machine error. Callers that omit the callback
+     * recoverable machine error. Callers that omit the callback
      * receive the same typed fields on the rejected error.
      */
     onTtsFailed?: (error: VoiceMachineError) => void;
@@ -69,14 +69,16 @@ function isTtsAbortError(error: unknown): boolean {
     return message.includes('aborted') || message.includes('turn_aborted');
 }
 
-/** Report a genuine (non-abort) TTS failure as a recoverable `tts_failed` error. */
+/** Report a genuine (non-abort) TTS failure as a recoverable machine error. */
 export function reportTtsFailure(ctx: LocalVoiceTtsRequest, error: unknown): void {
     if (isTtsAbortError(error)) {
         return;
     }
+    const typed = error instanceof VoiceMachineFailure ? error : null;
+    if (typed && !ctx.onTtsFailed) throw typed;
     const machineError = createVoiceMachineError({
-        kind: 'tts_failed',
-        reason: error instanceof Error && error.message ? error.message : 'tts_failed',
+        kind: typed?.kind ?? 'tts_failed',
+        reason: typed?.code ?? (error instanceof Error && error.message ? error.message : 'tts_failed'),
         cause: error,
     });
     if (ctx.onTtsFailed) {

@@ -1,9 +1,12 @@
-import { readLocalDirectVoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { afterAll } from 'vitest';
 import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import {
     expoSpeechSpeak,
@@ -13,6 +16,9 @@ import {
     loadLocalVoiceEngineWithCompatState,
     registerLocalVoiceEngineHarnessHooks,
     localVoicePendingEnqueue,
+    localVoiceHomeId,
+    machineRpcWithServerScope,
+    readLocalVoiceHttpRequests,
     localVoiceSpeechOutputBoundary,
     localVoiceSpeechTranscription,
     acknowledgeLocalVoicePendingEnqueue,
@@ -21,6 +27,7 @@ import {
     publishLocalVoiceAssistantMessage,
     publishLocalVoiceSubmittedUserMessage,
     setNextRecorderPrepareError,
+    setLocalVoiceHttpResponder,
     waitForLocalVoiceBoundaryEvent,
     waitForLocalVoiceState,
 } from './localVoiceEngine.testHarness';
@@ -43,6 +50,138 @@ describe('local voice engine TTS behavior', () => {
         speechRecStart.mockImplementation(() => emitSpeechRecEvent('audiostart'));
         speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
     }, 180_000);
+
+    async function configureLocalSpeech(ttsProvider: 'device' | 'local_neural' = 'local_neural') {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'direct_session', stt: { ...config.stt, provider: 'device' },
+                tts: { ...config.tts, provider: ttsProvider, autoSpeakReplies: true,
+                    localNeural: { model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
+                        voiceId: 'af_heart', speed: 1, execution: 'daemon' } },
+            } } },
+        } } });
+        return () => {
+            const machines = storage.getState().machines;
+            storage.__setState({ machines: { ...machines, 'machine-1': {
+                ...machines['machine-1'], active: false, presenceProtocolVersion: 1,
+            } } });
+        };
+    }
+
+    it('keeps unsent Voice text when Home refuses the offline computer', async () => {
+        const takeMachineOffline = await configureLocalSpeech('device');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { submitVoiceComposerText } = await import('@/voice/binding/submitVoiceComposerText');
+        const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const { t } = await import('@/text');
+        const account = captureActiveServerAccountScopeLifetime();
+        if (!account) throw new Error('Expected the active Voice Account');
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId('local_conversation');
+        const target = { serverId: localVoiceHomeId, sessionId: 's1' };
+        const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot(), null, {
+            accountScope: account.scope, targetSessionAddress: lifecycle.getAttemptTargetSessionAddress(), conversationScope: null,
+        }));
+        try {
+            await lifecycle.toggle(target);
+            expect(lifecycle.getSnapshot(), JSON.stringify(lifecycle.getSnapshot())).toMatchObject({ status: 'connected', sessionId: 's1' });
+            takeMachineOffline();
+            setLocalVoiceHttpResponder(request => {
+                if (request.path !== `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}/execution-authorization`) return;
+                const refusal = projectExternalActionHttpError('target_unavailable', undefined, undefined, undefined,
+                    undefined, { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+                return Response.json(refusal.payload, { status: refusal.statusCode });
+            });
+            const result = await submitVoiceComposerText({ text: 'Keep my draft', accountScope: account.scope, isCurrent: account.isCurrent });
+            expect(result, readLocalVoiceHttpRequests().map(request => request.path).join(', '))
+                .toEqual({ status: 'rejected', errorCode: 'target_unavailable', message: t('settingsProviders.errors.machineOfflineTitle') });
+            expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+        } finally {
+            unsubscribe();
+            await lifecycle.dispose();
+        }
+    });
+
+    it.each([
+        ['computer disconnected', 'settingsProviders.errors.machineOfflineTitle'],
+        ['Home disconnected', 'sidebarFooter.homeUnreachableTitle'],
+        ['connection broke with the computer still online', 'settingsVoice.local.machineErrors.tts_failed'],
+        ['speech provider failed', 'settingsVoice.local.machineErrors.tts_failed'],
+    ] as const)('shows the reason after speech started and %s', async (failure, messageKey) => {
+        const takeMachineOffline = await configureLocalSpeech();
+        const { t } = await import('@/text');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+        const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
+        const { resolveHomeDisplayLabel } = await import('@/components/settings/server/homeDisplayName');
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const originalRpc = machineRpcWithServerScope.getMockImplementation();
+        const nextSegmentRequested = createDeferred<void>();
+        const finishNextSegment = createDeferred<void>();
+        let nextSegment = 0;
+        machineRpcWithServerScope.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM) return { ok: true, models: [] };
+            if (request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START) {
+                const started = await originalRpc?.(request);
+                return { ...started, segmentCount: 2 };
+            }
+            if (request.method !== RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT) return originalRpc?.(request);
+            if (++nextSegment === 1) {
+                const first = await originalRpc?.(request);
+                return { ...first, event: { ...first.event, segmentCount: 2, isLastSegment: false } };
+            }
+            nextSegmentRequested.resolve();
+            await finishNextSegment.promise;
+            if (failure === 'speech provider failed') return { ok: false, errorCode: 'internal_error' };
+            throw new Error('socket has been disconnected');
+        });
+        localVoicePendingEnqueue.mockImplementationOnce(async request => {
+            await publishLocalVoiceSubmittedUserMessage(request);
+            await publishLocalVoiceAssistantMessage({ sessionId: 's1', id: 'interrupted-reply', text: 'A useful answer.' });
+            return acknowledgeLocalVoicePendingEnqueue(request);
+        });
+        const playback = localVoiceSpeechOutputBoundary.holdNextPlayback('encoded');
+        await localVoiceEngine.toggleLocalVoiceTurn('s1');
+        emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Question', confidence: 0.9, segments: [] }] });
+        const sending = localVoiceEngine.toggleLocalVoiceTurn('s1').catch((error: unknown) => error);
+        try {
+            await Promise.race([playback.started, sending.then(error => {
+                throw new Error(JSON.stringify({ error: String(error), state: localVoiceEngine.getLocalVoiceState(),
+                    methods: machineRpcWithServerScope.mock.calls.map(([request]) => request.method) }));
+            })]);
+            expect(localVoiceEngine.getLocalVoiceState().status).toBe('speaking');
+            await Promise.race([nextSegmentRequested.promise, sending.then(() => { throw new Error('Reply finished before requesting the next segment'); })]);
+            if (failure !== 'connection broke with the computer still online') takeMachineOffline();
+            if (failure === 'Home disconnected') (await getStorage()).__setState({ endpointStatus: 'offline' });
+            finishNextSegment.resolve();
+            playback();
+            await sending;
+            const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+            const presentation = projectVoiceAttemptPresentation({
+                ...snapshot, attemptId: 'interrupted-reply', ended: false,
+                control: resolveVoiceAttemptControl({ status: snapshot.status, startAdmitted: false, canStop: snapshot.canStop,
+                    muted: false, capturing: false, surfaceState: 'error', tone: 'error', sessionId: 's1', hasRecovery: true }),
+                recoveryAction: snapshot.errorRecoveryAction ?? null,
+                recoveryContext: { connectRecoveryTarget: { kind: 'default' }, runtimeRecoveryTarget: null,
+                    attemptSessionId: 's1', startSessionId: 's1', globalStartAuthorized: false },
+                serviceTitle: 'Voice', agentTitle: null, agentMachineLabel: null, homeServerId: localVoiceHomeId,
+            });
+            const expected = messageKey === 'sidebarFooter.homeUnreachableTitle'
+                ? t(messageKey, { home: resolveHomeDisplayLabel(getServerProfileById(localVoiceHomeId), localVoiceHomeId, localVoiceHomeId) })
+                : t(messageKey);
+            expect(presentation.failureMessage, JSON.stringify(snapshot)).toBe(expected);
+        } finally {
+            playback();
+            finishNextSegment.resolve();
+            await localVoiceEngine.stopLocalVoiceSession();
+            await sending;
+        }
+    });
 
     it.each(['End', 'fresh Start'] as const)('keeps finite synthesis visibly pending and drops its late audio after %s', async recovery => {
         const storage = await getStorage();

@@ -33,9 +33,15 @@ import {
     type DaemonVoiceInferenceNormalizationDecision,
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { decodeBase64 } from '@/encryption/base64';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { storage } from '@/sync/domains/state/storage';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
@@ -50,6 +56,9 @@ import {
 import {
     resolveVoiceDiagnosticsCaptureContext,
 } from '@/voice/diagnostics/capturePolicy';
+import { VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
+import { isVoiceHomeUnreachableFailure } from '@/voice/runtime/voiceHomeUnreachableFailure';
+import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
 
 import {
     createDaemonSpeechStreamRpcCompatibilityCarrierAdapter,
@@ -388,7 +397,32 @@ export class DaemonVoiceInferenceClient {
         signal?: AbortSignal | null;
     }>): Promise<DaemonSegmentedTtsSession> {
         const cleanupRpc = this.captureCleanupRpc();
+        const account = captureActiveServerAccountScopeLifetime();
         const machineTarget = await this.resolveMachineTarget();
+        const callTts = async (request: Omit<Parameters<typeof machineRpcWithServerScope>[0], 'machineId'>) => {
+            try {
+                return await this.deps.machineRpcWithServerScope({ ...request, machineId: machineTarget.machineId });
+            } catch (error) {
+                const code = readSafeVoiceRuntimeFailureCode(error);
+                if (isVoiceHomeUnreachableFailure(error)) {
+                    throw new VoiceMachineFailure('provider_error', SERVER_UNREACHABLE_ERROR_CODE, error);
+                }
+                if (code === 'machine_offline') throw new VoiceMachineFailure('tts_failed', code, error);
+                if (code === RPC_ERROR_CODES.OUTCOME_UNKNOWN) {
+                    const scope = account?.isCurrent() ? account.scope : null;
+                    if (scope && isHomeKnownUnreachable(scope.serverId)) {
+                        throw new VoiceMachineFailure('provider_error', SERVER_UNREACHABLE_ERROR_CODE, error);
+                    }
+                    if (scope) {
+                        const machine = resolveServerScopedMachine(storage.getState(), scope.serverId, machineTarget.machineId);
+                        if (machine && resolveMachineReachability(scope, machine) === 'unreachable') {
+                            throw new VoiceMachineFailure('tts_failed', 'machine_offline', error);
+                        }
+                    }
+                }
+                throw error;
+            }
+        };
         const requestId = this.deps.createRequestId();
         const rpcSignal = params.signal ?? null;
         const diagnostics = this.deps.resolveDiagnosticsCaptureContext({
@@ -402,8 +436,7 @@ export class DaemonVoiceInferenceClient {
         }
         const started = parseSchema(
             DaemonVoiceInferenceTtsStreamStartResponseSchema,
-            await this.deps.machineRpcWithServerScope({
-                machineId: machineTarget.machineId,
+            await callTts({
                 method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START,
                 payload: {
                     requestId,
@@ -467,8 +500,7 @@ export class DaemonVoiceInferenceClient {
             next: async () => {
                 const response = parseSchema(
                     DaemonVoiceInferenceTtsStreamNextResponseSchema,
-                    await this.deps.machineRpcWithServerScope({
-                        machineId: machineTarget.machineId,
+                    await callTts({
                         method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT,
                         payload: {
                             streamId: started.streamId,
@@ -502,8 +534,7 @@ export class DaemonVoiceInferenceClient {
             ackSegment: async (segment) => {
                 const response = parseSchema(
                     DaemonVoiceInferenceTtsStreamAckResponseSchema,
-                    await this.deps.machineRpcWithServerScope({
-                        machineId: machineTarget.machineId,
+                    await callTts({
                         method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK,
                         ...(rpcSignal ? { signal: rpcSignal } : {}),
                         payload: {

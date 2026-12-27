@@ -1080,7 +1080,8 @@ async function readNativeTurnMessage(
     // Only speech failed. Keep the native turn and its pending request alive
     // while retiring the failed capture through the usual failure cleanup.
     await surfaceLocalVoiceTurnFailure(
-      sessionId, new VoiceMachineFailure('tts_failed', 'tts_failed', error), admission, captureAttempt,
+      sessionId, error instanceof VoiceMachineFailure ? error : new VoiceMachineFailure('tts_failed', 'tts_failed', error),
+      admission, captureAttempt,
     );
   } finally { noteTtsStopped(); }
   if (!isCurrent() || interrupted) return;

@@ -588,6 +588,7 @@ async function dispatchVoiceTextTurn(
       // Queue/remote cancellation after a playback fault cannot erase its cause.
       // An explicit caller abort still retires the turn quietly.
       if (streamingPlaybackError !== null && !params.signal?.aborted) {
+        if (streamingPlaybackError instanceof VoiceMachineFailure) throw streamingPlaybackError;
         const machineError = classifyVoiceMachineError(streamingPlaybackError, {
           kind: 'tts_failed',
           reason: 'tts_failed',

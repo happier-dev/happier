@@ -89,6 +89,8 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
     const homeUnreachable = isVoiceAttemptHomeUnreachable(input);
     const failureMessage = microphone
         ? [t('settingsVoice.local.machineErrors.mic_permission_denied'), t(microphone.detailKey)].join(' ')
+        : failureKind === 'tts_failed' && presentationReason === 'machine_offline'
+            ? translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey(failureKind, presentationReason), { service: input.serviceTitle })
         : provider ? t(provider.descriptionKey) : connectedService ? t(connectedService.bodyKey)
         // The Home's own words for the same cause, with its name ("Can't reach This Home"), as the page says it.
         : homeUnreachable && input.homeServerId
