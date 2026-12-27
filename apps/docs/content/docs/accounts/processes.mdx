@@ -104,6 +104,10 @@ processes use on the machine now. See how to
 
 What the readings mean:
 
+- **Nothing is running for this session** in About or the Sessions table means the
+  session ended and its machine reports no processes. A session can still be
+  running in a shared process that Happier can't measure separately. That case
+  and a failed reading show **Couldn’t be measured**.
 - **0%** is a real measurement.
 - **Measuring…** means CPU still needs a second observation of the same process.
   Memory can appear first.

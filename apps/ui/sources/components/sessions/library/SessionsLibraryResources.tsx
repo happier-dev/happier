@@ -7,6 +7,7 @@ import { readSessionSummaryMetric, type SessionSummaryLiveTotal } from '@/sync/d
 import { useMachineSessionSummary, useMachineSessionSummaryDemand } from '@/sync/domains/machines/processes/useMachineProcesses';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeCredentialScopeServerId, ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useSessionListRowSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 export type SessionsLibraryResourceMetric = 'cpu' | 'memory';
@@ -172,10 +173,11 @@ const MachineSessionResource = React.memo(function MachineSessionResource(
     const resources = useMachineSessionSummary({ serverId, sessionId, machineId }, {
         demand: false, sameLiveTotal: compareSessionResourceMetric[metric],
     });
+    const sessionActive = useSessionListRowSelector(serverId, sessionId, row => row?.active);
     const { binding, availability } = resources;
     const presentation = availability.kind !== 'live' && resources.reading?.state === 'live'
         ? { ...resources, reading: undefined } : resources;
-    const figures = readSessionResourceFigures(presentation, resources.machineName ?? t('common.unknown'));
+    const figures = readSessionResourceFigures(presentation, resources.machineName ?? t('common.unknown'), sessionActive);
     const figure = figures[metric];
     const value = readSessionSummaryMetric(availability, metric);
     React.useLayoutEffect(() => {

@@ -359,17 +359,22 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
     }
     // A Session in the shared host may have no process of its own. It is running all the same, so it
     // keeps its row; a search over processes has nothing of it to match.
-    if ((!options.candidates || request.sessionId) && !options.onDisclosedMember && !queryLower) for (const root of read.roots) {
-        const native = index.byPid.get(root.pid);
-        if (!root.hostedSession || !root.live || !native || !ownership.has(root.pid) || !equalProcessStart(root.start, native.start)
-            || request.sessionId && !belongsToSession(root.owner, request.sessionId)) continue;
-        const ownerKey = processOwnerKey(root.owner);
-        const identity = rootSource.requesterFor(root.owner, ownerKey);
-        if (!custodian && identity?.accountId !== requester.accountId) { othersWork.add(ownerKey); continue; }
-        if (!identity) { options.onRequesterEvidenceUnavailable?.({ owner: root.owner, reason: 'requester_unavailable' }); continue; }
-        awaitRequesterName(identity);
-        if (pending) pending.rows.push(() => { openOwner(root.owner, ownerKey, identity); });
-        else openOwner(root.owner, ownerKey, identity);
+    if ((!options.candidates || request.sessionId) && !queryLower) {
+        const roots = request.sessionId
+            ? byOwner.get(processOwnerKey({ kind: 'session', sessionId: request.sessionId })) ?? []
+            : read.roots;
+        for (const root of roots) {
+            const native = index.byPid.get(root.pid);
+            if (!root.hostedSession || !root.live || !native || !ownership.has(root.pid) || !equalProcessStart(root.start, native.start)) continue;
+            const ownerKey = processOwnerKey(root.owner);
+            const identity = rootSource.requesterFor(root.owner, ownerKey);
+            if (!custodian && identity?.accountId !== requester.accountId) { othersWork.add(ownerKey); continue; }
+            if (!identity) { options.onRequesterEvidenceUnavailable?.({ owner: root.owner, reason: 'requester_unavailable' }); continue; }
+            awaitRequesterName(identity);
+            if (options.onDisclosedMember) continue;
+            if (pending) pending.rows.push(() => { openOwner(root.owner, ownerKey, identity); });
+            else openOwner(root.owner, ownerKey, identity);
+        }
     }
     const finish = (): MachineProcessesAnswerV1 => {
         // Scoped consumers aggregate typed readings using their retained custody set.

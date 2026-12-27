@@ -6,6 +6,7 @@ import { formatProcessCpu, formatProcessMemory } from '@/components/machines/pro
 import { Item } from '@/components/ui/lists/Item';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useMachineSessionSummary } from '@/sync/domains/machines/processes/useMachineProcesses';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -31,6 +32,7 @@ function MachineSessionAboutResources({ serverId, sessionId, machineId, onOpen }
     Readonly<{ machineId: string }>) {
     const router = useRouter();
     const resources = useMachineSessionSummary({ serverId, sessionId, machineId });
+    const sessionActive = useSessionSelector(sessionId, serverId, session => session?.active);
     const machineName = resources.machineName ?? t('common.unknown');
     const open = React.useCallback(() => {
         if (onOpen) onOpen();
@@ -42,7 +44,7 @@ function MachineSessionAboutResources({ serverId, sessionId, machineId, onOpen }
         { contextKey: sessionAddressKey({ serverId, sessionId }) },
     );
 
-    return <SessionAboutResourcesItem resources={resources} machineName={machineName} onPress={open} />;
+    return <SessionAboutResourcesItem resources={resources} machineName={machineName} sessionActive={sessionActive} onPress={open} />;
 }
 
 /** What About says from one Session summary (lab r3b `info-states`): the value, its qualifier and the reason under it. */
@@ -53,7 +55,7 @@ export type SessionAboutResourcesReading = Pick<ReturnType<typeof useMachineSess
  * One Session summary in words, for every place that shows it (About, the Sessions table): each figure, its qualifier
  * ("Partial", "As of 10:42"), and the reason a figure is missing.
  */
-export function readSessionResourceFigures(resources: SessionAboutResourcesReading, machineName: string) {
+export function readSessionResourceFigures(resources: SessionAboutResourcesReading, machineName: string, sessionActive?: boolean) {
     const reading = resources.reading;
     const total = reading?.state === 'live' ? reading.total : null;
     const memory = total?.memoryBytes;
@@ -75,9 +77,11 @@ export function readSessionResourceFigures(resources: SessionAboutResourcesReadi
         : resources.offline ? t('session.rightPanel.resources.offlineTitle', { machine: machineName })
         : resources.failure?.reason === 'older_happier' ? t('session.rightPanel.resources.olderTitle', { machine: machineName })
         : reading?.state === 'unavailable' && reading.reason === 'monitoring_off' ? t('session.rightPanel.resources.monitoringOffTitle', { machine: machineName })
-        // A Session in the shared process can be running with no attributable measurements.
-        : resources.failure || reading?.state === 'empty' || reading?.state === 'unavailable' || memory?.state === 'unknown' || cpu?.state === 'unknown' && !warming
+        : resources.failure || reading?.state === 'unavailable' || memory?.state === 'unknown' || cpu?.state === 'unknown' && !warming
             ? t('session.rightPanel.resources.couldntBeMeasured')
+        // A Session in the shared process can be running with no attributable measurements.
+        : reading?.state === 'empty' ? t(sessionActive === false
+            ? 'session.rightPanel.resources.emptyTitle' : 'session.rightPanel.resources.couldntBeMeasured')
         : missingCount > 0 ? t('session.rightPanel.resources.notMeasured', { count: missingCount })
         : cpuQualifier && cpu?.state === 'known' && cpu.warmingCount > 0 ? t('session.rightPanel.resources.measuring') : undefined;
     return {
@@ -88,10 +92,10 @@ export function readSessionResourceFigures(resources: SessionAboutResourcesReadi
     };
 }
 
-export function SessionAboutResourcesItem({ resources, machineName, onPress }: Readonly<{
-    resources: SessionAboutResourcesReading; machineName: string; onPress: () => void;
+export function SessionAboutResourcesItem({ resources, machineName, sessionActive, onPress }: Readonly<{
+    resources: SessionAboutResourcesReading; machineName: string; sessionActive?: boolean | undefined; onPress: () => void;
 }>) {
-    const figures = readSessionResourceFigures(resources, machineName);
+    const figures = readSessionResourceFigures(resources, machineName, sessionActive);
     // With no figure the reason is the answer (lab r3b `info-states` "No reading"): one message, not a "—" beside it.
     const noFigure = figures.detail === '—' && figures.reason !== undefined;
     // Nothing explains a missing reading yet: the first one is still on its way (lab r3b `info-states` "Measuring…").

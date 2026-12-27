@@ -4,7 +4,7 @@ import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/p
 import type { ProcessCensusSnapshot } from '@/processes/census/processCensus';
 import { resolveProcessOwnership } from '../ownership/resolveProcessOwnership';
 import { createLeftBehindTracker } from '../leftBehind/leftBehindTracker';
-import { projectMachineProcesses, type ProcessesProjectionOptions, type ProcessRequesterEvidenceFailure } from './projectMachineProcesses';
+import { indexProcessDiscovery, projectMachineProcesses, type ProcessesProjectionOptions, type ProcessRequesterEvidenceFailure } from './projectMachineProcesses';
 import { processRef } from './processRef';
 import { processOwnerKey } from '../ownership/types';
 import { createProcessMetrics } from './processMetrics';
@@ -41,6 +41,27 @@ it('offers Start again only for the exact live root with a retained start owner'
         const answer = projectMachineProcesses(current, request, { accountId: 'owner', custodianAccountId: 'owner' }, options);
         expect(answer.owners.find(row => row.owner.kind === 'service')).toHaveProperty('canStartAgain', restartable);
         expect(MachineProcessesAnswerV1Schema.safeParse(answer).success).toBe(true);
+    }
+});
+
+it('visits no unrelated roots when projecting a shared-host Session from indexed discovery', () => {
+    const read = setup();
+    const host = read.roots[0]!;
+    const hosted = (sessionId: string) => ({ ...host, hostedSession: true as const, owner: { kind: 'session' as const, sessionId } });
+    for (const unrelatedCount of [1, 1000]) {
+        const roots = [...read.roots, hosted('selected'), ...Array.from({ length: unrelatedCount }, (_, i) => hosted(`unrelated-${i}`))];
+        const discovery = indexProcessDiscovery({ ...read, roots });
+        let visits = 0;
+        const countedRoots = roots.map(root => new Proxy(root, {
+            get(target, property, receiver) {
+                if (property === 'hostedSession' && target.owner.kind === 'session' && target.owner.sessionId.startsWith('unrelated-')) visits++;
+                return Reflect.get(target, property, receiver);
+            },
+        }));
+        const answer = projectMachineProcesses({ ...read, roots: countedRoots }, { ...request, sessionId: 'selected' },
+            { accountId: 'owner', custodianAccountId: 'owner' }, { ...options, discovery, candidates: [] });
+        expect(answer.owners).toMatchObject([{ rowId: 'session:selected', hostedSession: true, members: [] }]);
+        expect.soft(visits).toBe(0);
     }
 });
 

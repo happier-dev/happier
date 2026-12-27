@@ -44,6 +44,41 @@ afterEach(async () => {
     await homes.reset();
 });
 
+it.each([
+    ['ended with no processes', false, { state: 'empty' }, 'Nothing is running for this session'],
+    ['hosted with no processes', true, { state: 'empty' }, 'Couldn’t be measured'],
+    ['ended with a read failure', false, { state: 'unavailable', reason: 'read_failed' }, 'Couldn’t be measured'],
+] as const)('uses the same missing measurement reason in About and a Sessions cell when %s', async (_label, active, result, reason) => {
+    const serverId = await homes.addHome({ name: 'Resources Home', serverUrl: 'https://empty-resources.test',
+        serverIdentityId: 'srv_empty_resources', accountId: 'owner', currentAccount: true });
+    await setActiveServer({ serverId, scope: 'tab' });
+    const scope = { serverId, accountId: 'owner' };
+    storage.setState({ profileScope: scope });
+    storage.getState().setSocketStatus('connected');
+    const machine = createHydratedPlainMachineFixture({ id: 'm1', accountId: scope.accountId,
+        machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } });
+    await publishMachineInventoryForTest(scope, [machine]);
+    const sessionId = 's1';
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active,
+        metadata: { machineId: machine.id, path: '/repo', host: 'build-box' } })]);
+    network.execute.mockImplementation(async (input: { payload: { cursor?: string }; signal: AbortSignal }) => {
+        if (input.payload.cursor) return new Promise(resolve =>
+            input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
+        return { changed: true, cursor: 'first', answer: { kind: 'summary', sessions: [{ sessionId, result }] } };
+    });
+
+    const screen = await renderScreenWithHappierUi(<>
+        <SessionAboutResources serverId={serverId} sessionId={sessionId} />
+        <SessionsLibraryResource rowKey={sessionId} serverId={serverId} sessionId={sessionId} metric="cpu" readings={new Map()} />
+    </>);
+    try {
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('sessions-library:cpu')?.props.accessibilityLabel).toBe(`—, ${reason}`);
+            expect(screen.getTextContent()).toContain(reason);
+        });
+    } finally { await screen.unmount(); }
+});
+
 const row = (key: string, type = 'session') => ({ key, item: { type } });
 const newestFirst = (left: { key: string }, right: { key: string }) => left.key.localeCompare(right.key);
 

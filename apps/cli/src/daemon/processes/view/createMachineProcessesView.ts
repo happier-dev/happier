@@ -467,8 +467,10 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
     function resolveScope(read: Extract<ProcessOwnershipRead, { status: 'ok' }>, indexed: NonNullable<typeof discovery>,
         request: Pick<MachineProcessesScopedWatchInputV1, 'serverId' | 'machineId'>, requester: ProcessRequester, sessionId: string,
         retain = true): Promise<Scope> {
-        const candidates = indexed.bySession.get(sessionId);
-        if (!candidates?.length) return Promise.resolve({ discovery: indexed, candidates: [], sessionMembers: [], identities: undefined });
+        const candidates = indexed.bySession.get(sessionId) ?? [];
+        if (candidates.length === 0 && !indexed.byOwner.has(processOwnerKey({ kind: 'session', sessionId }))) {
+            return Promise.resolve({ discovery: indexed, candidates, sessionMembers: [], identities: undefined });
+        }
         const key = JSON.stringify([request.serverId, request.machineId, requester.custodianAccountId, requester.accountId, sessionId]);
         const retained = retain ? scopes.get(key) : undefined;
         if (retained) return retained;
