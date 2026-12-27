@@ -340,6 +340,65 @@ it('keeps the key while a start is open whose answer got lost, because another a
         .toMatchObject({ status: 409, body: { error: 'home_compute_provider_has_machines' } });
 }, 60_000);
 
+it('keeps the saved key when the replacement cannot inspect a retained computer', async () => {
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const { managedId, isAt } = await openComputer(home);
+    const before = await home.read();
+    const nextKey = 'e2b_new_key';
+    home.web.state.acceptedKey = nextKey;
+    vi.stubGlobal('fetch', ((url, init) => String(url) === 'https://api.e2b.app/sandboxes/sandbox-1'
+        ? Promise.resolve(new Response(null, { status: 503 })) : home.web.request(url, init)) satisfies typeof fetch);
+
+    const replaced = await home.owner.post('/v1/home/compute/providers/key/replace', {
+        expectedRevision: before.revision, providerId: before.providers[0]!.entry.id, key: nextKey,
+    });
+    expect(replaced).toMatchObject({ status: 503, body: { error: 'home_compute_provider_unavailable' } });
+    expect(await home.read()).toEqual(before);
+
+    home.web.state.acceptedKey = key;
+    expect(await home.owner.post('/v1/home/compute/machines/stop', { managedId })).toMatchObject({ status: 200 });
+    await isAt('hibernated');
+}, 60_000);
+
+it('looks past an unavailable retained computer and requires a present one', async () => {
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const first = await openComputer(home);
+    await first.worker.stop();
+    await openComputer(home);
+    // The unavailable computer is inspected first, whichever response the older one gives.
+    await db.hostedSandboxLease.update({ where: { managedMachineId: first.managedId }, data: { updatedAt: new Date(0) } });
+    const { revision, providers: [provider] } = await home.read();
+    const nextKey = 'e2b_new_key';
+    const replace = () => home.owner.post('/v1/home/compute/providers/key/replace', {
+        expectedRevision: revision, providerId: provider!.entry.id, key: nextKey,
+    });
+    home.web.state.acceptedKey = nextKey;
+    vi.stubGlobal('fetch', ((url, init) => String(url) === 'https://api.e2b.app/sandboxes/sandbox-2'
+        ? Promise.resolve(new Response(null, { status: 503 })) : home.web.request(url, init)) satisfies typeof fetch);
+
+    home.web.state.seesNothing = true;
+    expect(await replace()).toMatchObject({ status: 503, body: { error: 'home_compute_provider_unavailable' } });
+    home.web.state.seesNothing = false;
+    const replaced = await replace();
+    expect(replaced.status).toBe(200);
+    expect(HomeComputeReadV1Schema.parse(replaced.body).revision).toBeGreaterThan(revision);
+}, 60_000);
+
+it('replaces an accepted key when there are no retained computers', async () => {
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const { revision, providers: [provider] } = await home.read();
+    const nextKey = 'e2b_new_key';
+    home.web.state.acceptedKey = nextKey;
+    const replaced = await home.owner.post('/v1/home/compute/providers/key/replace', {
+        expectedRevision: revision, providerId: provider!.entry.id, key: nextKey,
+    });
+    expect(replaced.status).toBe(200);
+    expect(HomeComputeReadV1Schema.parse(replaced.body).revision).toBeGreaterThan(revision);
+}, 60_000);
+
 it.each([
     ['ends a refusal about the key', 'e2b_new_key', undefined],
     ['leaves an unpaid bill standing', key, 'native_billing_required'],

@@ -4,6 +4,7 @@ import type { HomeComputeMachinesListResultV1, HomeComputeReadV1, HomeGovernance
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance';
 import { isJsonObject, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { HomeComputeAccessV1, HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineProvisionerObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -159,7 +160,7 @@ export async function setHomeComputeAccess(input: Write<Readonly<{ expectedRevis
 
 /** Asks the provider itself, with the check its connected account uses. The key goes nowhere else. */
 async function checkKey(ref: ProviderRef, credential: Credential, input: Readonly<{ signal: AbortSignal; fetch: typeof fetch }>):
-    Promise<Refusal | Readonly<{ secret: string; knows: (resource: JsonObject) => Promise<boolean> }>> {
+    Promise<Refusal | Readonly<{ secret: string; inspect: (resource: JsonObject) => Promise<ProviderObservationV1['availability']> }>> {
     const target = readTarget(ref);
     if (!target) return 'home_compute_provider_not_found';
     const provider = await target.load();
@@ -171,8 +172,8 @@ async function checkKey(ref: ProviderRef, credential: Credential, input: Readonl
     const health = await provider.connectedAccountRuntime.status(createHostedMachineAccountContext(target, provider, secret, context, account));
     if (health.status === 'reconnectRequired') return 'home_compute_key_refused';
     if (health.status !== 'connected') return 'home_compute_provider_unavailable';
-    return { secret, knows: async resource => MachineProvisionerObservationV1Schema.parse(
-        await invoke(provisioner.actions.inspect, { resource })).availability !== 'absent' };
+    return { secret, inspect: async resource => MachineProvisionerObservationV1Schema.parse(
+        await invoke(provisioner.actions.inspect, { resource })).availability };
 }
 
 type KeyWrite<T> = Write<T & Credential & Readonly<{ expectedRevision: number; signal: AbortSignal; fetch: typeof fetch }>>;
@@ -202,19 +203,23 @@ export async function replaceHomeComputeProviderKey(input: KeyWrite<Readonly<{ p
     if (!entry) return refuse('home_compute_provider_not_found');
     const checked = await checkKey(entry.provider, input, input);
     if (typeof checked === 'string') return refuse(checked);
-    // To another account's key every computer is absent. One may be gone for its own reasons, so one that is known is enough.
+    // One present computer proves access. Only definitive absences indicate another account's key.
     const resources = (await inReadSnapshot(tx => tx.hostedSandboxLease.findMany({ where: { provider: entry.id, status: { in: KEPT_STATUSES },
         providerResourceId: { not: null } }, orderBy: { updatedAt: 'desc' }, select: { resource: true } })))
         .flatMap(({ resource }) => {
             const { data } = StrictJsonValueSchema.safeParse(resource);
             return isJsonObject(data) ? [data] : [];
         });
-    let isKnown = resources.length === 0;
+    let refusal: Refusal | undefined = resources.length === 0 ? undefined : 'home_compute_key_other_account';
     for (const resource of resources) {
-        try { isKnown = await checked.knows(resource); } catch { return refuse('home_compute_provider_unavailable'); }
-        if (isKnown) break;
+        const availability = await checked.inspect(resource).catch(() => 'unavailable' as const);
+        if (availability === 'present') {
+            refusal = undefined;
+            break;
+        }
+        if (availability === 'unavailable') refusal = 'home_compute_provider_unavailable';
     }
-    if (!isKnown) return refuse('home_compute_key_other_account');
+    if (refusal) return refuse(refusal);
     return await saveCompute({ ...input, prepareInTx: async tx => {
         // A start whose answer got lost is found again by asking with the key it was made with.
         const open = await tx.hostedSandboxLease.findMany({ where: { provider: entry.id, status: 'reserved', providerResourceId: null }, select: { managedMachineId: true } });
