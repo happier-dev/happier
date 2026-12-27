@@ -83,20 +83,25 @@ export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput)
         additionalAccountIds: accountIds,
         accountErasure: input.authority === "account_erasure" ? true : undefined,
     });
+    const governanceRequest = {
+        actorAccountId: input.actorAccountId,
+        request: { operation: "set_account_status" as const, targetAccountId: input.targetAccountId, nextStatus: input.status },
+    };
     for (const accountId of accountIds) {
         try {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
         } catch (error) {
             if (!(error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError)) throw error;
+            if (input.authority === "home_administration") {
+                const admission = await authorizeHomeGovernanceMutationInTx(tx, governanceRequest);
+                if (admission.status === "rejected") return admission;
+            }
             return { status: "rejected", code: accountId === input.actorAccountId
                 ? "home_governance_forbidden" : "home_account_not_found" };
         }
     }
     if (input.authority === "home_administration") {
-        const admission = await authorizeHomeGovernanceMutationInTx(tx, {
-            actorAccountId: input.actorAccountId,
-            request: { operation: "set_account_status", targetAccountId: input.targetAccountId, nextStatus: input.status },
-        });
+        const admission = await authorizeHomeGovernanceMutationInTx(tx, governanceRequest);
         if (admission.status === "rejected") return admission;
         if (input.status === "disabled") return { status: "rejected", code: "home_governance_forbidden" };
     }

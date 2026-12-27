@@ -388,6 +388,21 @@ describe("Account lifecycle", () => {
         } } })).toBeNull();
     });
 
+    it.each(["suspended", "active"] as const)("checks Home authority before reporting a missing Account for %s", async (status) => {
+        const member = await db.account.create({ data: { homeRole: "member" } });
+        const admin = await db.account.create({ data: { homeRole: "admin" } });
+        const target = await db.account.create({ data: { homeRole: "member" } });
+        const missing = randomUUID();
+        const change = (actorAccountId: string, targetAccountId: string) => inTx(tx => setAccountStatusInTx(tx, {
+            actorAccountId, targetAccountId, status, authority: "home_administration",
+        }));
+
+        const forbidden = { status: "rejected", code: "home_governance_forbidden" };
+        await expect(change(member.id, target.id)).resolves.toEqual(forbidden);
+        await expect(change(admin.id, missing)).resolves.toEqual({ status: "rejected", code: "home_account_not_found" });
+        await expect(change(member.id, missing)).resolves.toEqual(forbidden);
+    });
+
     it("checks current actor authority even for an idempotent result and retains the final active owner", async () => {
         const owner = await db.account.create({ data: { homeRole: "owner" } });
         const admin = await db.account.create({ data: { homeRole: "admin" } });
