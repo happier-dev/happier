@@ -29,7 +29,7 @@ import posthogDetail from '../../../plugins/posthog/src/api/__fixtures__/queryIs
 import posthogEvents from '../../../plugins/posthog/src/api/__fixtures__/queryIssueEventsPage.json';
 
 type Provider = 'sentry' | 'posthog';
-type Reply = Readonly<{ status?: number; headers?: Readonly<Record<string, string>>; body?: unknown; disconnect?: boolean; hold?: boolean }>;
+type Reply = Readonly<{ method?: 'GET' | 'POST'; status?: number; headers?: Readonly<Record<string, string>>; body?: unknown; disconnect?: boolean; hold?: boolean }>;
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   const failures: unknown[] = [];
@@ -75,7 +75,7 @@ async function fixture(provider: Provider) {
   const replies: Reply[] = [];
   const requests: Array<Readonly<{ url: URL; method: string; body: unknown }>> = [];
   const materializations: unknown[] = [];
-  const transportSignals: Array<AbortSignal | undefined> = [];
+  const transportSignals: Array<{ method: string; signal: AbortSignal | undefined }> = [];
   let onRequest: (() => void) | undefined;
   let listedOrigins: readonly string[] = [origin];
   let listingStatus: 'complete' | 'truncated' = 'complete';
@@ -84,7 +84,8 @@ async function fixture(provider: Provider) {
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const bytes = Buffer.concat(chunks).toString('utf8');
     requests.push({ url: new URL(request.url ?? '/', origin), method: request.method ?? 'GET', body: bytes ? JSON.parse(bytes) : null });
-    const next = replies.shift();
+    const replyIndex = replies.findIndex(reply => reply.method === undefined || reply.method === request.method);
+    const next = replyIndex === -1 ? undefined : replies.splice(replyIndex, 1)[0];
     onRequest?.();
     if (!next) { response.writeHead(598); response.end('{}'); return; }
     if (next.disconnect) { request.socket.destroy(); return; }
@@ -105,7 +106,7 @@ async function fixture(provider: Provider) {
       async materializeListedAccount(input: unknown) { materializations.push(input); return { kind: 'httpHeaders', headers: { authorization: 'Bearer constructed-provider-fault-token' } }; },
     },
     http: createPluginHttpFixture({ async request(input, options) {
-      transportSignals.push(options?.signal);
+      transportSignals.push({ method: input.method ?? 'GET', signal: options?.signal });
       const url = new URL(input.url);
       expect(url.origin).toBe(origin);
       const response = await fetch(`http://127.0.0.1:${address.port}${url.pathname}${url.search}`, {
@@ -125,10 +126,20 @@ async function fixture(provider: Provider) {
   const goodScan = (): Reply => provider === 'sentry'
     ? { body: sentryPage.body, headers: { link: '<https://us.sentry.io/api/0/organizations/7701/issues/>; rel="next"; results="false"' } }
     : { body: { ...posthogPage, hasMore: false, nextOffset: null } };
-  const goodGet = () => { replies.push(...(provider === 'sentry' ? [{ body: sentryIssue.body }] : [{ body: posthogIssue }, { body: posthogDetail }])); };
-  return { provider, instance, localRef, ids, kit, services, replies, requests, materializations, transportSignals, invoke, scan, get, goodScan, goodGet,
+  const replyToGet = (exact: Reply, enrichment: Reply = { body: posthogDetail }) => {
+    if (provider === 'sentry') replies.push(exact);
+    else replies.push({ ...exact, method: 'GET' }, { ...enrichment, method: 'POST' });
+  };
+  const goodGet = () => replyToGet({ body: provider === 'sentry' ? sentryIssue.body : posthogIssue });
+  return { provider, instance, localRef, ids, kit, services, replies, requests, materializations, transportSignals, invoke, scan, get, goodScan, goodGet, replyToGet,
     origins(value: readonly string[]) { listedOrigins = value; }, truncated() { listingStatus = 'truncated'; },
-    nextRequest() { return new Promise<void>(resolve => { onRequest = () => { onRequest = undefined; resolve(); }; }); },
+    nextRequest(count = 1) {
+      return new Promise<void>(resolve => { onRequest = () => {
+        if (--count !== 0) return;
+        onRequest = undefined;
+        resolve();
+      }; });
+    },
   };
 }
 
@@ -178,8 +189,8 @@ describe.each(['sentry', 'posthog'] as const)('%s registered Account provider HT
       [{ status: 503 }, 'transient'], [{ body: { invalid: true } }, 'unsupportedContract'],
       [{ status: 418 }, 'unknown'], [{ disconnect: true }, 'transient'], [{ status: 404 }, 'unknown'],
     ] as const) {
-      h.replies.push(reply);
-      expect(TriageGetResultV1Schema.parse(await h.get())).toMatchObject({ kind: 'unresolved', localRef: h.localRef, failure: { class: failureClass } });
+      h.replyToGet(reply);
+      expect(TriageGetResultV1Schema.parse(await h.get()), JSON.stringify(reply)).toMatchObject({ kind: 'unresolved', localRef: h.localRef, failure: { class: failureClass } });
       h.goodGet();
       expect(TriageGetResultV1Schema.parse(await h.get())).toMatchObject({ kind: 'present', localRef: h.localRef });
     }
@@ -231,8 +242,10 @@ describe.each(['sentry', 'posthog'] as const)('%s registered Account provider HT
     ] as const;
     for (const [id, input] of entries) {
       const controller = new AbortController();
-      const observed = h.nextRequest();
-      h.replies.push({ hold: true });
+      const parallelGet = provider === 'posthog' && id === h.ids.get;
+      const observed = h.nextRequest(parallelGet ? 2 : 1);
+      if (parallelGet) h.replyToGet({ hold: true }, { hold: true });
+      else h.replies.push({ hold: true });
       const handler = h.kit.registration('actions', id);
       if (!handler) throw new Error(`Missing registered Action ${id}`);
       // The RPC discards aborted replies. Invoke its registered source handler to
@@ -337,20 +350,20 @@ it('applies an injected caller bound to one whole PostHog CRUD-and-enrichment in
   h.goodGet();
   expect(TriageGetResultV1Schema.parse(await h.get())).toMatchObject({ kind: 'present' });
   const read = createPosthogSourceEntryReader(1_000);
-  h.replies.push({ hold: true });
+  h.replyToGet({ hold: true }, { hold: true });
   const timedOut = await read(input, {
     surface: 'ui', signal: new AbortController().signal, services: h.services,
   } as PluginInvocationContext);
   expect(TriageGetResultV1Schema.parse(timedOut)).toMatchObject({ kind: 'unresolved', failure: {
     class: 'transient', code: POSTHOG_FAILURE_CODES.timedOut,
   } });
-  h.replies.push({ body: posthogIssue }, { hold: true });
+  h.replyToGet({ body: posthogIssue }, { hold: true });
   const result = await read(input, {
     surface: 'ui', signal: new AbortController().signal, services: h.services,
   } as PluginInvocationContext);
   // A completed authoritative CRUD read survives unavailable optional enrichment.
   expect(TriageGetResultV1Schema.parse(result)).toMatchObject({ kind: 'present', localRef: h.localRef });
-  expect(h.requests.slice(-2).map(request => request.method)).toEqual(['GET', 'POST']);
-  const enrichmentSignal = h.transportSignals.at(-1);
+  expect(h.requests.slice(-2).map(request => request.method).sort()).toEqual(['GET', 'POST']);
+  const enrichmentSignal = h.transportSignals.slice(-2).find(request => request.method === 'POST')?.signal;
   expect(enrichmentSignal?.aborted).toBe(true);
 });
