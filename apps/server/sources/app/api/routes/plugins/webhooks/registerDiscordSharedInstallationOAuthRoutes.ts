@@ -47,12 +47,12 @@ export function registerDiscordSharedInstallationOAuthRoutes(app: Fastify, optio
                 signal: AbortSignal.timeout(Math.max(0, expiresAt.getTime() - Date.now())),
             }).catch(() => null).finally(() => outbound?.close());
             const scope = PluginWebhookDiscordInstallationScopeV1Schema.safeParse(installation?.scope);
-            if (!scope.success) return { error: 'installation_conflict' };
+            if (!installation || !scope.success) return { error: 'installation_conflict' };
             const installationAuthorizationRef = await issueSharedInstallationAuthorizationV1({
                 accountId,
                 routeId: config.routeId,
                 providerInstallationId: discordProviderInstallationIdV1(config.applicationId, scope.data),
-                ...(installation?.installerUserId ? { installerUserId: installation.installerUserId } : {}),
+                installerUserId: installation.installerUserId,
             }, expiresAt);
             return { installation: JSON.stringify({
                 applicationId: config.applicationId, scope: scope.data, installationAuthorizationRef,

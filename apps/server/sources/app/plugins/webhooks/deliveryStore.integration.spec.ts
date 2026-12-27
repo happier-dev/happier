@@ -482,12 +482,15 @@ describe("plugin webhook durable delivery admission", () => {
         const { opaqueRouteId } = await db.pluginWebhookRoute.findUniqueOrThrow({ where: { id: route.routeId } });
         const app = createAuthenticatedTestApp();
         let providerAuthorizes = false;
+        let installerReadable = true;
         registerDiscordSharedInstallationOAuthRoutes(app, { env, request: async (target, init) => {
             const url = new URL(target instanceof Request ? target.url : target);
             if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-user-token", token_type: "Bearer" });
             if (url.pathname.endsWith("/users/@me/guilds")) return Response.json([{ id: guildId, owner: providerAuthorizes, permissions: "0" }]);
             if (url.pathname.endsWith("/users/@me") && new Headers(init?.headers).get("authorization") === "Bearer fixture-user-token") {
-                return Response.json({ id: authorId, bot: false });
+                return installerReadable
+                    ? Response.json({ id: authorId, bot: false })
+                    : new Response(null, { status: 503 });
             }
             expect(new Headers(init?.headers).get("authorization")).toBe("Bot fixture-token");
             const result = await request({ url: url.href, method: "GET", redirect: "error" });
@@ -555,6 +558,9 @@ describe("plugin webhook durable delivery admission", () => {
             endpointId = ensured.json().webhookEndpointId;
             await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpointId } }))
                 .resolves.toMatchObject({ routingPolicy });
+            installerReadable = false;
+            expect(returned((await authorize(scope, account.id)).response)).toEqual({ installation: null, error: "installation_conflict" });
+            installerReadable = true;
             // Observe an existing binding created before sender policies were mandatory at ingress.
             await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { routingPolicy: getActivePrismaRuntime().DbNull } });
             const { response: directAuthorization } = await authorize({ kind: "directMessage" }, directAccount.id);
