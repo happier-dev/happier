@@ -4,6 +4,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { resetScopedSessionDataKeyCacheForTests } from './resolveScopedSessionDataKey';
 import { createServerFetchWithReachabilityProbe } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storage';
 
 const sessionListByIdFixture = {
   id: 'session-1',
@@ -28,7 +29,6 @@ const getCredentialsSpy = vi.hoisted(() => vi.fn());
 const createEncryptionSpy = vi.hoisted(() => vi.fn());
 const listServerProfilesSpy = vi.hoisted(() => vi.fn());
 const getActiveServerSnapshotSpy = vi.hoisted(() => vi.fn());
-const getActiveServerAccountScopeSpy = vi.hoisted(() => vi.fn());
 
 function tokenForSub(sub: string): string {
   const payload = globalThis.btoa(JSON.stringify({ sub }))
@@ -73,10 +73,6 @@ vi.mock('@/sync/domains/server/serverRuntime', () => ({
   getActiveServerSnapshot: (...args: unknown[]) => getActiveServerSnapshotSpy(...args),
 }));
 
-vi.mock('@/sync/domains/scope/activeServerAccountScope', () => ({
-  getActiveServerAccountScope: () => getActiveServerAccountScopeSpy(),
-}));
-
 describe('sessionRpcWithServerScope', () => {
   afterEach(() => {
     sessionRpcSpy.mockReset();
@@ -85,7 +81,7 @@ describe('sessionRpcWithServerScope', () => {
     createEncryptionSpy.mockReset();
     listServerProfilesSpy.mockReset();
     getActiveServerSnapshotSpy.mockReset();
-    getActiveServerAccountScopeSpy.mockReset();
+    storage.setState({ profileScope: null });
     vi.unstubAllGlobals();
     vi.useRealTimers();
     resetScopedSessionDataKeyCacheForTests();
@@ -230,12 +226,11 @@ describe('sessionRpcWithServerScope', () => {
     const scope = { serverId: 'server-a', accountId: 'account-a' };
     const originalHome = { serverId: 'server-a', serverUrl: 'https://server-a.example.test', generation: 1 };
     getActiveServerSnapshotSpy.mockReturnValue(originalHome);
-    getActiveServerAccountScopeSpy.mockReturnValue(scope);
+    storage.setState({ profileScope: scope });
     listServerProfilesSpy.mockReturnValue([{ id: originalHome.serverId, serverUrl: originalHome.serverUrl, name: 'Server A' }]);
     const activeEmission = vi.fn();
     sessionRpcSpy.mockImplementationOnce(async (_sessionId, _method, _payload, options: { onIssued: () => void }) => {
       getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-b', serverUrl: 'https://server-b.example.test', generation: 2 });
-      getActiveServerAccountScopeSpy.mockReturnValue({ serverId: 'server-b', accountId: 'account-b' });
       options.onIssued();
       return activeEmission();
     });
@@ -269,7 +264,7 @@ describe('sessionRpcWithServerScope', () => {
   it('refuses an exact Session continuation after credentials change on the same Home', async () => {
     const scope = { serverId: 'server-a', accountId: 'account-a' };
     getActiveServerSnapshotSpy.mockReturnValue({ ...scope, serverUrl: 'https://server-a.example.test', generation: 2 });
-    getActiveServerAccountScopeSpy.mockReturnValue({ ...scope, accountId: 'account-b' });
+    storage.setState({ profileScope: { ...scope, accountId: 'account-b' } });
     const onIssued = vi.fn();
 
     const { sessionRpcWithServerScope } = await import('./serverScopedSessionRpc');

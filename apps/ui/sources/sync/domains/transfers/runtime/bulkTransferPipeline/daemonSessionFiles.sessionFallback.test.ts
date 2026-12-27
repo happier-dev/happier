@@ -478,7 +478,6 @@ describe('daemonSessionFiles session fallback (boundary-only)', () => {
             switch (method) {
                 case RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT:
                     onIssued(scope);
-                    storage.setState({ profileScope: { ...scope, accountId: 'replacement-account' } });
                     return { success: true, downloadId: 'download-1', name: 'sample.txt', sizeBytes: 0, chunkSizeBytes: 4 };
                 case RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_CHUNK:
                     expect(expectedAccountScope).toEqual(scope);

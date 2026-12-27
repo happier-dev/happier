@@ -1,6 +1,8 @@
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
+import { log } from '@/log';
+
 import { createRpcCallError, interpretRpcResult } from '@/sync/runtime/rpcErrors';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -182,6 +184,9 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
       } catch (error) {
         if (exactIssuanceAttempted || (!scopeChangedBeforeEmission && !shouldRetryWithScopedSessionContext(error))) throw error;
         if (beforeEmission) expectedScope ??= activeContext.accountScope;
+        if (scopeChangedBeforeEmission) {
+          log.log('[serverScopedSessionRpc] Active scope changed before dispatch. Retrying through scoped session RPC.');
+        }
       }
     }
     context = await resolveServerScopedSessionContext({ ...resolution, preferScoped: true });
