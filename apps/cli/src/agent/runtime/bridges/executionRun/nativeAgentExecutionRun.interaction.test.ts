@@ -8,18 +8,94 @@ import type {
 
 import { createNativeAgentExecutionRunHostRuntime } from './nativeAgentExecutionRun';
 import { readExecutionRunErrorCode } from './errors';
+import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 
-function createRetainedHost(provideConversation: () => AgentExecutionRunConversationRuntimeV1) {
+function createRetainedHost(
+    provideConversation: () => AgentExecutionRunConversationRuntimeV1,
+    recover?: CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery'],
+) {
     return createNativeAgentExecutionRunHostRuntime({
         runtime: { sessions: { open: createFixtureConversationOpener(provideConversation) } },
         openRun: provideConversation,
         lease: { pluginId: 'fixture.native', pluginVersion: '1.0.0', agentId: 'fixture.native/default',
             localAgentId: 'default', occurrenceId: 'interaction-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'native-interaction', scope: 'detached', backendId: 'fixture.native/default',
-            permissionMode: 'read_only', start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
-        supportsResume: false,
+            permissionMode: 'read_only', start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' },
+            prepareRuntimeFailureRecovery: recover },
+        retainedSessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn', 'steer'], cancel: true },
+        supportsResume: recover !== undefined,
     });
 }
+
+it('offers only the steering modes supported by the live detached Agent', async () => {
+    let steer = false;
+    let emit!: (event: AgentExecutionRunConversationEventV1) => void;
+    const runtime: AgentExecutionRunConversationRuntimeV1 & { inFlightSteerSupported: boolean } = {
+        get inFlightSteerSupported() { return steer; },
+        watch(listener) { emit = listener; return { dispose() {} }; },
+        async send(input) {
+            emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+            return { status: 'admitted' };
+        },
+        dispose() {},
+    };
+    const host = createRetainedHost(() => runtime);
+    try {
+        await host.provisionRuntime({ initialPrompt: 'start working' });
+        expect(host.interaction?.capabilities.delivery).toEqual(['newTurn']);
+        expect(host.steerInput).toBeUndefined();
+        steer = true;
+        expect(host.interaction?.capabilities.delivery).toEqual(['newTurn', 'steer']);
+        expect(host.steerInput).toBeTypeOf('function');
+    } finally {
+        await host.dispose();
+    }
+});
+
+it('replays the current recovery wait to a detached Run subscriber that joins during it', async () => {
+    let emit!: (event: AgentExecutionRunConversationEventV1) => void;
+    let turnId!: string;
+    const preparation = Promise.withResolvers<{ status: 'failed' }>();
+    const host = createRetainedHost(() => ({
+        watch(listener) { emit = listener; return { dispose() {} }; },
+        async send(input) {
+            turnId = input.delivery.turnId;
+            emit({ kind: 'provider-session-id', providerSessionId: 'native-session' });
+            emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+            return { status: 'admitted' };
+        },
+        dispose() {},
+    }), async ({ onRecoveryWaiting }) => {
+        onRecoveryWaiting?.({
+            v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:claude:turn:1:5000',
+            armedAtMs: 1, resetAtMs: 5000, nextCheckAtMs: 5000, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+            selectedAuth: { kind: 'group', serviceId: 'claude', groupId: 'pool', profileId: 'fallback' },
+        });
+        return await preparation.promise;
+    });
+    try {
+        await host.provisionRuntime({ initialPrompt: 'continue after a wait' });
+        const early = vi.fn();
+        host.subscribeRuntimeEvents!(early);
+        const completion = host.waitForTurnCompletion!().catch(readExecutionRunErrorCode);
+        emit({ kind: 'turn-failed', turnId, diagnostic: { code: 'usage_limit', severity: 'error' } });
+        const waiting = early.mock.calls.find(([event]) => event.kind === 'recovery-waiting')?.[0];
+        expect(waiting).toMatchObject({ kind: 'recovery-waiting' });
+        const late = vi.fn();
+        host.subscribeRuntimeEvents!(late);
+        expect(late).toHaveBeenCalledExactlyOnceWith(waiting);
+        preparation.resolve({ status: 'failed' });
+        await completion;
+        const after = vi.fn();
+        host.subscribeRuntimeEvents!(after);
+        expect(after).not.toHaveBeenCalled();
+    } finally {
+        preparation.resolve({ status: 'failed' });
+        await host.dispose();
+    }
+});
 
 it('settles the cancelled detached input, then ignores its late terminal while waiting for the next input', async () => {
     let emit!: (event: AgentExecutionRunConversationEventV1) => void;

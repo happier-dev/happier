@@ -51,7 +51,7 @@ import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type { CreateCliExecutionRunBackendParams, EngineResolutionAgent } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { AgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { continueNativeRuntimeAfterFailure, createRecoveringAgentSessionRuntime } from './hostRuntime/recovery';
+import { continueNativeRuntimeAfterFailure, createRecoveringAgentSessionRuntime, NativeRuntimeRecoveryAttempt } from './hostRuntime/recovery';
 import { withRunScopedSessionContext } from './runtime/sessionContext';
 import {
     createPluginInteractionsService,
@@ -1170,6 +1170,18 @@ function resolveExecutionRunUsagePublisher(params: Readonly<{
     };
 }
 
+function createReadRetainedRunInteraction(capabilities: AgentSessionCapabilities) {
+    // When the provider reports native Steer support at open, both hosts
+    // narrow the declaration in the same way. Older providers omit it.
+    const declared = Object.freeze({ kind: 'retained_agent_session.v1' as const, capabilities });
+    const withoutSteer = Object.freeze({
+        ...declared,
+        capabilities: Object.freeze({ ...capabilities, delivery: capabilities.delivery.filter(mode => mode !== 'steer') }),
+    });
+    return (runtime: object | null | undefined) =>
+        runtime && 'inFlightSteerSupported' in runtime && runtime.inFlightSteerSupported === false ? withoutSteer : declared;
+}
+
 export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     runtime: AgentRuntime;
     /** The admitted Run overload of a Session-primary Agent. */
@@ -1198,13 +1210,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     const { openRun, retainedSessionCapabilities: retainedCapabilities } = params;
     const usesSharedConversation = openRun !== undefined;
     const supportsSteer = retainedCapabilities?.delivery.includes('steer') === true;
-    const interaction = retainedCapabilities ? Object.freeze({
-        kind: 'retained_agent_session.v1' as const,
-        capabilities: Object.freeze({
-            ...retainedCapabilities,
-            delivery: retainedCapabilities.delivery.filter(mode => mode === 'newTurn' || (mode === 'steer' && supportsSteer)),
-        }),
-    }) : undefined;
+    const readInteraction = retainedCapabilities && createReadRetainedRunInteraction(Object.freeze({
+        ...retainedCapabilities,
+        delivery: retainedCapabilities.delivery.filter(mode => mode !== 'followUp'),
+    }));
     // Session-derived Runs receive intent through the host profile's prepared prompt.
     // Only the explicit executionRuns facet (e.g. native review engines) consumes
     // intent metadata as its own structured payload; Session media is separate.
@@ -1286,7 +1295,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     let providerWorkObserved = false;
     let rejectedStart: ExecutionRunRejectedStartError | null = null;
     let checkpointId: string | null = null;
-    let recovery: AbortController | null = null;
+    let recovery: NativeRuntimeRecoveryAttempt | null = null;
     /** Settles once a recovery that was stopped no longer touches the conversation. */
     let recoverySettled: Promise<void> = Promise.resolve();
     /** The message a continuation goes on with. The Run's turn keeps naming it, not the continuation. */
@@ -1475,7 +1484,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     async function recoverNativeFailure(
         failure: Extract<AgentExecutionRunEvent, { kind: 'run-failed' | 'run-cancelled' }>,
         nativeIdentity: string,
-        attempt: AbortController,
+        attempt: NativeRuntimeRecoveryAttempt,
         failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
     ): Promise<void> {
         const recoverySignal = AbortSignal.any([signal, attempt.signal]);
@@ -1490,11 +1499,9 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 },
                 prepare: params.options.prepareRuntimeFailureRecovery!,
                 turnId: interruptedOriginId,
-                onRecoveryWaiting(event) {
+                attempt,
+                onRecoveryProgress(event) {
                     for (const listener of runtimeEventListeners) listener(event);
-                },
-                onRecoveryWaitEnded(turnId) {
-                    for (const listener of runtimeEventListeners) listener({ kind: 'recovery-wait-ended', turnId });
                 },
                 retireNative,
                 resumeNative: environment => resumeNative(nativeIdentity, environment, recoverySignal),
@@ -1598,7 +1605,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             && normalizedEvent.diagnostic.code !== 'acp_input_rejected_before_effect'
             && params.supportsResume && params.options.prepareRuntimeFailureRecovery
             && !recovery) {
-            const attempt = new AbortController();
+            const attempt = new NativeRuntimeRecoveryAttempt();
             recovery = attempt;
             recoverySettled = recoverNativeFailure(normalizedEvent, checkpointId, attempt, failedTurn);
             return;
@@ -2042,7 +2049,9 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     return Object.freeze({
-        ...(interaction ? { interaction } : {}),
+        get interaction() {
+            return readInteraction?.(nativeRuntime?.runtime);
+        },
         ...(processOwner ? { stopOwnedProcesses: processOwner.custody.requestStop } : {}),
         permissionCapability: params.respondToPermissionRequest ? 'responds' as const : 'static' as const,
         ...(params.respondToPermissionRequest
@@ -2218,7 +2227,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         get steerInput(): ExecutionRunHostRuntime['steerInput'] {
             const opened = nativeRuntime;
             const conversation = opened?.kind === 'conversation' ? opened.conversation : undefined;
-            if (!supportsSteer || !opened || !conversation) return undefined;
+            if (!opened || !conversation || !readInteraction?.(opened.runtime).capabilities.delivery.includes('steer')) return undefined;
             return async (runtimeId, admittedInput, meta) => {
                 assertUsable();
                 const turnId = conversation.readActiveTurnId();
@@ -2280,6 +2289,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         },
         subscribeRuntimeEvents(handler) {
             runtimeEventListeners.add(handler);
+            const waiting = recovery?.readWaiting();
+            if (waiting) handler(waiting);
             return () => runtimeEventListeners.delete(handler);
         },
         async waitForTurnCompletion() {
@@ -2746,22 +2757,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         );
     };
 
-    // A runtime may narrow the declaration when it opens (for example, an
-    // Agent version without native Steer). Legacy runtimes omit that override.
-    const declaredInteraction = Object.freeze({
-        kind: 'retained_agent_session.v1' as const,
-        capabilities: params.sessionCapabilities,
-    });
-    const interactionWithoutSteer = Object.freeze({
-        kind: declaredInteraction.kind,
-        capabilities: Object.freeze({
-            ...params.sessionCapabilities,
-            delivery: params.sessionCapabilities.delivery.filter(mode => mode !== 'steer'),
-        }),
-    });
-    const readInteraction = (): typeof declaredInteraction => sourceSession?.inFlightSteerSupported === false
-        ? interactionWithoutSteer
-        : declaredInteraction;
+    const readInteraction = createReadRetainedRunInteraction(params.sessionCapabilities);
 
     const steerInput: NonNullable<ExecutionRunHostRuntime['steerInput']> = async (runtimeId, input, meta) => {
         assertUsable();
@@ -2848,7 +2844,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             return () => runtimeEventListeners.delete(handler);
         },
         get interaction() {
-            return readInteraction();
+            return readInteraction(sourceSession);
         },
         async readResumeSupport(options) {
             if (options?.required) requireResume();
@@ -2968,7 +2964,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             return { status: 'admitted' as const };
         },
         get steerInput() {
-            return readInteraction().capabilities.delivery.includes('steer') ? steerInput : undefined;
+            return readInteraction(sourceSession).capabilities.delivery.includes('steer') ? steerInput : undefined;
         },
         async cancel(runtimeId) {
             assertUsable();
