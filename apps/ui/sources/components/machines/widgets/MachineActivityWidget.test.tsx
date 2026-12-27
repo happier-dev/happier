@@ -228,8 +228,9 @@ describe('MachineActivityWidget', () => {
 
   it('shows Offline for a fleet with no online Machine and no retained Activity', async () => {
     const offline = { ...machine('m1', 'Away'), active: false, activeAt: Date.now() - 86_400_000 };
-    const { screen } = await mount({ bound: false, size: 'small', machines: [offline], rpc: () => undefined });
+    const { screen } = await mount({ bound: false, size: 'small', machines: [offline, { ...offline, id: 'm2' }], rpc: () => undefined });
     await vi.waitFor(() => expect(screen.findByTestId('activity-widget.offline')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('newSession.allMachinesOffline'));
     expect(transport.rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)).toHaveLength(0);
   });
 

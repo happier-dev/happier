@@ -254,7 +254,7 @@ function ActivityContent(
     );
   if (answered.length === 0) {
     if (props.allOffline)
-      return <MachineWidgetState kind="offline" machineName={t('machines.widgets.body.activity.allMachines')} lastSeenAt={null} testID={props.testID} />;
+      return <MachineWidgetState kind="offline" title={t('newSession.allMachinesOffline')} testID={props.testID} />;
     if (single?.offline)
       return (
         <OfflineActivityState
