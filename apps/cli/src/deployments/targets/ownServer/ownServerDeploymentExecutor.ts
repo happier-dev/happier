@@ -1587,6 +1587,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             let retained: Awaited<ReturnType<typeof prepare>> | undefined;
             let retainedProject: NativeComposeEnvironmentProject | undefined;
             let incumbent: NativeComposeActivatedProject | undefined;
+            let keptServing: Pick<DeploymentMachineResultV1, 'currentDeploymentId' | 'health'> | undefined;
             let incumbentStopped = previous?.incumbentStopped;
             const onIncumbentServicesChanged = (services: readonly string[]) => enqueueWrite(async () => {
                 incumbentStopped = services.length > 0;
@@ -2011,6 +2012,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     const activate = async () => {
                         await settlePublications(context);
                         if (startFirst && incumbent) {
+                            if (!restored && !migration && incumbentReceipt) {
+                                keptServing = { currentDeploymentId: incumbentReceipt.deployment.id, health: incumbent.health };
+                            }
                             if (!host.readStartFirstRoutes) return refuse('native_route_unavailable');
                             const composeService = incumbent.services[0];
                             if (!composeService) return refuse('deployment_generation_required');
@@ -2043,8 +2047,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     ...(target ? { target } : {}), ...(onPhase ? { onPhase } : {}), beforeCommit: startActivation,
                                     // The serving version keeps running until the route has moved.
                                     routes: { async switch(change) {
+                                        const beforeSwitch = keptServing;
+                                        keptServing = undefined;
                                         const switched = await routes.switch(change);
                                         if (switched.kind === 'switched') await expectOwnStops();
+                                        else if (switched.kind !== 'unknown') keptServing = beforeSwitch;
                                         return switched;
                                     } },
                                     signal: snapshot.signal });
@@ -2176,6 +2183,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const code = failureCode(error, snapshot.signal.aborted);
                 const uncertain = code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) || activated && snapshot.signal.aborted;
                 const state = uncertain ? 'outcome_unknown' : code === 'cancelled' ? 'cancelled' : 'failed';
+                const serving = state === 'failed' ? keptServing : undefined;
                 let failed: DeploymentMachineResultV1 = { ...previous, machineId: host.machineId, installationId: input.installationId,
                     steps: activated ? [...(previous?.steps ?? []).filter(step => step.id !== input.phase), {
                         id: input.phase, label: restored ? 'Restore previous deployment' : 'Deploy services', state,
@@ -2185,9 +2193,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     health: activated && !uncertain && !(restored && nativeRemoved)
                         ? 'unhealthy' : previous?.health ?? 'unknown',
                     incumbentStopped,
-                    ...(restored ? { restoration: uncertain ? 'outcome_unknown' : 'failed' } : {}) };
+                    ...(restored ? { restoration: uncertain ? 'outcome_unknown' : 'failed' } : {}),
+                    ...(serving ? { ...serving, incumbentStopped: false, restoration: 'succeeded' } : {}) };
                 if (!restored && (nativeRemoved || cleanupFailure)) {
-                    failed = recordOwnServerCandidateCleanup(nativeRemoved
+                    failed = recordOwnServerCandidateCleanup(nativeRemoved && !serving
                         ? { ...failed, currentDeploymentId: undefined, health: 'unknown' } : failed, cleanupFailure ? 'failed' : 'succeeded');
                 }
                 if (cleanupFailure && prepared.stageOutput) {

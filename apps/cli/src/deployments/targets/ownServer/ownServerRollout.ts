@@ -511,6 +511,12 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                         if (recovery.link.members.length > 1
                             || initial.environment.content.ownServer?.autoRestorePreviousRelease !== false) {
                             for (const currentMember of recovery.link.members) {
+                                const retained = member(currentMember.machineId);
+                                // The native receiver has already settled this member on the recovery version.
+                                if (retained?.restoration === 'succeeded' && retained.incumbentStopped === false
+                                    && retained.currentDeploymentId === recovery.selected.deployment.id
+                                    && retained.installationId === currentMember.installationId
+                                    && retained.actionOperationId === receipt.deployment.actionOperationId) continue;
                                 const restored = await dispatch(currentMember, 'restore', recovery.selected.deployment.id);
                                 if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
                                 if (!current()) return finishChild(restored);

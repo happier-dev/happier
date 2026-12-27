@@ -980,7 +980,13 @@ describe('own-server target at the Action host boundary', () => {
                         const connected = await connectNativeCaddyNetworks({ containerId: 'c'.repeat(64), observedNetworkNames: [],
                             networkNames: input.candidate.services.flatMap(service => service.replicas.flatMap(replica => replica.networks)) },
                             { run: async () => ({ code: 1, stdout: '', stderr: 'network refused' }) });
-                        if (connected.status !== 'ready') return { kind: 'unavailable', reason: connected.reason, details: connected.details };
+                        if (connected.status !== 'ready') {
+                            if (scenario === 'candidate_start_first_rotated_network_refused') {
+                                // The grant is withdrawn after observing the incumbent, before recovery reads it again.
+                                runtimeGrants = runtimeGrants.filter(grant => grant.kind !== 'secret' || grant.resourceRevision !== 1);
+                            }
+                            return { kind: 'unavailable', reason: connected.reason, details: connected.details };
+                        }
                     }
                     if (!caddyState) throw new Error('Expected a route for the serving replicas');
                     const { route, server, http } = caddyState;
@@ -5436,6 +5442,9 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 expect(receipt.content.failure).toMatchObject({ code: 'native_effect_failed', phase: 'activate' });
                 expect(receipt.content.machineResults).toEqual([expect.objectContaining({ activation: 'failed',
                     restoration: 'succeeded', currentDeploymentId: serving.deployment.id })]);
+                if (scenario === 'candidate_start_first_rotated_network_refused') {
+                    expect(receipt.content.machineResults[0]).toMatchObject({ health: 'unverified', incumbentStopped: false });
+                }
                 if (startFirst || replacesStartFirst) {
                     // The serving version was never touched, and the new one doesn't stay beside it.
                     expect(routeWrites).toEqual([]);

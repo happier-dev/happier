@@ -1290,6 +1290,9 @@ function failureConsequence(
   }
   if (facts.restoration.kind === 'outcome_unknown') return t('projects.deployments.failureRestoreUnknown');
   if (facts.restoration.kind === 'succeeded') {
+    if (sha && facts.health.members.every(member => member.incumbentStopped === false)) {
+      return t('projects.deployments.failureKeptServing', { sha });
+    }
     // What serves now is the Environment's Health to say; the card says only which version came back.
     return sha ? t('projects.deployments.failureRestored', { sha }) : t('projects.deployments.restoredPrevious');
   }

@@ -159,7 +159,8 @@ describe('Receipt → failed', () => {
     { phase: 'activate', health: 'unhealthy', consequence: 'failed' },
     { phase: 'activate', health: 'unverified', consequence: 'unverified' },
     { phase: 'activate', health: 'healthy', consequence: 'healthy' },
-  ] as const)('shows the projected restoration consequence for $phase / $health', async ({ phase, health, consequence }) => {
+    { phase: 'activate', health: 'unverified', consequence: 'keptServing' },
+  ] as const)('shows the projected restoration consequence for $phase / $consequence', async ({ phase, health, consequence }) => {
     const base = createDeploymentReceiptDetailV1();
     const revision = { kind: 'repository' as const, sha: 'b'.repeat(40) };
     const validation = consequence === 'unverified'
@@ -167,7 +168,8 @@ describe('Receipt → failed', () => {
     const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content,
       failure: { code: validation ? 'invalid_action_output' : 'deployment_failed_unclassified', phase, validation },
       machineResults: base.content.machines.map(machineId => ({ machineId, installationId: 'installation-a',
-        steps: [], activation: 'failed', restoration: 'succeeded', health })),
+        steps: [], activation: 'failed', restoration: 'succeeded', health,
+        ...(consequence === 'keptServing' ? { incumbentStopped: false, currentDeploymentId: 'incumbent' } : {}) })),
       ownServer: { approvedInputBasis: {
         v: 1, environmentId: base.deployment.environmentId, environmentRevision: 1,
         targetLinkId: base.deployment.targetLinkId, targetLinkRevision: 1, sourceIntent: base.content.sourceIntent,
@@ -204,7 +206,9 @@ describe('Receipt → failed', () => {
         expect(description).toContain('invalid_union');
       }
       if (consequence === 'failed') expect(description).toContain(t('projects.deployments.failureRestoreFailed', { sha: 'bbbbbbb' }));
-      else {
+      else if (consequence === 'keptServing') {
+        expect(description.split('\n')).toContain(t('projects.deployments.failureKeptServing', { sha: 'bbbbbbb' }));
+      } else {
         // Which version came back, on its own line; whether it is verified is the Environment's Health to say (R15-D1).
         expect(description.split('\n')).toContain(t('projects.deployments.failureRestored', { sha: 'bbbbbbb' }));
         expect(description).not.toContain(t('projects.deployments.stateUnverified'));
