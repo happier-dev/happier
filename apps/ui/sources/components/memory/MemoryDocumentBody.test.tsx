@@ -2372,7 +2372,10 @@ describe('MemoryDocumentBody', () => {
     });
     storage.getState().applySessions([session]);
     const current = () => storage.getState().sessions[session.id]!;
-    const stack = () => readSessionOwnerMetadataView(current())?.work?.promptStack;
+    const stack = () => {
+      const work: unknown = readSessionOwnerMetadataView(current())?.work;
+      return work && typeof work === 'object' && 'promptStack' in work ? work.promptStack : undefined;
+    };
     const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [session.id]: current() }));
     let refuseAttachment = false;
     const answer = { select: async (_: unknown, request: { url: string; init?: RequestInit }) => {
