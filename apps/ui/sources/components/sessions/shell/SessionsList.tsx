@@ -677,7 +677,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
     }, [allKnownTags, selectedHeaderTags]);
 
     const virtualizedListRef = React.useRef<{
-        scrollToIndex?: (params: { index: number; animated?: boolean; viewPosition?: number }) => void;
+        scrollToIndex?: (params: { index: number; animated?: boolean; viewPosition?: number; viewOffset?: number }) => unknown;
         scrollToOffset?: (params: { offset: number; animated?: boolean }) => void;
     } | null>(null);
     const listViewportRef = React.useRef<View>(null);
@@ -842,7 +842,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         readOffsetY: scrollRetention.readOffsetY,
         scrollToOffset: scrollToRetainedOffset,
     });
-    const { projectHeaderGroupKeys, getRowGoToProjectHandler, headerBlink } = useSessionListGoToProject({
+    const { projectHeaderGroupKeys, getRowGoToProjectHandler, headerHighlight } = useSessionListGoToProject({
         items: renderedListItems,
         listRef: virtualizedListRef,
         topInsetPx: searchInset.insetPx,
@@ -1957,7 +1957,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
                     {(dragHandleGesture) => (
                     <ProjectGroupHeader
                         item={item}
-                        blink={headerBlink}
+                        highlight={headerHighlight}
                         hasMultipleMachines={hasMultipleMachines}
                         dragHandleGesture={dragHandleGesture}
                         workspaceFaviconsEnabled={workspaceFaviconsEnabled}

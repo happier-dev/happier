@@ -14,10 +14,11 @@ import {
 import { buildSessionAppearanceColorMenuItem } from '@/components/sessions/shell/appearance/sessionAppearanceColorMenu';
 import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessionActionAvailability';
 import { t } from '@/text';
-export const SESSION_PROJECT_GO_MENU_ID = 'session.goToProject';
 
 import type { SessionRowMoreMenuBuildParams } from './sessionRowActionMenuTypes';
 import { Icon } from '@/components/ui/icons/Icon';
+
+export const SESSION_PROJECT_GO_MENU_ID = 'session.goToProject';
 import {
     SESSION_ATTENTION_REMINDER_CUSTOM_ID,
     SESSION_ATTENTION_REMINDER_MENU_ID,

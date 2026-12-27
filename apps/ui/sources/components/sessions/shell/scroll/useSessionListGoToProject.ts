@@ -4,7 +4,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import type { SessionListViewItem } from '@/sync/domains/session/listing/sessionListViewData';
 
 import { reuseSessionListRowStoreKeySet } from '../row/sessionListVisibleRowStoreScopes';
-import { createSessionListHeaderBlink, type SessionListHeaderBlink } from './sessionListHeaderBlink';
+import { createSessionListHeaderHighlight, type SessionListHeaderHighlight } from './sessionListHeaderHighlight';
 import {
     collectSessionListProjectHeaderGroupKeys,
     findSessionListSessionRowByKey,
@@ -13,12 +13,7 @@ import {
 
 type SessionListScrollTarget = Readonly<{
     scrollToIndex?: (params: { index: number; animated?: boolean; viewPosition?: number; viewOffset?: number }) => unknown;
-    computeVisibleIndices?: () => Readonly<{ startIndex: number; endIndex: number }>;
 }>;
-
-// The engines report no arrival: FlashList's promise is a fixed timer that a long scroll can outlast.
-const ARRIVAL_POLL_MS = 50;
-const ARRIVAL_MAX_POLLS = 30;
 
 /**
  * "Go to project" for the session list: scrolls the list to the header of a row's project.
@@ -35,8 +30,8 @@ export function useSessionListGoToProject(params: Readonly<{
     /** The projects the list shows a header for: a row can only go to its project while it is among them. */
     projectHeaderGroupKeys: ReadonlySet<string>;
     getRowGoToProjectHandler: (sessionKey: string) => () => void;
-    /** Flashes the header the last "Go to project" arrived at; project headers read it. */
-    headerBlink: SessionListHeaderBlink;
+    /** Marks the header the last "Go to project" went to; project headers read it. */
+    headerHighlight: SessionListHeaderHighlight;
 }> {
     const { items, listRef } = params;
     const itemsRef = React.useRef(items);
@@ -54,12 +49,8 @@ export function useSessionListGoToProject(params: Readonly<{
 
     const reducedMotionRef = React.useRef(false);
     reducedMotionRef.current = useReducedMotionPreference();
-    const [headerBlink] = React.useState(createSessionListHeaderBlink);
-    const latestRequestRef = React.useRef(0);
-    React.useEffect(() => () => {
-        latestRequestRef.current += 1;
-        headerBlink.stop();
-    }, [headerBlink]);
+    const [headerHighlight] = React.useState(createSessionListHeaderHighlight);
+    React.useEffect(() => headerHighlight.clear, [headerHighlight]);
 
     const handlerBySessionKeyRef = React.useRef(new Map<string, () => void>());
     const getRowGoToProjectHandler = React.useCallback((sessionKey: string): (() => void) => {
@@ -74,30 +65,19 @@ export function useSessionListGoToProject(params: Readonly<{
             if (index === null || !list?.scrollToIndex) return;
             const header = currentItems[index];
             if (header?.type !== 'header') return;
-            latestRequestRef.current += 1;
-            const request = latestRequestRef.current;
-            headerBlink.stop();
-            const flashOnceVisible = (pollsLeft: number) => {
-                if (latestRequestRef.current !== request) return;
-                const visible = list.computeVisibleIndices?.();
-                if (visible && pollsLeft > 0 && (index < visible.startIndex || index > visible.endIndex)) {
-                    setTimeout(() => flashOnceVisible(pollsLeft - 1), ARRIVAL_POLL_MS);
-                    return;
-                }
-                headerBlink.start(header, { steady: reducedMotionRef.current });
-            };
             const topInsetPx = topInsetPxRef.current;
-            void Promise.resolve(list.scrollToIndex({
+            void list.scrollToIndex({
                 index,
                 animated: !reducedMotionRef.current,
                 viewPosition: 0,
                 // FlashList adds the offset to the scroll position, so negative lands the header lower.
                 ...(topInsetPx > 0 ? { viewOffset: -topInsetPx } : {}),
-            })).then(() => flashOnceVisible(ARRIVAL_MAX_POLLS));
+            });
+            headerHighlight.show(header);
         };
         handlerBySessionKeyRef.current.set(sessionKey, handler);
         return handler;
-    }, [headerBlink, listRef]);
+    }, [headerHighlight, listRef]);
 
-    return { projectHeaderGroupKeys, getRowGoToProjectHandler, headerBlink };
+    return { projectHeaderGroupKeys, getRowGoToProjectHandler, headerHighlight };
 }

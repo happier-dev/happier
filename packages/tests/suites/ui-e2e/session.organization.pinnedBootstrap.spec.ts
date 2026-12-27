@@ -256,6 +256,8 @@ test.describe('ui e2e: session organization pinned bootstrap', () => {
       },
     });
     expect(readPinnedSessionIdsFromOrganizationSnapshot(snapshot)).toHaveLength(PINNED_SESSION_COUNT);
+    // The one session that is not pinned keeps the shared project's heading in the list, far below the pins.
+    await seedSessions({ baseUrl: server.baseUrl, token, count: 1 });
 
     const initialListCaptures = createSessionListCaptureCollector(page);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -267,6 +269,20 @@ test.describe('ui e2e: session organization pinned bootstrap', () => {
       pinnedSessionIds,
     });
     await expect(page.getByTestId('session-list-header:pinned-v1')).toHaveCount(1, { timeout: 120_000 });
-    await expect(page.getByTestId(`session-list-item-${pinnedSessionIds[0]}`)).toHaveCount(1, { timeout: 120_000 });
+    const firstPin = page.getByTestId(`session-list-item-${pinnedSessionIds[0]}`);
+    await expect(firstPin).toHaveCount(1, { timeout: 120_000 });
+
+    await test.step('Go to project takes a pinned row to its project heading', async () => {
+      const projectHeading = page.locator('[data-testid^="session-list-project-header:"]');
+      await expect(projectHeading).toHaveCount(0);
+
+      await firstPin.hover();
+      await firstPin.getByTestId('session-item-more-menu').click();
+      await page.getByTestId('dropdown-option-session_goToProject').click();
+
+      await expect(page.getByTestId('transcript-jump-highlight')).toBeVisible();
+      await expect(projectHeading).toBeInViewport();
+      await expect(page.getByTestId('transcript-jump-highlight')).toHaveCount(0);
+    });
   });
 });

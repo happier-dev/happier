@@ -160,45 +160,36 @@ describe('useSessionListGoToProject', () => {
         expect([...hook.getCurrent().projectHeaderGroupKeys].sort()).toEqual([PROJECT_KEY, OTHER_PROJECT_KEY]);
     });
 
-    it('flashes the header it scrolled to three times, once the scroll has arrived', async () => {
+    it('marks only the header it goes to, for a while', async () => {
         vi.useFakeTimers();
-        let arrive = () => {};
-        const scrollToIndex = vi.fn(() => new Promise<void>((resolve) => { arrive = resolve; }));
-        const hook = await renderGoToProject(buildSplitList(), { current: { scrollToIndex } } as never);
-        const { headerBlink } = hook.getCurrent();
+        const { listRef } = createListRef();
+        const hook = await renderGoToProject(buildSplitList(), listRef);
+        const { headerHighlight } = hook.getCurrent();
         const target = projectHeader(PROJECT_KEY, 'inactive');
-        const other = projectHeader(PROJECT_KEY, 'active');
-        const seen: boolean[] = [];
-        headerBlink.subscribe(() => seen.push(headerBlink.isInverted(target)));
 
         hook.getCurrent().getRowGoToProjectHandler('server-a:i1')();
+        const first = headerHighlight.readToken(target);
+        expect(first).not.toBeNull();
+        expect(headerHighlight.readToken(projectHeader(PROJECT_KEY, 'active'))).toBeNull();
+
         await vi.advanceTimersByTimeAsync(1000);
-        expect(seen).toEqual([]);
+        hook.getCurrent().getRowGoToProjectHandler('server-a:i1')();
+        expect(headerHighlight.readToken(target)).not.toBe(first);
 
-        arrive();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(headerBlink.isInverted(target)).toBe(true);
-        expect(headerBlink.isInverted(other)).toBe(false);
-
-        await vi.advanceTimersByTimeAsync(2000);
-        expect(seen).toEqual([true, false, true, false, true, false]);
-        vi.useRealTimers();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(headerHighlight.readToken(target)).not.toBeNull();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(headerHighlight.readToken(target)).toBeNull();
     });
 
-    it('jumps without animating and holds one highlight for people who asked for less motion', async () => {
-        vi.useFakeTimers();
+    it('jumps without animating for people who asked for less motion', async () => {
         reducedMotion.value = true;
         const { scrollToIndex, listRef } = createListRef();
         const hook = await renderGoToProject(buildSplitList(), listRef);
-        const { headerBlink } = hook.getCurrent();
-        const seen: boolean[] = [];
-        headerBlink.subscribe(() => seen.push(headerBlink.isInverted(projectHeader(PROJECT_KEY, 'active'))));
 
         hook.getCurrent().getRowGoToProjectHandler('server-a:a1')();
-        await vi.advanceTimersByTimeAsync(2000);
 
         expect(scrollToIndex).toHaveBeenCalledWith({ index: 1, animated: false, viewPosition: 0 });
-        expect(seen).toEqual([true, false]);
     });
 
     it('lands the header below whatever covers the top of the list', async () => {
@@ -208,31 +199,6 @@ describe('useSessionListGoToProject', () => {
         hook.getCurrent().getRowGoToProjectHandler('server-a:a1')();
 
         expect(scrollToIndex).toHaveBeenCalledWith({ index: 1, animated: true, viewPosition: 0, viewOffset: -48 });
-    });
-
-    it('waits to flash until the header is on screen, and gives up waiting eventually', async () => {
-        vi.useFakeTimers();
-        let visible = { startIndex: 20, endIndex: 30 };
-        const list = { scrollToIndex: vi.fn(), computeVisibleIndices: () => visible };
-        const hook = await renderGoToProject(buildSplitList(), { current: list } as never);
-        const { headerBlink } = hook.getCurrent();
-        const target = projectHeader(PROJECT_KEY, 'active');
-
-        hook.getCurrent().getRowGoToProjectHandler('server-a:a1')();
-        await vi.advanceTimersByTimeAsync(400);
-        expect(headerBlink.isInverted(target)).toBe(false);
-
-        visible = { startIndex: 1, endIndex: 8 };
-        await vi.advanceTimersByTimeAsync(60);
-        expect(headerBlink.isInverted(target)).toBe(true);
-
-        await vi.advanceTimersByTimeAsync(2000);
-        visible = { startIndex: 20, endIndex: 30 };
-        const seen: boolean[] = [];
-        headerBlink.subscribe(() => seen.push(headerBlink.isInverted(target)));
-        hook.getCurrent().getRowGoToProjectHandler('server-a:a1')();
-        await vi.advanceTimersByTimeAsync(5000);
-        expect(seen).toContain(true);
     });
 
     it('hands out one stable handler per session', async () => {
