@@ -247,6 +247,43 @@ describe('language server session process behavior', () => {
         });
     });
 
+    it('keeps pulled problems at their observed version until a fresh report arrives', async () => {
+        await withTempDir('happier-lsp-pull-version-', async root => {
+            const { session, protocols, received, stateWhen } = await fixture(root, { delayDiagnostic: true });
+            try {
+                await session.open(document);
+                const initial = session.query({ path: 'a.ts', kind: 'diagnostics' });
+                await received('textDocument/diagnostic');
+                const release = (fail = false) => protocols[0].client.notify('fixture/release', {
+                    method: 'textDocument/diagnostic', fail,
+                });
+                await release();
+                await initial;
+                expect(session.diagnostics.get('a.ts')).toMatchObject({
+                    state: 'ready', version: 1, items: [{ range }],
+                });
+
+                await session.snapshot({ ...document, text: '\nbroken', version: 2, unsaved: true });
+                await received('textDocument/diagnostic', 2);
+                const checking = session.diagnostics.get('a.ts');
+                await release(true);
+                await stateWhen(() => session.diagnostics.get('a.ts')?.state === 'unavailable');
+                const failed = session.diagnostics.get('a.ts');
+
+                const fresh = session.query({ path: 'a.ts', kind: 'diagnostics' });
+                await received('textDocument/diagnostic', 3);
+                await release();
+                await fresh;
+
+                expect(checking).toMatchObject({ state: 'checking', version: 1, items: [{ range }] });
+                expect(failed).toMatchObject({ state: 'unavailable', version: 1, items: [{ range }] });
+                expect(session.diagnostics.get('a.ts')).toMatchObject({
+                    state: 'ready', version: 2, items: [{ range: { start: { line: 1 } } }],
+                });
+            } finally { await session.dispose(); }
+        });
+    });
+
     it('checks every already-open document on the first diagnostics opt-in', async () => {
         await withTempDir('happier-lsp-first-check-', async root => {
             const { session } = await fixture(root);

@@ -185,7 +185,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                 return;
             const requestGeneration = generation, version = document.version;
             const previous = diagnostics.get(path);
-            publishDiagnostics(path, { state: 'checking', version, generation, items: previous?.items ?? [] });
+            publishDiagnostics(path, { state: 'checking', version: previous?.version ?? version, generation, items: previous?.items ?? [] });
             try {
                 const raw = await client.request('textDocument/diagnostic', { textDocument: { uri: uri(path) } }, { signal });
                 if (signal.aborted || requestGeneration !== generation || documents.get(path)?.version !== version || documents.get(path)?.text !== document.text)
@@ -200,7 +200,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
             }
             catch (error) {
                 if (!signal.aborted && requestGeneration === generation && documents.get(path)?.version === version && documents.get(path)?.text === document.text) {
-                    publishDiagnostics(path, { state: 'unavailable', version, generation, items: previous?.items ?? [] });
+                    publishDiagnostics(path, { state: 'unavailable', version: previous?.version ?? version, generation, items: previous?.items ?? [] });
                 }
                 throw error;
             }

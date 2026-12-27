@@ -70,7 +70,13 @@ const answer = message => {
   }
   if (message.method === 'textDocument/diagnostic') {
     if (externalDiagnosticMessage && options.failRefreshDiagnosticPath && uri?.endsWith('/'+options.failRefreshDiagnosticPath)) send({id:message.id,error:{code:-32000,message:'fixture refresh failed'}});
-    else reply(message.id, {kind:'full',items:externalDiagnosticMessage || document?.text.includes('broken') ? [{range,severity:1,message:externalDiagnosticMessage || document.text,code:2322,source:'fixture',...(options.requireDiagnosticContext?{data:{fixToken:'native-fixture'},tags:[1]}:{})}] : []});
+    else {
+      const problemLine = document?.text.split('\n').findIndex(line => line.includes('broken')) ?? -1;
+      const diagnosticRange = problemLine > 0 ? {
+        start: {...range.start, line: problemLine}, end: {...range.end, line: problemLine},
+      } : range;
+      reply(message.id, {kind:'full',items:externalDiagnosticMessage || document?.text.includes('broken') ? [{range:diagnosticRange,severity:1,message:externalDiagnosticMessage || document.text,code:2322,source:'fixture',...(options.requireDiagnosticContext?{data:{fixToken:'native-fixture'},tags:[1]}:{})}] : []});
+    }
   }
 };
 const receive = (message, fromQueue = false) => {
@@ -109,7 +115,14 @@ const receive = (message, fromQueue = false) => {
   }
   if (message.method === 'workspace/didChangeWatchedFiles') {externalDiagnosticMessage=options.externalDiagnosticMessage;send({id:'refresh',method:'workspace/diagnostic/refresh'});}
   if (message.method === '$/cancelRequest') {const request=pending.get(message.params.id);if(request){pending.delete(message.params.id);send({id:request.id,error:{code:-32800,message:'RequestCancelled'}});}}
-  if (message.method === 'fixture/release') {for(const [id,request] of pending){if(!message.params?.method||request.method===message.params.method){answer(request);pending.delete(id);}}}
+  if (message.method === 'fixture/release') {
+    for (const [id, request] of pending) {
+      if (message.params?.method && request.method !== message.params.method) continue;
+      if (message.params?.fail) send({id, error:{code:-32000, message:'fixture request failed'}});
+      else answer(request);
+      pending.delete(id);
+    }
+  }
   if (message.method === 'fixture/publishDiagnostics') send({method:'textDocument/publishDiagnostics',params:message.params});
   if (message.method === 'fixture/progress') {
     if (message.params.kind === 'begin') {progressRequest={id:message.id,token:message.params.token};send({id:'progress-create',method:'window/workDoneProgress/create',params:{token:message.params.token}});}
