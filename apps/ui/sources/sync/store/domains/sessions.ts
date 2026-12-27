@@ -768,6 +768,37 @@ function listChangedSessionListQueryMemberships(
     return changed;
 }
 
+type ReviewCommentDraftsChange = (drafts: ReviewCommentDraft[]) => ReviewCommentDraft[];
+
+const upsertReviewCommentDraft = (draft: ReviewCommentDraft): ReviewCommentDraftsChange => (drafts) => {
+    const previous = drafts.find((candidate) => candidate.id === draft.id);
+    if (previous && areSessionValuesDeepEqual(previous, draft)) return drafts;
+    return previous ? drafts.map((candidate) => (candidate.id === draft.id ? draft : candidate)) : [...drafts, draft];
+};
+
+const includeReviewCommentDraft = (commentId: string, included: boolean): ReviewCommentDraftsChange => (drafts) => {
+    const changes = (draft: ReviewCommentDraft) => draft.id === commentId && (draft.includeInPrompt !== false) !== included;
+    return drafts.some(changes) ? drafts.map((draft) => (changes(draft) ? { ...draft, includeInPrompt: included } : draft)) : drafts;
+};
+
+const removeReviewCommentDraft = (commentId: string, expectedDraft?: ReviewCommentDraft): ReviewCommentDraftsChange => (drafts) => {
+    const next = drafts.filter((draft) => draft.id !== commentId
+        || (expectedDraft !== undefined && !areSessionValuesDeepEqual(draft, expectedDraft)));
+    return next.length === drafts.length ? drafts : next;
+};
+
+function applyReviewCommentDraftsChange(
+    stored: Record<string, ReviewCommentDraft[]>,
+    key: string,
+    change: ReviewCommentDraftsChange,
+): Record<string, ReviewCommentDraft[]> {
+    const existing = stored[key] ?? [];
+    const next = change(existing);
+    if (next === existing || (next.length === 0 && !(key in stored))) return stored;
+    const { [key]: _replaced, ...others } = stored;
+    return next.length > 0 ? { ...stored, [key]: next } : others;
+}
+
 export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDependencies>({
     set,
     get,
@@ -843,6 +874,28 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
         reviewCommentsDraftsBySessionId = loadSessionReviewCommentsDrafts(scope);
         reviewCommentsDraftsByWorkspaceCacheKey = loadWorkspaceReviewCommentsDrafts(scope);
     };
+    // Open tabs of one Account share the stored review drafts, so a change starts from what is stored
+    // now. This tab's own copy may miss what another tab saved, and writing it back would erase that.
+    const changeSessionReviewCommentDrafts = (sessionId: string, change: ReviewCommentDraftsChange) => set((state) => {
+        const stored = loadSessionReviewCommentsDrafts(sessionLocalStateScope);
+        const changed = applyReviewCommentDraftsChange(stored, sessionId, change);
+        if (changed !== stored) saveSessionReviewCommentsDrafts(changed, sessionLocalStateScope);
+        const drafts = retainDeep(state.reviewCommentsDraftsBySessionId, changed);
+        if (drafts === state.reviewCommentsDraftsBySessionId) return state;
+        reviewCommentsDraftsBySessionId = drafts;
+        return { ...state, reviewCommentsDraftsBySessionId: drafts };
+    });
+    const changeWorkspaceReviewCommentDrafts = (workspaceCacheKey: string, change: ReviewCommentDraftsChange) => set((state) => {
+        const key = String(workspaceCacheKey ?? '').trim();
+        if (!key) return state;
+        const stored = loadWorkspaceReviewCommentsDrafts(sessionLocalStateScope);
+        const changed = applyReviewCommentDraftsChange(stored, key, change);
+        if (changed !== stored) saveWorkspaceReviewCommentsDrafts(changed, sessionLocalStateScope);
+        const drafts = retainDeep(state.reviewCommentsDraftsByWorkspaceCacheKey, changed);
+        if (drafts === state.reviewCommentsDraftsByWorkspaceCacheKey) return state;
+        reviewCommentsDraftsByWorkspaceCacheKey = drafts;
+        return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: drafts };
+    });
     const resolveWorkspaceTargetForSessionInStore = (sessionId: string) =>
         resolveWorkspaceTargetForSessionFromState(get(), sessionId);
     const resolveSessionScmScope = (sessionId: string, serverId?: string | null): WorkspaceScopeBase | null =>
@@ -2669,105 +2722,20 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 }
             };
         }),
-        upsertSessionReviewCommentDraft: (sessionId: string, draft: ReviewCommentDraft) => set((state) => {
-            const existing = state.reviewCommentsDraftsBySessionId[sessionId] ?? [];
-            const previous = existing.find((d) => d.id === draft.id);
-            if (previous && areSessionValuesDeepEqual(previous, draft)) return state;
-            const nextDraft = retainDeep(previous, draft);
-            const next = previous
-                ? existing.map((d) => (d.id === draft.id ? nextDraft : d))
-                : [...existing, draft];
-
-            const merged = { ...state.reviewCommentsDraftsBySessionId, [sessionId]: next };
-            reviewCommentsDraftsBySessionId = merged;
-            saveSessionReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsBySessionId: merged };
-        }),
-        setSessionReviewCommentDraftIncluded: (sessionId: string, commentId: string, included: boolean) => set((state) => {
-            const existing = state.reviewCommentsDraftsBySessionId[sessionId] ?? [];
-            if (!existing.some((draft) => draft.id === commentId && (draft.includeInPrompt !== false) !== included)) return state;
-            const next = existing.map((draft) => (
-                draft.id === commentId && (draft.includeInPrompt !== false) !== included
-                    ? { ...draft, includeInPrompt: included } : draft
-            ));
-            const merged = { ...state.reviewCommentsDraftsBySessionId, [sessionId]: next };
-            reviewCommentsDraftsBySessionId = merged;
-            saveSessionReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsBySessionId: merged };
-        }),
-        deleteSessionReviewCommentDraft: (sessionId: string, commentId: string, expectedDraft?: ReviewCommentDraft) => set((state) => {
-            const existing = state.reviewCommentsDraftsBySessionId[sessionId] ?? [];
-            const next = existing.filter((draft) => draft.id !== commentId
-                || (expectedDraft !== undefined && !areSessionValuesDeepEqual(draft, expectedDraft)));
-            if (next.length === existing.length) return state;
-            const merged = { ...state.reviewCommentsDraftsBySessionId };
-            if (next.length > 0) merged[sessionId] = next;
-            else delete merged[sessionId];
-            reviewCommentsDraftsBySessionId = merged;
-            saveSessionReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsBySessionId: merged };
-        }),
-        clearSessionReviewCommentDrafts: (sessionId: string) => set((state) => {
-            if (!(sessionId in state.reviewCommentsDraftsBySessionId)) return state;
-            const merged = { ...state.reviewCommentsDraftsBySessionId };
-            delete merged[sessionId];
-            reviewCommentsDraftsBySessionId = merged;
-            saveSessionReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsBySessionId: merged };
-        }),
-        upsertWorkspaceReviewCommentDraft: (workspaceCacheKey: string, draft: ReviewCommentDraft) => set((state) => {
-            const key = String(workspaceCacheKey ?? '').trim();
-            if (!key) return state;
-            const existing = state.reviewCommentsDraftsByWorkspaceCacheKey[key] ?? [];
-            const previous = existing.find((d) => d.id === draft.id);
-            if (previous && areSessionValuesDeepEqual(previous, draft)) return state;
-            const nextDraft = retainDeep(previous, draft);
-            const next = previous
-                ? existing.map((d) => (d.id === draft.id ? nextDraft : d))
-                : [...existing, draft];
-            const merged = { ...state.reviewCommentsDraftsByWorkspaceCacheKey, [key]: next };
-            reviewCommentsDraftsByWorkspaceCacheKey = merged;
-            saveWorkspaceReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: merged };
-        }),
-        setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) => set((state) => {
-            const key = String(workspaceCacheKey ?? '').trim();
-            if (!key) return state;
-            const existing = state.reviewCommentsDraftsByWorkspaceCacheKey[key] ?? [];
-            if (!existing.some((draft) => draft.id === commentId && (draft.includeInPrompt !== false) !== included)) return state;
-            const next = existing.map((draft) => (
-                draft.id === commentId && (draft.includeInPrompt !== false) !== included
-                    ? { ...draft, includeInPrompt: included } : draft
-            ));
-            const merged = { ...state.reviewCommentsDraftsByWorkspaceCacheKey, [key]: next };
-            reviewCommentsDraftsByWorkspaceCacheKey = merged;
-            saveWorkspaceReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: merged };
-        }),
-        deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) => set((state) => {
-            const key = String(workspaceCacheKey ?? '').trim();
-            if (!key) return state;
-            const existing = state.reviewCommentsDraftsByWorkspaceCacheKey[key] ?? [];
-            const next = existing.filter((draft) => draft.id !== commentId
-                || (expectedDraft !== undefined && !areSessionValuesDeepEqual(draft, expectedDraft)));
-            if (next.length === existing.length) return state;
-            const merged = { ...state.reviewCommentsDraftsByWorkspaceCacheKey };
-            if (next.length > 0) merged[key] = next;
-            else delete merged[key];
-            reviewCommentsDraftsByWorkspaceCacheKey = merged;
-            saveWorkspaceReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: merged };
-        }),
-        clearWorkspaceReviewCommentDrafts: (workspaceCacheKey: string) => set((state) => {
-            const key = String(workspaceCacheKey ?? '').trim();
-            if (!key) return state;
-            if (!(key in state.reviewCommentsDraftsByWorkspaceCacheKey)) return state;
-            const merged = { ...state.reviewCommentsDraftsByWorkspaceCacheKey };
-            delete merged[key];
-            reviewCommentsDraftsByWorkspaceCacheKey = merged;
-            saveWorkspaceReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: merged };
-        }),
+        upsertSessionReviewCommentDraft: (sessionId: string, draft: ReviewCommentDraft) =>
+            changeSessionReviewCommentDrafts(sessionId, upsertReviewCommentDraft(draft)),
+        setSessionReviewCommentDraftIncluded: (sessionId: string, commentId: string, included: boolean) =>
+            changeSessionReviewCommentDrafts(sessionId, includeReviewCommentDraft(commentId, included)),
+        deleteSessionReviewCommentDraft: (sessionId: string, commentId: string, expectedDraft?: ReviewCommentDraft) =>
+            changeSessionReviewCommentDrafts(sessionId, removeReviewCommentDraft(commentId, expectedDraft)),
+        clearSessionReviewCommentDrafts: (sessionId: string) => changeSessionReviewCommentDrafts(sessionId, () => []),
+        upsertWorkspaceReviewCommentDraft: (workspaceCacheKey: string, draft: ReviewCommentDraft) =>
+            changeWorkspaceReviewCommentDrafts(workspaceCacheKey, upsertReviewCommentDraft(draft)),
+        setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) =>
+            changeWorkspaceReviewCommentDrafts(workspaceCacheKey, includeReviewCommentDraft(commentId, included)),
+        deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) =>
+            changeWorkspaceReviewCommentDrafts(workspaceCacheKey, removeReviewCommentDraft(commentId, expectedDraft)),
+        clearWorkspaceReviewCommentDrafts: (workspaceCacheKey: string) => changeWorkspaceReviewCommentDrafts(workspaceCacheKey, () => []),
 
         markSessionOptimisticThinking: (sessionId: string) => set((state) => {
             const session = state.sessions[sessionId];
