@@ -2924,7 +2924,12 @@ export class ApiMachineClient {
             if (requesterIdentity.kind === 'owner_person') return null;
             return { requesterIdentity, isolationEnabled: this.getAgentIsolationSnapshot().enabled };
         };
+        const mcpRequestAuth = deps?.mcpServers?.requestAuth;
         const resolveExecutionRunAccountSettingsSnapshot = createExecutionRunAccountSettingsSnapshotResolver({
+            ...(mcpRequestAuth ? { bindMcpRequestAuth: requester => async (...args) => {
+                const { bindDetachedMcpRequestAuth } = await import('@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth');
+                return await bindDetachedMcpRequestAuth(mcpRequestAuth, requester)(...args);
+            } } : {}),
             machineId: this.machine.id, get serverHttpBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
             readCredentials: readExecutionRunAccountCredentials, isOwnerCurrent: executionRunAccountOwnerCurrent,
             readHostAgentExecutionContext,

@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_MATERIALIZATION_ID_MAX_LENGTH } from '@happier-dev/protocol/connect/connected-account-request-auth';
+import type { McpPluginItemMetadataV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { QualifiedConnectedAccountMaterialError } from '@/daemon/connectedServices/qualifiedConnectedAccountMaterialError';
 
 // Opaque host-native purpose address, not an executable plugin declaration,
@@ -84,3 +85,11 @@ export type McpRequestAuthPort = Readonly<{
   open(input: Omit<z.infer<typeof McpRequestAuthOpenV1Schema>, 'kind' | 'requestId'>): Promise<McpRequestAuthCapability>;
   close(input: Omit<z.infer<typeof McpRequestAuthCloseV1Schema>, 'kind' | 'requestId'>): Promise<void>;
 }>;
+
+/** Host-private issuer bound to a detached Run's retained requester. */
+export type OpenDetachedMcpRequestAuth = (
+  request: Parameters<McpRequestAuthPort['open']>[0],
+  lifetime: AbortSignal,
+  signal: AbortSignal,
+  admittedPluginRemote?: McpPluginItemMetadataV1['remote'],
+) => Promise<Readonly<{ capability: McpRequestAuthCapability; dispose(): Promise<void> }>>;

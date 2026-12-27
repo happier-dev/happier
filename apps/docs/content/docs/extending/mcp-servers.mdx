@@ -123,6 +123,11 @@ Sign-in requires HTTPS for the resource and its authorization discovery, registr
 
 The grant belongs to your Account's Connected Accounts, not a separate machine token store. Storage follows the [Account encryption mode](/security/encryption). A scope challenge shows **Needs more access**; reconnect explicitly to approve the combined scopes. Signing out asks for confirmation. Another origin cannot complete the attempt, and an issuer mismatch is refused before token exchange.
 
+When a background Run can access its requester's saved sign-in, it uses that sign-in. An eager
+server opens during setup and can reconnect during the Run. An on-demand server opens when the Run
+first uses it. If you sign in during the Run, retry the tool call. If the Run cannot access the
+saved sign-in, the call reports that access is unavailable.
+
 Hiding the sign-in page or putting the app in the background does not extend the
 authorization link's expiry. Returning shows the time still remaining, or the
 expired state if its deadline passed.

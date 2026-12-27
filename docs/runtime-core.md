@@ -2405,6 +2405,11 @@ native open and retaining each owner's captured Account checks and cleanup.
 Each selected OAuth MCP server opens its own capability concurrently; a strict
 refusal waits for all issued siblings before retiring their capabilities.
 Startup phase durations for skills and MCP therefore overlap and are not additive.
+A detached Run uses the same issuer with the Account custody held by its
+settings reader. The Run retains eager capabilities until teardown so a pooled
+client can reconnect. The pool releases capabilities acquired on demand when
+their connections end. A signed-out server can try again on the next call.
+A Run without an issuer reports `mcp_request_auth_unavailable`.
 
 An explicit native refusal of startup instructions withdraws that capability for
 the opened runtime incarnation. The replaceable host runtime forwards this fact

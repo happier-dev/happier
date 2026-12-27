@@ -588,7 +588,8 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             const mcpPreparation = resolveRunnerMcpServers({
                 kind: 'detached',
                 scope: operationContext && params.resolveAccountSettingsSnapshot
-                    ? { kind: 'requester', operationContext, resolveAccountSettingsSnapshot: params.resolveAccountSettingsSnapshot }
+                    ? { kind: 'requester', operationContext, resolveAccountSettingsSnapshot: params.resolveAccountSettingsSnapshot,
+                        openRequestAuth: params.resolveAccountSettingsSnapshot.openMcpRequestAuth }
                     : { kind: 'sealed' },
                 codeModeDelivery: happierBridge !== undefined,
                 unlistedTools: params.start.unlistedTools,

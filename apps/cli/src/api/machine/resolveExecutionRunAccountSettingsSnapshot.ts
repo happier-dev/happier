@@ -12,6 +12,7 @@ import { projectMcpServerCatalogRefreshFailure } from '@/settings/mcp/hydrateMcp
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { bindDetachedMcpRequestAuth } from '@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 /** No answer, or a server that can't answer now; a refusal of the sign-in is something else. */
@@ -42,6 +43,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     isOwnerCurrent: () => boolean;
     /** Physical host custody only; a Run must still bind its own admitted Account. */
     readHostAgentExecutionContext?: NonNullable<AccountSettingsSnapshotResolver['readAgentExecutionContext']>;
+    bindMcpRequestAuth?: (requester: Parameters<typeof bindDetachedMcpRequestAuth>[1]) => ReturnType<typeof bindDetachedMcpRequestAuth>;
     onSettings: (settings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'] | null) => void;
 }>) {
     const machineId = input.machineId.trim();
@@ -107,6 +109,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
         isCurrent(signal?: AbortSignal): Promise<boolean>;
         readAgentExecutionContext?: AccountSettingsSnapshotResolver['readAgentExecutionContext'];
         readAdmittedSnapshot?: () => ActiveAccountSettingsSnapshot | null;
+        openMcpRequestAuth?: AccountSettingsSnapshotResolver['openMcpRequestAuth'];
     }>): AccountSettingsSnapshotResolver => {
         const read: AccountSettingsSnapshotResolver = async demand => {
             if (source.readAdmittedSnapshot && !demand?.mcpServerCatalog && !demand?.secretReferenceOverlay
@@ -140,6 +143,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             return snapshot;
         });
         return Object.assign(read, { readOperationContext: () => source.savedSecretOperationContext,
+            ...(source.openMcpRequestAuth ? { openMcpRequestAuth: source.openMcpRequestAuth } : {}),
             ...(source.readAgentExecutionContext ? { readAgentExecutionContext: source.readAgentExecutionContext } : {}) });
     };
     const forInvocation = (ingress?: RpcHandlerContext): AccountSettingsSnapshotResolver => {
@@ -239,6 +243,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                         refreshAccountSettings: custody.refreshAccountSettings, isCurrent: current,
                         readAdmittedSnapshot: () => snapshot,
                         readAgentExecutionContext: readAgentContext,
+                        openMcpRequestAuth: input.bindMcpRequestAuth?.(custody),
                     }) : Object.assign(readWithoutPrivateSettings, { readAgentExecutionContext: readAgentContext }),
                     authorization: retained.authorization,
                     release: async () => { snapshot = null; await retained.dispose(); },

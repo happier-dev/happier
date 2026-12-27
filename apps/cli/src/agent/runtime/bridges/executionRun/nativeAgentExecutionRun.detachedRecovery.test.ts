@@ -69,6 +69,9 @@ import { logger } from '@/ui/logger';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import * as persistence from '@/persistence';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { createEphemeralTlsServerFixture } from '../../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { startBridgeRequestAuth, startTestMcpHttpServer } from '@/mcp/bridges/remoteMcpBridge.testkit';
 
 // Executor mounts do not provide native ACL grants. Keep the cross-UID transport
 // and real socket, while substituting only the OS grant command.
@@ -184,6 +187,94 @@ it('honors an explicit managed MCP exclusion without opening a native transport'
         await prepared?.dispose();
     }
 });
+
+it.each([false, true])('uses the detached Run requester’s MCP sign-in (on demand: %s)', onDemand =>
+    withTempDir('happier-detached-mcp-auth-', async directory => {
+        const lifetime = new AbortController();
+        const tls = await createEphemeralTlsServerFixture();
+        onTestFinished(tls.cleanup);
+        const defaultCAs = getCACertificates('default');
+        setDefaultCACertificates([...defaultCAs, await readFile(tls.caCertificatePath, 'utf8')]);
+        onTestFinished(() => setDefaultCACertificates(defaultCAs));
+        const installedAccount = 'installed';
+        const authorized = await startTestMcpHttpServer((req, res) => {
+            if (req.headers['x-test-account'] === 'requester') return true;
+            res.writeHead(401).end();
+            return false;
+        }, tls);
+        onTestFinished(authorized.stop);
+        const broker = await startBridgeRequestAuth(directory, authorized.url, { 'x-test-account': 'requester' });
+        onTestFinished(broker.stop);
+        const entry = { id: 'vendor', name: 'vendor', transport: 'http' as const,
+            remote: { url: authorized.url, headers: {}, auth: { kind: 'oauth' as const } },
+            env: {}, createdAt: 1, updatedAt: 1,
+            ...(onDemand ? { tools: { default: 'allow_all' as const, overrides: {}, loading: 'on_demand' as const } } : {}) };
+        const settings = accountSettingsParse({});
+        const serverHttpBaseUrl = 'https://detached-run-auth-requester.test';
+        const fetch = globalThis.fetch;
+        const fetchFeatures = vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, init) => {
+            if (String(resource) !== serverHttpBaseUrl + '/v1/features/authenticated') return await fetch(resource, init);
+            return Response.json({ features: { sessions: { enabled: true, codeMode: { enabled: true } } }, capabilities: {} });
+        });
+        onTestFinished(() => { lifetime.abort(); fetchFeatures.mockRestore(); resetServerFeaturesClientForTests(); });
+        const signedInAccounts = new Set(['requester']);
+        const prepare = async (accountId: string, hasOpener = true) => {
+            const credentials = { token: accountId, encryption: null };
+            const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+                scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [],
+                mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: {
+                    v: 1, servers: [entry], bindings: [{ id: 'vendor-binding', serverId: entry.id, enabled: true,
+                        target: { t: 'machine', machineId: 'machine' }, createdAt: 1, updatedAt: 1 }],
+                } } };
+            const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
+                machineAdmission: { actorAccountId: accountId, custodianAccountId: installedAccount },
+                isCurrent: async () => !lifetime.signal.aborted });
+            let requests = 0;
+            let retired = 0;
+            const source = {
+                kind: 'requester' as const, operationContext, resolveAccountSettingsSnapshot: async () => operationContext.readSnapshot(),
+                // Daemon authority is the boundary here. The selected tool still uses the real broker and upstream MCP server.
+                openRequestAuth: hasOpener ? async (request: { resource: string }) => {
+                    requests++;
+                    if (!signedInAccounts.has(operationContext.credentials.token)) throw new Error('mcp_sign_in_required');
+                    return { capability: { capabilityFile: broker.capabilityFile, resource: request.resource }, dispose: async () => { retired++; } };
+                } : undefined,
+            };
+            const run = await resolveRunnerMcpServers({
+                kind: 'detached', scope: source, codeModeDelivery: onDemand,
+                runtimeRegistry: null, currentSession: {} as HostCurrentSessionUiServices,
+                executionRunId: 'detached-oauth-' + accountId, directory, machineId: 'machine',
+                agentId: 'codex', agentAcceptsUserMcp: true, permissionMode: 'yolo',
+                signal: lifetime.signal, authorizeTool: async () => ({ ok: true }), assertStdioExecution: async () => {},
+            });
+            if (run) onTestFinished(run.dispose);
+            return { run, requests: () => requests, retired: () => retired };
+        };
+        const signedIn = await prepare('requester');
+        expect(signedIn.run?.nativeServerNames.has('vendor')).toBe(!onDemand);
+        expect(signedIn.run?.bridge?.codeMode?.onDemandServers ?? []).toEqual(onDemand ? ['vendor'] : []);
+        expect(signedIn.requests()).toBe(onDemand ? 0 : 1);
+        const call = { source: 'vendor', toolName: 'echo', args: { text: 'public MCP payload' } };
+        expect(await signedIn.run?.bridge?.call(call)).toMatchObject({
+            ok: true, result: { structuredContent: { echoed: 'public MCP payload' } },
+        });
+        expect(signedIn.requests()).toBe(1);
+        await signedIn.run?.dispose();
+        expect(signedIn.retired()).toBe(1);
+
+        const noSignIn = await prepare('another-requester');
+        expect(await noSignIn.run?.bridge?.call(call)).toMatchObject({ ok: false, errorCode: 'mcp_sign_in_required' });
+        signedInAccounts.add('another-requester');
+        expect(await noSignIn.run?.bridge?.call(call)).toMatchObject({
+            ok: true, result: { structuredContent: { echoed: 'public MCP payload' } },
+        });
+        expect(noSignIn.requests()).toBe(onDemand ? 2 : 3);
+
+        const noOpener = await prepare('requester', false);
+        const unavailable = await noOpener.run?.bridge?.call(call);
+        expect(unavailable).toMatchObject({ ok: false, errorCode: 'mcp_request_auth_unavailable' });
+        expect(unavailable).not.toHaveProperty('signInMessage');
+    }));
 
 it.each([false, true])('materializes a Project-default MCP service (on demand: %s)', onDemand =>
     withTempDir('happier-detached-managed-mcp-', async directory => {

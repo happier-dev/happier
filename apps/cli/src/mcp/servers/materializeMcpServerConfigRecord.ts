@@ -40,7 +40,8 @@ import { isPackageRunnerCommand, normalizePackageRunnerInvocation } from '@/pack
 import { resolveValueRefPlaintext, type SavedSecretValueReader } from '@/settings/valueRefs/resolveValueRefPlaintext';
 import { isSharedSavedSecretReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SavedSecretOperationReferenceV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import type { McpRequestAuthCapability, McpRequestAuthFailureCode } from '@/mcp/runtime/mcpRequestAuth';
+import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
+import { readMcpRequestAuthFailureCode, type McpRequestAuthCapability, type McpRequestAuthFailureCode } from '@/mcp/runtime/mcpRequestAuth';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { createProviderRedactionLease, type ProviderStreamingSanitizer } from '@/providers/spawn/redaction';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
@@ -298,6 +299,11 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     /** Non-strict host-only servers whose stdio launcher / OAuth capability open lazily on first pool use. */
     lazyNames?: ReadonlySet<string>;
     openLazyRequestAuth?: OpenLazyMcpRequestAuth;
+    /** The Run owns eagerly opened auth. The pool owns auth opened on demand. */
+    runRequestAuth?: Readonly<{
+      open: OpenLazyMcpRequestAuth;
+      retain: (opened: Awaited<ReturnType<OpenLazyMcpRequestAuth>>) => void;
+    }>;
   }>;
 }>): Promise<MaterializeMcpServerConfigRecordResult> {
   const strictMode = params.strictMode ?? params.resolved.strictMode;
@@ -559,44 +565,46 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       return { serverName, warning, writtenPaths: localWrittenPaths, selectedMaterials: [] };
     }
 
-    const openLazyRequestAuth = params.sessionConnections?.openLazyRequestAuth;
-    if (server.remote.auth?.kind === 'oauth' && isOnDemandHostOnly && openLazyRequestAuth) {
-      const baseRemote: RemoteBridgeConfig = {
-        transport: server.transport,
-        url: resolvedUrl,
-        headers: resolvedHeaders,
-        redactionValues: urlRedactionValues,
+    const runRequestAuth = params.sessionConnections?.runRequestAuth;
+    const openRequestAuth = runRequestAuth?.open
+      ?? (isOnDemandHostOnly ? params.sessionConnections?.openLazyRequestAuth : undefined);
+    if (server.remote.auth?.kind === 'oauth' && isHostOnly && openRequestAuth) {
+      const remote: RemoteBridgeConfig = {
+        transport: server.transport, url: resolvedUrl, headers: resolvedHeaders, redactionValues: urlRedactionValues,
       };
-      return {
-        serverName,
-        sessionConnection: {
-          kind: 'lazy',
-          resolve: async (signal) => {
-            signal.throwIfAborted();
-            const opened = await openLazyRequestAuth({
-              serverId: server.id,
-              serverName,
-              resolvedUrl,
-              signal,
-            });
-            let resourceMatches = false;
-            try {
-              resourceMatches = canonicalMcpOAuthResourceUrlV1(opened.capability.resource) === canonicalMcpOAuthResourceUrlV1(resolvedUrl);
-            } catch { /* Invalid private URLs refuse auth without disclosing resolved values in parser errors. */ }
-            if (!resourceMatches) {
-              await opened.dispose().catch(() => undefined);
-              throw Object.assign(new Error('mcp_resource_mismatch'), { code: 'mcp_resource_mismatch' });
-            }
-            return {
-              kind: 'remote',
-              config: { ...baseRemote, auth: opened.capability },
-              dispose: opened.dispose,
-            };
-          },
-        },
-        writtenPaths: localWrittenPaths,
-        selectedMaterials: [],
+      const openRemote = async (signal: AbortSignal, retain?: NonNullable<typeof runRequestAuth>['retain']) => {
+        signal.throwIfAborted();
+        const opened = await openRequestAuth({ serverId: server.id, serverName, resolvedUrl, signal });
+        let resourceMatches = false;
+        try {
+          resourceMatches = canonicalMcpOAuthResourceUrlV1(opened.capability.resource) === canonicalMcpOAuthResourceUrlV1(resolvedUrl);
+        } catch { /* Invalid private URLs refuse auth without disclosing resolved values in parser errors. */ }
+        if (!resourceMatches) {
+          await opened.dispose().catch(() => undefined);
+          throw Object.assign(new Error('mcp_resource_mismatch'), { code: 'mcp_resource_mismatch' });
+        }
+        const config = { ...remote, auth: opened.capability };
+        if (retain) {
+          retain(opened);
+          return { kind: 'remote' as const, config };
+        }
+        return { kind: 'remote' as const, config, dispose: opened.dispose };
       };
+      const resolve = (signal: AbortSignal) => openRemote(signal);
+      const outcome = (sessionConnection: SessionCustomMcpConnection): PerServerMaterializationOutcome =>
+        ({ serverName, sessionConnection, writtenPaths: localWrittenPaths, selectedMaterials: [] });
+      if (isOnDemandHostOnly) return outcome({ kind: 'lazy', resolve });
+      try {
+        return outcome(await openRemote(params.signal ?? new AbortController().signal, runRequestAuth?.retain));
+      } catch (error) {
+        if (strictMode || params.signal?.aborted) throw error;
+        const failureCode = readMcpRequestAuthFailureCode(error);
+        if (error instanceof RemoteMcpAuthenticationRequiredError || failureCode === 'mcp_request_auth_unavailable') {
+          return outcome({ kind: 'lazy', resolve });
+        }
+        return { serverName, warning: { serverName, code: 'invalid_server', detail: failureCode },
+          writtenPaths: localWrittenPaths, selectedMaterials: [] };
+      }
     }
 
     let requestAuth = server.remote.auth?.kind === 'oauth' ? params.requestAuthByServerId?.[server.id] : undefined;

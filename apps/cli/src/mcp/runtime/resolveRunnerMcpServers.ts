@@ -78,7 +78,7 @@ import type { AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease
 import { randomUUID } from 'node:crypto';
 import { createHappierMcpToolNamingResolver } from './projectMcpToolNames';
 import type { SavedSecretValueReader } from '@/settings/valueRefs/resolveValueRefPlaintext';
-import { readMcpRequestAuthFailureCode, readMcpRequestAuthDiagnosticCode, readMcpRequestAuthFailureDiagnostic, type McpRequestAuthCapability, type McpRequestAuthFailureCode } from './mcpRequestAuth';
+import { readMcpRequestAuthFailureCode, readMcpRequestAuthDiagnosticCode, readMcpRequestAuthFailureDiagnostic, type McpRequestAuthCapability, type McpRequestAuthFailureCode, type OpenDetachedMcpRequestAuth } from './mcpRequestAuth';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { readPendingActiveMcpServerCatalogPublication } from '@/settings/mcp/hydrateMcpServerCatalog';
 import { assertMcpStdioExecutionSupported, readMcpExecutionSource, refuseMcpExecutionSource, type McpExecutionSource } from './mcpExecutionSource';
@@ -461,6 +461,7 @@ type DetachedRunMcpInput = Readonly<{
     kind: 'requester';
     operationContext: SavedSecretOperationContextV1;
     resolveAccountSettingsSnapshot: AccountSettingsSnapshotResolver;
+    openRequestAuth?: OpenDetachedMcpRequestAuth;
   }>;
   capabilitySelection?: SessionCapabilitySelectionV1;
   projectContext?: ProjectSessionDefaultsContextSelectionV1;
@@ -503,7 +504,7 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
     }
     return null;
   }
-  const { operationContext, resolveAccountSettingsSnapshot: resolver } = input.scope;
+  const { operationContext, resolveAccountSettingsSnapshot: resolver, openRequestAuth } = input.scope;
   // The person's servers stay sealed for this Machine: their Run works without them, unless it was asked for with one.
   if (operationContext.settingsWithheld) {
     if (input.capabilitySelection?.mcp?.forceIncludeServerIds.length) return refuseMcpExecutionSource('requester_authority_unavailable');
@@ -516,7 +517,7 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
   const disposeAttachments = async (held: Attachment[]) => {
     await Promise.all(held.splice(0).map(async attachment => {
       try { await attachment.dispose(); }
-      catch { logger.debug('[mcp] Detached Run plugin attachment cleanup failed'); }
+      catch { logger.debug('[mcp] Detached Run MCP attachment cleanup failed'); }
     }));
   };
   const dispose = async () => {
@@ -625,14 +626,36 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
         `MCP server ${unresolved.serverName} needs a value this Run cannot read (${unresolved.detail}).`);
     };
     const materialize = async (servers: SelectedServers, savedSecretMaterializer: ManagedMcpSavedSecretMaterializer,
-      signal: AbortSignal, lazyNames?: ReadonlySet<string>) => await materializeMcpServerConfigRecord({
+      held: Attachment[], signal: AbortSignal, lazyNames?: ReadonlySet<string>) => await materializeMcpServerConfigRecord({
       resolved: { directory: input.directory, strictMode: selected.strictMode, serversByName: servers },
       savedSecretMaterializer,
       processEnv,
       expansionEnv,
       tmpDir: null,
       signal,
-      sessionConnections: { hostOnlyNames: new Set(Object.keys(servers)), lazyNames },
+      sessionConnections: { hostOnlyNames: new Set(Object.keys(servers)), lazyNames,
+        runRequestAuth: {
+          retain: opened => { held.push(opened); },
+          async open({ serverId, serverName, resolvedUrl, signal }) {
+            if (!openRequestAuth) {
+              throw Object.assign(new Error('mcp_request_auth_unavailable'), { code: 'mcp_request_auth_unavailable' });
+            }
+            const remote = selected.selectedServersByName[serverName]?.config.remote;
+            try {
+              return await openRequestAuth({
+                serverId, resource: canonicalMcpOAuthResourceUrlV1(resolvedUrl), materializationId: randomUUID(),
+              }, input.signal, signal,
+              isMcpPluginItemIdV1(serverId) && remote?.auth?.kind === 'oauth' ? { url: remote.url, auth: remote.auth } : undefined);
+            } catch (error) {
+              signal.throwIfAborted();
+              const failureCode = readMcpRequestAuthFailureCode(error);
+              if (failureCode === 'mcp_sign_in_required') throw new RemoteMcpAuthenticationRequiredError();
+              if (failureCode === 'mcp_request_auth_not_active') throw new RemoteMcpAuthenticationRequiredError('request_auth_not_active');
+              throw Object.assign(new Error(failureCode), { code: failureCode });
+            }
+          },
+        },
+      },
     });
     const deferredConnections = new Map<string, SessionCustomMcpServer['connection']>();
     materialized = await materializeManagedMcpConfigs({
@@ -654,12 +677,11 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
             };
             try {
               const attached = await attachServers({ [name]: server }, held, signal);
-              result = await materialize(attached, savedSecretMaterializer, signal);
+              result = await materialize(attached, savedSecretMaterializer, held, signal);
               checkMaterialization(result);
-              const connection = result.sessionConnections?.[name];
-              if (!connection || connection.kind === 'lazy') {
-                throw new Error('MCP plugin transport is unavailable');
-              }
+              const admitted = result.sessionConnections?.[name];
+              if (!admitted) throw new Error('MCP plugin transport is unavailable');
+              const connection = admitted.kind === 'lazy' ? await admitted.resolve(signal) : admitted;
               return { ...connection, async dispose() {
                 try { await connection.dispose?.(); }
                 finally { await dispose(); }
@@ -670,7 +692,7 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
             }
           } });
         }
-        return await materialize(eagerAttachments, savedSecretMaterializer, input.signal,
+        return await materialize(eagerAttachments, savedSecretMaterializer, attachments, input.signal,
           selected.strictMode ? undefined : new Set(onDemand.keys()));
       },
     });

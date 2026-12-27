@@ -83,6 +83,9 @@ function projectToolCallFailure(error: unknown, server: SessionCustomMcpServer):
     const signInMessage = `Happier is not signed in to ${server.settings?.title ?? server.settings?.name ?? server.source}. Sign in to it in Happier under Settings > MCP servers, then try again.`;
     return { ok: false, errorCode: signIn.code, error: signInMessage, signInMessage };
   }
+  if (error instanceof Error && 'code' in error && error.code === 'mcp_request_auth_unavailable') {
+    return { ok: false, errorCode: error.code, error: "Happier can't reach the saved sign-in for this MCP server." };
+  }
   if (isRemoteMcpRequestAuthFailure(error)) return { ok: false, errorCode: error.code, error: error.code };
   const errorCode = error instanceof CredentialRequestRedirectError ? error.code
     : error instanceof Error && 'code' in error && error.code === 'mcp_resource_mismatch' ? error.code

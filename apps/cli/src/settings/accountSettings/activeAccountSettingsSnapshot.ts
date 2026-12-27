@@ -86,6 +86,8 @@ export type AccountSettingsSnapshotResolver = ((input?: Readonly<{
     authorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
     release(): Promise<void>;
   }>>;
+  /** Detached Run sign-in uses the requester captured by this same reader. */
+  openMcpRequestAuth?: import('@/mcp/runtime/mcpRequestAuth').OpenDetachedMcpRequestAuth;
   readOperationContext?: () => import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1 | null;
   /** Whose Account a guest's Session works for. Its process holds no Settings; the daemon compares this with the sign-in it holds. */
   admittedAccountScopeKey?: string;

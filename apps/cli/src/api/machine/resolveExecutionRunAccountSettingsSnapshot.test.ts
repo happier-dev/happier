@@ -35,6 +35,7 @@ import { authorizePluginExecLaunchForHost, createStablePluginExecService, issueA
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
+import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 
 // Load the publication policy before replacing its filesystem boundary.
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
@@ -287,11 +288,23 @@ describe('Machine Execution Run owner account snapshot', () => {
     });
     it('prepares a detached Machine Action Run with the admitted settings after the Action settles', async () => {
         let settingsReads = 0;
+        const grantReads: unknown[] = [];
+        const resource = 'https://missing-mcp-sign-in.example.test/mcp';
         const f = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: 'https://session-home.test',
             homeServerIdentityId: 'srv_session_home', accountSettings: { preferredLanguage: 'fr' },
             machineAccess: { custodianAccountId: 'custodian', role: 'use' },
-            readAdditionalHttpResponse: async url => {
-                if (new URL(url).pathname === '/v2/account/settings') settingsReads++;
+            homeFeatures: FeaturesResponseSchema.parse({ features: {},
+                capabilities: { serverIdentity: { serverIdentityId: 'srv_session_home' },
+                    connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } }),
+            mcpCatalog: { v: 1, servers: [{ id: 'vendor', name: 'vendor', transport: 'http',
+                remote: { url: resource, headers: {}, auth: { kind: 'oauth' } }, env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] },
+            readAdditionalHttpResponse: async (url, request) => {
+                const pathname = new URL(url).pathname;
+                if (pathname === '/v2/account/settings') settingsReads++;
+                if (pathname === '/v4/connect/qualified/credential') {
+                    grantReads.push(request?.headers?.Authorization);
+                    return { status: 404, data: { error: 'connect_credential_not_found' } };
+                }
                 return undefined;
             } });
         const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'requester',
@@ -332,9 +345,16 @@ describe('Machine Execution Run owner account snapshot', () => {
         if (!prepared) throw new Error('Account requester preparation failed');
         const operations = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester',
             custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } });
+        const readInstalledCredentials = vi.fn(async () => credentials);
+        const registry = createConnectedAccountRequestAuthSubjectRegistry();
         const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine',
-            serverHttpBaseUrl: 'https://session-home.test', readCredentials: async () => null,
-            isOwnerCurrent: () => true, readHostAgentExecutionContext: async () => null, onSettings() {} });
+            serverHttpBaseUrl: 'https://session-home.test', readCredentials: readInstalledCredentials,
+            isOwnerCurrent: () => true, readHostAgentExecutionContext: async () => null, onSettings() {},
+            bindMcpRequestAuth: requester => async (...args) => {
+                const { bindDetachedMcpRequestAuth } = await import('@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth');
+                return await bindDetachedMcpRequestAuth({ materializationBaseDir: f.directory, registry,
+                    getHttpPort: () => 0 }, requester)(...args);
+            } });
         let provision: Promise<unknown> | undefined;
         let liveReader: AccountSettingsSnapshotResolver | undefined;
         let prepareProvider: (() => Promise<unknown>) | undefined;
@@ -381,6 +401,14 @@ describe('Machine Execution Run owner account snapshot', () => {
             await expect(prepareProvider?.()).resolves.toMatchObject({ environment: {} });
             expect(settingsReads).toBe(settingsReadsAtAdmission);
             const admitted = capture!.read;
+            const signIn = admitted.openMcpRequestAuth;
+            expect(signIn).toBeTypeOf('function');
+            if (!signIn) throw new Error('Missing retained Run MCP sign-in owner');
+            const runSignal = new AbortController().signal;
+            await expect(signIn({ serverId: 'vendor', resource, materializationId: 'detached-signed-out' }, runSignal, runSignal))
+                .rejects.toThrow('mcp_sign_in_required');
+            expect(grantReads).toEqual([`Bearer ${f.bootstrap.credentials.token}`]);
+            expect(readInstalledCredentials).not.toHaveBeenCalled();
             installedCurrent = false;
             await expect(admitted()).resolves.toMatchObject({ settings: { preferredLanguage: 'fr' },
                 scopeKey: resolveAccountSettingsScopeKey(f.bootstrap.credentials) });
