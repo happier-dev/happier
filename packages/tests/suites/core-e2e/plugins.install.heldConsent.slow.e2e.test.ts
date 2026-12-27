@@ -160,8 +160,10 @@ it('answers real held plugin installs through the Action and runs Allow in the r
     const receipt = await readApproval(artifactId);
     expect(receipt).toMatchObject({ status: 'open', actionId: installAction,
       executionOriginV1: { machineId, target },
-      automaticChecks: { phase: 'consent', humanApprovalRequired: false } });
-    expect(receipt.automaticChecks?.consents).toMatchObject([{ ...check, decision: 'pending' }]);
+      automaticChecks: {
+        phase: 'consent', humanApprovalRequired: false, consents: [{ ...check, decision: 'pending' }],
+      },
+    });
     return artifactId;
   };
   const decide = async (artifactId: string, decision: 'allow' | 'skip') => {
