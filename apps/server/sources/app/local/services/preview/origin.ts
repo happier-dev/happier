@@ -12,6 +12,23 @@ export function readLocalServiceRequestHostname(headers: Record<string, unknown>
     }
 }
 
+/** Keep a host-root token exchange on its own origin even for a path beginning with two separators. */
+export function localServiceHostRedirectLocation(
+    target: string,
+    request: Readonly<{ headers?: Record<string, unknown>; protocol?: string }>,
+    configuredProtocol: 'http' | 'https' | undefined,
+): string {
+    if (!/^\/[\/\\]/u.test(target)) return target;
+    const rawHost = request.headers?.host;
+    const host = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+    const protocol = resolveLocalServiceExternalProtocol({
+        requestIsSecure: request.protocol === 'https',
+        configured: configuredProtocol,
+    });
+    const origin = new URL(`${protocol}://${host}`).origin;
+    return `${origin}${target}`;
+}
+
 /**
  * A browser attaches a resource's host-only viewer cookie to a WebSocket opened by any
  * same-site page, and WebSocket upgrades have no CORS. Another preview or exposure (arbitrary

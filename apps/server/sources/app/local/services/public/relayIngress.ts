@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { assignIngressRequestIp, removeUntrustedProxyHeaders } from '@/app/net/requestIngress';
+import { LOCAL_SERVICE_PUBLIC_ROUTE_PREFIX } from '@/app/local/services/preview/requestTarget';
 
-const PUBLIC_EXPOSURE_PATH_PREFIX = '/v1/local-services/public/';
 const RELAY_BASE = 'http://relay.invalid';
 /** Cloudflare's edge sets this from the visitor's address; only the quick tunnel reaches this listener. */
 const RELAY_CLIENT_IP_HEADER = 'cf-connecting-ip';
@@ -25,8 +25,7 @@ export function readLocalServicePublicRelayRequest(request: object | undefined):
 /**
  * Every request a share's relay receives addresses that share only. Only origin-form targets
  * (one leading "/") are accepted; absolute-form, authority-form, "*", "//" and "/\" targets are
- * refused. Dot segments and encoded dots are resolved before the share's prefix is added, so no
- * spelling reaches another Home route.
+ * refused. Home matches the share prefix before interpreting any application path segments.
  */
 export function rewriteLocalServicePublicRelayUrl(rawUrl: string | undefined, exposureId: string): string | null {
     if (!rawUrl || rawUrl[0] !== '/' || rawUrl[1] === '/' || rawUrl[1] === '\\') return null;
@@ -39,7 +38,7 @@ export function rewriteLocalServicePublicRelayUrl(rawUrl: string | undefined, ex
     if (url.origin !== RELAY_BASE) return null;
     // Always prefixed, even a path that already names this share: the share's own control
     // routes (revoke) sit at its bare prefix, and the share link is the tunnel's root anyway.
-    return `${PUBLIC_EXPOSURE_PATH_PREFIX}${encodeURIComponent(exposureId)}${url.pathname}${url.search}`;
+    return `${LOCAL_SERVICE_PUBLIC_ROUTE_PREFIX}${encodeURIComponent(exposureId)}${rawUrl}`;
 }
 
 function readClientIp(request: IncomingMessage): string {

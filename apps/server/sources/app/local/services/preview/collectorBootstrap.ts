@@ -70,12 +70,9 @@ const HTTP_ORIGIN_RE = /^https?:\/\//;
 const HTML_CONTENT_TYPE_RE = /^text\/html(?:;|$)/i;
 const CHARSET_RE = /charset\s*=\s*["']?([^;"'\s]+)/i;
 
-function hasAnyCooperativeQueryParam(search: string): boolean {
-    return search.length > 0 && (
-        search.includes(COOPERATIVE_COLLECTOR_QUERY)
-        || search.includes(COOPERATIVE_COLLECTOR_STATE_QUERY)
-        || search.includes(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY)
-    );
+function mayHaveCooperativeQueryParam(search: string): boolean {
+    // Collector fields share the "__" prefix, which the wire query may percent-encode.
+    return /[?&](?:_|%5[fF])(?:_|%5[fF])/u.test(search);
 }
 
 /**
@@ -85,7 +82,7 @@ function hasAnyCooperativeQueryParam(search: string): boolean {
  * no page content. Any other request gets no CORS grant.
  */
 export function cooperativeProbeRefusalHeaders(search: string, headers: Readonly<Record<string, unknown>>): Readonly<Record<string, string>> | null {
-    if (!search || !search.includes(COOPERATIVE_COLLECTOR_STATE_QUERY)) return null;
+    if (!mayHaveCooperativeQueryParam(search)) return null;
     const query = new URLSearchParams(search);
     if (query.get(COOPERATIVE_COLLECTOR_STATE_QUERY) !== '1') return null;
     const config = parseCooperativeCollectorConfig(query.get(COOPERATIVE_COLLECTOR_QUERY));
@@ -98,18 +95,13 @@ export function cooperativeProbeRefusalHeaders(search: string, headers: Readonly
 export async function prepareCooperativePreview<T extends Pick<ProxyLocalServicePreviewHttpRequestInput,
     'preview' | 'request' | 'response' | 'onPreviewRefused'>>(input: T): Promise<T | null> {
     const search = input.request.search;
-    const maybeCooperativeSearch = hasAnyCooperativeQueryParam(search);
-    const maybeNavigationOnly = input.preview.originMode === 'host'
-        && (input.request.headers['sec-fetch-dest'] === 'iframe'
-            || (input.request.path === COOPERATIVE_COLLECTOR_LOADER_PATH && search.includes(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY)));
-    if (!maybeCooperativeSearch && !maybeNavigationOnly) return input;
-    const query = maybeCooperativeSearch ? new URLSearchParams(search) : null;
-    const probe = query !== null && query.get(COOPERATIVE_COLLECTOR_STATE_QUERY) === '1';
-    const hasCollectorConfig = query !== null && query.has(COOPERATIVE_COLLECTOR_QUERY);
+    const query = mayHaveCooperativeQueryParam(search) ? new URLSearchParams(search) : null;
+    const probe = query?.get(COOPERATIVE_COLLECTOR_STATE_QUERY) === '1';
+    const hasCollectorConfig = query?.has(COOPERATIVE_COLLECTOR_QUERY) === true;
     // Later iframe documents learn their identity from their actual embedding frame, never a cookie.
     const navigationOnly = !hasCollectorConfig && input.preview.originMode === 'host' &&
         (input.request.headers['sec-fetch-dest'] === 'iframe' || (input.request.path === COOPERATIVE_COLLECTOR_LOADER_PATH
-            && query !== null && query.get(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY) === '1'));
+            && query?.get(COOPERATIVE_COLLECTOR_NAVIGATION_QUERY) === '1'));
     if (!hasCollectorConfig && !probe && !navigationOnly) return input;
     const config = query !== null ? parseCooperativeCollectorConfig(query.get(COOPERATIVE_COLLECTOR_QUERY)) : null;
     const respond = async (status: number, body: string, headers: LocalServicePreviewHttpResponseHeaders) => {
@@ -143,7 +135,8 @@ export async function prepareCooperativePreview<T extends Pick<ProxyLocalService
         await respond(403, JSON.stringify({ state: 'runtime_unavailable' }), { 'content-type': 'application/json' });
         return null;
     }
-    const upstreamSearch = stripCooperativeCollectorQuery(input.request.search);
+    const upstreamSearch = hasCollectorConfig || query?.has(COOPERATIVE_COLLECTOR_STATE_QUERY)
+        ? stripCooperativeCollectorQuery(search) : search;
     const destination = input.request.headers['sec-fetch-dest'];
     if (input.request.method !== 'GET' || (!probe && typeof destination === 'string'
         && destination !== 'iframe' && destination !== 'document')) {

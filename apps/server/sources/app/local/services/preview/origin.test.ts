@@ -7,6 +7,17 @@ async function loadPreviewOriginModule(): Promise<PreviewOriginModule | null> {
 }
 
 describe("local service preview origin policy", () => {
+    it("keeps a token exchange for a repeated leading slash on the preview host", async () => {
+        const mod = await loadPreviewOriginModule();
+        const target = "//nested%2fpath?x=a%20b&flag";
+        const origin = "https://preview.example.test:8443";
+        const location = mod?.localServiceHostRedirectLocation(target, {
+            headers: { host: "preview.example.test:8443" },
+        }, "https");
+        expect(location).toBe(origin + target);
+        expect(new URL(location!, origin).origin).toBe(origin);
+    });
+
     it.each([
         { publicBaseUrl: "http://localhost:8181", hostOriginBaseDomain: "localhost", origin: "http://preview-123.localhost:8181" },
         { publicBaseUrl: "http://127.0.0.1:8181", hostOriginBaseDomain: "localhost", origin: "http://preview-123.localhost:8181" },

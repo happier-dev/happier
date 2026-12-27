@@ -27,6 +27,7 @@ import { readIngressRequestIp } from "@/app/net/requestIngress";
 import type { LocalServicePublicExposureV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { isLocalServiceUpgradeOriginAdmitted, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
+import { readLocalServiceRequestTarget } from '@/app/local/services/preview/requestTarget';
 
 type UpgradeRequest = Readonly<{
     url?: string;
@@ -64,8 +65,6 @@ export type LocalServicePublicWebSocketUpgradeOptions = Readonly<{
     proxyWebSocket?: (input: ProxyLocalServicePreviewWebSocketUpgradeInput) => Promise<ProxyLocalServicePreviewWebSocketUpgradeResult>;
 }>;
 
-const PUBLIC_UPGRADE_ROUTE_PREFIX = "/v1/local-services/public/";
-
 function readString(value: unknown): string | null {
     return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
@@ -97,19 +96,15 @@ function upgradeUrl(request: UpgradeRequest): URL | null {
     }
 }
 
-function serializeUrlSearchWithoutPublicToken(url: URL): string {
-    url.searchParams.delete("publicToken");
-    const search = url.searchParams.toString();
-    return search ? `?${search}` : "";
-}
-
 function parsePublicUpgradeRoute(
     url: URL,
+    target: ReturnType<typeof readLocalServiceRequestTarget>,
     headers: Readonly<Record<string, string | readonly string[]>>,
     options: LocalServicePublicWebSocketUpgradeOptions,
 ): Readonly<{ route: PublicUpgradeRoute | null; hostname: string | null; hostExposure?: LocalServicePublicExposureV1 }> {
     const hostname = readLocalServiceRequestHostname(headers);
-    if (!url.pathname.startsWith(PUBLIC_UPGRADE_ROUTE_PREFIX)) {
+    const { path, search, encodedExposureId } = target;
+    if (encodedExposureId === undefined) {
         const exposure = hostname ? options.resolveExposureByHost?.(hostname) : null;
         if (!exposure) return { route: null, hostname };
         const hasQueryToken = Boolean(url.searchParams.get('publicToken'));
@@ -117,15 +112,12 @@ function parsePublicUpgradeRoute(
             hostname,
             hostExposure: exposure,
             route: {
-                exposureId: exposure.exposureId, path: url.pathname,
-                search: serializeUrlSearchWithoutPublicToken(url),
+                exposureId: exposure.exposureId, path, search,
                 rawToken: readLocalServicePublicTokenCookie(headers),
                 hasQueryToken,
             },
         };
     }
-    const rest = url.pathname.slice(PUBLIC_UPGRADE_ROUTE_PREFIX.length);
-    const [encodedExposureId, ...pathParts] = rest.split("/");
     let decodedExposureId: string | null = null;
     try {
         decodedExposureId = encodedExposureId ? decodeURIComponent(encodedExposureId) : null;
@@ -139,8 +131,8 @@ function parsePublicUpgradeRoute(
         hostname,
         route: {
             exposureId,
-            path: `/${pathParts.join("/")}`,
-            search: serializeUrlSearchWithoutPublicToken(url),
+            path,
+            search,
             rawToken: readLocalServicePublicTokenCookie(headers),
             hasQueryToken: Boolean(queryToken),
         },
@@ -187,8 +179,9 @@ export async function handleLocalServicePublicWebSocketUpgrade(
     const url = upgradeUrl(request);
     if (!url) return;
     const headers = requestHeadersToRecord(request.headers);
-    const { route, hostname, hostExposure } = parsePublicUpgradeRoute(url, headers, options);
-    if (!route && !url.pathname.startsWith(PUBLIC_UPGRADE_ROUTE_PREFIX)) return;
+    const target = readLocalServiceRequestTarget(request.url, 'publicToken', 'detect');
+    const { route, hostname, hostExposure } = parsePublicUpgradeRoute(url, target, headers, options);
+    if (!route && target.encodedExposureId === undefined) return;
     claimHttpUpgrade(request);
 
     if (options.featureEnabled && !await options.featureEnabled(request)) {

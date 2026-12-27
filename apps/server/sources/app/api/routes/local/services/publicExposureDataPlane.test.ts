@@ -58,7 +58,7 @@ vi.mock("@/storage/db", async () => {
  * bag, which cannot observe the defect S-1 actually exploits: Fastify's router percent-DECODES
  * the proxy wildcard, so `%0d%0a` becomes a real CRLF before any handler runs. These tests
  * therefore register the real composed route stack on a real Fastify instance and inject raw
- * URLs, so `find-my-way`'s decoding, `readWildcardPath`, `proxyLocalServicePreviewHttpRequest`
+ * URLs, so `find-my-way`'s decoding, raw target extraction, `proxyLocalServicePreviewHttpRequest`
  * and the raw HTTP/1.1 serializer all run for real.
  *
  * The only faked collaborators are genuine system boundaries: the PMS tunnel (a socket to another
@@ -103,15 +103,25 @@ function publicPreviewEnv(): NodeJS.ProcessEnv {
 type UpstreamRecorder = Readonly<{ writes: string[] }>;
 
 function createRecordingTunnel(recorder: UpstreamRecorder): LocalServicePreviewTunnelStream {
+    let upgrade = false;
+    let requestWritten!: () => void;
+    const request = new Promise<void>((resolve) => { requestWritten = resolve; });
     return {
         tunnelId: "tunnel_1",
         substreamId: "substream_1",
         write: (bytes) => {
-            recorder.writes.push(new TextDecoder().decode(bytes));
+            const chunk = new TextDecoder().decode(bytes);
+            recorder.writes.push(chunk);
+            upgrade ||= /\r\nupgrade: websocket\r\n/iu.test(chunk);
+            requestWritten();
         },
         endWrite: () => undefined,
         read: async function* () {
-            yield new TextEncoder().encode("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            await request;
+            yield new TextEncoder().encode(upgrade
+                ? "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    + "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+                : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         },
         close: () => undefined,
         abort: () => undefined,
@@ -334,7 +344,7 @@ describe("public local-service exposure data plane (composed Fastify)", () => {
             expect(upstream.split("\r\n").filter((line) => /\sHTTP\/1\.1$/u.test(line))).toHaveLength(1);
             expect(upstream).not.toMatch(/\r\nX-Injected:/u);
             expect(upstream.split("\r\n")[0]).toBe(
-                "GET /foo%0D%0AX-Injected:%20yes%0D%0A%0D%0AGET%20/admin%20HTTP/1.1 HTTP/1.1",
+                "GET /foo%0d%0aX-Injected:%20yes%0d%0a%0d%0aGET%20/admin%20HTTP/1.1 HTTP/1.1",
             );
         } finally {
             await app.close();
@@ -437,10 +447,11 @@ describe.skipIf(process.platform === 'win32')('a share from a Home without a pub
             expect(upgrades.filter((url) => !url.startsWith(`/v1/local-services/public/${exposureId}/`))).toEqual([]);
             expect(recorder.writes).toEqual([]);
 
-            // The secret link lands on the tunnel's root; the browser never sees a Home route prefix.
-            const exchanged = await send(`GET /?publicToken=${encodeURIComponent(link.searchParams.get('publicToken') ?? '')} HTTP/1.1`);
+            // The relay's Home route prefix is private to the relay.
+            const target = '/folder/../asset%2fpart?x=a%20b&a=1&b=2&a=3&flag&&publicTokenHint=app&empty=';
+            const exchanged = await send(`GET ${target}&%70ublicToken=${encodeURIComponent(link.searchParams.get('publicToken') ?? '')} HTTP/1.1`);
             expect(exchanged).toMatch(/^HTTP\/1\.1 303/u);
-            expect(/\r\nlocation: ([^\r]*)/iu.exec(exchanged)?.[1]).toBe('/');
+            expect.soft(/\r\nlocation: ([^\r]*)/iu.exec(exchanged)?.[1]).toBe(target);
             const setCookie = /\r\nset-cookie: ([^\r]*)/iu.exec(exchanged)?.[1] ?? '';
             expect(setCookie).toMatch(/; Path=\/(;|$)/u);
             expect(setCookie).toMatch(/; Secure/u);
@@ -449,10 +460,17 @@ describe.skipIf(process.platform === 'win32')('a share from a Home without a pub
             const probeLocation = /\r\nlocation: ([^\r]*)/iu.exec(probe)?.[1] ?? '';
             expect(probeLocation.startsWith('//')).toBe(false);
             expect(probeLocation).not.toContain('publicToken');
-            const page = await send('GET /index.html HTTP/1.1', `Cookie: ${setCookie.split(';')[0]}\r\nConnection: close\r\n`);
+            const page = await send(`GET ${target}&publicToken=&%70ublicToken= HTTP/1.1`, `Cookie: ${setCookie.split(';')[0]}\r\nConnection: close\r\n`);
             expect(page).toMatch(/^HTTP\/1\.1 200/u);
             expect(page.endsWith('\r\n\r\nok')).toBe(true);
-            expect(recorder.writes.join('')).toMatch(/^GET \/index\.html HTTP\/1\.1\r\n/u);
+            expect.soft(recorder.writes.join('').split('\r\n')[0]).toBe(`GET ${target} HTTP/1.1`);
+
+            const socketTarget = '/folder/../socket%2fpart?x=a%20b&a=1&b=2&a=3&flag&&empty=';
+            const upgraded = await send(`GET ${socketTarget}&publicToken=&%70ublicToken= HTTP/1.1`,
+                `Cookie: ${setCookie.split(';')[0]}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n`
+                + 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n');
+            expect.soft(recorder.writes.at(-1)?.split('\r\n')[0]).toBe(`GET ${socketTarget} HTTP/1.1`);
+            expect(upgraded).toMatch(/^HTTP\/1\.1 101/u);
 
             const homeExchange = await app.inject({ method: 'POST', url: `/v1/local-services/public-access/${exposureId}/exchange`,
                 payload: { publicToken: link.searchParams.get('publicToken') } });

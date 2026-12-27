@@ -84,7 +84,6 @@ const sharedSession: SessionAccessProjectionRow = {
         account: { status: 'active' }, team: null, teamGroup: null }],
 };
 const HOST = 'preview-1.preview.usercontent.test';
-const DECODED_CRLF_PATH = 'foo\r\nX-Injected: yes\r\n\r\nGET /admin HTTP/1.1';
 const ENCODED_CRLF_PATH = '/foo%0D%0AX-Injected:%20yes%0D%0A%0D%0AGET%20/admin%20HTTP/1.1';
 
 function fixture(openTunnel?: OpenLocalServicePreviewTunnel) {
@@ -763,7 +762,7 @@ describe('local service preview routes', () => {
             const appOrigin = 'https://app.happier.test';
             const collector = encodeURIComponent(JSON.stringify({ browserSessionId: 'bs', viewId: 'v', navigationGeneration: 0,
                 collector: { collectorId: 'collector_1', nonce: 'nonce_1', version: '1.0.0' }, webPostMessageTargetOrigin: appOrigin }));
-            const probe = (host: string, origin: string) => app.inject({ method, url: `/?__happierCollector=${collector}&__happierCollectorState=1`, headers: { host, origin } });
+            const probe = (host: string, origin: string) => app.inject({ method, url: `/?%5f_happierCollector=${collector}&%5f_happierCollectorState=1`, headers: { host, origin } });
             for (const [host, status] of [['unknown.preview.usercontent.test', 404], [HOST, 401]] as const) {
                 const read = await probe(host, appOrigin);
                 expect(read.statusCode).toBe(status);
@@ -838,14 +837,18 @@ describe('local service preview routes', () => {
                 expect(attributes.some((part) => part.startsWith('Domain='))).toBe(false);
             };
             const open = async (url: URL) => {
-                const response = await app.inject({ method: 'GET', url: url.pathname + url.search, headers: exchangeHeaders(url) });
+                const target = '/asset%2fpart?x=a%20b&a=1&b=2&a=3&flag&&previewTokenHint=app&empty=';
+                const response = await app.inject({ method: 'GET',
+                    url: `${target}&${url.search.slice(1).replace(/^previewToken=/, '%70reviewToken=')}`, headers: exchangeHeaders(url) });
                 expect(response.statusCode).toBe(303);
-                expect(response.headers.location).not.toContain('previewToken');
+                expect.soft(response.headers.location).toBe(target);
                 assertCookieAttributes(response.headers['set-cookie']);
                 const cookie = String(response.headers['set-cookie']).split(';')[0]!;
-                const loaded = await app.inject({ method: 'GET', url: String(response.headers.location), headers: { host: url.host, cookie } });
+                const loaded = await app.inject({ method: 'GET', url: target + '&previewToken=&%70reviewToken=',
+                    headers: { host: url.host, cookie } });
                 expect(loaded.statusCode).toBe(200);
                 expect(loaded.body).toBe('ok');
+                expect.soft(network.writes.at(-1)?.split('\r\n')[0]).toBe(`GET ${target} HTTP/1.1`);
                 return cookie;
             };
             const firstCookie = await open(firstUrl);
@@ -872,12 +875,15 @@ describe('local service preview routes', () => {
             const exposure = LocalServicePublicExposureV1Schema.parse(exposed.json<{ exposure: unknown }>().exposure);
             const publicUrl = new URL(exposure.publicUrl);
             expect(publicUrl.origin).not.toBe(firstUrl.origin);
-            const exchanged = await app.inject({ method: 'GET', url: publicUrl.pathname + publicUrl.search, headers: exchangeHeaders(publicUrl) });
+            const publicTarget = '/asset%2fpart?x=a%20b&a=1&b=2&a=3&flag&&publicTokenHint=app&empty=';
+            const exchanged = await app.inject({ method: 'GET',
+                url: `${publicTarget}&${publicUrl.search.slice(1).replace(/^publicToken=/, '%70ublicToken=')}`, headers: exchangeHeaders(publicUrl) });
             expect(exchanged.statusCode).toBe(303);
-            expect(exchanged.headers.location).not.toContain('publicToken');
+            expect.soft(exchanged.headers.location).toBe(publicTarget);
             assertCookieAttributes(exchanged.headers['set-cookie']);
             const publicHeaders = { host: publicUrl.host, cookie: String(exchanged.headers['set-cookie']).split(';')[0]! };
-            const publicLoaded = await app.inject({ method: 'GET', url: String(exchanged.headers.location), headers: publicHeaders });
+            const publicLoaded = await app.inject({ method: 'GET', url: publicTarget + '&publicToken=&%70ublicToken=', headers: publicHeaders });
+            expect.soft(network.writes.at(-1)?.split('\r\n')[0]).toBe(`GET ${publicTarget} HTTP/1.1`);
             expect(publicLoaded.statusCode).toBe(200);
             expect(publicLoaded.body).toBe('ok');
             const freshUrl = await acquire();
@@ -901,7 +907,7 @@ describe('local service preview routes', () => {
                 previewId: preview.previewId, machineId: preview.machineId, sessionId: preview.sessionId, exposureId: exposure.exposureId,
             } });
             expect(publicRevoke.statusCode).toBe(200);
-            const publicRetired = await app.inject({ method: 'GET', url: String(exchanged.headers.location), headers: publicHeaders });
+            const publicRetired = await app.inject({ method: 'GET', url: publicUrl.pathname + '/', headers: publicHeaders });
             expect(publicRetired.statusCode).toBe(404);
             // An ended share gives up its own address, so nothing there says a share ever existed.
             expect(publicRetired.json()).toEqual({ error: 'not_found' });
@@ -1198,7 +1204,11 @@ describe('local service preview routes', () => {
                     return result;
                 } finally { socket.destroy(); }
             };
-            expect((await upgrade('/socket', url.host)).response).toContain('101 Switching Protocols');
+            const target = '/socket%2fpart?x=a%20b&a=1&b=2&a=3&flag&&empty=';
+            const token = kind === 'private' ? 'previewToken' : 'publicToken';
+            expect((await upgrade(`${target}&${token}=&%70${token.slice(1)}=&${token}Hint=app`, url.host)).response)
+                .toContain('101 Switching Protocols');
+            expect.soft(network.writes[0]?.split('\r\n')[0]).toBe(`GET ${target}&${token}Hint=app HTTP/1.1`);
             // Socket.IO keeps its own path.
             expect((await upgrade('/v1/updates/?EIO=4&transport=websocket', 'app.happier.test')).response).toContain('101 Switching Protocols');
             // Nothing claims this upgrade; it must still be closed rather than held open.
@@ -1767,7 +1777,7 @@ describe('local service preview routes', () => {
         expect(getRouteEntry(app, 'GET', '/*').opts.preHandler).toBeUndefined();
         const reply = createReplyStub();
         await getRouteHandler(app, 'GET', '/*')({
-            params: { '*': 'assets/app.js' }, query: { v: '1' }, headers: { host: HOST, cookie },
+            raw: { url: '/assets/app.js?v=1' }, query: { v: '1' }, headers: { host: HOST, cookie },
         }, reply);
         expect(network.writes.join('')).toContain('GET /assets/app.js?v=1 HTTP/1.1\r\n');
         for (const cookieHeader of [undefined, 'happier_preview_token=%E0%A4%A']) {
@@ -1781,9 +1791,10 @@ describe('local service preview routes', () => {
         const { app, runtime } = fixture();
         const registered = runtime.registerPreview({ resource: preview, accountId: 'user_1' });
         if (!registered.ok) throw new Error(registered.reasonCode);
+        const previewToken = new URL(registered.accessUrl ?? '').searchParams.get('previewToken');
         const request = {
-            params: { '*': DECODED_CRLF_PATH }, headers: { host: HOST },
-            query: { previewToken: new URL(registered.accessUrl ?? '').searchParams.get('previewToken'), tab: '1' },
+            raw: { url: `${ENCODED_CRLF_PATH}?previewToken=${previewToken}&tab=1` }, headers: { host: HOST },
+            query: { previewToken, tab: '1' },
         };
         const reply = createReplyStub();
         await getRouteHandler(app, 'GET', '/*')(request, reply);
@@ -1805,11 +1816,11 @@ describe('local service preview routes', () => {
         expect(replay.statusCode).toBe(401);
     });
 
-    it('never writes a second upstream request line for a router-decoded CRLF private preview path', async () => {
+    it('never writes a second upstream request line for an encoded CRLF private preview path', async () => {
         const network = tunnelBoundary();
         const { app, cookie } = fixture(network.openTunnel);
         await getRouteHandler(app, 'GET', '/*')({
-            method: 'GET', params: { '*': DECODED_CRLF_PATH }, headers: { host: HOST, cookie },
+            method: 'GET', raw: { url: ENCODED_CRLF_PATH }, headers: { host: HOST, cookie },
         }, createReplyStub());
         const upstream = network.writes.join('');
         expect(upstream.split('\r\n').filter((line) => /\sHTTP\/1\.1$/u.test(line))).toHaveLength(1);

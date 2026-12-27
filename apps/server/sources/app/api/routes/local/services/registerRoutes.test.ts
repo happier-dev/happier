@@ -216,8 +216,7 @@ function mintedPublicRequest(reply: ReturnType<typeof createReplyStub>) {
     const url = new URL(exposure.publicUrl);
     return {
         method: 'GET',
-        url: url.pathname + url.search,
-        params: { '*': decodeURIComponent(url.pathname.slice(1)) },
+        raw: { url: url.pathname + url.search },
         query: Object.fromEntries(url.searchParams),
         headers: { host: url.host },
     };
@@ -230,9 +229,11 @@ async function exchangePreviewTokenForCookie(input: Readonly<{
     previewHost?: string;
 }>): Promise<string> {
     const exchangeReply = createReplyStub();
+    const prefix = input.previewHost ? "" : "/v1/local-services/preview/preview_1";
     await getRouteHandler(input.app, "GET", input.previewHost ? "/*" : "/v1/local-services/preview/:previewId/*")({
         method: "GET",
-        params: input.previewHost ? { "*": input.path ?? "" } : { previewId: "preview_1", "*": input.path ?? "" },
+        params: input.previewHost ? {} : { previewId: "preview_1" },
+        raw: { url: `${prefix}/${input.path ?? ""}?previewToken=${encodeURIComponent(input.previewToken)}` },
         query: { previewToken: input.previewToken },
         headers: { host: input.previewHost ?? "app.happier.test" },
     }, exchangeReply);
@@ -1158,8 +1159,7 @@ describe("local service API route composition", () => {
         const dataReply = createReplyStub();
         await getRouteHandler(app, "GET", "/*")({
             method: "GET",
-            params: { "*": "index.html" },
-            query: { vite: "1" },
+            raw: { url: "/index.html?vite=1" },
             headers: { host: "preview-1.preview.other.test", cookie: previewCookie },
         }, dataReply);
 
@@ -1226,8 +1226,7 @@ describe("local service API route composition", () => {
         const dataReply = createReplyStub();
         await getRouteHandler(app, "GET", "/*")({
             method: "GET",
-            params: { "*": "index.html" },
-            query: { vite: "1" },
+            raw: { url: "/index.html?vite=1" },
             headers: { host: "preview-1.preview.other.test", cookie: previewCookie },
         }, dataReply);
 
@@ -1377,8 +1376,7 @@ describe("local service API route composition", () => {
         const dataReply = createReplyStub();
         await getRouteHandler(app, "GET", "/*")({
             method: "GET",
-            params: { "*": "index.html" },
-            query: {},
+            raw: { url: "/index.html" },
             headers: { host: "preview-1.preview.other.test", cookie: previewCookie },
         }, dataReply);
 

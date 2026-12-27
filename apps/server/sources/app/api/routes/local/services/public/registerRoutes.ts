@@ -21,12 +21,12 @@ import {
     type ProxyLocalServicePreviewHttpRequestResult,
 } from "@/app/local/services/preview/httpAdapter";
 import { sendLocalServicePreviewHttpResponse, type LocalServicePreviewHttpReply } from '../httpResponse';
-import { readLocalServiceRequestPath } from "@/app/local/services/preview/requestTarget";
+import { readLocalServiceRequestTarget } from "@/app/local/services/preview/requestTarget";
 import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
 import { resolveLocalServiceTemporaryPreviewTtlMs } from '@/app/local/services/public/policy';
 import { readLocalServicePublicStatus } from './status';
 import { LOCAL_SERVICE_APPLICATION_HTTP_METHODS } from '../hostRoutes';
-import { readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
+import { localServiceHostRedirectLocation, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
 import { readLocalServicePublicClientKey } from "@/app/local/services/public/accessAuthorization";
 import {
     createPublicExposureObservabilityEmitter,
@@ -112,7 +112,7 @@ export type RegisterLocalServicePublicRoutesOptions = Readonly<{
 
 type RouteRequest = Readonly<{
     /** The Node request, which carries a relayed share's ingress facts. */
-    raw?: object;
+    raw?: import('node:http').IncomingMessage;
     method?: string;
     protocol?: string;
     ip?: string;
@@ -190,22 +190,6 @@ function exposureMatchesRevokeRequest(
         && isDeepStrictEqual(exposure.serviceTarget, request.serviceTarget);
 }
 
-function serializeQuery(query: Record<string, unknown> | undefined): string {
-    const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(query ?? {})) {
-        if (key === "publicToken") continue;
-        if (Array.isArray(value)) {
-            for (const item of value) {
-                if (typeof item !== "undefined" && item !== null) params.append(key, String(item));
-            }
-            continue;
-        }
-        if (typeof value !== "undefined" && value !== null) params.set(key, String(value));
-    }
-    const serialized = params.toString();
-    return serialized ? `?${serialized}` : "";
-}
-
 async function* bodyChunks(body: unknown): AsyncIterable<Uint8Array> {
     if (typeof body === "undefined" || body === null) return;
     if (typeof body === "string") {
@@ -271,11 +255,16 @@ function createDownstreamAbortSignal(reply: RouteReply): AbortSignal | undefined
     return controller.signal;
 }
 
-function createPublicHttpRequest(request: RouteRequest, configuredExternalProtocol: "http" | "https" | undefined, signal?: AbortSignal): LocalServicePreviewHttpRequest {
+function createPublicHttpRequest(
+    request: RouteRequest,
+    target: Readonly<{ path: string; search: string }>,
+    configuredExternalProtocol: "http" | "https" | undefined,
+    signal?: AbortSignal,
+): LocalServicePreviewHttpRequest {
     return {
         method: request.method ?? "GET",
-        path: readLocalServiceRequestPath(request.params?.["*"]),
-        search: serializeQuery(request.query),
+        path: target.path,
+        search: target.search,
         headers: Object.fromEntries(
             Object.entries(request.headers ?? {}).flatMap(([key, value]) => (
                 typeof value === "string" || Array.isArray(value)
@@ -369,7 +358,9 @@ function redirectPublicTokenExchange(
             request,
             externalProtocol,
         }))
-        .header?.("Location", input.hostPath ? `${input.path}${input.search}` : publicRedirectLocation(input))
+        .header?.("Location", input.hostPath
+            ? localServiceHostRedirectLocation(`${input.path}${input.search}`, request, externalProtocol)
+            : publicRedirectLocation(input))
         .send?.();
 }
 
@@ -720,6 +711,7 @@ export async function handleLocalServicePublicHttpRequest(
         return undefined;
     }
     const queryToken = readLocalServicePublicQueryToken(request.query);
+    const target = readLocalServiceRequestTarget(request.raw?.url, "publicToken", pathExposureId ? "matched" : undefined);
     if (queryToken) {
         const exchanged = options.exchangeAccessToken?.({
             exposureId,
@@ -731,8 +723,7 @@ export async function handleLocalServicePublicHttpRequest(
         }
         redirectPublicTokenExchange(request, reply, {
             exposureId,
-            path: readLocalServiceRequestPath(request.params?.["*"]),
-            search: serializeQuery(request.query),
+            ...target,
             rawToken: exchanged.rawToken,
             hostExposure,
             // A share's relay prefixes its routes itself; the browser only ever sees the tunnel host's paths.
@@ -767,7 +758,7 @@ export async function handleLocalServicePublicHttpRequest(
         try {
             return await proxyHttp({
                 preview: access.preview,
-                request: createPublicHttpRequest(request, options.externalProtocol, signal),
+                request: createPublicHttpRequest(request, target, options.externalProtocol, signal),
                 response,
                 openTunnel: options.openTunnel,
                 observability: createPublicExposureObservabilityEmitter(options.observability, exposureId),

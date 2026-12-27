@@ -95,7 +95,7 @@ describe("a share's relay listener", () => {
         }
         expect(seen.map((entry) => entry.route)).toEqual(Array(7).fill('share'));
         expect(seen.map((entry) => entry.url)).toEqual([
-            `${prefix}/`, `${prefix}/v1/account/profile`, `${prefix}/v1/account/profile`, `${prefix}/v1/account/profile`,
+            `${prefix}/`, `${prefix}/v1/account/profile`, `${prefix}/../v1/account/profile`, `${prefix}/%2e%2e/%2E%2E/v1/account/profile`,
             `${prefix}/v1/local-services/public/share-2/x`, `${prefix}${prefix}/app.js?x=1`, `${prefix}${prefix}`,
         ]);
         expect(new Set(seen.map((entry) => entry.host))).toEqual(new Set(['quiet-river.trycloudflare.com']));

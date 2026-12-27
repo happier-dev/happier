@@ -33,10 +33,10 @@ import {
 } from "@/app/local/services/preview/upgradeClient";
 import { sendLocalServicePreviewHttpResponse, type LocalServicePreviewHttpReply } from '../httpResponse';
 import { LINK_ENDED_NOTICE, renderPublicLinkNoticeHtml, wantsLinkNotice } from '@/app/api/routes/share/publicShareViewerLanding';
-import { readLocalServiceRequestPath } from "@/app/local/services/preview/requestTarget";
+import { readLocalServiceRequestTarget } from "@/app/local/services/preview/requestTarget";
 import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
 import { LOCAL_SERVICE_APPLICATION_HTTP_METHODS, registerLocalServiceHostRoutes } from '../hostRoutes';
-import { isLocalServiceUpgradeOriginAdmitted, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
+import { isLocalServiceUpgradeOriginAdmitted, localServiceHostRedirectLocation, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
 import { cooperativeProbeRefusalHeaders } from '@/app/local/services/preview/collectorBootstrap';
 import type {
     LocalServicePreviewRuntimeRegistrationInput,
@@ -148,22 +148,6 @@ function readPreviewId(request: RouteRequest): string | null {
     return readString(request.params?.previewId);
 }
 
-function serializeQuery(query: Record<string, unknown> | undefined): string {
-    const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(query ?? {})) {
-        if (key === "previewToken") continue;
-        if (Array.isArray(value)) {
-            for (const item of value) {
-                if (typeof item !== "undefined" && item !== null) params.append(key, String(item));
-            }
-            continue;
-        }
-        if (typeof value !== "undefined" && value !== null) params.set(key, String(value));
-    }
-    const serialized = params.toString();
-    return serialized ? `?${serialized}` : "";
-}
-
 function readCookieToken(headers: Record<string, unknown> | undefined): string | null {
     const cookieHeader = headers?.cookie;
     if (typeof cookieHeader !== "string") return null;
@@ -216,8 +200,6 @@ function resolvePreviewHttpRouteTarget(
     request: RouteRequest,
     options: RegisterLocalServicePreviewRoutesOptions,
 ): PreviewHttpRouteTarget | Readonly<{ errorStatusCode: number; error: string; reasonCode: string }> {
-    const path = readLocalServiceRequestPath(request.params?.["*"]);
-    const search = serializeQuery(request.query);
     const tokenMaterial = readPreviewTokenMaterial(request);
     const previewId = readPreviewId(request);
     if (previewId) {
@@ -229,6 +211,7 @@ function resolvePreviewHttpRouteTarget(
     if (!hostPreview) {
         return { errorStatusCode: 404, error: "preview_not_found", reasonCode: "preview_not_found" };
     }
+    const { path, search } = readLocalServiceRequestTarget(request.raw?.url, "previewToken");
     return {
         previewId: hostPreview.previewId,
         preview: hostPreview,
@@ -236,7 +219,7 @@ function resolvePreviewHttpRouteTarget(
         search,
         tokenMaterial,
         exchangeCookiePath: "/",
-        exchangeRedirectLocation: `${path}${search}`,
+        exchangeRedirectLocation: localServiceHostRedirectLocation(`${path}${search}`, request, options.externalProtocol),
     };
 }
 
@@ -268,12 +251,6 @@ type PreviewUpgradeRoute = Readonly<{
     rawToken: string | null;
 }>;
 
-function serializeUrlSearchWithoutPreviewToken(url: URL): string {
-    url.searchParams.delete("previewToken");
-    const search = url.searchParams.toString();
-    return search ? `?${search}` : "";
-}
-
 function requestHeadersToRecord(headers: Record<string, string | readonly string[] | undefined> | undefined): Record<string, unknown> {
     return Object.fromEntries(
         Object.entries(headers ?? {}).flatMap(([key, value]) => (
@@ -298,8 +275,7 @@ function parseHostPreviewUpgradeRoute(
     return {
         previewId: preview.previewId,
         preview,
-        path: url.pathname || "/",
-        search: serializeUrlSearchWithoutPreviewToken(url),
+        ...readLocalServiceRequestTarget(request.url, "previewToken"),
         rawToken,
     };
 }
@@ -415,7 +391,8 @@ function sendMintRefusal(reply: RouteReply, reasonCode: string, fallback: 'regis
 /** A data-plane refusal, readable by the pane's own state probe (see `cooperativeProbeRefusalHeaders`). */
 function sendPreviewRefusal(request: RouteRequest, reply: RouteReply, statusCode: number, error: string, reasonCode: string): void {
     let response = reply.code?.(statusCode);
-    for (const [name, value] of Object.entries(cooperativeProbeRefusalHeaders(serializeQuery(request.query), request.headers ?? {}) ?? {})) {
+    const { search } = readLocalServiceRequestTarget(request.raw?.url, "previewToken");
+    for (const [name, value] of Object.entries(cooperativeProbeRefusalHeaders(search, request.headers ?? {}) ?? {})) {
         response = response?.header?.(name, value);
     }
     if (statusCode === 404 && wantsLinkNotice(request)) {

@@ -925,7 +925,8 @@ describe("local service public exposure routes", () => {
         const handler = getRouteHandler(app, "GET", "/v1/local-services/public/:exposureId/*");
         const reply = createReplyStub();
         await handler({
-            params: { exposureId: "public_preview_1", "*": "assets/app.js" },
+            raw: { url: "/v1/local-services/public/public_preview_1/assets/app.js?v=1" },
+            params: { exposureId: "public_preview_1" },
             query: { v: "1" },
             headers: {
                 host: "preview.happier.test",
@@ -1096,6 +1097,7 @@ describe("local service public exposure routes", () => {
         const reply = createReplyStub();
         await handler({
             params: { exposureId: "public_preview_1" },
+            raw: { url: publicUrl.pathname + publicUrl.search },
             query: Object.fromEntries(publicUrl.searchParams),
             headers: { host: publicUrl.host },
             method: "GET",
@@ -1140,6 +1142,7 @@ describe("local service public exposure routes", () => {
         const reply = createReplyStub();
         await handler({
             params: { exposureId: "public_preview_1" },
+            raw: { url: "/v1/local-services/public/public_preview_1?v=1" },
             query: { v: "1" },
             headers: {
                 host: "preview.happier.test",
@@ -1302,7 +1305,8 @@ describe("local service public exposure routes", () => {
         const handler = getRouteHandler(app, "POST", "/v1/local-services/public/:exposureId/*");
         const reply = createReplyStub();
         await handler({
-            params: { exposureId: "public_preview_1", "*": "api/save" },
+            raw: { url: "/v1/local-services/public/public_preview_1/api/save" },
+            params: { exposureId: "public_preview_1" },
             query: {},
             headers: {
                 "content-type": "application/json",
@@ -1348,7 +1352,8 @@ describe("local service public exposure routes", () => {
         const handler = getRouteHandler(app, "OPTIONS", "/v1/local-services/public/:exposureId/*");
         const reply = createReplyStub();
         await handler({
-            params: { exposureId: "public_preview_1", "*": "api/save" },
+            raw: { url: "/v1/local-services/public/public_preview_1/api/save" },
+            params: { exposureId: "public_preview_1" },
             query: {},
             headers: {
                 origin: "https://consumer.example",

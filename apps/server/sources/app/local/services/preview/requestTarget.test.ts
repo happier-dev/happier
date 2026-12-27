@@ -4,59 +4,25 @@ import {
     isSafeLocalServiceHeaderField,
     isSafeLocalServiceRequestTarget,
 } from "@happier-dev/peer-mediation/localServices/preview/requestTarget";
-import { readLocalServiceRequestPath } from "./requestTarget";
-
-/**
- * Owner-level coverage for the S-1 request-target canonicalizer.
- *
- * Composed coverage of the router boundary lives in
- * `api/routes/local/services/publicExposureDataPlane.test.ts`.
- */
-
-// Exactly what `find-my-way@9.6.0` puts in `params['*']` for a request path of
-// `foo%0d%0aX-Injected:%20yes%0d%0a%0d%0aGET%20/admin%20HTTP/1.1` (reproduced live).
-const ROUTER_DECODED_CRLF_PATH = "foo\r\nX-Injected: yes\r\n\r\nGET /admin HTTP/1.1";
+import { readLocalServiceRequestTarget } from "./requestTarget";
 
 describe("local service request target", () => {
-    it("neutralizes a router-decoded CRLF so it cannot terminate a request line", () => {
-        const encoded = readLocalServiceRequestPath(ROUTER_DECODED_CRLF_PATH);
-
-        expect(encoded).toBe("/foo%0D%0AX-Injected:%20yes%0D%0A%0D%0AGET%20/admin%20HTTP/1.1");
-        expect(encoded).not.toContain("\r");
-        expect(encoded).not.toContain("\n");
-        expect(encoded).not.toContain(" ");
-        expect(isSafeLocalServiceRequestTarget(encoded)).toBe(true);
-        // The guard must reject the raw value, so removing the encoder cannot pass silently.
-        expect(isSafeLocalServiceRequestTarget(`/${ROUTER_DECODED_CRLF_PATH}`)).toBe(false);
+    it("drops every spelling of the token field while retaining empty fields and lookalikes", () => {
+        expect(readLocalServiceRequestTarget(
+            "/a%23b%3fc?&%70ublicToken=one&flag&publicToken=two&publicToken&publicToken%5B%5D=app&?publicToken=app&%",
+            "publicToken",
+        )).toMatchObject({ path: "/a%23b%3fc", search: "?&flag&publicToken%5B%5D=app&?publicToken=app&%" });
+        expect(readLocalServiceRequestTarget("/a?", "publicToken").search).toBe("?");
+        expect(readLocalServiceRequestTarget("/a?publicToken", "publicToken").search).toBe("");
+        expect(readLocalServiceRequestTarget("/a?publicToken&", "publicToken").search).toBe("?");
     });
 
-    it("round-trips the bytes the client actually sent", () => {
-        // The router decodes exactly once, so encoding exactly once restores the wire form.
-        for (const [clientSent, routerDecoded] of [
-            ["/assets/app.js", "assets/app.js"],
-            ["/a%2Fb", "a/b"],
-            ["/a%2500b", "a%00b"],
-            ["/%D1%84%D0%B0%D0%B9%D0%BB", "файл"],
-            ["/x?y", "x?y"],
-            ["/x%23y", "x#y"],
-        ] as const) {
-            const encoded = readLocalServiceRequestPath(routerDecoded);
-            expect(isSafeLocalServiceRequestTarget(encoded)).toBe(true);
-            expect(decodeURIComponent(encoded)).toBe(decodeURIComponent(clientSent));
-        }
-    });
-
-    it("keeps ordinary path characters readable instead of over-encoding them", () => {
-        expect(readLocalServiceRequestPath("assets/app.js")).toBe("/assets/app.js");
-        expect(readLocalServiceRequestPath("a/b;c=d,e@f:g")).toBe("/a/b;c=d,e@f:g");
-    });
-
-    it("always produces exactly one leading separator so it cannot become protocol-relative", () => {
-        expect(readLocalServiceRequestPath("")).toBe("/");
-        expect(readLocalServiceRequestPath("/")).toBe("/");
-        // `//evil.example` in a `Location` header is a scheme-relative redirect to another host.
-        expect(readLocalServiceRequestPath("//evil.example/x")).toBe("/evil.example/x");
-        expect(readLocalServiceRequestPath("///evil.example")).toBe("/evil.example");
+    it("slices the public prefix without rewriting the absolute-form application's path", () => {
+        expect(readLocalServiceRequestTarget(
+            "http://preview.example/v1/local-services/%70ublic/share%5f1//a%2F?x=%20", "publicToken", "detect",
+        )).toEqual({ encodedExposureId: "share%5f1", path: "//a%2F", search: "?x=%20" });
+        expect(readLocalServiceRequestTarget("/v1/local-services/public/share_1", "publicToken", "matched"))
+            .toMatchObject({ path: "/", search: "" });
     });
 
     it("rejects request targets and header fields that could split the wire framing", () => {
