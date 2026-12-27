@@ -13,6 +13,7 @@ import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers 
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
 import { DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiContextEnrichmentV1 } from '@happier-dev/plugin-sdk/ui';
@@ -3607,14 +3608,15 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, locked = false, browseMedia, viewportId, infer, beforeEdit }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
-        secondImage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
+        secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
         const frameId = 'pricing-page';
         const work = createPricingWork();
+        if (cutoutOnSecondPage) work.nodes.pricing!.children = ['checkout', frameId];
         const frame = work.frames[frameId]!;
         if (viewportId) frame.viewportId = viewportId;
         const tree = frame.layerTree;
@@ -3845,6 +3847,76 @@ describe('Studio editing commands', () => {
         await act(async () => { f.clipboard('paste', new Map([['text/html', '<svg><path d="M0 0" onload="alert(1)"/></svg>']])); });
         expect(f.writes()).toHaveLength(4);
         expect(f.status).toHaveBeenLastCalledWith(expect.stringMatching(/paste/i));
+    });
+
+    it.each(['checks', 'PDF'] as const)('uses the saved cutout on the first %s request', async operation => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const source = createDesignPackageAssetV1('image/gif', gif);
+        const cutout = createDesignPackageAssetV1('image/png', png);
+        const inference = Promise.withResolvers<void>();
+        const started = vi.fn();
+        const f = await studio({ image: source, cutoutOnSecondPage: operation === 'PDF', infer: async () => {
+            started();
+            await inference.promise;
+            return { image: { mimeType: 'image/png', bytes: png } };
+        } });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.trim() === label || button.getAttribute('aria-label') === label)!.click());
+        const run = f.executeAction.getMockImplementation()!;
+        const render = vi.fn(async (value: JsonValue) => {
+            const target = value as Parameters<typeof resolveDesignRenderScene>[1] & {
+                pages?: Parameters<typeof resolveDesignRenderScene>[1][];
+            };
+            const targets = [target, ...(target.pages ?? [])];
+            expect(targets.map(page => page.frameId)).toEqual(operation === 'PDF' ? ['checkout', f.frameId, 'welcome', 'connect'] : [f.frameId]);
+            const scenes = targets.map(page => resolveDesignRenderScene(f.scene(), page));
+            expect(scenes.map(scene => scene.ok ? 'rendered' : scene.code)).toEqual(targets.map(() => 'rendered'));
+            const scene = scenes[targets.findIndex(page => page.frameId === f.frameId)]!;
+            expect(scene.ok && scene.frame.layerTree.nodes[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+            return operation === 'PDF' ? { pdfBase64: btoa('%PDF') } : {
+                issues: [], summary: { errors: 0, warnings: 0 },
+                checks: { contrast: 'passed', safeZone: 'passed', imageResolution: 'passed', altText: 'passed' },
+            };
+        });
+        f.executeAction.mockImplementation(async (id, value, options) => {
+            if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<h1>Pricing</h1>' };
+            if (id === (operation === 'PDF' ? DESIGN_ACTION_IDS.screenshot : DESIGN_ACTION_IDS.lint)) return render(value);
+            return run(id, value, options);
+        });
+        const urls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+        URL.createObjectURL = () => 'blob:design';
+        URL.revokeObjectURL = () => undefined;
+        const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        try {
+            if (operation === 'PDF') {
+                const hero = [...f.host.querySelectorAll('[data-dce-placement]')].map(placement =>
+                    placement.shadowRoot?.querySelector('[data-sc-layer="hero-image"]')).find(Boolean)!;
+                await act(async () => hero.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 })));
+            }
+            await press('Style');
+            await press('Remove background');
+            expect(started).toHaveBeenCalledOnce();
+            await press('Export / Code');
+            await press('Image');
+            if (operation === 'PDF') {
+                await press('PDF');
+                await press('All frames');
+            }
+            await press(operation === 'PDF' ? 'Download PDF' : 'Run checks');
+            expect(render).not.toHaveBeenCalled();
+            await act(async () => inference.resolve());
+            expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+            expect(render).toHaveBeenCalledOnce();
+            // The Action boundary captures assertions as rejected promises, so surface the result here.
+            await expect(render.mock.results[0]!.value).resolves.toBeDefined();
+            if (operation === 'PDF') expect(download).toHaveBeenCalledOnce();
+            expect(f.host.textContent).toContain(operation === 'PDF' ? 'Downloaded all-frames.pdf.' : 'Checks complete.');
+        } finally {
+            await act(async () => inference.resolve());
+            download.mockRestore();
+            URL.createObjectURL = urls.create;
+            URL.revokeObjectURL = urls.revoke;
+        }
     });
 
     it('saves another layer during background removal and keeps it through cutout Undo', async () => {

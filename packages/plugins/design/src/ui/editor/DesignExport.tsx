@@ -19,9 +19,16 @@ import { designFramePlacements, designFrameViewports, designLayerName, designVie
 import { say, sayCount } from '../designText.js';
 
 export type DesignEditorExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number] | typeof DESIGN_TOKEN_EXPORT_FORMATS[number];
-type DesignExportTarget = Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
+type DesignExportTarget = Readonly<{ frameId: string; viewportId: string; modeId?: string }>;
 export type DesignExportIssue = Readonly<{ issue: DesignLintIssueV1; viewportId: string }>;
-export type DesignRenderExports = Readonly<{
+type ExportScene = Readonly<{
+  work: DesignWorkV1;
+  rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
+  repoTokenModes?: DesignCanvasEditorProps['repoTokenModes'];
+}>;
+
+type DesignPreparedExports = ExportScene & Readonly<{
+  readCode: DesignCanvasEditorProps['readCode'];
   pdf(target: DesignExportTarget, pages?: readonly DesignExportTarget[]): Promise<Blob>;
   preflight(target: DesignExportTarget, scale?: DesignRasterScale): Promise<{
     issues: readonly DesignExportIssue[];
@@ -29,6 +36,12 @@ export type DesignRenderExports = Readonly<{
   }>;
   saveImage?(target: DesignExportTarget): Promise<readonly DesignExportIssue[] | void>;
   sendToSocial?(targets: readonly DesignExportTarget[]): Promise<readonly DesignExportIssue[] | void>;
+}>;
+
+export type DesignRenderExports = Readonly<{
+  prepare(): Promise<DesignPreparedExports>;
+  canSaveImage?: boolean;
+  canSendToSocial?: boolean;
 }>;
 
 const DESIGN_CHECKS = {
@@ -365,38 +378,44 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
       ? { ...frame, title: `${work.nodes[page]!.title} · ${frame.title}` } : frame)) : [], [work, listsFrames]);
   const frameSizes = designFrameViewports(work, frameId);
   const targetOf = (frameId: string, viewportId: string) => ({
-    frameId, frameRevision: work.frames[frameId]!.frameRevision, viewportId, modeId,
+    frameId, viewportId, modeId,
   });
   const selected = allPlacements.filter(frame => chosen.has(frame.key));
   const key = pane === 'Send to Social'
     ? JSON.stringify([pane, modeId, [...chosen]])
     : JSON.stringify([pane, placement.key, modeId, imageFormat, scale, quality, transparent, imageScope]);
   const current = status?.work === work && status.key === key ? status : undefined;
-  async function run(label: string, operation: () => Promise<readonly DesignExportIssue[] | void>, success: string) {
+  const displayedScene = { work, rasterMedia, repoTokenModes };
+  async function run(label: string, operation: (scene: ExportScene, prepared?: DesignPreparedExports) =>
+    Promise<readonly DesignExportIssue[] | void>, success: string) {
+    let scene: ExportScene = displayedScene;
     setChecking(true);
     setFix(undefined);
     setStatus({ work, key, message: label });
     try {
-      const result = await operation();
-      const issues = result || undefined;
-      setStatus({ work, key, message: success, issues });
+      const prepared = await renderExports?.prepare();
+      scene = prepared ?? displayedScene;
+      const result = await operation(scene, prepared);
+      setStatus({ work: scene.work, key, message: success, issues: result || undefined });
     } catch (error) {
       if (isPluginError(error) && error.code === PDF_NEEDS_MACHINE) {
-        setStatus({ work, key, failed: true, needsMachine: true, message: '' });
+        setStatus({ work: scene.work, key, failed: true, needsMachine: true, message: '' });
         return;
       }
-      setStatus({ work, key, failed: true, message: await presentFailure?.(error)
+      setStatus({ work: scene.work, key, failed: true, message: await presentFailure?.(error)
         ?? (error instanceof Error ? error.message : say('plugins.design.ui.theDesignActionCouldNot', 'The Design action could not be completed.')) });
     } finally {
       setChecking(false);
     }
   }
 
-  function raster(id: string, viewportId: string, options: RasterOptions) {
-    const scene = resolveDesignRenderScene(work, targetOf(id, viewportId), undefined, repoTokenModes);
-    if (!scene.ok) throw new Error(say('plugins.design.ui.theSelectedFrameIsUnavailable', 'The selected frame is unavailable.'));
+  function raster(source: ExportScene, id: string, viewportId: string, options: RasterOptions) {
+    const frameRevision = source.work.frames[id]?.frameRevision;
+    const scene = frameRevision === undefined ? undefined : resolveDesignRenderScene(source.work,
+      { ...targetOf(id, viewportId), frameRevision }, undefined, source.repoTokenModes);
+    if (!scene?.ok) throw new Error(say('plugins.design.ui.theSelectedFrameIsUnavailable', 'The selected frame is unavailable.'));
     return rasterizeMountedDesignFrame(document, {
-      frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...rasterMedia,
+      frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...source.rasterMedia,
     }, { scale: options.scale, mime: options.type, transparent: options.transparent || undefined,
       quality: options.type === 'image/jpeg' ? options.quality / 100 : undefined });
   }
@@ -410,28 +429,30 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
 
   // A single image is shown as the file it saves: preview and Download settle the same encode until an input changes.
   const single = pane === 'Image' && imageFormat !== 'pdf' && imagePlacements.length === 1 ? imagePlacements[0] : undefined;
-  const encodeInputs = [work, rasterMedia?.assets, rasterMedia?.fontFaces, repoTokenModes,
-    JSON.stringify([single?.frameId, single?.viewportId, modeId, type, scale, quality, transparent])];
+  const rasterKey = JSON.stringify([single?.frameId, single?.viewportId, modeId, type, scale, quality, transparent]);
+  const inputsFor = (source: ExportScene) => [source.work, source.rasterMedia?.assets, source.rasterMedia?.fontFaces, source.repoTokenModes, rasterKey];
+  const encodeInputs = inputsFor(displayedScene);
   const isCurrent = (inputs: readonly unknown[]) => encodeInputs.every((input, index) => input === inputs[index]);
   const encoded = useRef<{ inputs: readonly unknown[]; image: Promise<Blob> } | undefined>(undefined);
-  function encodeSingle(item: typeof imagePlacements[number]) {
+  function encodeSingle(item: typeof imagePlacements[number], source: ExportScene) {
+    const inputs = inputsFor(source);
     const last = encoded.current;
-    if (last && isCurrent(last.inputs)) return last.image;
-    const image = Promise.resolve().then(() => raster(item.frameId, item.viewportId, chosenRaster));
-    encoded.current = { inputs: encodeInputs, image };
+    if (last && inputs.every((input, index) => input === last.inputs[index])) return last.image;
+    const image = Promise.resolve().then(() => raster(source, item.frameId, item.viewportId, chosenRaster));
+    encoded.current = { inputs, image };
     image.then(
-      result => { if (encoded.current?.image === image) setPreview({ inputs: encodeInputs, image: result }); },
+      result => { if (encoded.current?.image === image) setPreview({ inputs, image: result }); },
       () => {
         if (encoded.current?.image !== image) return;
         // A failed encode is not kept, so Download tries again and its result replaces this one.
         encoded.current = undefined;
-        setPreview({ inputs: encodeInputs, failed: true });
+        setPreview({ inputs, failed: true });
       },
     );
     return image;
   }
   useEffect(() => {
-    if (single) encodeSingle(single);
+    if (single) encodeSingle(single, displayedScene);
   }, [Boolean(single), ...encodeInputs]); // eslint-disable-line react-hooks/exhaustive-deps -- these name every input `raster` reads
   const shown = single && preview && isCurrent(preview.inputs) ? preview : undefined;
 
@@ -447,44 +468,45 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
     : imagePlacements.length > 1 ? `${stem}.zip` : `${stem}.${imageFormat === 'jpeg' ? 'jpg' : 'png'}`;
   const imageCount = imageFormat === 'pdf' ? pdfPages().length : imagePlacements.length;
 
-  function archive(items: readonly Readonly<{ frameId: string; viewportId: string; name: string }>[], options: RasterOptions) {
+  function archive(source: ExportScene, items: readonly Readonly<{ frameId: string; viewportId: string; name: string }>[], options: RasterOptions) {
     const ext = options.type === 'image/jpeg' ? 'jpg' : 'png';
     return designPngArchive(items.map(({ frameId, viewportId, name }, index) => ({
-      path: `${index + 1}-${name.replace(/[^\w.-]/g, '_')}.${ext}`, png: () => raster(frameId, viewportId, options),
+      path: `${index + 1}-${name.replace(/[^\w.-]/g, '_')}.${ext}`, png: () => raster(source, frameId, viewportId, options),
     })));
   }
 
-  const downloadImage = () => run(say('plugins.design.ui.preparing', 'Preparing {outputName}…', { outputName }), async () => {
+  const downloadImage = () => run(say('plugins.design.ui.preparing', 'Preparing {outputName}…', { outputName }), async (scene, prepared) => {
     let output: Blob;
     if (imageFormat === 'pdf') {
       const [first, ...rest] = pdfPages();
-      output = await renderExports!.pdf(first!, rest);
+      output = await prepared!.pdf(first!, rest);
     } else if (imagePlacements.length > 1) {
-      output = await archive(imagePlacements, chosenRaster);
+      output = await archive(scene, imagePlacements, chosenRaster);
     } else {
-      output = await encodeSingle(imagePlacements[0]!);
+      output = await encodeSingle(imagePlacements[0]!, scene);
     }
     saveDesignFile(outputName, output);
   }, say('plugins.design.ui.downloaded', 'Downloaded {outputName}.', { outputName }));
 
-  const downloadCode = (file: CodeFile) => run(say('plugins.design.ui.preparing2', 'Preparing {name}…', { name: file.name }), async () => {
-    saveDesignFile(file.name, new Blob([await readCode(frameId, file.format, modeId, viewport.id)], { type: file.type }));
+  const downloadCode = (file: CodeFile) => run(say('plugins.design.ui.preparing2', 'Preparing {name}…', { name: file.name }), async (_scene, prepared) => {
+    const code = await (prepared?.readCode ?? readCode)(frameId, file.format, modeId, viewport.id);
+    saveDesignFile(file.name, new Blob([code], { type: file.type }));
   }, say('plugins.design.ui.downloaded2', 'Downloaded {name}.', { name: file.name }));
 
-  const runChecks = renderExports ? () => void run(say('plugins.design.ui.checkingFrame', 'Checking frame…'), async () => {
+  const runChecks = renderExports ? () => void run(say('plugins.design.ui.checkingFrame', 'Checking frame…'), async (scene, prepared) => {
     setPreflight(undefined);
-    const result = await renderExports.preflight(targetOf(frameId, viewport.id), scale);
-    if (result.checks) setPreflight({ work, key: checkKey, checks: result.checks });
+    const result = await prepared!.preflight(targetOf(frameId, viewport.id), scale);
+    if (result.checks) setPreflight({ work: scene.work, key: checkKey, checks: result.checks });
     return result.issues;
   }, say('plugins.design.ui.checksComplete', 'Checks complete.')) : undefined;
 
   const socialFile = selected.length === 1
     ? `${fileStem(selected[0]!.title)}.png` : `${fileStem(placement.title)}-${selected.length}-images.zip`;
-  const downloadSocialPngs = () => run(say('plugins.design.ui.preparing3', 'Preparing {socialFile}…', { socialFile }), async () => {
+  const downloadSocialPngs = () => run(say('plugins.design.ui.preparing3', 'Preparing {socialFile}…', { socialFile }), async scene => {
     const png: RasterOptions = { scale, type: 'image/png', transparent: false, quality };
     const ordered = selected.map(frame => ({ frameId: frame.frameId, viewportId: frame.viewport.id, name: `${frame.frameId}-${frame.viewport.id}` }));
     saveDesignFile(socialFile, ordered.length === 1
-      ? await raster(ordered[0]!.frameId, ordered[0]!.viewportId, png) : await archive(ordered, png));
+      ? await raster(scene, ordered[0]!.frameId, ordered[0]!.viewportId, png) : await archive(scene, ordered, png));
   }, say('plugins.design.ui.downloaded3', 'Downloaded {socialFile}.', { socialFile }));
 
   const modeName = work.themeModes.find(mode => mode.id === modeId)?.name;
@@ -541,7 +563,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
   const shell = (content: ReactNode) => (
     <section className="dce-xp" aria-busy={checking}>
       <div className="fm" role="radiogroup" aria-label={say('plugins.design.ui.exportTypes', 'Export types')}>
-        {PANES.filter(({ name }) => name !== 'Send to Social' || renderExports?.sendToSocial).map(({ name, title, icon, detail }) => (
+        {PANES.filter(({ name }) => name !== 'Send to Social' || renderExports?.canSendToSocial).map(({ name, title, icon, detail }) => (
           <button key={name} type="button" role="radio" aria-checked={pane === name} aria-label={title} className="dce-xfmt"
             onClick={() => setPane(name)}>
             <span className="g"><DesignIcon name={icon} size={16} /></span>
@@ -639,8 +661,8 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
       <>
         <span className="dim">{say('plugins.design.ui.currentRevision', 'Current version')}</span>
         <span className="sp" />
-        {renderExports?.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
-          onClick={() => void run(say('plugins.design.ui.savingImage', 'Saving image…'), () => renderExports.saveImage!(targetOf(frameId, viewport.id)), say('plugins.design.ui.imageSavedToArtifacts', 'Image saved to Artifacts.'))}>{say('plugins.design.ui.saveAsImage', 'Save as image')}</button> : null}
+        {renderExports?.canSaveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
+          onClick={() => void run(say('plugins.design.ui.savingImage', 'Saving image…'), (_scene, prepared) => prepared!.saveImage!(targetOf(frameId, viewport.id)), say('plugins.design.ui.imageSavedToArtifacts', 'Image saved to Artifacts.'))}>{say('plugins.design.ui.saveAsImage', 'Save as image')}</button> : null}
         <button type="button" className="dce-btn primary sm" disabled={checking} onClick={() => void downloadImage()}>
           <DesignIcon name="drop" size={14} />{downloadLabel}
         </button>
@@ -692,7 +714,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
         onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} /><span className="t">{say('plugins.design.ui.downloadPngs', 'Download PNGs')}</span></button>
       <button type="button" className="dce-btn primary sm" disabled={checking || !selected.length}
         onClick={() => void run(say('plugins.design.ui.preparingSocialAttachments', 'Preparing Social attachments…'),
-          () => renderExports!.sendToSocial!(selected.map(frame => targetOf(frame.frameId, frame.viewport.id))),
+          (_scene, prepared) => prepared!.sendToSocial!(selected.map(frame => targetOf(frame.frameId, frame.viewport.id))),
           say('plugins.design.ui.imagesReadyInSocial', 'Images ready in Social.'))}>{say('plugins.design.ui.openInSocialComposer', 'Open in Social Composer')}</button>
     </>,
   ));

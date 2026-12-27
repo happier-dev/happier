@@ -2205,7 +2205,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       onCreate: createFromTemplate,
       ...(addFormat ? { onAddFormat: addFillFormat } : {}),
       ...(!input.readOnly && openSurface ? { onSendToSocial: async (formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
-        await sendFormatsToSocial(formats.map(({ altText, ...target }) => ({ target, altText })), values);
+        await sendFormatsToSocial(await exportBasis(), formats.map(({ altText, ...target }) => ({ target, altText })), values);
       } } : {}),
       canCreatePerRow: !repo,
       ...(input.hostApi ? { onAskAgent: (frameId: string) => {
@@ -2257,21 +2257,27 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   // The export sheet says it itself.
   const presentExportFailure = (error: unknown) => failureText(error, say('plugins.design.ui.theExportCouldNotBe', 'The export could not be generated.'), input.presentFailure, input.signal);
   async function exportBasis() {
-    // All exports use the scene once its pending edits are saved.
-    await savedWork();
+    const saved = await savedWork();
     input.signal.throwIfAborted();
+    if (restoredCheckoutDraft()) {
+      offerSaveRestoredDraft();
+      throw new Error(say('plugins.design.ui.saveTheCurrentDesignChanges', 'Save the current Design changes before exporting or checking the frame.'));
+    }
     if (repo?.failure) throw new Error(say('plugins.design.ui.saveTheCurrentDesignChanges', 'Save the current Design changes before exporting or checking the frame.'));
-    if (repo) return { ref: repo.ref, repoSaveBasis: repo.basis };
-    const { ref, revision } = artifactBasis();
-    return { ref, revision };
+    if (!saved) throw new Error(say('plugins.design.ui.theExportCouldNotBe', 'The export could not be generated.'));
+    return saved;
   }
 
-  const readCode: Parameters<typeof DesignCanvasEditor>[0]['readCode'] = async (frameId, format, modeId, viewportId, nodeId) => {
+  type RenderExports = NonNullable<Parameters<typeof DesignCanvasEditor>[0]['renderExports']>;
+  type PreparedExports = Awaited<ReturnType<RenderExports['prepare']>>;
+  type ExportBasis = Awaited<ReturnType<typeof exportBasis>>;
+  type ExportTarget = Parameters<PreparedExports['preflight']>[0];
+  const readCodeAtBasis = (saved: ExportBasis): PreparedExports['readCode'] => async (frameId, format, modeId, viewportId, nodeId) => {
     const frameFormat = DESIGN_CODE_EXPORT_FORMATS.some(candidate => candidate === format);
     const result = await input.executeAction(
       frameFormat ? DESIGN_ACTION_IDS.exportCode : DESIGN_ACTION_IDS.exportTokens,
       {
-        ...await exportBasis(), format,
+        ...saved.exportTarget, format,
         ...(frameFormat ? { frameId, ...(modeId ? { modeId } : {}), ...(viewportId ? { viewportId } : {}), ...(nodeId ? { nodeId } : {}) } : {}),
       },
       options,
@@ -2280,14 +2286,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return result.code;
   };
 
-  type RenderExports = NonNullable<Parameters<typeof DesignCanvasEditor>[0]['renderExports']>;
-  type ExportTarget = Parameters<RenderExports['preflight']>[0];
-  async function renderTarget(target: ExportTarget) {
-    return { ...target, modeId: target.modeId ?? DEFAULT_DESIGN_RENDER_MODE, ...await exportBasis() };
+  const readCode: PreparedExports['readCode'] = async (...target) => readCodeAtBasis(await exportBasis())(...target);
+
+  function renderTarget(saved: ExportBasis, target: ExportTarget) {
+    const frameRevision = saved.work.frames[target.frameId]?.frameRevision;
+    if (frameRevision === undefined) {
+      throw new PluginError({ code: 'stale_renderer', message: say('plugins.design.ui.theSelectedFrameIsUnavailable', 'The selected frame is unavailable.') });
+    }
+    return { ...target, frameRevision, modeId: target.modeId ?? DEFAULT_DESIGN_RENDER_MODE };
   }
 
-  type AddressedExport = Awaited<ReturnType<typeof renderTarget>>;
-  type ExportScale = NonNullable<Parameters<RenderExports['preflight']>[1]>;
+  function addressedExport(saved: ExportBasis, target: ExportTarget) {
+    return { ...renderTarget(saved, target), ...saved.exportTarget };
+  }
+
+  type AddressedExport = ReturnType<typeof addressedExport>;
+  type ExportScale = NonNullable<Parameters<PreparedExports['preflight']>[1]>;
   async function checkFrame(target: AddressedExport, scale: ExportScale = 1, filledValues?: DesignBulkRow['values']) {
     const result = await input.executeAction(DESIGN_ACTION_IDS.lint, {
       ...target, ...(scale !== 1 ? { scale } : {}), ...(filledValues ? { filledValues } : {}),
@@ -2314,12 +2328,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   const openSurface = input.hostApi?.openSurface?.bind(input.hostApi);
-  async function sendFormatsToSocial(formats: readonly { target: ExportTarget; altText?: string }[], filledValues?: DesignBulkRow['values']) {
+  async function sendFormatsToSocial(saved: ExportBasis, formats: readonly { target: ExportTarget; altText?: string }[], filledValues?: DesignBulkRow['values']) {
     if (!openSurface) throw new Error(say('plugins.design.ui.socialIsUnavailable', 'Social is unavailable.'));
     const scenes = await Promise.all(formats.map(async ({ target, altText }) => {
-      const addressed = await renderTarget(target);
+      const addressed = addressedExport(saved, target);
       if (altText === undefined) {
-        const scene = resolveDesignRenderScene(work, addressed, breakpointProjection, repoTokenModes);
+        const scene = resolveDesignRenderScene(saved.scene.work, addressed, undefined, saved.scene.repoTokenModes);
         if (!scene.ok) throw new PluginError({ code: scene.code, message: say('plugins.design.ui.theSelectedDesignFrameIs', 'The selected Design frame is unavailable.') });
         altText = designCaptureAltText(scene.frame);
       }
@@ -2337,12 +2351,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     await openSurface(SOCIAL_POSTS_SURFACE, launch, options);
     return issues;
   }
+  const canSaveImage = !input.readOnly;
+  const canSendToSocial = canSaveImage && Boolean(openSurface);
   const renderExports: RenderExports = {
+    canSaveImage, canSendToSocial,
+    async prepare() { return prepareExports(await exportBasis()); },
+  };
+  const prepareExports = (saved: ExportBasis): PreparedExports => ({
+    ...saved.scene,
+    readCode: readCodeAtBasis(saved),
     async pdf(target, pages = []) {
       try {
         const result = await input.executeAction(DESIGN_ACTION_IDS.screenshot, {
-          ...await renderTarget(target), format: 'pdf',
-          ...(pages.length ? { pages: pages.map(page => ({ ...page, modeId: page.modeId ?? DEFAULT_DESIGN_RENDER_MODE })) } : {}),
+          ...addressedExport(saved, target), format: 'pdf',
+          ...(pages.length ? { pages: pages.map(page => renderTarget(saved, page)) } : {}),
         }, options);
         if (!isRecord(result) || typeof result.pdfBase64 !== 'string') throw new Error(say('plugins.design.ui.theRenderedPdfIsUnavailable', 'The rendered PDF is unavailable.'));
         return new Blob([Uint8Array.from(decodeBase64(result.pdfBase64, 'base64'))], { type: 'application/pdf' });
@@ -2354,20 +2376,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     },
     async preflight(target, scale) {
-      const result = await checkFrame(await renderTarget(target), scale);
+      const result = await checkFrame(addressedExport(saved, target), scale);
       return { checks: result.checks, issues: result.issues.map(issue => ({ issue, viewportId: target.viewportId })) };
     },
-    ...(!input.readOnly ? { saveImage: async (target: ExportTarget) => {
-      const addressed = await renderTarget(target);
+    ...(canSaveImage ? { saveImage: async (target: ExportTarget) => {
+      const addressed = addressedExport(saved, target);
       const check = await checkedFrame(addressed);
       if (!readDesignCaptureReceipt(await captureImage(addressed))) {
         throw new Error(say('plugins.design.ui.theSavedImageReceiptIs', 'The saved image receipt is unavailable.'));
       }
       return check.issues.map(issue => ({ issue, viewportId: target.viewportId }));
     } } : {}),
-    ...(!input.readOnly && openSurface ? { sendToSocial: (targets: readonly ExportTarget[]) =>
-      sendFormatsToSocial(targets.map(target => ({ target }))) } : {}),
-  };
+    ...(canSendToSocial ? { sendToSocial: (targets: readonly ExportTarget[]) =>
+      sendFormatsToSocial(saved, targets.map(target => ({ target }))) } : {}),
+  });
 
   const history: DesignHistoryActions = {
     async list(signal) {
@@ -2432,6 +2454,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     },
   };
 
+  function projectWork(snapshot: DesignWorkV1) {
+    return designWorkWithEffectiveTokens(designWorkWithEffectiveViewports(snapshot, breakpointProjection), repoTokenModes);
+  }
+
   function render() {
     const undoEntry = layerHistory.peek('undo');
     const unconfirmedMarkup = repo?.diagnostics.filter(item => !repo.confirmedFiles.has(item.file)) ?? [];
@@ -2441,10 +2467,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const refreshingProjection = displayBasis === undefined;
       displayBasis = work;
       displayRepoTokenModes = repoTokenModes;
-      const nextDisplayWork = designWorkWithEffectiveTokens(
-        designWorkWithEffectiveViewports(work, breakpointProjection),
-        repoTokenModes,
-      );
+      const nextDisplayWork = projectWork(work);
       // A refresh can recreate the same Work. Keep its active checks and previews attached.
       if (!refreshingProjection || (displayWork !== nextDisplayWork && !pluginJsonValuesEqual(displayWork, nextDisplayWork))) {
         displayWork = nextDisplayWork;
@@ -2934,7 +2957,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!root || input.signal.aborted) return undefined;
     if (refusal) throw new Error(errorMessage(refusal.cause, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.')), { cause: refusal.cause });
     if (!committed) throw new Error(say('plugins.design.ui.thisDesignCouldNotBeReloaded', 'This design could not be reloaded. Open it again, then try once more.'));
-    return { basis: mutationBasis(), artifact: artifact ? artifactBasis() : undefined, work: committed };
+    const savedArtifact = artifact ? { ...artifact } : undefined;
+    const exportTarget = repo ? { ref: repo.ref, repoSaveBasis: repo.basis }
+      : { ref: savedArtifact!.ref, revision: savedArtifact!.revision };
+    return {
+      basis: mutationBasis(), artifact: savedArtifact, work: committed, exportTarget,
+      scene: {
+        work: work === committed ? displayWork : projectWork(committed), repoTokenModes,
+        rasterMedia: media ? { assets: media.assets, fontFaces: media.fontFaces } : undefined,
+      },
+    };
   }
 
   async function implementFrame(frameId: string) {

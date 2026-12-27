@@ -485,7 +485,8 @@ describe('DesignCanvasEditor', () => {
     const saveImage = vi.fn(async () => undefined);
     const editor = await mount({
       work, chrome: 'touch', initialSelection: null,
-      renderExports: { pdf: async () => new Blob(), preflight: async () => ({ issues: [] }), saveImage },
+      renderExports: { canSaveImage: true, prepare: async () => ({ work, readCode: async () => '',
+        pdf: async () => new Blob(), preflight: async () => ({ issues: [] }), saveImage }) },
     });
     await act(async () => editor.container.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
     await act(async () => editor.button('Export / Code')!.click());
@@ -531,7 +532,7 @@ describe('DesignCanvasEditor', () => {
     });
     const editor = await mount({ work, chrome: 'studio', readCode, exportRevision: 14,
       initialSelection: { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team') },
-      renderExports: { pdf, preflight: async () => ({ issues: [] }) } });
+      renderExports: { prepare: async () => ({ work, readCode, pdf, preflight: async () => ({ issues: [] }) }) } });
     try {
       await act(async () => editor.button('Export / Code')!.click());
       const alert = () => editor.container.querySelector('.dce-xerr[role="alert"]');
@@ -600,7 +601,8 @@ describe('DesignCanvasEditor', () => {
       disconnect() {}
     });
     const editor = await mount({ work, chrome: 'studio', initialSelection: null,
-      renderExports: { pdf: async () => new Blob(), preflight: async () => ({ issues: [] }), sendToSocial: async () => undefined } });
+      renderExports: { canSendToSocial: true, prepare: async () => ({ work, readCode: async () => '',
+        pdf: async () => new Blob(), preflight: async () => ({ issues: [] }), sendToSocial: async () => undefined }) } });
     try {
       await act(async () => editor.button('Export / Code')!.click());
       await act(async () => editor.button('Send to Social')!.click());
@@ -636,7 +638,8 @@ describe('DesignCanvasEditor', () => {
     const work = createPricingWork();
     const sendToSocial = vi.fn(async () => undefined);
     const editor = await mount({ work, chrome: 'studio', initialSelection: null,
-      renderExports: { pdf: async () => new Blob(), preflight: async () => ({ issues: [] }), sendToSocial } });
+      renderExports: { canSendToSocial: true, prepare: async () => ({ work, readCode: async () => '',
+        pdf: async () => new Blob(), preflight: async () => ({ issues: [] }), sendToSocial }) } });
     const saved: string[] = [];
     const urls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
     URL.createObjectURL = () => 'blob:design';

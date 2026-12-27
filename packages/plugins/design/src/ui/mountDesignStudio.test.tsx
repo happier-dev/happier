@@ -1391,6 +1391,17 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'open
     expect(reopenedFrame?.querySelector('[data-sc-layer="subtitle"]')).toBeNull();
     return;
   }
+  const pressExport = (label: string) => act(async () => button(studio.root, label).click());
+  const exportCalls = () => studio.executeAction.mock.calls.filter(([id]) =>
+    id === DESIGN_ACTION_IDS.exportCode || id === DESIGN_ACTION_IDS.exportTokens || id === DESIGN_ACTION_IDS.lint);
+  const exportsBeforeSave = exportCalls().length;
+  await pressExport('Export / Code');
+  expect.soft(button(studio.root, 'Copy').disabled).toBe(true);
+  await pressExport('Image');
+  await pressExport('Run checks');
+  expect(exportCalls()).toHaveLength(exportsBeforeSave);
+  expect(button(studio.root, 'Save draft').disabled).toBe(false);
+
   const sharePreview = async () => {
     const trigger = button(studio.root, 'Share');
     trigger.getBoundingClientRect = () => ({ x: 900, y: 12, width: 72, height: 32 }) as DOMRect;
@@ -1410,6 +1421,16 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'open
       name: expect.any(String), repoSaveBasis: (saved as { repoSaveBasis: JsonValue }).repoSaveBasis },
     expect.anything(),
   );
+  if (!studio.root.querySelector('.dce-xp')) await pressExport('Export / Code');
+  if (studio.root.querySelector('.dce-xp [aria-label="Code"][aria-checked="false"]')) await pressExport('Code');
+  expect(exportCalls().at(-1)?.[0]).toBe(DESIGN_ACTION_IDS.exportCode);
+  await act(async () => { await expect(pending).resolves.toMatchObject({ code: expect.stringContaining('Unsaved draft') }); });
+  await pressExport('Image');
+  await pressExport('Run checks');
+  expect(exportCalls().at(-1)?.[1]).toMatchObject({
+    ref: REPO, repoSaveBasis: (saved as { repoSaveBasis: JsonValue }).repoSaveBasis,
+  });
+
   const restored = external.replace('External edit', 'Unsaved draft');
   expect(await readFile(framePath, 'utf8')).toBe(restored);
   expect(await readFile(manifestPath)).toEqual(manifestBytes);
