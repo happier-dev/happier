@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,6 +11,11 @@ import { registerOwnerFilesystemRpcHandlers as registerFileSystemHandlers } from
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR } from '@/transfers/policy/serverRoutedTransferPolicy';
 import { registerTransferDownloadRpcHandlers } from '@/transfers/rpc/registerTransferDownloadRpcHandlers';
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, createWriteStream: vi.fn(fs.createWriteStream) };
+});
 
 type Handler = (data: any) => Promise<any>;
 
@@ -158,9 +163,13 @@ describe('file transfers (download)', () => {
     expect(bytes.toString('utf8')).not.toContain('.git/');
   });
 
-  it('removes temp zip files when archive creation fails before a download session opens', async () => {
+  it('closes the writer and removes temp zip files after a failed archive build', async () => {
     const previousMaxEntryCount = process.env.HAPPIER_FILES_ZIP_MAX_ENTRY_COUNT;
     process.env.HAPPIER_FILES_ZIP_MAX_ENTRY_COUNT = '5';
+    const workspace = mkdtempSync(join(tmpdir(), 'happier-files-download-'));
+    const store = new TransferSessionStore({ ttlMs: 1000 });
+    const writers = vi.mocked(createWriteStream);
+    writers.mockClear();
     try {
       // This test must not scale with production defaults (10k entries), otherwise it can
       // time out on slower filesystems. Reload configuration-sensitive modules with the
@@ -172,13 +181,11 @@ describe('file transfers (download)', () => {
           import('@/transfers/rpc/registerTransferDownloadRpcHandlers'),
         ]);
 
-      const workspace = mkdtempSync(join(tmpdir(), 'happier-files-download-'));
       mkdirSync(join(workspace, 'folder'), { recursive: true });
       for (let index = 0; index <= localConfiguration.filesZipMaxEntryCount; index += 1) {
         writeFileSync(join(workspace, 'folder', `file-${index}.txt`), `file-${index}\n`, 'utf8');
       }
 
-      const store = new TransferSessionStore({ ttlMs: 1000 });
       const mgr = createRpcHandlerManager();
       localRegisterDownload(mgr as unknown as RpcHandlerManager, {
         workingDirectory: workspace,
@@ -187,10 +194,6 @@ describe('file transfers (download)', () => {
 
       const init = mgr.handlers.get(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT);
       if (!init) throw new Error('expected download init handler');
-
-      const zipDir = join(tmpdir(), 'happier', 'file-zips');
-      mkdirSync(zipDir, { recursive: true });
-      const beforeEntries = new Set(readdirSync(zipDir));
 
       await expect(init({
         t: 'session_file_download_v1',
@@ -201,9 +204,16 @@ describe('file transfers (download)', () => {
         error: 'Zip exceeds entry count limit',
       });
 
-      const afterEntries = readdirSync(zipDir).filter((entry) => !beforeEntries.has(entry));
-      expect(afterEntries).toEqual([]);
+      const result = writers.mock.results[0];
+      if (result?.type !== 'return') throw new Error('expected a real archive writer');
+      expect(existsSync(result.value.path)).toBe(false);
+      expect(result.value.closed).toBe(true);
     } finally {
+      for (const result of writers.mock.results) {
+        if (result.type === 'return') result.value.destroy();
+      }
+      await store.dispose();
+      rmSync(workspace, { recursive: true, force: true });
       if (previousMaxEntryCount === undefined) {
         delete process.env.HAPPIER_FILES_ZIP_MAX_ENTRY_COUNT;
       } else {

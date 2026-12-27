@@ -20,8 +20,9 @@ export async function buildZipArchive(input: Readonly<{
   const archive = new ZipArchive({ zlib: { level: 9 } });
   const output = createWriteStream(input.zipPath);
 
+  const outputClosed = new Promise<void>((resolve) => output.once('close', resolve));
   const closePromise = new Promise<void>((resolvePromise, rejectPromise) => {
-    output.on('close', () => resolvePromise());
+    void outputClosed.then(resolvePromise);
     output.on('error', rejectPromise);
     archive.on('warning', (err: unknown) => {
       if ((err as { code?: string } | null)?.code === 'ENOENT') return;
@@ -29,13 +30,14 @@ export async function buildZipArchive(input: Readonly<{
     });
     archive.on('error', rejectPromise);
   });
+  // Stream errors can arrive while the input tree is still being traversed.
+  void closePromise.catch(() => {});
 
   archive.pipe(output);
 
   let entryCount = 0;
   let totalBytes = 0;
 
-  const rootStats = await stat(input.sourcePath);
   const rootName = basename(input.sourcePath);
 
   const addFile = async (filePath: string, entryPath: string, knownSizeBytes?: number): Promise<void> => {
@@ -86,16 +88,23 @@ export async function buildZipArchive(input: Readonly<{
     }
   };
 
-  if (rootStats.isFile()) {
-    await addFile(input.sourcePath, toZipEntryPath([rootName]), rootStats.size);
-  } else if (rootStats.isDirectory()) {
-    await walkDir(input.sourcePath, '');
-  } else {
-    throw new Error('Unsupported path type for zip');
-  }
+  try {
+    const rootStats = await stat(input.sourcePath);
+    if (rootStats.isFile()) {
+      await addFile(input.sourcePath, toZipEntryPath([rootName]), rootStats.size);
+    } else if (rootStats.isDirectory()) {
+      await walkDir(input.sourcePath, '');
+    } else {
+      throw new Error('Unsupported path type for zip');
+    }
 
-  await archive.finalize();
-  await closePromise;
+    await Promise.all([archive.finalize(), closePromise]);
+  } catch (error) {
+    archive.abort();
+    output.destroy();
+    await outputClosed;
+    throw error;
+  }
 
   const zipStats = await stat(input.zipPath);
   if (zipStats.size > input.maxOutputBytes) {
