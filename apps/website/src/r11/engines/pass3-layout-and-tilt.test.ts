@@ -203,7 +203,7 @@ describe('Pass 3 layout-thrash, pointer tilt, diagram batching, and enterprise r
         expect(rafQueue.size).toBe(0);
         expect(cancelRafMock.mock.calls.length).toBeGreaterThanOrEqual(1);
         expect(classes.has('is-live')).toBe(false);
-    });
+    }, 60_000); // first load compiles the engine and everything it imports
 
     it('diagram.js batches measure/placeLabels reads before writes, skips unchanged stateAt work per frame, avoids canvas realloc, and cancels rAF offscreen', async () => {
         const docEvents = createListenerRegistry();

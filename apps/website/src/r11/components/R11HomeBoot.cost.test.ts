@@ -43,4 +43,4 @@ it('loads the headline, chapters and thread in one Home boot wave', async () => 
     const bootWaves = [...parents].map(file => modules.filter(module =>
         staticModules(file).some(id => id.endsWith(module)))).filter(wave => wave.length > 0);
     expect(bootWaves).toEqual([modules]);
-});
+}, 60_000); // builds the whole Home entry
