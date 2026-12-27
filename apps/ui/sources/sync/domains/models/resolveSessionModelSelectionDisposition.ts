@@ -142,6 +142,16 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         && appliedTeamModel.agentTargetKey === teamIntent.agentTargetKey
         && appliedTeamModel.modelId === teamIntent.modelId
         && resolveRetainedTeamProviderBindingRevisionV1(teamIntent, appliedTeamModel) !== null;
+    // Before readback, the unchanged birth choice is the launch route. This
+    // settles presentation only, and cannot settle a choice saved after launch.
+    const birthSelection = params.metadata?.sessionCreationCorrespondenceV1?.recipe.modelSelection;
+    const birthTeamModel = birthSelection?.v === 2 && birthSelection.ref.source === 'team_resource' ? birthSelection.ref : null;
+    const unchangedTeamLaunch = lastAppliedFact === null && teamIntent !== null && birthTeamModel !== null
+        && proposedSelectionV2?.updatedAt === birthSelection?.updatedAt
+        && birthTeamModel.agentTargetKey === teamIntent.agentTargetKey
+        && birthTeamModel.modelId === teamIntent.modelId
+        && (!fallbackModelId || fallbackModelId === teamIntent.modelId)
+        && resolveRetainedTeamProviderBindingRevisionV1(teamIntent, birthTeamModel) !== null;
     // The V1 launch intent names a model tuple, not its runtime-opened source.
     // Retain that source for presentation only while the tuple still matches;
     // an explicit V2 native/Provider choice always takes precedence.
@@ -165,7 +175,7 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
     const selectionTransitionPending = params.sessionActive
         && (
             teamIntent
-                ? !teamIntentApplied
+                ? !teamIntentApplied && !unchangedTeamLaunch
                 : proposedConnectedModel
                     ? lastAppliedFact !== null && !areConnectedAccountSessionModelRefsEqual(proposedConnectedModel, appliedConnectedModel)
                     : (
