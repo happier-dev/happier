@@ -109,6 +109,7 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
   const restore = (ref: References): Bindings => ({
     ...fields('restoreTarget', keys(DeploymentBackupRestorePrepareInputV1Schema, reviewed?.restoreTarget)
       .filter(key => key !== 'mode' && key !== 'source')),
+    ...(!reviewed ? { destination: operand('restoreTarget', 'destination') } : {}),
     // The Run's admitted backup result travels with the copy: a destination on another Machine never ran it.
     source: { kind: 'object', fields: { kind: literal('repository'), origin: operand('origin'),
       snapshotId: { kind: 'item', field: 'value', path: ['snapshot', 'snapshotId'] }, backupOperationId: ref('backup', ['operationId']),
