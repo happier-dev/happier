@@ -9,6 +9,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { readApiTokenGrantDenialMessageV1 } from '@happier-dev/protocol/auth/apiTokenGrantDenialReasonV1';
 
 import { upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -113,6 +114,25 @@ it('runs a Session Action in a script with a sign-in, a full token, and a named 
   expect.soft(await runScript('return await happier.session.status.get({});', named)).toMatchObject({
     ok: false, error: { code: 'credential_scope_denied' },
   });
+  const statusToken = await issueToken({
+    ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.status.get'] },
+  }, 'Status token');
+  const message = readApiTokenGrantDenialMessageV1('action_not_granted', 'session.title.set');
+  const refused = await rename('Out-of-scope title', statusToken);
+  expect.soft(refused).toMatchObject({ ok: false, error: { code: 'credential_scope_denied', message } });
+
+  const direct = await exec(cliLaunch.command, [
+    ...cliLaunch.args, 'actions', 'invoke', 'session.title.set',
+    '--session-id', sessionId, '--input-json', JSON.stringify({ title: 'Out-of-scope title' }),
+  ], {
+    cwd: cliLaunch.cwd,
+    env: { ...cliEnv, ...cliLaunch.env, HAPPIER_TOKEN: statusToken },
+  }).then(
+    ({ stderr }) => ({ status: 0, stderr }),
+    error => ({ status: error.code, stderr: error.stderr }),
+  );
+  expect.soft(direct.status).toBe(1);
+  expect.soft(direct.stderr).toContain(message);
   await upsertPlainAccountSettingsV2({ baseUrl, token: owner.auth.token, settings: {
     actionsSettingsV1: { v: 1, actions: { 'session.title.set': { approvalRequiredSurfaces: ['api'] } } },
   } });

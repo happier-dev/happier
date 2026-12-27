@@ -26,7 +26,7 @@ import { ActionExecuteFailureSchema, createActionExecuteFailureError, type Actio
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionToolsSearchInputV1Schema, SessionToolsDescribeInputV1Schema,
-  SessionToolsCallInputV1Schema, SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
+  SessionToolsCallInputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import type { ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import type { ScriptToolConnection } from './toolsRun';
 
@@ -292,10 +292,7 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
         const ctx = { signal: activeSignal, surface: 'cli' as const };
         if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse({ limit: null, ...input }), ctx) };
         if (operation === 'describe') return { ok: true, result: await actions.sessionToolsDescribe(SessionToolsDescribeInputV1Schema.parse(input), ctx) };
-        const call = SessionToolsCallInputV1Schema.parse(input);
-        const result = SessionToolsCallOutputV1Schema.parse(await actions.sessionToolsCall(call, ctx));
-        return result.ok ? result : { ok: false, error: result.signInMessage ?? result.errorCode,
-          errorCode: result.errorCode, failureCause: result.refusalCause };
+        return await actions.callTool(SessionToolsCallInputV1Schema.parse(input), ctx);
       } catch (error) {
         const failure = ActionExecuteFailureSchema.safeParse(error);
         if (failure.success) return failure.data;
