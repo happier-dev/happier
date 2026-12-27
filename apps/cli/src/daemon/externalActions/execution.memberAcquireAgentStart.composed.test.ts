@@ -44,6 +44,7 @@ import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/s
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalExecutionV2Schema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -1831,7 +1832,7 @@ it.each(['requester-preset', 'custodian-preset'] as const)(
     expect(run.approvals('custodian')).toEqual([]);
   }, 180_000);
 
-it.each(['omitted', 'cleared'] as const)("replays the guest's admitted Preset after an edit and refuses the installed custodian's decision (%s)", async approval => {
+it.each(['omitted', 'cleared'] as const)("keeps the guest's reviewed Preset for their App after an edit and refuses the custodian's decision (%s)", async approval => {
   const run = await runMemberAcquire({ controller: 'member machine', namesController: false, memberPolicy: 'ask',
     sessionHost: 'custodian machine', startPreset: 'requester-preset',
     // Each case owns a separate Home socket. Currentness is shared by Account and Home URL.
@@ -1848,24 +1849,19 @@ it.each(['omitted', 'cleared'] as const)("replays the guest's admitted Preset af
   const pending = await run.readApproval(id);
   expect(pending).toMatchObject({ status: 'open',
     launchProfile: { profileId: 'requester-preset', revision: { record: 1 } },
+    actionArgs: { roleId: 'assistant', initialToolCalls: 'hidden',
+      codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' } },
+    executionOriginV1: { accountId: 'requester' },
   });
   if (approval === 'cleared') expect(pending.actionArgs).toHaveProperty('approvalProfileId', null);
   else expect(pending.actionArgs).not.toHaveProperty('approvalProfileId');
-  expect(run.spawned).toEqual([]);
+  expect(resolveApprovalExecutor(pending)).toMatchObject({ kind: 'app' });
 
   run.editPreset();
   const decided = await run.decideGuestPreset(id, 'requester');
-  expect(decided, JSON.stringify(decided)).toMatchObject({ kind: 'response', response: {
-    execution: { ok: true, result: { status: 'executed', execution: { ok: true } } },
+  expect(decided).toMatchObject({ kind: 'response', response: {
+    execution: { ok: false, errorCode: 'present_user_required', effectAttempted: false },
   } });
-  expect(run.spawned).toEqual([{ accountId: 'requester', request: expect.objectContaining({
-    profileId: 'requester-preset',
-    profileRevision: { record: 1 },
-    ...(approval === 'cleared' ? { approvalProfileId: null } : {}),
-    initialSessionRolesV1: expect.objectContaining({ roleId: 'assistant',
-      sessionRoles: expect.objectContaining({ assistant: expect.objectContaining({ name: 'Assistant' }) }) }),
-    sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({
-      codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' },
-    }) }),
-  }) }]);
+  expect(await run.readApproval(id)).toEqual(pending);
+  expect(run.spawned).toEqual([]);
 }, 180_000);
