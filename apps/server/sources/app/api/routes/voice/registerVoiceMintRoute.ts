@@ -234,7 +234,7 @@ export function registerVoiceMintRoute(
                         grantedBy: billedSeconds === packReservedSeconds ? "pack" : quota.grantedBy,
                         providerId: hostedRealtimeBridgeProviderId,
                         providerBindingNonce: bindingNonce,
-                        ...(quota.selfHosted && purpose === "conversation" && packReservedSeconds === 0
+                        ...(purpose === "conversation"
                             ? { providerBindingRef: hostedVoiceImageInputBindingRef } : {}),
                         reservedSeconds,
                         purpose,

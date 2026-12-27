@@ -128,7 +128,13 @@ it("fences reconnects and preserves cumulative provider usage only inside the re
     }
 });
 
-it.each([true, false])("keeps the admitted image offer when the catalog changes (managed at mint: %s)", async (managed) => {
+it.each([
+    { managed: false, purpose: "conversation", supportsImageInput: true },
+    { managed: true, purpose: "conversation", supportsImageInput: true },
+    { managed: true, purpose: "dictation", supportsImageInput: undefined },
+] as const)("keeps the $purpose image offer through a catalog change (managed at mint: $managed)", async ({
+    managed, purpose, supportsImageInput,
+}) => {
     const internalSecret = "fixture-internal-secret";
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-image-admission-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
@@ -149,7 +155,7 @@ it.each([true, false])("keeps the admitted image offer when the catalog changes 
             encryptionMode: "plain", ...(managed ? { plan: "plus", planSource: "manual" } : {}),
         } });
         const minted = await app.inject({ method: "POST", url: "/v1/voice/token",
-            headers: { "x-test-user-id": account.id }, payload: {} });
+            headers: { "x-test-user-id": account.id }, payload: { purpose } });
         expect(minted.statusCode, minted.body).toBe(200);
         const { leaseId } = minted.json();
         const post = (action: string, payload: object) => app.inject({ method: "POST",
@@ -160,13 +166,13 @@ it.each([true, false])("keeps the admitted image offer when the catalog changes 
         if (!managed) changeCatalog();
         const first = await post("claim", { sessionId: "first" });
         expect(first.statusCode, first.body).toBe(200);
-        expect(first.json().supportsImageInput).toBe(managed ? undefined : true);
+        expect(first.json().supportsImageInput).toBe(supportsImageInput);
         const now = Date.now();
         expect((await post("close", { sessionId: "first", durationSeconds: 1, startedAtMs: now - 1_000, endedAtMs: now })).statusCode).toBe(200);
         if (managed) changeCatalog();
         const resumed = await post("claim", { sessionId: "resumed" });
         expect(resumed.statusCode, resumed.body).toBe(200);
-        expect(resumed.json().supportsImageInput).toBe(managed ? undefined : true);
+        expect(resumed.json().supportsImageInput).toBe(supportsImageInput);
     } finally {
         await app.close();
         await harness.close();

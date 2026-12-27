@@ -1084,22 +1084,37 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
 });
 
 
-it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on Pack credit"] as const)("settles the native Gemini tool turn when %s through its Home", async (outcome) => {
-    const managedPlan = outcome === "withheld on a managed Plan";
-    const packFunded = outcome === "withheld on Pack credit";
-    const imageGranted = !managedPlan && !packFunded;
-    const interrupted = outcome === "interrupted";
-    const included = managedPlan ? 1_200 : packFunded ? 60 : 120;
+const hostedPictureCases = [
+    { funding: "plan", monthly: 4, pack: 0 },
+    { funding: "pack", monthly: 0, pack: 4 },
+    { funding: "plan + pack", monthly: 4, pack: 4 },
+].flatMap(funding => [
+    { ...funding, picture: "shared", priced: true, interrupted: true },
+    { ...funding, picture: "omitted", priced: true, interrupted: true },
+    { ...funding, picture: "refused", priced: false, interrupted: true },
+]);
+
+it.each([
+    { funding: "self-hosted", monthly: 120, pack: 0, picture: "shared", priced: true, interrupted: false },
+    { funding: "self-hosted", monthly: 120, pack: 0, picture: "shared", priced: true, interrupted: true },
+    ...hostedPictureCases,
+])("settles a $funding tool turn with picture $picture (interrupted: $interrupted)", async ({
+    funding, monthly, pack, picture, priced, interrupted,
+}) => {
+    const hosted = funding !== "self-hosted";
+    const imageGranted = priced;
+    const imageSent = picture === "shared";
+    const included = monthly + pack;
     const signingSecret = "native-image-signing";
     const internalSecret = "native-image-internal";
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "hosted-voice-image-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
-        VOICE_FREE_MINUTES_PER_MONTH: packFunded ? "0" : "2",
+        VOICE_FREE_MINUTES_PER_MONTH: "2",
         VOICE_MAX_SESSION_SECONDS: "60",
         VOICE_BRIDGE_SIGNING_SECRET: signingSecret,
         VOICE_BRIDGE_INTERNAL_SECRET: internalSecret,
-        HAPPIER_PLANS__CONFIG: managedPlan || packFunded ? "cloud" : undefined,
-        ...(managedPlan || packFunded ? {
+        HAPPIER_PLANS__CONFIG: hosted ? "cloud" : undefined,
+        ...(hosted ? {
             VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
             VOICE_PROVIDER_USD_PER_MINUTE: "0.1",
         } : {}),
@@ -1112,6 +1127,12 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
     const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC";
     const geminiUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse";
     const providerBodies: unknown[] = [];
+    let lastCloseDuration: number | undefined;
+    internalApp.addHook("onResponse", async (request, reply) => {
+        if (request.url.endsWith("/close") && reply.statusCode === 200) {
+            lastCloseDuration = z.object({ durationSeconds: z.number() }).parse(request.body).durationSeconds;
+        }
+    });
     const functionCall = { id: "observe-selected-source", name: "observeSelectedSource", args: {} };
     const toolOutput = { status: "queried", state: "dialogue open" };
     const nativeFetch = globalThis.fetch;
@@ -1120,7 +1141,7 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
         if (url.href === geminiUrl) {
             providerBodies.push(JSON.parse(String(init?.body)));
             const initial = providerBodies.length === 1;
-            const imageTokens = !initial && imageGranted ? 4 : 0;
+            const imageTokens = !initial && imageSent ? 4 : 0;
             const inputTokens = initial ? 8 : 12;
             const cachedTokens = initial ? 1 : 2;
             const frame = `data: ${JSON.stringify({
@@ -1145,12 +1166,15 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
             return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
         }
         if (url.href === "https://api.openai.com/v1/audio/speech") return Promise.resolve(new Response(new Uint8Array([1, 0])));
-        return nativeFetch(input, init);
+        if (url.origin === internalOrigin) return nativeFetch(input, init);
+        throw new Error("Unexpected network request in the Voice fixture");
     });
+    let internalOrigin = "";
     let bridge: ReturnType<typeof createVoiceRealtimeBridgeFromEnv> | undefined;
     let socket: WebSocket | undefined;
     try {
         const internalUrl = await internalApp.listen({ host: "127.0.0.1", port: 0 });
+        internalOrigin = new URL(internalUrl).origin;
         bridge = createVoiceRealtimeBridgeFromEnv({
             VOICE_BRIDGE_SIGNING_SECRET: signingSecret,
             VOICE_BRIDGE_INTERNAL_SECRET: internalSecret,
@@ -1159,23 +1183,32 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
             GEMINI_API_KEY: "test-gemini",
             OPENAI_API_KEY: "test-openai",
             VOICE_BRIDGE_TTS_PROVIDER: "openai",
-            VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE: "1",
+            ...(priced ? { VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE: "1",
             VOICE_BRIDGE_LLM_INPUT_DOLLARS_PER_MILLION_TOKENS: "0.30",
             VOICE_BRIDGE_LLM_CACHED_INPUT_DOLLARS_PER_MILLION_TOKENS: "0.03",
             VOICE_BRIDGE_LLM_OUTPUT_DOLLARS_PER_MILLION_TOKENS: "2.50",
             VOICE_BRIDGE_STT_DOLLARS_PER_MINUTE: "0.01",
-            VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS: "10",
+            VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS: "10" } : {}),
         });
         bridge.server.listen(0, "127.0.0.1");
         await once(bridge.server, "listening");
         const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
         harness.resetEnv({ VOICE_BRIDGE_WS_URL: endpointUrl });
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2026-12-10T12:00:00Z"));
         const account = await db.account.create({ data: {
-            encryptionMode: "plain", ...(managedPlan ? { plan: "plus", planSource: "manual" } : {}),
+            encryptionMode: "plain", ...(hosted && monthly ? { plan: "plus", planSource: "manual" } : {}),
         } });
-        if (packFunded) {
+        if (hosted && monthly) {
+            await db.voiceConversation.create({ data: {
+                accountId: account.id, providerId: "fixture", providerConversationId: randomUUID(),
+                durationSeconds: 1_200 - monthly, grantedBy: "subscription", grantPeriodKey: "2026-12",
+                createdAt: new Date(),
+            } });
+        }
+        if (pack) {
             await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{
-                id: randomUUID(), grantSeconds: included, refund: null,
+                id: randomUUID(), grantSeconds: pack, refund: null,
             }]));
         }
         const otherAccount = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -1186,11 +1219,11 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
             method: "GET", url: "/v1/voice/balance", headers: { "x-test-user-id": account.id },
         })).json());
         expect(await balance()).toMatchObject({
-            remainingSeconds: included, packRemainingSeconds: packFunded ? included : 0,
+            remainingSeconds: included, packRemainingSeconds: pack,
         });
         const mint = await post("/v1/voice/token", account.id, {});
         expect(mint.statusCode, mint.body).toBe(200);
-        const lease = z.object({ token: z.string(), leaseId: z.string(), endpointUrl: z.literal(endpointUrl) }).parse(mint.json());
+        const lease = z.object({ token: z.string(), leaseId: z.string(), endpointUrl: z.literal(endpointUrl), expiresAtMs: z.number() }).parse(mint.json());
         const realtime = new WebSocket(lease.endpointUrl, ["realtime", `openai-insecure-api-key.${lease.token}`]);
         socket = realtime;
         const events: Array<{
@@ -1202,7 +1235,7 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
         }> = [];
         realtime.addEventListener("message", event => events.push(JSON.parse(event.data)));
         await vi.waitFor(() => expect(events[0]?.type).toBe("session.created"));
-        const sessionId = events[0]?.session?.id;
+        let sessionId = events[0]?.session?.id;
         expect(sessionId).toBeTypeOf("string");
         expect(events[0]?.session?.happier_image_tool_results).toBe(imageGranted ? true : undefined);
         realtime.send(JSON.stringify({ type: "session.update", session: {
@@ -1228,7 +1261,7 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
                 .toBe("voice_image_input_unavailable"));
             expect(providerBodies).toHaveLength(1);
         }
-        sendResult(imageGranted);
+        sendResult(imageSent);
         realtime.send(JSON.stringify({ type: "response.create", response: { output_modalities: ["text"] } }));
         if (interrupted) {
             // Text arrives after the partial usage frame, while the stream is still open.
@@ -1241,13 +1274,13 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
         expect(events.filter(event => event.type === "error").map(event => event.error?.code))
             .toEqual(imageGranted ? [] : ["voice_image_input_unavailable"]);
         expect(providerBodies).toHaveLength(2);
-        if (!imageGranted) expect(JSON.stringify(providerBodies[1])).not.toContain(image);
+        if (!imageSent) expect(JSON.stringify(providerBodies[1])).not.toContain(image);
         expect(providerBodies[1]).toMatchObject({ contents: expect.arrayContaining([
             expect.objectContaining({ parts: expect.arrayContaining([{
                 functionResponse: {
                     id: functionCall.id, name: functionCall.name,
-                    response: { output: toolOutput, ...(!imageGranted ? {} : { image: { $ref: "observation" } }) },
-                    ...(!imageGranted ? {} : { parts: [{ inlineData: {
+                    response: { output: toolOutput, ...(!imageSent ? {} : { image: { $ref: "observation" } }) },
+                    ...(!imageSent ? {} : { parts: [{ inlineData: {
                         mimeType: "image/png", data: image, displayName: "observation",
                     } }] }),
                 },
@@ -1260,10 +1293,30 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
             .toMatchObject({
                 accountId: account.id, endedAt: expect.any(Date),
                 providerUsage: {
-                    inputTokens: 20, imageInputTokens: imageGranted ? 4 : 0, cachedInputTokens: 3,
-                    cachedImageInputTokens: imageGranted ? 1 : 0, outputTokens: 6, llmUsageIncomplete: false,
+                    inputTokens: 20, imageInputTokens: imageSent ? 4 : 0, cachedInputTokens: 3,
+                    cachedImageInputTokens: imageSent ? 1 : 0, outputTokens: 6, llmUsageIncomplete: false,
                 },
             }));
+        if (hosted) {
+            expect(lastCloseDuration).toBe(3);
+            // The same server-minted lease reclaims its image offer and elapsed time.
+            const resumed = new WebSocket(lease.endpointUrl, ["realtime", `openai-insecure-api-key.${lease.token}`]);
+            socket = resumed;
+            const reconnected = new Promise<(typeof events)[number]>((resolve, reject) => {
+                resumed.addEventListener("message", event => resolve(JSON.parse(event.data)), { once: true });
+                resumed.addEventListener("error", reject, { once: true });
+            });
+            const resumedFrame = await reconnected;
+            expect(resumedFrame.type).toBe("session.created");
+            expect(resumedFrame.session?.happier_image_tool_results).toBe(imageGranted ? true : undefined);
+            expect(resumedFrame.session?.id).not.toBe(sessionId);
+            sessionId = resumedFrame.session?.id;
+            const depleted = new Promise<CloseEvent>(resolve => resumed.addEventListener("close", resolve, { once: true }));
+            vi.setSystemTime(lease.expiresAtMs);
+            resumed.send(JSON.stringify({ type: "session.update", session: {} }));
+            expect(await depleted).toMatchObject({ code: 4001, reason: "voice_balance_depleted" });
+            await vi.waitFor(() => expect(lastCloseDuration).toBe(included));
+        }
         const complete = (accountId: string) => post("/v1/voice/session/complete", accountId, {
             leaseId: lease.leaseId, providerConversationId: sessionId,
         });
@@ -1273,14 +1326,18 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
         const completed = await complete(account.id);
         expect(completed.statusCode, completed.body).toBe(200);
         const settlement = z.object({ ok: z.literal(true), durationSeconds: z.number() }).parse(completed.json());
-        expect(settlement.durationSeconds).toBeGreaterThanOrEqual(2);
+        expect(settlement.durationSeconds).toBe(hosted ? included : 3);
         expect((await complete(account.id)).json()).toEqual(settlement);
         const remaining = included - settlement.durationSeconds;
-        expect(await balance()).toMatchObject({ remainingSeconds: remaining, packRemainingSeconds: packFunded ? remaining : 0 });
-        if (packFunded) {
+        expect(await balance()).toMatchObject({ remainingSeconds: remaining, packRemainingSeconds: Math.min(pack, remaining) });
+        if (pack) {
             expect(await db.voicePackCreditEntry.findMany({
                 where: { accountId: account.id, polarOrderId: null }, select: { seconds: true },
-            })).toEqual([{ seconds: -settlement.durationSeconds }]);
+            })).toEqual([{ seconds: -pack }]);
+        }
+        if (hosted) {
+            const next = await post("/v1/voice/token", account.id, {});
+            expect([next.statusCode, next.json()]).toEqual([403, { allowed: false, reason: "voice_balance_depleted" }]);
         }
         const conversations = await db.voiceConversation.findMany({
             where: { leaseId: lease.leaseId }, select: { accountId: true, createdAt: true, providerUsage: true },
@@ -1289,7 +1346,7 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
         const [conversation] = conversations;
         expect(conversation!.accountId).toBe(account.id);
         const usage = hostedVoiceProviderUsageSchema.parse(conversation!.providerUsage);
-        expect(usage.imageInputTokens).toBe(imageGranted ? 4 : 0);
+        expect(usage.imageInputTokens).toBe(imageSent ? 4 : 0);
         expect(usage.llmUsageIncomplete).toBe(false);
         if (interrupted) {
             expect(usage.interruptedOutputTokens).toBeGreaterThan(0);
@@ -1298,6 +1355,7 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
             expect(usage.interruptedOutputTokens ?? 0).toBe(0);
         }
 
+        if (hosted) return;
         const operatorEnv = {
             HAPPIER_PLANS__CONFIG: "cloud",
             HAPPIER_COST_RATES__CONFIG: JSON.stringify({ v: 1, voice: {
