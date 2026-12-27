@@ -1,5 +1,6 @@
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { HOME_CERTIFICATE_SETTING_KEYS } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 
 import { isHomeSettingWritable, parseHomeSettingText } from './homeSettingDeclaration';
 
@@ -25,6 +26,9 @@ export type HomeSettingWrite =
  * at its registry default clears the Home's stored value rather than pinning the default; an emptied
  * field clears it too; an unchanged, fixed or read-only key is never sent. Field text is parsed by
  * the registry codec, and any text it refuses blocks the whole write.
+ *
+ * Trust in forwarded certificates keeps a saved Off: without an answer of the owner's, naming the first gateway
+ * turns it on (`HomeCertificateSections.tsx`), so a cleared Off would come back as On.
  */
 export function buildHomeSettingWrite(
     entries: readonly HomeSettingEntryV1[],
@@ -52,7 +56,8 @@ export function buildHomeSettingWrite(
             next = staged.value;
         }
         if (sameValue(next, entry.value)) continue;
-        values[key] = entry.source === 'home' && sameValue(entry.declaration?.default, next) ? null : next;
+        const clearsAtDefault = entry.source === 'home' && key !== HOME_CERTIFICATE_SETTING_KEYS.trustForwardedHeaders;
+        values[key] = clearsAtDefault && sameValue(entry.declaration?.default, next) ? null : next;
     }
     if (invalidKeys.length > 0) return Object.freeze({ ok: false, invalidKeys });
     return Object.freeze({ ok: true, values, changed: Object.keys(values).length > 0 });

@@ -267,8 +267,8 @@ verify that certificates are issued to people in your intended directory.
 - `HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS` (recommended; supports CN or exact DN matching)
 
 Notes:
-- CN allowlist entries (most common) can be either `cn=...` or bare CN strings (e.g. `Example Root CA`). Multiple CN entries can be comma-separated.
-- Exact DN allowlist entries can be provided as full issuer DNs (e.g. `C=US, O=Example Corp, CN=Example Root CA`). If you want multiple DN entries, separate them with **newlines** or `;` (DN strings include commas).
+- CN allowlist entries (most common) can be either `cn=...` or bare CN strings (e.g. `Example Root CA`). Multiple bare names can be separated with commas or newlines.
+- Exact DN allowlist entries can be provided as full issuer DNs (e.g. `C=US, O=Example Corp, CN=Example Root CA`). As soon as one entry contains `=` (a DN or `cn=...`), separate all entries with **newlines** or `;` (DN strings include commas).
 - Forwarded issuer strings can be either a simple `CN=...` value or a full DN. Happier performs case/whitespace-insensitive normalization.
 - Matching behavior:
   - if an allowlist entry is CN-only, Happier compares it against the extracted issuer CN.
@@ -437,4 +437,4 @@ Also confirm that plaintext storage is allowed if you want keyless auto-provisio
 ### Identity normalization notes
 
 - `san_email` and `san_upn` are normalized to lowercase.
-- Issuer comparisons are case-insensitive and whitespace-insensitive (but you must still configure the allowlist with comma-separated issuer strings).
+- Issuer comparisons are case-insensitive and whitespace-insensitive. Separate several issuers in the allowlist with `;` or newlines when any of them contains `=` (a DN or `cn=...`). Separate bare names with commas or newlines.
