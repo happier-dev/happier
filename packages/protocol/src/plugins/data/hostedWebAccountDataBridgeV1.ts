@@ -20,6 +20,7 @@ import { TaskResourceAddressV1Schema } from '../../todos/taskResourceV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
 import { AccountDataCollectionValueV1Schema } from './collectionLogicalValueV1.js';
+import { PluginCollectionBatchAssertV1Schema } from './collectionRowV1.js';
 import { PluginCollectionLogicalQueryV1Schema } from './collectionQueryWireV1.js';
 import { PluginCollectionSharingSetGrantRequestV1Schema, PluginCollectionSharingRevokeGrantRequestV1Schema,
   PluginCollectionSharingAddressV1Schema, PluginCollectionSharingListRequestV1Schema } from './collectionSharingV1.js';
@@ -42,11 +43,7 @@ const AccountDataCollectionMutationV1Schema = lazyZodSchema(() => z.discriminate
     rowId: z.string().check(z.minLength(1)),
     expectedRevision: z.number().check(z.int(), z.positive()),
   }),
-  z.strictObject({
-    kind: z.literal('assert'),
-    rowId: z.string().check(z.minLength(1)),
-    expectedRevision: z.number().check(z.int(), z.positive()),
-  }),
+  PluginCollectionBatchAssertV1Schema,
 ]));
 const AccountDataCollectionMutationListV1Schema = lazyZodSchema(() => z.array(AccountDataCollectionMutationV1Schema).check(z.minLength(1), z.maxLength(100)));
 const AccountDataExpectedRevisionOptionsV1Schema = lazyZodSchema(() => z.strictObject({ expectedRevision: AccountDataExpectedRevisionV1Schema }));

@@ -1,4 +1,5 @@
 import {
+  PluginCollectionBatchAssertV1Schema,
   PLUGIN_COLLECTION_SEALED_FOR_KEY_V1,
   PluginCollectionSealedForV1Schema,
   type PluginCollectionSealedForV1,
@@ -13,6 +14,8 @@ import {
   type PluginCollectionContentEnvelopeV1,
 } from './collectionRowV1.js';
 export {
+  PluginCollectionBatchAssertV1Schema,
+  type PluginCollectionBatchAssertV1,
   PluginCollectionPrivatePayloadV1Schema,
   PluginCollectionContentEnvelopeV1Schema,
   PluginCollectionProjectionV1Schema,
@@ -486,17 +489,6 @@ export const PluginCollectionDeleteMutationV1Schema = lazyZodSchema(() => z.stri
   expectedRevision: PluginCollectionRevisionV1Schema,
 }));
 export type PluginCollectionDeleteMutationV1 = z.infer<typeof PluginCollectionDeleteMutationV1Schema>;
-
-/** A non-mutating exact-currentness precondition for one currently live row. */
-export const PluginCollectionBatchAssertV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('assert'),
-  // Omit for a row in the collection being mutated. Otherwise the Account and
-  // plugin namespace still come from the mutation's admitted request.
-  collectionId: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
-  rowId: PluginCollectionRowIdV1Schema,
-  expectedRevision: PluginCollectionRevisionV1Schema,
-}));
-export type PluginCollectionBatchAssertV1 = z.infer<typeof PluginCollectionBatchAssertV1Schema>;
 
 export const PluginCollectionMutationOperationV1Schema = lazyZodSchema(() => z.union([
   PluginCollectionPutMutationV1Schema,
