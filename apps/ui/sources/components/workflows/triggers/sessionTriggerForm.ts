@@ -7,6 +7,7 @@ import {
     AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
     AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1,
     AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1,
+    hasRequiredAutomationSessionLifecycleCostAmount,
     type AutomationSessionLifecycleAttentionKind,
     type AutomationSessionLifecycleEvent,
     type AutomationSessionLifecyclePolicy,
@@ -221,14 +222,11 @@ export function isSessionLifecycleFilterComplete(when: SessionLifecycleWhen): bo
     const clauses = when.filter?.all ?? [];
     if (!events.some(event => clauses.every(({ field }) =>
         field === '/launchProfileId' || AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1[event].some(pointer => pointer === field)))) return false;
-    return events.every(event => {
-        if (event !== 'costThresholdReached' && event !== 'contextNearLimit') return true;
-        return clauses.some(clause => {
-            if (clause.field !== SESSION_LEVEL_FIELDS[event] || (clause.op !== 'gt' && clause.op !== 'gte')) return false;
-            const amount = Number(clause.value);
-            return Number.isFinite(amount) && amount > 0
-                && (event !== 'contextNearLimit' || (clause.op === 'gt' ? amount < 100 : amount <= 100));
-        });
+    if (!hasRequiredAutomationSessionLifecycleCostAmount(events, when.filter)) return false;
+    return !events.includes('contextNearLimit') || clauses.some(clause => {
+        if (clause.field !== SESSION_LEVEL_FIELDS.contextNearLimit || (clause.op !== 'gt' && clause.op !== 'gte')) return false;
+        const amount = Number(clause.value);
+        return Number.isFinite(amount) && amount > 0 && (clause.op === 'gt' ? amount < 100 : amount <= 100);
     });
 }
 

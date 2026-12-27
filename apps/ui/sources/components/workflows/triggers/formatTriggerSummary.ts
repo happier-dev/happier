@@ -1,5 +1,6 @@
 import {
     AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
+    AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1,
     AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1,
     type AutomationSessionLifecycleAttentionKind,
     type AutomationSessionLifecycleEvent,
@@ -175,7 +176,10 @@ export function readSessionAttentionKindFilter(
 }
 
 /** The one number each level trigger waits for. */
-export const SESSION_LEVEL_FIELDS = { contextNearLimit: '/contextUsagePercent', costThresholdReached: '/costUsd' } as const;
+export const SESSION_LEVEL_FIELDS = {
+    contextNearLimit: '/contextUsagePercent',
+    costThresholdReached: AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1,
+} as const;
 export type SessionNumericThresholdField = (typeof SESSION_LEVEL_FIELDS)[keyof typeof SESSION_LEVEL_FIELDS];
 
 export function readSessionNumericThresholdFilter(

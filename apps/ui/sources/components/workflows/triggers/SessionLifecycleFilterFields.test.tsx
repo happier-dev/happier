@@ -107,7 +107,9 @@ it('renders numeric threshold quick-select chips for contextNearLimit and costTh
     }
     const costScreen = await renderScreen(<CostHabit />);
     expect(costScreen.findByTestId('session-lifecycle-threshold-5')).not.toBeNull();
+    expect(costScreen.getTextContent()).toContain('automations.form.trigger.eventFilterInvalid');
     await costScreen.pressByTestIdAsync('session-lifecycle-threshold-5');
+    expect(costScreen.getTextContent()).not.toContain('automations.form.trigger.eventFilterInvalid');
     expect(costWhen.filter).toEqual({
         v: 1,
         all: [{ field: '/costUsd', op: 'gte', value: 5 }],

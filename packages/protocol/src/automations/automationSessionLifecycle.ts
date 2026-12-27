@@ -188,6 +188,7 @@ export type AutomationSessionLifecycleFacts = z.infer<typeof AutomationSessionLi
 
 type LifecycleFactPointer = `/${keyof AutomationSessionLifecycleFacts}`;
 const terminalFactFields = ['/changedFiles', '/contextUsagePercent', '/prAction', '/testsFailed'] as const;
+export const AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1 = '/costUsd';
 
 export const AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1: Readonly<
   Record<AutomationSessionLifecycleEvent, readonly LifecycleFactPointer[]>
@@ -202,11 +203,23 @@ export const AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1: Readonly<
   contextNearLimit: terminalFactFields,
   usageLimitOrAuthFailed: terminalFactFields,
   sessionIdle: ['/idleMinutes'],
-  costThresholdReached: ['/costUsd'],
+  costThresholdReached: [AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1],
   sessionPrUpdated: terminalFactFields,
   turnTestsFailed: terminalFactFields,
   planProposed: ['/attentionKind'],
 };
+
+/** A Cost trigger needs an explicit positive lower bound before it can be enabled. */
+export function hasRequiredAutomationSessionLifecycleCostAmount(
+  events: readonly AutomationSessionLifecycleEvent[],
+  filter: AutomationEventFilterV1 | undefined,
+): boolean {
+  return !events.includes('costThresholdReached') || (filter?.all.some(clause => {
+    if (clause.field !== AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1 || (clause.op !== 'gt' && clause.op !== 'gte')) return false;
+    const amount = Number(clause.value);
+    return Number.isFinite(amount) && amount > 0;
+  }) ?? false);
+}
 
 export const AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1: PluginJsonSchemaV2 = lazyDefinition(() =>
   normalizePluginJsonSchema(zodSchemaToJsonSchemaObject(AutomationSessionLifecycleFactsSchema, { target: 'draft-7' })));

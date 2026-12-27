@@ -17,6 +17,7 @@ import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkf
 import {
     createAutomation,
     deleteAutomationTrigger,
+    getAutomation,
     listAutomationRuns,
     reconcileAutomationDefinition,
     runAutomationNow,
@@ -25,6 +26,8 @@ import {
 } from "./automationCrudService";
 import { AutomationSessionLifecycleRegistrationValidationError } from "./automationSessionLifecycleRegistration";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
+import { decodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
+import { AutomationValidationError } from "./automationValidation";
 import { toAutomationRunV3ListApiDto } from "./automationApiProjection";
 
 function executionRecipe(templateVersion: number) {
@@ -175,6 +178,43 @@ describe("automation trigger-set CRUD", () => {
             () => db.session.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it("refuses to arm a Cost trigger until it has a positive amount", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const source = await seedActiveSourceTurn(account.id);
+        const definition = {
+            kind: "sessionLifecycle" as const,
+            subject: { kind: "session" as const, serverId, sessionId: source.sessionId },
+            events: ["costThresholdReached" as const],
+            policy: { kind: "everyMatch" as const },
+        };
+        const create = (enabled: boolean) => createAutomation({
+            accountId: account.id,
+            input: {
+                automationId: randomUUID(), name: "Cost trigger", enabled: false, executionRecipe: executionRecipe(1),
+                triggers: [{ triggerId: automationTriggerId(), trigger: { ...definition, enabled } }],
+            },
+        });
+        const draft = await create(false);
+        const trigger = draft.triggers[0]!;
+        const update = {
+            accountId: account.id, automationId: draft.id, triggerId: trigger.id, expectedRevision: trigger.revision,
+            enabled: true,
+        };
+        await expect(updateAutomationTrigger(update)).rejects.toBeInstanceOf(AutomationValidationError);
+        await expect(create(true)).rejects.toBeInstanceOf(AutomationValidationError);
+        await expect(updateAutomationTrigger({
+            ...update, trigger: { ...definition, filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: 0 }] } },
+        })).rejects.toBeInstanceOf(AutomationValidationError);
+        await expect(getAutomation(update)).resolves.toMatchObject({ triggers: [{ id: trigger.id, enabled: false }] });
+        const filter = { v: 1 as const, all: [{ field: "/costUsd", op: "gte" as const, value: 5 }] };
+        await expect(updateAutomationTrigger({
+            ...update, trigger: { ...definition, filter },
+        })).resolves.toMatchObject({ triggers: [{ id: trigger.id, enabled: true }] });
+        const reopened = (await getAutomation(update))?.triggers[0];
+        expect(reopened).toMatchObject({ id: trigger.id, enabled: true });
+        expect(decodeAutomationSessionLifecycleConfiguration(reopened!).definition.filter).toEqual(filter);
     });
 
     it("allows a zero-trigger Automation to run directly without inventing a trigger row", async () => {
