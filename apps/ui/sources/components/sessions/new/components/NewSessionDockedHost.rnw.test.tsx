@@ -35,7 +35,7 @@ vi.mock('expo-blur', () => ({ BlurView: 'div' }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
 const account = createProviderSettingsAccountHarness();
-await loadSyncSingletonForTests();
+await loadSyncSingletonForTests({ prepareSessionDrafts: true });
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const { NewSessionShellHostProvider, useNewSessionShellHost, useOpenNewSession } =
     await import('../navigation/newSessionEntry');

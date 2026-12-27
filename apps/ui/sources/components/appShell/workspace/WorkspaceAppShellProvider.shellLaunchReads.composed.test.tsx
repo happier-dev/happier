@@ -39,7 +39,7 @@ vi.stubGlobal('matchMedia', (media: string) => ({
 const portals = installReactDomPortalBoundaryForTests();
 afterAll(() => { portals.restore(); vi.unstubAllGlobals(); });
 
-await initializeRealAppRuntimeForTests();
+await initializeRealAppRuntimeForTests({ prepareSessionDrafts: true });
 const { AuthProvider, ConcurrentSessionCacheRuntime } = await import('@/auth/context/AuthContext');
 const { AppShellPluginUiProjectionProvider } = await import('../plugins/AppShellPluginUiProjection');
 const { WorkspaceAppShellProvider } = await import('./WorkspaceAppShellProvider');

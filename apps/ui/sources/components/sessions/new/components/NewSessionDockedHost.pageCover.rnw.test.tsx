@@ -77,8 +77,7 @@ vi.mock('@expo/vector-icons', async () =>
 );
 
 const account = createProviderSettingsAccountHarness();
-await loadSyncSingletonForTests();
-await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
+await loadSyncSingletonForTests({ prepareSessionDrafts: true });
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const {
   NewSessionShellHostProvider,

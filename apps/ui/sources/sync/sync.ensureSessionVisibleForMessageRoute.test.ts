@@ -2121,7 +2121,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         });
         resetSessionSurfaceVisibilityForTests();
 
-        await loadSyncSingletonForTests();
+        await loadSyncSingletonForTests({ prepareSessionDrafts: true });
         const { sync } = await import('./sync');
         sync.disconnectServer();
         await applySelectedHomeForSessionListTest();

@@ -41,7 +41,7 @@ afterAll(async () => {
 });
 
 /** Real Auth/Sync initialization without importing another screen's module mocks. */
-export async function initializeRealAppRuntimeForTests() {
+export async function initializeRealAppRuntimeForTests(options?: Readonly<{ prepareSessionDrafts?: boolean }>) {
     // A caller may have reset Vitest's module graph after retiring the previous
     // runtime. Retire its Node require cache bridge before loading the new graph.
     disposeSyncBridge?.();
@@ -50,7 +50,7 @@ export async function initializeRealAppRuntimeForTests() {
     webLocks = installWebLockManagerMock();
     await installDefaultHttpBoundary();
     const { loadSyncSingletonForTests } = await import('./syncSingletonLoader');
-    const bridge = await loadSyncSingletonForTests();
+    const bridge = await loadSyncSingletonForTests(options);
     disposeSyncBridge = bridge.dispose;
     initialized = true;
     return bridge;
