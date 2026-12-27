@@ -466,9 +466,11 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         const persisted = voicePersistence && Object.hasOwn(delta, 'voice')
           ? voicePersistence.projectVoiceSettingsServerDelta(voicePersistence.normalizeVoiceSettingsLocalDelta(delta, settings), raw, providerSettings)
           : { delta, removedPersistedKeys: [] };
+        // Only a declaration that is its whole Account key may drop the key; a bound one keeps the choices beside it.
+        const ownsKey = !portableBinding && !catalogBinding && !storage.path?.length;
         const operations = [
           ...Object.entries(persisted.delta).map(([key, value]) =>
-            resetExpected !== undefined && storage.key === key && !storage.path?.length
+            resetExpected !== undefined && storage.key === key && ownsKey
               ? { op: 'reset', key } : { op: 'set', key, value }),
           ...persisted.removedPersistedKeys.map(key => ({ op: 'reset', key })),
         ];

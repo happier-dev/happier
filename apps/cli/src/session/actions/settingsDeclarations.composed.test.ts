@@ -539,6 +539,25 @@ describe('CLI declared Account settings', () => {
       .toMatchObject({ ok: false, errorCode: 'account_settings_conflict' });
   });
 
+  it('conditionally resets one choice of a shared document and keeps the choices beside it', async () => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'settings-account' })).toString('base64url')}.signature`;
+    const anchor = 'actions.promptDocAgentEdits';
+    const neighbor = { disabledSurfaces: ['agent'], approvalRequiredSurfaces: ['mcp'] };
+    const actionsSettingsV1 = accountSettingsParse({}).actionsSettingsV1;
+    content = { t: 'plain', v: { favoriteMachines: ['neighbor'], actionsSettingsV1: { ...actionsSettingsV1, actions: {
+      ...actionsSettingsV1.actions, 'memory.search': neighbor,
+    } } } };
+    const context = { ...user, presentUserConfirmation: { actionId: 'settings.reset' as const } };
+    expect(await executor(token).execute('settings.set', { anchor, value: 'ask_first' }, user)).toMatchObject({ ok: true });
+    const current = await executor(token).execute('settings.get', { anchor }, user);
+    expect(current).toMatchObject({ ok: true, result: { value: 'ask_first' } });
+    expect(await executor(token).execute('settings.reset', { anchor, expected: { value: 'ask_first' } }, context))
+      .toMatchObject({ ok: true, result: { anchor, value: 'default' } });
+    expect(await executor(token).execute('settings.get', { anchor }, user)).toMatchObject({ ok: true, result: { value: 'default' } });
+    expect(content).toMatchObject({ t: 'plain', v: { favoriteMachines: ['neighbor'],
+      actionsSettingsV1: { actions: { 'memory.search': neighbor } } } });
+  });
+
   it('isolates provider state through the consent owner without requiring catalog evidence or replacing configuration', async () => {
     const sharing = accountSettingsParse({}).connectedServicesProviderStateSharingSettingsV1;
     content = { t: 'plain', v: { favoriteMachines: ['neighbor'], connectedServicesProviderStateSharingSettingsV1: {
