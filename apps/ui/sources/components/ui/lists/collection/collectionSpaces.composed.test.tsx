@@ -24,9 +24,16 @@ import { useNewSessionOrganizationPlacement } from '@/components/sessions/new/or
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { selectCollectionSpace } from '@/sync/domains/session/listing/sessionListSpaces';
 import { readCollectionSpaceDefaultV1 } from '@/components/settings/session/collectionSpaceDefaults';
+import CollectionSpacesSettingsView from '@/components/settings/session/CollectionSpacesSettingsView';
+import { Text } from '@/components/ui/text/Text';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(), renderItems: true }).module;
+});
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 // Deleting a space asks once (P6 §7.1); the person confirms it here.
 const { confirm } = vi.hoisted(() => ({ confirm: vi.fn(async () => true) }));
@@ -171,6 +178,20 @@ describe('saved My work views edited on two devices', () => {
             await peerWrite([]);
             expect(screen.findByTestId('peer-space-form')).toBeNull();
             expect(account.persistedSettings.collectionSpacesV1.spaces).toEqual([]);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('opens the requested saved view from Manage spaces without borrowing the list’s conditions', async () => {
+        const { account, screen } = await openView({ ...saved, filter: { ...base.filter, show: ['runs'] } }, 'plain');
+        try {
+            await screen.unmount();
+            const settings = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+                <CollectionSpacesSettingsView />
+            </HappierUiPlatformProvider>, { createNodeMock: () => ({ getBoundingClientRect: () => ({ x: 0, y: 0, width: 390, height: 844 }) }) });
+            await settings.pressByTestIdAsync(`collection-spaces-settings.edit:${saved.id}`);
+            const form = settings.findByTestId('collection-spaces-settings-form')!;
+            expect(settings.findByTestId('collection-spaces-settings-name')?.props.value).toBe(saved.name);
+            expect(form.findAllByType(Text).map(node => node.props.children)).not.toContain(t('sessionsList.filtersShowRuns'));
         } finally { standardCleanup(); await account.dispose(); }
     });
 
