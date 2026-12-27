@@ -950,7 +950,7 @@ describe("local service preview HTTP adapter", () => {
                 request: {
                     method: "GET",
                     path: "/index.html",
-                    search: "",
+                    search: "?ticket=private-value",
                     headers: { host: "preview.example.test" },
                     body: chunks([]),
                 },
@@ -974,6 +974,7 @@ describe("local service preview HTTP adapter", () => {
                 reasonCode: "grant_signing_unavailable",
             });
             expect(String(entries[0]?.[1])).toContain("grant_signing_unavailable");
+            expect(JSON.stringify(entries)).not.toContain("private-value");
         } finally {
             logSpy.mockRestore();
         }

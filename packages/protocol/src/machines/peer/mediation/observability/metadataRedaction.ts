@@ -2,6 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { redactDiagnosticsHeaders } from '../../../../browser/diagnostics/egress/headers.js';
+import { redactSensitiveUrlPathSegments } from '../../../../browser/diagnostics/egress/url.js';
 import { isUnsafeTelemetryDataKey } from '../../../../common/sensitiveKeys.js';
 import { PEER_MEDIATION_OBSERVABILITY_ID_MAX_LENGTH } from './v1.js';
 
@@ -58,7 +59,7 @@ export function redactPeerMediationObservabilityUrl(
       if (isUnsafeTelemetryDataKey(key)) continue;
       if (!queryKeys.includes(key)) queryKeys.push(key);
     }
-    return { path: parsed.pathname || '/', queryKeys };
+    return { path: redactSensitiveUrlPathSegments(parsed.pathname) || '/', queryKeys };
   } catch {
     return { path: '/', queryKeys: [] };
   }

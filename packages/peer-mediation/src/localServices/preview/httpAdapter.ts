@@ -83,7 +83,7 @@ export type ProxyLocalServicePreviewHttpRequestInput = Readonly<{
     nowMs?: () => number;
     /** Proxy-owned refusals only; an application's status/body never publishes this fact. */
     onPreviewRefused?: (reasonCode: 'preview_not_found' | 'preview_transport_unavailable' | 'destination_port_not_allowed') => void;
-    onTransportUnavailable?: (input: Readonly<{ previewId: string; machineId: string; requestId: string; method: string; url: string; reasonCode: string; module: string; level: string }>) => void;
+    onTransportUnavailable?: (input: Readonly<{ previewId: string; machineId: string; requestId: string; method: string; reasonCode: string; module: string; level: string }>) => void;
 }>;
 
 function readHeader(headers: LocalServicePreviewHttpHeaders, name: string): string | null {
@@ -233,7 +233,7 @@ export async function proxyLocalServicePreviewHttpRequest(
         input.onTransportUnavailable?.({
             module: "local-service-preview", level: "error", previewId: input.preview.previewId,
             machineId: input.preview.machineId, requestId, method: input.request.method,
-            url: requestTargetPath(input.request), reasonCode,
+            reasonCode,
         });
         return await writePreviewTransportUnavailable(input.response, JSON.stringify({
             error: "preview_transport_unavailable", reasonCode: "pms_tunnel_unavailable",

@@ -36,6 +36,8 @@ describe('peer mediation observability shared redactor (DUP-3 single owner)', ()
   it('strips token-bearing query values, keeping only safe key names, honoring the url base', () => {
     const out = redactPeerMediationObservabilityUrl('/path?token=secret&page=2', 'http://loopback.invalid');
     expect(out.path).toBe('/path');
+    expect(redactPeerMediationObservabilityUrl('/assets/app-main.js', 'http://loopback.invalid').path).toBe('/assets/app-main.js');
+    expect(redactPeerMediationObservabilityUrl('/reset/a8F3kd92LmQ7xz41', 'http://loopback.invalid').path).toBe('/reset/:redacted');
     expect(out.queryKeys).toEqual(['page']);
     expect(JSON.stringify(out)).not.toContain('secret');
   });
