@@ -879,7 +879,11 @@ export function createSessionClientInteractionApi(
                     socket, sessionId: deps.sessionId, localId: materializedLocalId,
                     decision: { kind: 'reject', code: 'session_input_cancelled' },
                 });
-                return { didMaterialize: false, result: { type: settled.status === 'rejected' ? 'no_pending' : 'retryable_transport' } };
+                if (settled.status === 'rejected' && settled.code === 'session_input_cancelled' && hasCurrentContractAuthority()) {
+                    // This claim is gone. Keep draining inputs already waiting behind it.
+                    return runMaterializeNextPendingMessageInner(opts);
+                }
+                return { didMaterialize: false, result: { type: 'retryable_transport' } };
             }
         }
         const materializedMessageWithLocalId =

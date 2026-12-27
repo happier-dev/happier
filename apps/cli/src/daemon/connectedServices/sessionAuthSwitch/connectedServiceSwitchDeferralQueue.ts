@@ -449,13 +449,12 @@ export function createConnectedServiceSwitchDeferralQueue(
     ): Promise<void> => {
         const normalizedSessionId = String(sessionId ?? '').trim();
         if (!normalizedSessionId) return;
-        if (reason === 'session_restarting') {
-            // Runner retirement closes its turn while the selected switch settles.
-            const state = turnStateBySessionId.get(normalizedSessionId);
-            if (state) {
-                state.inFlight = false;
-                state.hasProviderActivityThisTurn = false;
-            }
+        const state = turnStateBySessionId.get(normalizedSessionId);
+        if (state && (reason === 'session_restarting' || state.lastEvent === 'foreground_stop_requested')) {
+            // The runner's exit closes the turn. Its foreground Stop still governs a
+            // continuation that reaches Pending as the runner exits.
+            state.inFlight = false;
+            state.hasProviderActivityThisTurn = false;
         } else {
             turnStateBySessionId.delete(normalizedSessionId);
         }

@@ -7193,7 +7193,7 @@ describe('SessionView (direct sessions)', () => {
         await act(async () => {
           const current = storage.getState().sessions.s1;
           if (!current.metadata) throw new Error('Expected fixture Session metadata');
-          storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
+          storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!,
             modelSelectionIntentV2: { v: 2, updatedAt: 19, ref: connectedRef },
           } }]);
         });
@@ -7210,7 +7210,7 @@ describe('SessionView (direct sessions)', () => {
         await act(async () => {
           const current = storage.getState().sessions.s1;
           if (!current.metadata) throw new Error('Expected fixture Session metadata');
-          storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
+          storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!,
             modelSelectionIntentV2: { v: 2, updatedAt: 20, ref: {
               source: 'account_provider_connection', agentTargetKey,
               providerConnectionId: ProviderConnectionIdSchema.parse('pc_original'), modelId: 'original-model',
@@ -7637,7 +7637,7 @@ describe('SessionView (direct sessions)', () => {
 
     await act(async () => {
       const current = storage.getState().sessions.s1;
-      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
+      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!,
         modelSelectionIntentV2: { v: 2, updatedAt: 12, ref: next },
       } }]);
     });
@@ -7663,7 +7663,7 @@ describe('SessionView (direct sessions)', () => {
 
     await act(async () => {
       const current = storage.getState().sessions.s1;
-      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
+      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!,
         sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 13, currentModelId: next.modelId,
           availableModels: [{ id: next.modelId, name: 'Next model' }],
           activeSelectionV1: { v: 2, source: 'runtime_readback', runner,
@@ -10250,7 +10250,7 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => {
       const current = storage.getState().sessions.s1!;
       if (!current.metadata) throw new Error('Expected session metadata');
-      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata, startedBy: 'terminal',
+      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!, startedBy: 'terminal',
         externalSessionOperationPresentationV1: { v: 1, operationId: 'takeover-operation-1', revision: 3,
           kind: 'takeover_external_linked', status: 'completed', phase: 'finalizing' },
       } }]);
@@ -10424,7 +10424,7 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => {
       const current = storage.getState().sessions.s1!;
       if (!current.metadata) throw new Error('Expected session metadata');
-      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
+      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!,
         externalSessionOperationPresentationV1: { v: 1, operationId: 'takeover-operation-1', revision: 3,
           kind: 'takeover_persisted', status: 'failed', phase: 'finalizing' },
       } }]);

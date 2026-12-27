@@ -38,6 +38,8 @@
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { callSessionRpc } from '../../../../apps/cli/src/session/transport/rpc/sessionRpc';
+import { requestInactiveSessionResume } from '../../../../apps/cli/src/session/services/requestInactiveSessionResume';
+import { fetchSessionById } from '../../../../apps/cli/src/session/transport/http/sessionsHttp';
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { storeFailedTurn } from '../../src/testkit/storedFailedTurn';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -401,7 +403,8 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       { localId: randomUUID(), text: 'waiting oak' },
     ] : [];
     let stopSessionId: string | undefined;
-    let continuationPostEntered = false;
+    let continuationPostId: number | undefined;
+    let continuationPostStatus: number | null = null;
     const releaseContinuationPost = Promise.withResolvers<void>();
     let recoveryArmed = false;
     let recoveryEntered = false;
@@ -431,10 +434,13 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       },
       serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
       ...(holdOldExit || queueWaiting || creditRefusal || stopAt ? { homeRequestProxy: {
+        beforeForwardResponse: (request) => {
+          if (request.id === continuationPostId) continuationPostStatus = request.statusCode;
+        },
         onRequestStart: async (request) => {
-          if (stopAt === 'during continuation admission' && recoveryArmed && !continuationPostEntered
+          if (stopAt === 'during continuation admission' && recoveryArmed && continuationPostId === undefined
             && request.method === 'POST' && request.path === `/v2/sessions/${stopSessionId}/pending`) {
-            continuationPostEntered = true;
+            continuationPostId = request.id;
             await releaseContinuationPost.promise;
           }
           if (continuationIngress && request.method === 'POST'
@@ -521,6 +527,37 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       const stop = () => stopForegroundTurn(current, sessionId);
       const text = 'pool continuation birch after partial output';
       const next = { localId: randomUUID(), text: 'next dill' };
+      const afterReopen = { localId: randomUUID(), text: 'next elm after reopening' };
+      const pending = async () => (await listPendingQueueV2(query)).data.pending ?? [];
+      const vendorHistory = async () => (await providerInputs()).map(event => [event.account, event.input]);
+      const inspect = async (stage: string) => {
+        const queue = await pending();
+        const history = await vendorHistory();
+        if (stopAt === 'during continuation admission') {
+          const archive = (await listPendingQueueV2({ ...query, includeDiscarded: true })).data.pending ?? [];
+          console.info('STOPCONT', JSON.stringify({
+            stage, continuationPostStatus, active: (await readSession()).active,
+            pending: queue.map(row => ({ localId: row.localId, status: row.status })),
+            archive: archive.map(row => ({ localId: row.localId, status: row.status })), history,
+          }));
+        }
+        return { queue, history };
+      };
+      const reportPendingFailure = async () => {
+        const pid = await hostedPid(sessionId).catch(() => undefined);
+        const host = pid ? await readHostLog(current.daemonHomeDir, pid).catch(() => '') : '';
+        const home = await readFile(current.server.proc.stdoutPath, 'utf8').catch(() => '');
+        console.error('Stop during continuation admission', {
+          testDir, pid,
+          runner: host.split('\n').filter(line => /pendingQueue|INPUT-CONSUMER|materialize|foreground.*ready/i.test(line)).slice(-24),
+          home: home.split('\n').filter(line => line.includes(sessionId) && /pending|admission/i.test(line)).slice(-24),
+        });
+      };
+      const waitForAnswer = async (input: typeof next) => {
+        await waitFor(async () => (await providerInputs()).some(event => event.input === input.text)
+          && (await readSession()).latestTurnStatus === 'completed',
+        { timeoutMs: 45_000, context: `B answers ${input.text}` });
+      };
       try {
         await send({ text });
         await waitFor(async () => (await providerInputs()).some(event => event.input === text)
@@ -533,21 +570,74 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         if (stopAt === 'during move') await stop();
         releaseRecovery.resolve();
         if (stopAt === 'during continuation admission') {
-          await waitFor(() => continuationPostEntered,
+          await waitFor(() => continuationPostId !== undefined,
             { timeoutMs: 45_000, context: 'the daemon starts admitting the automatic continuation' });
           await stop();
           releaseContinuationPost.resolve();
-          await waitFor(async () => (await listPendingQueueV2({ ...query, includeDiscarded: true })).data.pending
-            ?.some(row => row.localId.startsWith('connected-service-continuation:') && row.status === 'discarded') === true,
-          { timeoutMs: 45_000, context: 'the admitted continuation leaves the queue without a provider dispatch' });
+          await waitFor(() => continuationPostStatus !== null,
+            { timeoutMs: 45_000, context: 'Home handles the delayed continuation admission' });
         }
         await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === 'b',
           { timeoutMs: 45_000, context: 'the pool moves to B after Stop' });
+        if (stopAt === 'during continuation admission') {
+          await waitFor(async () => !(await readSession()).active && !(await hostedPid(sessionId)),
+            { timeoutMs: 45_000, context: 'Stop closes the opening runner' });
+          const afterStop = await inspect('after Stop');
+          const expected = [['a', 'pool continuation ash'], ['a', text]];
+          expect(afterStop.history).toEqual(expected);
+          expect(afterStop.queue.every(row => row.localId.startsWith('connected-service-continuation:'))).toBe(true);
+          const credentials = { token: current.auth.token, encryption: { type: 'legacy' as const, secret: current.accountSecret } };
+          const resume = (requestId: string) => runWithServerHttpBaseUrl(query.baseUrl, async () => {
+            const rawSession = await fetchSessionById({ token: credentials.token, sessionId, reason: 'session-control' });
+            if (!rawSession) throw new Error('The stopped Session is missing from Home');
+            const { ownerMetadata } = await openSessionForRead({ credentials, rawSession, accountEncryptionMode: 'e2ee' });
+            if (!ownerMetadata) throw new Error('Cannot open the stopped Session metadata');
+            return requestInactiveSessionResume({
+              credentials, sessionId, rawSession, metadata: ownerMetadata, requestId,
+              executionAuthority: 'present_user', crossesStopHold: true, waitForReady: true, timeoutMs: 90_000,
+            });
+          });
+          let afterNext: Awaited<ReturnType<typeof inspect>>;
+          try {
+            // The App queues the message and uses the same request ID to resume after a person's Stop.
+            await send({ ...next, requestedAction: { v: 1, kind: 'enqueue' } });
+            expect(await resume(next.localId)).toMatchObject({ ok: true });
+            await waitForAnswer(next);
+          } catch (error) {
+            await reportPendingFailure();
+            throw error;
+          } finally {
+            afterNext = await inspect('after next message');
+          }
+
+          const stopped = await daemonControlPostJson({
+            port: current.daemonPort, path: '/stop-session', controlToken: current.controlToken, body: { sessionId },
+          });
+          expect(stopped.status).toBe(200);
+          await waitFor(async () => !(await readSession()).active && !(await hostedPid(sessionId)),
+            { timeoutMs: 30_000, context: 'the agent has closed before reopening' });
+          const reopened = await resume(randomUUID());
+          expect(reopened).toMatchObject({ ok: true });
+          await waitFor(async () => (await readSession()).active === true && !!(await hostedPid(sessionId)),
+            { timeoutMs: 45_000, context: 'the same Session reopens' });
+          const afterOpening = await inspect('after reopening without input');
+          await send(afterReopen);
+          try {
+            await waitForAnswer(afterReopen);
+          } catch (error) {
+            await reportPendingFailure();
+            throw error;
+          }
+          const afterAnswer = await inspect('after reopening and another message');
+          expect(afterNext).toEqual({ queue: [], history: [...expected, ['b', next.text]] });
+          expect(afterOpening).toEqual({ queue: [], history: [...expected, ['b', next.text]] });
+          expect(afterAnswer).toEqual({ queue: [], history: [...expected, ['b', next.text], ['b', afterReopen.text]] });
+          return;
+        }
         if (stopAt === 'during move') {
           expect(await readSession()).toMatchObject({ latestTurnStatus: 'cancelled', lastRuntimeIssue: null });
         }
         await send({ ...next, requestedAction: { v: 1, kind: 'enqueue' } });
-        const pending = async () => (await listPendingQueueV2(query)).data.pending ?? [];
         await waitFor(async () => ((await providerInputs()).some(event => event.input === next.text)
           && (await readSession()).latestTurnStatus === 'completed' && (await pending()).length === 0)
           || (await pending()).some(row => 'deliveryStatus' in row && asRecord(row.deliveryStatus)?.reason),
