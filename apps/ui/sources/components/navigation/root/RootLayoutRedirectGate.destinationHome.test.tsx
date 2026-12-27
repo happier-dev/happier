@@ -30,6 +30,7 @@ const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials')
 const { runAppBootSequence } = await import('@/boot/runAppBootSequence');
 const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const profiles = await import('@/sync/domains/server/serverProfiles');
+const { readOrganizationTeamSignIn } = await import('@/components/teams/entry/organizationTeamSignIn');
 const { RootLayoutRedirectGate, WebServerOverrideGate } = await import('./RootLayoutRedirectGate');
 const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -215,6 +216,24 @@ describe('cold destination Home through boot and root redirect admission', () =>
             expect(entry).not.toContain('discard-me');
             expect(protectedMount).not.toHaveBeenCalled();
             await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledExactlyOnceWith(destination));
+        } finally { await screen.unmount(); }
+    });
+
+    it('reopens an ordinary signed-out page when company policy names a Team', async () => {
+        vi.stubGlobal('isTauri', true);
+        organizationPolicyJson = JSON.stringify({
+            schemaVersion: 4, organization: 'Example',
+            home: { url: seededHome, locked: false, team: 'b3f0c9d2-6a41-4c53-9d0a-0f2f6f0f7a11' },
+        });
+        await upsertAndActivateServer({ serverUrl: seededHome, source: 'manual', scope: 'device' });
+        const pathname = '/settings/machines/presets/preset-a';
+        const { screen, credentials, protectedMount, finishSignIn } = await coldLoad(pathname);
+        try {
+            expect(credentials).toBeNull();
+            expect(readOrganizationTeamSignIn(profiles.getActiveServerSnapshot())?.href).toMatch(/^\/teams\//);
+            await finishSignIn();
+            expect(protectedMount).not.toHaveBeenCalled();
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledExactlyOnceWith(pathname));
         } finally { await screen.unmount(); }
     });
 

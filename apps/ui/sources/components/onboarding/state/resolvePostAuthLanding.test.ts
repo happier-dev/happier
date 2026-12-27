@@ -1,8 +1,17 @@
-import { Dimensions } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
+import { captureTerminalConnect } from '@/auth/terminal/terminalConnectContinuation';
 import { isHomeArrivalMotionPending } from '@/components/hub/homeArrival';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+
+import { clearPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
+import { storage } from '@/sync/domains/state/storage';
+import {
+    getAppliedActiveServerSnapshot,
+    isAppliedActiveServerRuntimeAvailable,
+    publishAppliedActiveServerSnapshot,
+} from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 import { resolvePostAuthLanding } from './resolvePostAuthLanding';
 
@@ -67,6 +76,9 @@ describe('post-authentication landing', () => {
             resolvePostAuthLanding({ replace, ...input });
             return replace.mock.calls;
         };
+        const previousScope = storage.getState().profileScope;
+        const previousAppliedHome = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
         try {
             const team = `/teams/${teamId}/sign-in?serverId=${encodeURIComponent(getActiveServerSnapshot().serverId)}`;
             expect(land('https://home.example.test')).toEqual([[team]]);
@@ -77,6 +89,29 @@ describe('post-authentication landing', () => {
             // The person's own destination wins, and another Home keeps its ordinary landing.
             expect(land('https://home.example.test', { returnTo: '/settings' })).toEqual([['/settings']]);
             expect(land('https://other.example.test')).toEqual([['/']]);
-        } finally { vi.unstubAllGlobals(); }
+
+            captureTerminalConnect({
+                publicKeyB64Url: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE',
+                serverIdentityId: 'srv_company_home',
+                serverUrl: 'https://home.example.test',
+            });
+            const snapshot = getActiveServerSnapshot();
+            storage.setState({ profileScope: { serverId: snapshot.serverId, accountId: 'signed-in-account' } });
+            publishAppliedActiveServerSnapshot(snapshot);
+            const connect = Platform.OS === 'web' ? '/terminal/connect' : '/terminal';
+            // Email can finish without a return URL. An OAuth round trip from Welcome returns to '/'.
+            expect.soft(land('https://home.example.test')).toEqual([[connect]]);
+            expect.soft(land('https://home.example.test', { returnTo: '/' })).toEqual([[connect]]);
+            expect(land('https://other.example.test')).toEqual([[connect]]);
+            expect(land('https://home.example.test', { teamContinuation: '/join/example-invitation' })).toEqual([['/join/example-invitation']]);
+            expect(land('https://home.example.test', { returnTo: team })).toEqual([[team]]);
+            expect(land('https://home.example.test', { continuation: '/' })).toEqual([['/']]);
+            expect(land('https://home.example.test', { resumePendingTerminal: false })).toEqual([[team]]);
+        } finally {
+            clearPendingTerminalConnect();
+            storage.setState({ profileScope: previousScope });
+            publishAppliedActiveServerSnapshot(previousAppliedHome, previousAvailability);
+            vi.unstubAllGlobals();
+        }
     });
 });

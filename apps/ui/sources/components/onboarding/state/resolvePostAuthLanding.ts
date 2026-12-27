@@ -46,7 +46,8 @@ export function resolvePostAuthLanding(input: Readonly<{
         input.replace(target);
         return;
     }
-    if (input.resumePendingTerminal) {
+    const useDefaultLanding = input.continuation === undefined && !input.terminalApproval;
+    if (input.resumePendingTerminal ?? useDefaultLanding) {
         const terminal = resolveTerminalConnectPostAuthResume();
         if (terminal) {
             cancelFirstArrivalStep();
@@ -55,9 +56,8 @@ export function resolvePostAuthLanding(input: Readonly<{
             return;
         }
     }
-    // Nothing chosen (a way back to Home is where every provider sign-in returns): the organization's Team
-    // on this Home, if its policy names one. A continuation that ends on Home has work to do there.
-    const team = input.continuation === undefined && !input.terminalApproval ? readOrganizationTeamSignIn(getActiveServerSnapshot()) : null;
+    // With no destination waiting, use the Team named by this Home's policy.
+    const team = useDefaultLanding ? readOrganizationTeamSignIn(getActiveServerSnapshot()) : null;
     if (team) {
         cancelFirstArrivalStep();
         input.replace(team.href);
