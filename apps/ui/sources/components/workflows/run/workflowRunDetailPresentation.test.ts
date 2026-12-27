@@ -368,6 +368,35 @@ describe('managed workflow Run presentation', () => {
             machine: { name: 'MacBook Pro', reachable: true } }).failureCause).toMatchObject({ kind: 'reported_failure',
             headline: t('machineDetailPage.isolation.outcome.unavailable', { machine: 'MacBook Pro' }) });
     });
+    it.each([
+        ['machine_isolation_sandbox_unavailable', t('machineDetailPage.isolation.outcome.unavailable', { machine: 'Build box' })],
+        ['session_holder_unavailable', t('session.startFailure.cause.session_holder_unavailable')],
+        ['machine_setup_operation_unavailable', t('workflows.problem.machineSetupFailed')],
+        ['private-unknown-server-error', t('errors.operationFailed')],
+    ])('uses the recorded Run cause %s only on its failed root', (errorCode, sentence) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode });
+        const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'failed', parentRecordId: null });
+        const child = createWorkflowInvocationIndexFixture({ id: 'child', lifecycle: 'failed', parentRecordId: root.id });
+        const params = { run, invocation: root, progress: null, machineHomeDirectory: null,
+            machine: { name: 'Build box', reachable: true }, structure: new Map(), projection: null };
+        const failure = projectWorkflowRunFailure(params);
+        expect(failure?.step).toBeNull();
+        expect(failure?.recovery.failureCause).toMatchObject({ kind: 'reported_failure', code: errorCode });
+        expect(formatWorkflowRunFailureCauseLine(failure!)).toBe(sentence);
+        expect(projectWorkflowInvocationRecovery({ ...params, invocation: child }).failureCause)
+            .toEqual({ kind: 'cause_not_recorded' });
+
+        const childProgress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'code', attempt: child.attempt, logicalInvocationRecordId: child.id,
+            invocationPath: { blockId: 'write', scope: [] },
+            reason: { code: 'code_step_failed', message: 'A required result was missing' } });
+        expect(projectWorkflowInvocationRecovery({ ...params, invocation: child, progress: childProgress }).failureCause)
+            .toMatchObject({ code: 'code_step_failed', headline: 'A required result was missing' });
+        const rootProgress = WorkflowProgressEnvelopeV1Schema.parse({ ...childProgress, blockKind: 'root',
+            logicalInvocationRecordId: root.id, invocationPath: { blockId: '$root', scope: [] } });
+        expect(projectWorkflowInvocationRecovery({ ...params, progress: rootProgress }).failureCause)
+            .toMatchObject({ code: 'code_step_failed', headline: 'A required result was missing' });
+    });
     it('never assigns a failure cause from later Machine reachability (R5 03:42–04:58 / 10:28)', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', finishedAt: '2026-10-19T04:58:00.000Z' });
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', createdAt: '2026-10-19T03:42:00.000Z',

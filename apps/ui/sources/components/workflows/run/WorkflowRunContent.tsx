@@ -1097,7 +1097,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // The line says what the attempt recorded and a usage limit's reset, so the page says why without opening
     // See failures (FIN-DESIGN-C4 R5), once: not again beside the card that says it (WAVE-ACCEPT-1118D c1).
     // An interrupted Run parked on a failed step says the same retained cause under its status.
-    const runProblem = failurePresentation == null ? resolveWorkflowRunProblemPresentation(props.run) : null;
+    const runProblem = failurePresentation == null
+        ? resolveWorkflowRunProblemPresentation(props.run, undefined, props.machineName) : null;
     const stoppedOrigin = props.run.state === 'paused' && failurePresentation?.recovery.failureCause?.kind === 'reported_failure'
         && failurePresentation.recovery.failureCause.code === 'held_by_person';
     const failureReason = runProblem?.message ?? (stoppedOrigin ? t('errors.sessionHeldByPerson')

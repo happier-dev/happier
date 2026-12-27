@@ -15,7 +15,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeKnownWorkflowRunFailure, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowWorkspaceProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowWorkspaceProblem, formatWorkflowConversationProblem, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -378,8 +378,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             // The recorded code says the Machine didn't answer; its known name says which one, offline or back since.
             ?? (params.machine !== undefined && isMachineUnreachableFailureCode(params.progress.reason.code)
                 ? t('workflows.recovery.machineUnreachable', { machine: params.machine.name }) : null)
-            ?? (params.machine !== undefined && params.progress.reason.failureCause?.errorCode === 'machine_isolation_sandbox_unavailable'
-                ? t('machineDetailPage.isolation.outcome.unavailable', { machine: params.machine.name }) : null)
+            ?? (params.progress.reason.failureCause?.errorCode === 'machine_isolation_sandbox_unavailable'
+                ? describeKnownWorkflowRunFailure(params.progress.reason.failureCause.errorCode, undefined, params.machine?.name)?.message : null)
             ?? describeWorkflowWorkspaceProblem(params.progress.reason.code)?.message
             // The step's own sentence, else the Run's: whose access ended, not only that something was denied.
             ?? (params.progress.reason.code === 'credential_scope_denied'
@@ -408,7 +408,13 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     // A code no step reader knows may be one the Run's own reader explains. Unmapped codes remain technical facts;
     // the page and pane already own generic outcomes.
     const visibleHeadline = headline !== null && (headline === reason?.code || headline === runtimeIssue?.code)
-        ? describeKnownWorkflowRunFailure(headline)?.message ?? null : headline;
+        ? describeKnownWorkflowRunFailure(headline, undefined, params.machine?.name)?.message ?? null : headline;
+    // The daemon can settle the Run before any authored step records a reason.
+    const rootFailureCode = invocation?.lifecycle === 'failed' && invocation.parentRecordId === null
+        && (params.progress === null || params.progress.blockKind === 'root') && reason === undefined
+        ? params.run.errorCode : null;
+    const runProblem = rootFailureCode == null
+        ? null : resolveWorkflowRunProblemPresentation(params.run, undefined, params.machine?.name);
     const failureCause: WorkflowInvocationRecoveryPresentation['failureCause'] = failed && params.progress?.reason
         ? { kind: 'reported_failure', blockKind: params.progress.blockKind, code: params.progress.reason.code,
             message: reportedMessage,
@@ -419,9 +425,12 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             runtimeIssue: params.progress.reason.runtimeIssueV1 ?? null,
             diagnostics: params.progress.reason.failureCause ?? null,
             at: params.progress.timing?.finishedAt ?? null }
-        : invocation?.lifecycle === 'failed'
-            ? { kind: 'cause_not_recorded' }
-            : null;
+        : rootFailureCode != null && runProblem !== null
+            ? { kind: 'reported_failure', blockKind: 'root', code: rootFailureCode,
+                message: null, headline: runProblem.message, at: params.run.finishedAt }
+            : invocation?.lifecycle === 'failed'
+                ? { kind: 'cause_not_recorded' }
+                : null;
 
     return {
         failureCause,

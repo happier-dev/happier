@@ -628,6 +628,7 @@ const GENERIC_RUN_FAILURE: WorkflowProblemShape = {
 export function resolveWorkflowRunProblemPresentation(
     run: Pick<WorkflowRunSummaryV1, 'state' | 'errorCode'>,
     cause?: ActionFailureCauseV1,
+    machineLabel?: string | null,
 ): WorkflowProblemPresentation | null {
     const code = run.errorCode ?? null;
     if (run.state === 'missed') return present(null, {
@@ -645,7 +646,7 @@ export function resolveWorkflowRunProblemPresentation(
             return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined);
         }
     }
-    return describeKnownWorkflowRunFailure(code) ?? present(null, GENERIC_RUN_FAILURE);
+    return describeKnownWorkflowRunFailure(code, undefined, machineLabel) ?? present(null, GENERIC_RUN_FAILURE);
 }
 
 /** Why the account, Provider connection or key a step uses stopped it, by its name; for a missing Allow, also where the person gives it. */
@@ -658,13 +659,19 @@ export function describeWorkflowStepSignInRefusal(code: string, recordedMessage:
 }
 
 /** Worker replies can carry either a known Run cause or ordinary result text. */
-export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: string): WorkflowProblemPresentation | null {
+export function describeKnownWorkflowRunFailure(
+    code: string, recordedMessage?: string, machineLabel?: string | null,
+): WorkflowProblemPresentation | null {
     const otherPersonRefusal = readOtherPersonRefusalForViewV1(recordedMessage);
     if (otherPersonRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: otherPersonRefusal };
     const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage);
     if (signInRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: signInRefusal };
     const workspaceProblem = describeWorkflowWorkspaceProblem(code);
     if (workspaceProblem) return workspaceProblem;
+    if (code === 'machine_isolation_sandbox_unavailable') return {
+        ...present(null, GENERIC_RUN_FAILURE),
+        message: t('machineDetailPage.isolation.outcome.unavailable', { machine: machineLabel ?? t('machine.thisMachineInSentence') }),
+    };
     if (code === 'plugin_action_execution_placement_unavailable') {
         return describeWorkflowTargetUnavailableProblem({ reason: 'action_unavailable' });
     }

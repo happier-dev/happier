@@ -2045,9 +2045,10 @@ describe('WorkflowRunScreen', () => {
             recovery: { failureCause: { kind: 'reported_failure', message: 'The review could not finish.' } } });
         expect(readContentProps()?.selectedInvocationId).toBe(leaf.id);
     });
-    it.each(['recorded', 'absent', 'miswired'] as const)('keeps R5 failure facts through stored producer → page → opening selection (%s)', async evidence => {
+    it.each(['recorded', 'absent', 'miswired', 'run-summary'] as const)('keeps R5 failure facts through stored producer → page → opening selection (%s)', async evidence => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled',
-            finishedAt: '2026-10-19T04:58:00.000Z' });
+            finishedAt: '2026-10-19T04:58:00.000Z',
+            ...(evidence === 'run-summary' ? { errorCode: 'machine_isolation_sandbox_unavailable' } : {}) });
         const failed = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', createdAt: '2026-10-19T03:42:00.000Z',
             updatedAt: run.finishedAt! });
         const machine = storeState.state.machines[run.machineId!]!;
@@ -2056,7 +2057,8 @@ describe('WorkflowRunScreen', () => {
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'root',
             attempt: failed.attempt, logicalInvocationRecordId: failed.id, invocationPath: { blockId: '$root', scope: [] },
             timing: { startedAt: failed.createdAt, finishedAt: run.finishedAt },
-            ...(evidence === 'absent' ? {} : { reason: { code: 'plugin_failed', message: 'Review process exited with an error' } }),
+            ...(evidence === 'recorded' || evidence === 'miswired'
+                ? { reason: { code: 'plugin_failed', message: 'Review process exited with an error' } } : {}),
         });
         const screen = await renderRunScreen({ run, invocations: [], failedInvocation: failed, failedInvocationDetails: [{
             index: evidence === 'miswired' ? { ...failed, id: '88888888-8888-4888-8888-888888888888' } : failed,
@@ -2068,7 +2070,12 @@ describe('WorkflowRunScreen', () => {
             return;
         }
         const cause = evidence === 'absent' ? { kind: 'cause_not_recorded' }
-            : { kind: 'reported_failure', code: 'plugin_failed', message: 'Review process exited with an error' };
+            : evidence === 'run-summary' ? { kind: 'reported_failure', code: run.errorCode }
+                : { kind: 'reported_failure', code: 'plugin_failed', message: 'Review process exited with an error' };
+        if (evidence === 'run-summary') {
+            expect(screen.getTextContent()).toContain(t('machineDetailPage.isolation.outcome.unavailable', { machine: machine.metadata!.name! }));
+            expect(screen.getTextContent()).not.toContain(t('workflows.recovery.causeNotRecorded'));
+        }
         expect(readContentProps()?.failurePresentation?.recovery.failureCause).toMatchObject(cause);
         expect(screen.getTextContent()).not.toContain('Lost contact');
         expect(readContentProps()?.selectedInvocationId).toBe(failed.id);

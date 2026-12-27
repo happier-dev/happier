@@ -239,7 +239,8 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     // A Writes-here row leads with the step that writes into this Session, then the Run's aggregate
     // progress; when the Run began is not what this row is for. Without a known destination step the
     // work row keeps its start time, so it never reads bare.
-    const runProblem = props.outcomeStated === true ? null : resolveWorkflowRunProblemPresentation(summary);
+    const runProblem = props.outcomeStated === true
+        ? null : resolveWorkflowRunProblemPresentation(summary, undefined, machineName);
     const context = [props.outcomeStated === true ? null : computerStart ?? quietOutcome ?? runProblem?.message, ...destinationProgress,
         props.presentation === 'work' && destinationProgress.length === 0 ? formatAsOfTime(Date.parse(summary.createdAt)) : null,
         describeWorkflowRunProgress(summary.stepProgress),
