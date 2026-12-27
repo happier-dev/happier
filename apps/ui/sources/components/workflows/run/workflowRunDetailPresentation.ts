@@ -24,7 +24,8 @@ import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList } fro
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { hasSessionUsageLimitResetElapsed, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, readSessionAgentAvailabilityFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { hasSessionUsageLimitResetElapsed, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFailure, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
@@ -469,8 +470,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         // work while `workflow_outcome_unresolved` stands.
         canStartReviewedNewRun: workspaceUnavailable && !canRestoreWorkspace && !waitingForStop,
         canRunWithAnotherAgent: (params.progress?.reason?.code === 'target_unavailable'
-            || readSessionAgentAvailabilityFailure(params.progress?.reason?.failureCause?.errorCode
-                ?? params.progress?.reason?.code) !== null)
+            || isMachineAgentStartRefusalCode(params.progress?.reason?.failureCause?.errorCode)
+            || isMachineAgentStartRefusalCode(params.progress?.reason?.code))
             && params.progress?.blockKind === 'step'
             && invocation?.lifecycle === 'failed'
             && params.run.workflowCustodyState === 'settled',

@@ -191,6 +191,8 @@ function resolveSessionStartupFailureCause(
     if (agentAvailability) return describeAgentReadinessCause({
         title: t('newSession.wizardSection.agent'), state: agentAvailability,
     });
+    // Its program is missing or unusable and Happier could not set it up; it never ran.
+    if (code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY) return t('machineAgents.agentNotReady');
     if (code === 'codex_refresh_free_auth_unsupported') {
         if (issue?.failureCause?.reason === 'refresh_bridge_unavailable') {
             return t('session.startFailure.cause.codex_refresh_bridge_unavailable');
