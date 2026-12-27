@@ -17,7 +17,7 @@ import { deploymentFailure, admitDeploymentDefinitionMachinesWithResultInTx, pro
 import { deploymentIntentDigest, environmentCreatedProjectRepeatKey, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
     type DeploymentEnvironmentRow, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
-import { isUnstartedDeploymentFirstDeployFailureV1 } from '@happier-dev/deployments';
+import { isUnstartedDeploymentFirstDeployFailureV1, selectHeldDeploymentPredecessorIdV1 } from '@happier-dev/deployments';
 import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deploymentAcceptedExecution';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
@@ -194,20 +194,13 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
         // A native rollout must publish running before any build or activation.
         // A settled first-deploy refusal on a fresh link (including after Unlink -> Link,
         // where any predecessor was already unlinked/detached) never held native custody.
-        let activePredecessorId: string | null = link.predecessorTargetLinkId;
-        if (activePredecessorId) {
-            const knownPredecessor = knownLinks?.find(candidate => candidate.id === activePredecessorId);
-            if (knownPredecessor) {
-                if (knownPredecessor.deletedAtMs !== undefined || knownPredecessor.detachedAtMs !== undefined) {
-                    activePredecessorId = null;
-                }
-            } else {
-                const predecessor = await tx.deploymentTargetLink.findFirst({
-                    where: { id: activePredecessorId, environmentId: link.environmentId, deletedAt: null, detachedAt: null },
-                    select: { id: true },
-                });
-                if (!predecessor) activePredecessorId = null;
-            }
+        let activePredecessorId = selectHeldDeploymentPredecessorIdV1(link.predecessorTargetLinkId, knownLinks ?? []);
+        if (activePredecessorId && !knownLinks?.some(candidate => candidate.id === activePredecessorId)) {
+            const predecessor = await tx.deploymentTargetLink.findFirst({
+                where: { id: activePredecessorId, environmentId: link.environmentId, deletedAt: null, detachedAt: null },
+                select: { id: true },
+            });
+            if (!predecessor) activePredecessorId = undefined;
         }
         if (isUnstartedDeploymentFirstDeployFailureV1({
             isOwnServer: isOwnServerDeploymentTarget(link),

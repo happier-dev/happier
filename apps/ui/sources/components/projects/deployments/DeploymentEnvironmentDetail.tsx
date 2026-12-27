@@ -1015,7 +1015,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       const subjectLinks = targetLinkId
         ? detail.targetLinks.filter(row => row.targetLink.id === targetLinkId).map(row => row.targetLink)
         : detail.targetLinks.map(row => row.targetLink);
-      const requiresTeardown = imported || subjectLinks.some(link => deploymentTargetLinkRequiresTeardownV1(link, historyScope));
+      const requiresTeardown = imported || subjectLinks.some(link => deploymentTargetLinkRequiresTeardownV1(link, historyScope,
+        detail.targetLinks.map(row => row.targetLink)));
       const { onDeleted } = props;
       const dispositionLink = dispositionRow?.targetLink;
       const dispositionPlatformRef = dispositionLink?.source.kind === 'plugin' ? dispositionLink.source.contribution : null;

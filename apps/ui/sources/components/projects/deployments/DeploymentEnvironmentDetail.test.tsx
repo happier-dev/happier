@@ -4045,10 +4045,15 @@ describe('Project deployments page', () => {
   it.each([
     { variant: 'started-failed', startedAtMs: 1001, expectsTeardown: true },
     { variant: 'unstarted-failed', startedAtMs: undefined, expectsTeardown: false },
-  ] as const)('matches server disposition custody on failed first deploy ($variant) for Unlink and Delete (DR4 D27)', async ({ startedAtMs, expectsTeardown }) => {
+    { variant: 'unstarted-failed after Unlink and Link', startedAtMs: undefined, expectsTeardown: false, predecessor: { deletedAtMs: 900 } },
+    { variant: 'unstarted-failed with a predecessor still linked', startedAtMs: undefined, expectsTeardown: true, predecessor: {} },
+  ])('matches server disposition custody on failed first deploy ($variant) for Unlink and Delete (DR4 D27)', async ({ startedAtMs, expectsTeardown, predecessor }) => {
     const base = environmentDetailForHome();
-    const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
-      targetLink: { ...item.targetLink, state: 'configured' as const, activeDeploymentId: undefined } })) };
+    const detail = { ...base, targetLinks: base.targetLinks.flatMap(item => {
+      const targetLink = { ...item.targetLink, state: 'configured' as const, activeDeploymentId: undefined };
+      return predecessor ? [{ ...item, targetLink: { ...targetLink, predecessorTargetLinkId: 'earlier-link' } },
+        { ...item, targetLink: { ...targetLink, ...predecessor, id: 'earlier-link' } }] : [{ ...item, targetLink }];
+    }) };
     const failedFirst = createDeploymentReceiptDetailV1({
       deployment: createOpenedReceiptHeaderV1({
         id: 'failed-first', targetLinkId: detail.targetLinks[0]!.targetLink.id, operation: 'deploy', state: 'failed',

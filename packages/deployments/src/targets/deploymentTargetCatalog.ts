@@ -181,6 +181,15 @@ export type DeploymentTargetDispositionReceiptV1 = Pick<
     'id' | 'targetLinkId' | 'operation' | 'state' | 'startedAtMs' | 'settledAtMs'
 >;
 
+/** An unlinked or detached predecessor passed nothing on to this link. One missing from the retained headers still counts. */
+export function selectHeldDeploymentPredecessorIdV1(predecessorTargetLinkId: string | null | undefined,
+    retainedLinks: readonly Pick<DeploymentTargetLinkHeaderV1, 'id' | 'deletedAtMs' | 'detachedAtMs'>[],
+): string | undefined {
+    const predecessor = retainedLinks.find(link => link.id === predecessorTargetLinkId);
+    return predecessor && (predecessor.deletedAtMs !== undefined || predecessor.detachedAtMs !== undefined)
+        ? undefined : predecessorTargetLinkId ?? undefined;
+}
+
 /**
  * Whether removing a retained target link requires native teardown (Stop and remove) before unlink/delete.
  * Shares the canonical custody predicate with the server disposition owner.
@@ -188,6 +197,7 @@ export type DeploymentTargetDispositionReceiptV1 = Pick<
 export function deploymentTargetLinkRequiresTeardownV1(
     link: Pick<DeploymentTargetLinkHeaderV1, 'id' | 'state' | 'source' | 'targetKind' | 'activeDeploymentId' | 'predecessorTargetLinkId' | 'deletedAtMs' | 'detachedAtMs'>,
     history: Readonly<{ items: readonly DeploymentTargetDispositionReceiptV1[]; complete: boolean }> | null,
+    retainedLinks: readonly Pick<DeploymentTargetLinkHeaderV1, 'id' | 'deletedAtMs' | 'detachedAtMs'>[] = [],
 ): boolean {
     if (link.state === 'detached' || link.detachedAtMs !== undefined || link.deletedAtMs !== undefined) return false;
     if (link.activeDeploymentId !== undefined || link.state !== 'configured') return true;
@@ -197,7 +207,7 @@ export function deploymentTargetLinkRequiresTeardownV1(
     const latest = attempts[0]!;
     return !isUnstartedDeploymentFirstDeployFailureV1({
         isOwnServer: link.source.kind === 'host' && link.targetKind === 'ownServer',
-        predecessorTargetLinkId: link.predecessorTargetLinkId,
+        predecessorTargetLinkId: selectHeldDeploymentPredecessorIdV1(link.predecessorTargetLinkId, retainedLinks),
         latest: {
             operation: latest.operation,
             state: latest.state,

@@ -140,4 +140,15 @@ describe('target disposition teardown requirement (DR4 D27)', () => {
             complete: true,
         })).toBe(true);
     });
+
+    it('discounts a predecessor that was already unlinked or detached, and only that', () => {
+        const relinked = { ...freshOwnServerLink, predecessorTargetLinkId: 'link-0' };
+        const history = { items: [{ id: 'dep-1', targetLinkId: 'link-1', operation: 'deploy' as const, state: 'failed' as const, settledAtMs: 1002 }], complete: true };
+        const predecessor = { id: 'link-0', deletedAtMs: undefined, detachedAtMs: undefined };
+        expect(deploymentTargetLinkRequiresTeardownV1(relinked, history, [relinked, { ...predecessor, deletedAtMs: 900 }])).toBe(false);
+        expect(deploymentTargetLinkRequiresTeardownV1(relinked, history, [relinked, { ...predecessor, detachedAtMs: 900 }])).toBe(false);
+        expect(deploymentTargetLinkRequiresTeardownV1(relinked, history, [relinked, predecessor])).toBe(true);
+        expect(deploymentTargetLinkRequiresTeardownV1(relinked, history, [relinked])).toBe(true);
+        expect(deploymentTargetLinkRequiresTeardownV1(relinked, { ...history, complete: false }, [relinked, { ...predecessor, deletedAtMs: 900 }])).toBe(true);
+    });
 });
