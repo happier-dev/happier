@@ -175,7 +175,7 @@ describe('workflowProblemPresentation', () => {
         ['cloud_runs_required', 'workflows.triggers.composerSentence.needsCloudRuns'],
         ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
-        ['terms_acceptance_required', 'startFailure.cause.terms_acceptance_required'],
+        ['terms_acceptance_required', 'session.startFailure.cause.terms_acceptance_required'],
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],
         // The provider started the computer; its Happier is what stayed silent.
         ['daemon_not_running', 'machineDetailPage.recovery.daemonDown'],

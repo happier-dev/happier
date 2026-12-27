@@ -58,8 +58,9 @@ const prAdmissionReviewCopy = {
     prAdmissionMigrationBlocked: 'Approve or stop the pending pull request workflow before changing Account encryption. After approval, wait for the run to start.',
     prAdmissionConsequence: 'Happier pins its checkout to this commit. Custom steps that fetch the pull request choose what to fetch.',
 };
+const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text;
 const defaultWorkflowProblemCopy = {
-    pullRequestHeadUnavailable: WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text,
+    pullRequestHeadUnavailable,
     automationAssignmentRequired: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
 };
 const credentialNotCurrent: string = readWorkflowOperationProblemCopyV1('run_access_denied', { reason: 'credential_not_current' }).text;

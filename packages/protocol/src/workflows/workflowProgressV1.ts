@@ -1283,7 +1283,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   pull_request_link_required: workflowProblemCopy.needsRepair,
   present_user_required: workflowProblemCopy.presentUserRequired,
   automation_rearm_required: workflowProblemCopy.armRenewalRequired,
-  terms_acceptance_required: { key: 'startFailure.cause.terms_acceptance_required', text: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE },
+  terms_acceptance_required: { key: 'session.startFailure.cause.terms_acceptance_required', text: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE },
   automation_controller_online_required: workflowProblemCopy.armControllerOnlineRequired,
   automation_not_turned_off: workflowProblemCopy.notTurnedOff,
   automation_broker_changed: workflowProblemCopy.brokerChanged,
