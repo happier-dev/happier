@@ -208,40 +208,6 @@ export function extractTailscaleServeHttpsUrl(serveStatusText: string): string |
   return normalizeHttpsUrl(match[0]);
 }
 
-function parseTailscaleServeHttpsRouteForPort(statusText: string, port: number): {
-  baseUrl: string;
-  mount: string | null;
-} | null {
-  const wantedPort = Number.isFinite(port) && port > 0 ? String(Math.trunc(port)) : '';
-  if (!wantedPort) return null;
-
-  let currentBase: string | null = null;
-  const lines = String(statusText ?? '').split(/\r?\n/);
-  for (const rawLine of lines) {
-    const line = String(rawLine ?? '').trim();
-    if (!line) continue;
-
-    const maybeHttps = line.match(/^(https:\/\/\S+)/i)?.[1];
-    if (maybeHttps && !line.toLowerCase().includes('proxy')) {
-      currentBase = normalizeHttpsUrl(maybeHttps);
-      continue;
-    }
-
-    if (!currentBase) continue;
-    const proxyTarget = tryParseProxyTargetFromLine(line);
-    if (!proxyTarget) continue;
-    if (proxyTarget.port === wantedPort) {
-      return { baseUrl: currentBase, mount: tryParseServePathFromLine(line) };
-    }
-  }
-
-  return null;
-}
-
-export function parseTailscaleServeHttpsBaseUrlForPort(statusText: string, port: number): string | null {
-  return parseTailscaleServeHttpsRouteForPort(statusText, port)?.baseUrl ?? null;
-}
-
 export function tailscaleServeHttpsUrlForOwnedConfigFromStatus(params: Readonly<{
   serveStatusText: string;
   internalServerUrl: string;
@@ -298,30 +264,10 @@ export function tailscaleServeHttpsUrlForOwnedConfigFromStatus(params: Readonly<
   return null;
 }
 
-export function tailscaleServeStatusMatchesInternalServerUrl(
-  serveStatusText: string,
-  internalServerUrl: string,
-): boolean {
-  const raw = String(internalServerUrl ?? '').trim();
-  if (!raw) return true;
-
-  // Fast path.
-  if (serveStatusText.includes(raw)) return true;
-
-  // Tailscale typically prints proxy targets like:
-  //   |-- / proxy http://127.0.0.1:3005
-  let port = '';
-  try {
-    port = new URL(raw).port;
-  } catch {
-    port = '';
-  }
-  if (!port) return false;
-
-  const re = new RegExp(String.raw`\bproxy\s+https?:\/\/(?:127\.0\.0\.1|localhost|0\.0\.0\.0):${port}\b`, 'i');
-  return re.test(serveStatusText);
-}
-
+/**
+ * The address, on any port, that serves `internalServerUrl`: one whose root does, otherwise the first mount, with its
+ * path. The bare address of a mount belongs to something else, or to nothing.
+ */
 export function tailscaleServeHttpsUrlForInternalServerUrlFromStatus(
   serveStatusText: string,
   internalServerUrl: string,
@@ -331,25 +277,20 @@ export function tailscaleServeHttpsUrlForInternalServerUrlFromStatus(
     return extractTailscaleServeHttpsUrl(serveStatusText);
   }
 
-  try {
-    const port = new URL(raw).port;
-    if (port) {
-      const route = parseTailscaleServeHttpsRouteForPort(serveStatusText, Number(port));
-      if (route) {
-        if (!route.mount || route.mount === '/') return route.baseUrl;
-        const publicUrl = new URL(route.baseUrl);
-        publicUrl.pathname = route.mount;
-        return publicUrl.href;
-      }
-      return tailscaleServeStatusMatchesInternalServerUrl(serveStatusText, internalServerUrl)
-        ? extractTailscaleServeHttpsUrl(serveStatusText)
-        : null;
+  let currentBase: string | null = null;
+  let mounted: string | null = null;
+  for (const rawLine of String(serveStatusText ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const maybeHttps = line.match(/^(https:\/\/\S+)/i)?.[1];
+    if (maybeHttps && !line.toLowerCase().includes('proxy')) {
+      currentBase = normalizeHttpsUrl(maybeHttps);
+      continue;
     }
-  } catch {
-    // fall through to the looser match below
+    const target = tryParseProxyTargetFromLine(line);
+    if (!currentBase || !target || !proxyTargetMatchesInternalServerUrl(target, raw)) continue;
+    if (isRootServeLine(line)) return currentBase;
+    const mount = tryParseServePathFromLine(line);
+    if (mount && !mounted) mounted = new URL(mount, currentBase).href;
   }
-
-  const https = extractTailscaleServeHttpsUrl(serveStatusText);
-  if (!https) return null;
-  return tailscaleServeStatusMatchesInternalServerUrl(serveStatusText, internalServerUrl) ? https : null;
+  return mounted;
 }

@@ -3,10 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyTailscaleServeRootSlot,
   extractTailscaleServeHttpsUrl,
-  parseTailscaleServeHttpsBaseUrlForPort,
   tailscaleServeHttpsUrlForOwnedConfigFromStatus,
   tailscaleServeHttpsUrlForInternalServerUrlFromStatus,
-  tailscaleServeStatusMatchesInternalServerUrl,
 } from './serveStatus.js';
 
 describe('classifyTailscaleServeRootSlot', () => {
@@ -70,31 +68,6 @@ describe('classifyTailscaleServeRootSlot', () => {
   });
 });
 
-describe('parseTailscaleServeHttpsBaseUrlForPort', () => {
-  it('returns the https base URL for the matching proxied port when multiple sections exist', () => {
-    const status = [
-      'https://a.tailnet.ts.net',
-      '|-- / proxy http://127.0.0.1:1234',
-      '',
-      'https://b.tailnet.ts.net/',
-      '|-- / proxy http://localhost:3005',
-      '',
-    ].join('\n');
-
-    expect(parseTailscaleServeHttpsBaseUrlForPort(status, 3005)).toBe('https://b.tailnet.ts.net');
-  });
-
-  it('returns null when the requested port is not proxied', () => {
-    const status = [
-      'https://a.tailnet.ts.net',
-      '|-- / proxy http://127.0.0.1:1234',
-      '',
-    ].join('\n');
-
-    expect(parseTailscaleServeHttpsBaseUrlForPort(status, 3005)).toBeNull();
-  });
-});
-
 describe('tailscaleServeHttpsUrlForInternalServerUrlFromStatus', () => {
   it('preserves the matched mount and its HTTPS listener port', () => {
     const status = [
@@ -122,6 +95,42 @@ describe('tailscaleServeHttpsUrlForInternalServerUrlFromStatus', () => {
     expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, 'http://127.0.0.1:3005')).toBe(
       'https://relay.tailnet.ts.net',
     );
+  });
+
+  it('keeps the path when the upstream is mounted only there', () => {
+    for (const root of [[], ['|-- /     proxy http://127.0.0.1:9999']]) {
+      const status = [
+        'https://machine.tailnet.ts.net (tailnet only)',
+        ...root,
+        '|-- /home proxy http://127.0.0.1:3005',
+      ].join('\n');
+      expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, 'http://127.0.0.1:3005'))
+        .toBe('https://machine.tailnet.ts.net/home');
+    }
+  });
+
+  it('prefers a root that serves the upstream over an earlier mount', () => {
+    const status = [
+      'https://machine.tailnet.ts.net (tailnet only)',
+      '|-- /     proxy http://127.0.0.1:9999',
+      '|-- /home proxy http://127.0.0.1:3005',
+      '',
+      'https://machine.tailnet.ts.net:8443 (tailnet only)',
+      '|-- / proxy http://127.0.0.1:3005',
+    ].join('\n');
+    expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, 'http://127.0.0.1:3005'))
+      .toBe('https://machine.tailnet.ts.net:8443');
+  });
+
+  it.each([
+    ['http://[::1]:53545', 'http://[::1]:53545', true],
+    ['http://localhost:3005', 'http://127.0.0.1:3005', true],
+    ['http://localhost:30051', 'http://127.0.0.1:3005', false],
+    ['http://192.0.2.7:3005', 'http://127.0.0.1:3005', false],
+  ])('compares a root on %s with the upstream %s', (target, upstream, matches) => {
+    const status = ['https://machine.tailnet.ts.net', `|-- / proxy ${target}`].join('\n');
+    expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstream))
+      .toBe(matches ? 'https://machine.tailnet.ts.net' : null);
   });
 });
 
@@ -194,50 +203,5 @@ describe('extractTailscaleServeHttpsUrl', () => {
     ].join('\n');
 
     expect(extractTailscaleServeHttpsUrl(status)).toBe('https://my-machine.tailnet.ts.net');
-  });
-});
-
-describe('tailscaleServeStatusMatchesInternalServerUrl', () => {
-  it('matches an exact internal URL', () => {
-    const status = [
-      'https://my-machine.tailnet.ts.net',
-      '|-- / proxy http://127.0.0.1:53545',
-      '',
-    ].join('\n');
-
-    expect(tailscaleServeStatusMatchesInternalServerUrl(status, 'http://127.0.0.1:53545')).toBe(true);
-  });
-
-  it('matches a loopback IPv6 internal URL for the same proxied port', () => {
-    const status = [
-      'https://my-machine.tailnet.ts.net',
-      '|-- / proxy http://[::1]:53545',
-      '',
-    ].join('\n');
-
-    expect(tailscaleServeStatusMatchesInternalServerUrl(status, 'http://[::1]:53545')).toBe(true);
-  });
-
-  it('matches when serve output and the internal URL spell the loopback host differently', () => {
-    // The exact-substring fast path cannot answer this, so it exercises the
-    // proxy-line pattern. Regression guard: that pattern was previously built
-    // with doubled escapes and matched nothing.
-    const status = [
-      'https://my-machine.tailnet.ts.net',
-      '|-- / proxy http://localhost:3005',
-      '',
-    ].join('\n');
-
-    expect(tailscaleServeStatusMatchesInternalServerUrl(status, 'http://127.0.0.1:3005')).toBe(true);
-  });
-
-  it('does not match a port that merely shares a prefix', () => {
-    const status = [
-      'https://my-machine.tailnet.ts.net',
-      '|-- / proxy http://localhost:30051',
-      '',
-    ].join('\n');
-
-    expect(tailscaleServeStatusMatchesInternalServerUrl(status, 'http://127.0.0.1:3005')).toBe(false);
   });
 });

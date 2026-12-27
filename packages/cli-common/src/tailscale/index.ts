@@ -2,11 +2,9 @@ export {
   classifyTailscaleServeRootSlot,
   HAPPIER_TRANSFER_SERVE_PATH,
   readTailscaleFunnelConflict,
-  parseTailscaleServeHttpsBaseUrlForPort,
   extractTailscaleServeHttpsUrl,
   tailscaleServeHttpsUrlForOwnedConfigFromStatus,
   tailscaleServeHttpsUrlForInternalServerUrlFromStatus,
-  tailscaleServeStatusMatchesInternalServerUrl,
 } from './serveStatus.js';
 export type { TailscaleServeRootSlot } from './serveStatus.js';
 export {

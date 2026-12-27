@@ -745,6 +745,45 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     }
   }, 15_000);
 
+  it('keeps the mount of a Home whose address root serves something else in the sign-in links', async () => {
+    const home = await createTempDir('happier-cli-auth-noninteractive-tailscale-path-');
+    const envScope = createEnvKeyScope(envKeys);
+    const restoreTty = setStdioTtyForTest({ stdin: false, stdout: false });
+    const output = captureConsoleLogAndMuteStdout();
+    runTailscaleServeStatusMock.mockResolvedValueOnce([
+      'https://my-machine.tailnet.ts.net (tailnet only)',
+      '|-- /     proxy http://127.0.0.1:9999',
+      '|-- /home proxy http://127.0.0.1:53545',
+    ].join('\n'));
+
+    try {
+      envScope.patch({
+        HAPPIER_HOME_DIR: home,
+        HAPPIER_SERVER_URL: 'http://127.0.0.1:53545',
+        HAPPIER_WEBAPP_URL: 'https://webapp.example.test',
+        HAPPIER_PUBLIC_SERVER_URL: undefined,
+        HAPPIER_NO_BROWSER_OPEN: '1',
+        HAPPIER_AUTH_POLL_INTERVAL_MS: '1',
+        HAPPIER_AUTH_METHOD: undefined,
+      });
+      vi.resetModules();
+      const { doAuth } = await import('./auth');
+
+      expect((await doAuth())?.token).toBe('tok');
+
+      expect(runTailscaleServeStatusMock).toHaveBeenCalledTimes(1);
+      expect(output.logs.join('\n')).toContain(encodeURIComponent('https://my-machine.tailnet.ts.net/home'));
+      const { configuration } = await import('@/configuration');
+      expect(configuration.publicServerUrl).toBe('https://my-machine.tailnet.ts.net/home');
+    } finally {
+      output.restore();
+      restoreTty();
+      envScope.restore();
+      await removeTempDir(home);
+      runTailscaleServeStatusMock.mockReset();
+    }
+  }, 15_000);
+
   it('refuses legacy LAN HTTP terminal authentication before creating a request', async () => {
     const home = await createTempDir('happier-cli-auth-noninteractive-lan-');
     const envScope = createEnvKeyScope(envKeys);
