@@ -57,6 +57,7 @@ import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { sshConfigArguments } from './sshConfigArguments.testkit';
 import { createLiveRemoteSshBootstrapTaskKind } from '@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap';
 import { encodeStoredCredentials } from '@/persistence';
 import * as installationStore from '@/daemon/identity/store';
@@ -197,6 +198,7 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
     const actualProcesses = await vi.importActual<typeof childProcesses>('node:child_process');
     vi.spyOn(childProcesses, 'spawn').mockImplementation((command, argv = [], options) => basename(command) === 'ssh-keyscan'
         ? actualProcesses.spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(hostKeyLine + '\n')})`], options)
+        : command === 'ssh' && argv.includes('-G') ? actualProcesses.spawn(process.execPath, sshConfigArguments(argv), options)
         : actualProcesses.spawn(command, argv, options));
     vi.spyOn(childProcesses, 'spawnSync').mockImplementation((...args: Parameters<typeof childProcesses.spawnSync>) => basename(args[0]) === 'ssh-keyscan'
         ? { pid: 1, status: 0, signal: null, stdout: `${hostKeyLine}\n`, stderr: '', output: [] } : actualProcesses.spawnSync(...args));

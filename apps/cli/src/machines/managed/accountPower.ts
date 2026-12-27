@@ -62,7 +62,7 @@ export async function executeCliManagedAccountPower(input: Readonly<{
             guestStartup: { transport: provisioner.bootstrapTransport },
             waitForObservation: createManagedNativeObservationWait(input.signal) }),
         report: async outcome => await input.post('report-intent',
-            await hydrator.prepareControllerReport('report-intent', { ...correlation, ...outcome }, input.signal),
+            await hydrator.prepareControllerReport('report-intent', { ...correlation, ...outcome }),
             ManagedControllerMachineOutputV1Schema, null),
         onReportFailure: reportError => logger.warn('[MANAGED MACHINE] Native outcome report failed',
             projectActionFailureCauseV1(reportError, 'machines.managed.power.set')),

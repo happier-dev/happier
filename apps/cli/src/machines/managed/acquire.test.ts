@@ -16,6 +16,11 @@ import type { ConnectedAccountPurposeTeamResource } from '@happier-dev/cli-commo
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
+import { sshConfigArguments } from './sshConfigArguments.testkit';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { executeCliManagedAccountPower } from './accountPower';
+import { executeCliManagedAccountResize } from './accountResize';
 import { execFile } from 'node:child_process';
 import * as childProcesses from 'node:child_process';
 import { promisify } from 'node:util';
@@ -176,9 +181,6 @@ const machine = {
     controller, allocation: 'may-exist', creationState: 'active', desired: 'start',
     desiredWhen: 'now', intentRevision: 0, retention: input.selection.retention, wakeOnAcceptedMessage: false,
 } satisfies ManagedMachineV1;
-// OpenSSH's own reading of an address without configuration of its own; it connects to nothing.
-const sshConfigArguments = (argv: readonly string[]) => ['-e', `process.stdout.write(${JSON.stringify(
-    `hostname ${String(argv.at(-1)).split('@').at(-1)}\nport 22\n`)})`];
 const unavailableTransport = async (): Promise<never> => { throw new Error('Unexpected credential transport'); };
 const managedProviderOperationAuthority = createManagedProviderOperationAuthority({
     materializationBaseDir: tmpdir(),
@@ -2652,6 +2654,113 @@ describe('opaque managed preset admission', () => {
         await expect(hydrator.prepareBoundSetupReport(admitted.machine, { ...report, managedId: 'another-target' }))
             .rejects.toMatchObject({ code: 'intent_changed' });
     });
+    it.each(['account power', 'account resize', 'controller resize'] as const)(
+        'reports confirmed %s when cancelled during the Account key lookup', async operation => {
+            const onController = operation === 'controller resize';
+            const power = operation === 'account power';
+            const homeId = 'srv_report_home';
+            const requestId = 'report-request';
+            const cancellation = new AbortController();
+            const size = { cpuCores: 4 };
+            let submittedNative = false;
+            let observedNative = false;
+            const observation = () => {
+                if (submittedNative) observedNative = true;
+                return { observedAt: 17, availability: 'present' as const, power: 'stopped' as const, size };
+            };
+            const confirm = () => {
+                cancellation.signal.throwIfAborted();
+                submittedNative = true;
+                return { kind: 'confirmed' as const };
+            };
+            const native = nativeFixture({ credentialPurposes: [], nativeRoleResults: { resize: confirm, inspect: observation } });
+            const provisioner = native.manifest.contributes.machineProvisioners[0]!;
+            const provider = { pluginId: native.manifest.id, localId: provisioner.id };
+            const launch = { provider, schemaVersion: provisioner.schemaVersion, name: 'Private launch', choices: {} };
+            const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'managed-report', launch, allocation: 'bound' });
+            const { controller: _controller, ...structural } = carrier.admission.machine;
+            const machine = ManagedOpaquePresetMachineV1Schema.parse({
+                ...structural, ...(onController ? { controller } : {}), desired: 'stop',
+            });
+            const snapshot = retainTeamMemberReviewedSnapshot(carrier, launch, AcquireResultV1Schema.parse({
+                kind: 'bound', resource: { contributionRef: provider, schemaVersion: provisioner.schemaVersion, value: {} },
+            }));
+            const override = createManagedMachinePresetResizeOverrideV1({ presetId: machine.preset.id, mode: 'e2ee',
+                projection: projectManagedMachinePresetForRecipientV1({ ...snapshot, recipientAccountId: 'team-member' }),
+                accountId: 'team-member', accountKey: carrier.memberKey, size, randomBytes: length => new Uint8Array(length).fill(13) });
+            if (!override) throw new Error('Expected sealed resize override');
+            const credentials = { token: carrier.token, encryption: { type: 'dataKey' as const,
+                machineKey: carrier.memberKey, publicKey: carrier.memberPublicKey } };
+            const reports: unknown[] = [];
+            vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+                expect(String(url)).toContain('/v1/account/encryption/');
+                if (observedNative) cancellation.abort();
+                if (options?.signal?.aborted) throw cancellation.signal.reason;
+                return { status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null,
+                    contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(carrier.memberPublicKey), updatedAt: 1 } };
+            });
+            const reply = (path: string, body: unknown): unknown => {
+                if (path.endsWith('/admit-control') || path === 'admit-control') return { machine, presetContent: snapshot, replayed: false };
+                if (path === 'submit-intent') return { machine, submitted: true };
+                if (path.endsWith('/report-resize') || path === 'report-resize' || path === 'report-intent') {
+                    reports.push(body);
+                    return { machine };
+                }
+                throw new Error(`Unexpected Home boundary: ${path}`);
+            };
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/machines/presets/recipient-census') return { status: 404, data: {} };
+                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']) {
+                    return { status: 200, data: { availabilityCursor: 1,
+                        hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+                        intent: { pluginId: provider.pluginId, desiredVersion: '1.0.0', enabled: true, offlineUiHosting: 'enabled',
+                            writableCollections: [], revision: 'intent-1' },
+                        release: { ref: { pluginId: provider.pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                            normalizedManifest: native.manifest, collectionContracts: [], uiSlots: [],
+                            packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+                        uiArtifacts: [], packageAssets: [] } };
+                }
+                return { status: 200, data: reply(path, body) };
+            });
+            const serverUrl = 'https://home.example';
+            const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
+                canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }, authority: 'current_connection' });
+            const driver = createManagedMachineAcquisitionDriver({ token: carrier.token, serverUrl, homeId, controller,
+                runtimeRegistry: native.runtimeRegistry, ...accountInputs, credentials, homeTarget });
+            const post: Parameters<typeof executeCliManagedAccountPower>[0]['post'] = async (path, body, schema) => schema.parse(reply(path, body));
+            const executor = createActionExecutor({
+                runActionOperation: createHostActionOperationRuntime({ machineId: controller.machineId,
+                    resolveAccountId: async () => 'team-member', generateOperationId: () => 'report-operation' }).runActionOperation,
+                managedMachineAction: async ({ actionId, input, context }) => {
+                    const options = { context, signal: cancellation.signal };
+                    if (onController) return driver.execute(actionId, input, { ...options, requestId });
+                    const account = { ...options, credentials, serverUrl, post };
+                    return power
+                        ? executeCliManagedAccountPower({ ...account, body: ManagedMachineActionInputSchemasV1['machines.managed.power.set'].parse(input) })
+                        : executeCliManagedAccountResize({ ...account, body: ManagedMachineActionInputSchemasV1['machines.managed.resize'].parse(input) });
+                },
+                routeHostChildAction: async ({ input }) => {
+                    const child = input as { action: { localId: string } };
+                    return { ok: true, result: child.action.localId === provisioner.actions.inspect ? observation() : confirm() };
+                },
+            });
+            const actionId = power ? 'machines.managed.power.set' : 'machines.managed.resize';
+            const input = power ? { homeId, managedId: machine.id, intent: 'stop', when: 'now', expectedRevision: 0 }
+                : { homeId, managedId: machine.id, presetContentOverride: override };
+            const target = { kind: 'machine' as const, machineId: controller.machineId };
+            const result = await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: homeId, runtimeAccountId: 'team-member', actionRequestId: requestId, externalActionTarget: target,
+                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+                presentUserConfirmation: { actionId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+                    requestId, accountId: 'team-member', serverId: homeId, target } });
+            expect(observedNative, JSON.stringify(result)).toBe(true);
+            expect(cancellation.signal.aborted).toBe(true);
+            expect(reports, JSON.stringify(result)).toEqual([expect.objectContaining({ requestId, result: { kind: 'confirmed' },
+                presetContent: expect.any(Object), observation: { observedAt: 17, availability: 'present', power: 'stopped' } })]);
+            expect(result).toMatchObject({ ok: true });
+        });
+
     it('seals Team E2EE resize facts before the controller report and public action output', async () => {
         const privateLaunchName = 'Private Team resize launch name';
         const privateNativeResult = 'Private resize native stderr';
