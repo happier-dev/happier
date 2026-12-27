@@ -8,6 +8,7 @@ import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHa
 import { createDeploymentStatusItemFixture } from '@/dev/testkit/fixtures/deploymentStatusItemFixtures';
 import { WidgetFrameBodyOpenContext, type WidgetFrameBodyOpen } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import { t } from '@/text';
 import { WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
 
 const runtime = vi.hoisted(() => ({ fontScale: 1 }));
@@ -75,6 +76,23 @@ it('states no figure over a list that is not complete', async () => {
 it('leaves what does not fit to the frame footer', async () => {
   const { lent } = await render(false, 4);
   expect(lent.open?.attention).toMatch(/more/);
+});
+
+it('shows loading in the summary and row while fitted health is pending and a settled unknown afterward', async () => {
+  const item = ITEMS[0]!;
+  const pending = { ...item, healthAggregate: undefined };
+  const { screen } = await render(false, 8, [pending]);
+  const loading = t('common.loading');
+  const unknown = t('projects.deployments.healthUnknown');
+  expect(screen.getTextContent()).toContain(loading);
+  expect(screen.getTextContent()).not.toContain(unknown);
+  expect(screen.findByTestId('status.coverage-loading-spinner')).not.toBeNull();
+  expect(screen.getTextContent()).toContain(`Production · ${loading}`);
+
+  const healthAggregate = { ...item.healthAggregate!, status: 'unknown' as const, savedChecksUnavailable: true, members: [] };
+  const settled = await render(false, 8, [{ ...item, healthAggregate }]);
+  expect(settled.screen.getTextContent()).toContain(unknown);
+  expect(settled.screen.getTextContent()).not.toContain(loading);
 });
 
 it('reports observed Apps without waiting for health outside the fitted rows', async () => {

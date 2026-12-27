@@ -6,7 +6,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { createFrontDoorUiActionExecutor, readActionApprovalRequestCreatedError, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 import { buildServiceCheckHref } from './deploymentNavigation';
-import { observeDeploymentSavedChecks, observedHomeCheck, observedSavedCheck, type DeploymentSavedCheckSnapshot } from './observeDeploymentSavedChecks';
+import { observeDeploymentSavedChecks, observedHomeCheck, observedSavedCheck, savedChecksUnread, type DeploymentSavedCheckSnapshot } from './observeDeploymentSavedChecks';
 import { projectServiceCheckDefinition, serviceCheckTitle } from './serviceCheckPresentation';
 
 type SavedSource = WorkflowTriggerHealthSourceV1;
@@ -21,11 +21,6 @@ export type DeploymentSavedCheck = Readonly<{
     addressRemoved: boolean;
     href: string;
 }>;
-
-/** The person's checks or their results couldn't be read, which is not the same as having none. */
-export function savedChecksUnread(snapshot: DeploymentSavedCheckSnapshot): boolean {
-    return snapshot.definitions.status === 'failed' || snapshot.resultFailure !== undefined;
-}
 
 /** Settings reads saved definitions even before a runtime target has its first deploy. */
 export function useDeploymentSavedChecks(
@@ -64,7 +59,13 @@ export function useDeploymentSavedCheckSnapshot(
     React.useEffect(() => {
         if (!lifetime || !demanded) return;
         const observation = observeDeploymentSavedChecks(lifetime, environmentId, snapshot => {
-            setObserved({ lifetime, environmentId, snapshot });
+            setObserved(previous => {
+                // A reveal can begin with an empty snapshot while the old bars still belong to this Environment.
+                const priorHistory = previous?.lifetime === lifetime && previous.environmentId === environmentId
+                    ? previous.snapshot.primaryHistory : undefined;
+                const keepHistory = snapshot.pending && !snapshot.primaryHistory && !savedChecksUnread(snapshot) && priorHistory?.history;
+                return { lifetime, environmentId, snapshot: keepHistory ? { ...snapshot, primaryHistory: priorHistory } : snapshot };
+            });
         }, { definitions });
         read.current = observation;
         return () => { observation.dispose(); read.current = null; };

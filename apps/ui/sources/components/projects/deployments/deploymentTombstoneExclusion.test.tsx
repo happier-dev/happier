@@ -21,7 +21,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { installHostResourceWatchSocket } from './resourceWatchSocket.testFixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { act, renderScreen as renderScreenWithoutAuth, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { act, createDeferred, renderScreen as renderScreenWithoutAuth, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import {
@@ -349,7 +349,7 @@ describe('deleted Environment tombstone exclusion', () => {
   });
 });
 
-it('shares one Machine watch across fitted Status Environments and releases it on hide and Account retirement', async () => {
+it('recovers unread Status Check history on Retry and reconnect while sharing one fitted Machine watch', async () => {
   await homes.reset();
   const serverIdentityId = 'srv_status_home';
   const accountId = 'status-owner';
@@ -438,7 +438,8 @@ it('shares one Machine watch across fitted Status Environments and releases it o
     const automationPage = AutomationDefinitionDetailsResponseSchema.parse({
       automations: [{ id: automationId, name: 'Deployment Checks', description: null, enabled: true,
         workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null, templateVersion: 1,
-        observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+        observationOnly: { kind: 'observationOnly', templateVersion: 1,
+          deploymentEnvironment: { serverId: lifetime.scope.serverId, projectSourceId: items[0]!.projectSourceId, environmentId } },
         lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
         triggers: [{ kind: 'pluginEvent', id: triggerId, revision: triggerRevision, enabled: true, createdAt: 1, updatedAt: 1,
           eventRef, sourceSelectorId, sourceContractVersion: 1,
@@ -469,14 +470,21 @@ it('shares one Machine watch across fitted Status Environments and releases it o
       ],
     };
     let readable = true;
+    let resultReads = 0;
+    let heldResults: Promise<void> | undefined;
     homes.answer(serverId, `GET /v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`, {
-      select: () => !readable ? { status: 503, body: { error: 'temporarily_unavailable' } } : { body: PluginAccountStorageReadResponseV1Schema.parse({
-        status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: {
-          [healthResultCheckpointKey(sourceInstanceId)]: { version: 0, value: {
-            source: { sourceInstanceId, subject }, current: retained,
-          } },
-        } } },
-      }) },
+      select: async () => {
+        resultReads++;
+        await heldResults;
+        if (!readable) return { status: 503, body: { error: 'temporarily_unavailable' } };
+        return { body: PluginAccountStorageReadResponseV1Schema.parse({
+          status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: {
+            [healthResultCheckpointKey(sourceInstanceId)]: { version: 0, value: {
+              source: { sourceInstanceId, subject }, current: retained,
+            } },
+          } } },
+        }) };
+      },
     });
     const actionId = 'machines.services.list';
     const actionPath = `/v1/actions/${actionId}`;
@@ -547,11 +555,12 @@ it('shares one Machine watch across fitted Status Environments and releases it o
         expect(screen.getTextContent()).toContain('Stopped');
       });
       expect(screen.getTextContent()).not.toContain('Internal endpoint');
-      const primaryStrip = screen.root.findAll(node => node.props.size === 'inline'
+      const primaryStrip = () => screen.root.findAll(node => node.props.size === 'inline'
         && typeof node.props.label === 'string' && node.props.label.startsWith('Public endpoint')
         && Array.isArray(node.props.cells) && 'tone' in (node.props.cells[0] ?? {}))[0];
       const today = Math.floor(now / dayMs) * dayMs;
-      expect(primaryStrip?.props.cells).toEqual(expect.arrayContaining([
+      const initialCells = primaryStrip()?.props.cells;
+      expect(initialCells).toEqual(expect.arrayContaining([
         expect.objectContaining({ key: String(today - 2 * dayMs), tone: 'up', valueLabel: '100%' }),
         expect.objectContaining({ key: String(today - dayMs), tone: 'unobserved' }),
         expect.objectContaining({ key: String(today), tone: 'down', valueLabel: '0%' }),
@@ -575,16 +584,52 @@ it('shares one Machine watch across fitted Status Environments and releases it o
         expect(screen.getTextContent()).toContain(t('projects.deployments.monitoring.widgetChecksUnread'));
         expect(screen.getTextContent()).toContain(t('projects.deployments.healthUnknown'));
       });
+      const retryButtons = () => screen.root.findAll(node => typeof node.type === 'string'
+        && node.props.accessibilityLabel === t('common.retry') && typeof node.props.onPress === 'function');
+      const retry = retryButtons();
+      expect(retry).toHaveLength(1); // The fitted Environment without a Check has no Retry.
       readable = true;
+      await act(() => retry[0]!.props.onPress());
+      await vi.waitFor(() => expect(primaryStrip()?.props.cells).toEqual(initialCells));
+      expect(retryButtons()).toHaveLength(0);
+
+      readable = false;
       await resultsChanged(3);
+      await vi.waitFor(() => expect(retryButtons()).toHaveLength(1));
+      readable = true;
+      const beforeReconnect = resultReads;
+      await act(() => publishHomeAccountChange(lifetime.scope.serverId, undefined, { source: 'connected', changesCatchUp: true }));
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('50%'));
-      expect(screen.getTextContent()).not.toContain(t('projects.deployments.monitoring.widgetChecksUnread'));
+      expect(retryButtons()).toHaveLength(0);
+      expect(resultReads - beforeReconnect).toBe(1);
+      const cellsBeforeHide = primaryStrip()?.props.cells;
+      const beforeHide = resultReads;
       await screen.update(render(false));
       await vi.waitFor(() => expect(live).toBe(0));
       expect(opens).toEqual([machineId]);
-      await screen.update(render(true));
-      await vi.waitFor(() => expect(live).toBe(1));
-      expect(opens).toEqual([machineId, machineId]);
+      // A checkpoint changes while hidden. The Account invalidates its KV snapshot without waking the widget.
+      await resultsChanged(4);
+      expect(resultReads).toBe(beforeHide);
+
+      const reveal = createDeferred<void>();
+      heldResults = reveal.promise;
+      try {
+        await screen.update(render(true));
+        await vi.waitFor(() => {
+          expect(live).toBe(1);
+          expect(resultReads - beforeHide).toBe(1);
+        });
+        expect(opens).toEqual([machineId, machineId]);
+        expect.soft(primaryStrip()?.props.cells).toEqual(cellsBeforeHide);
+        expect(retryButtons()).toHaveLength(0);
+      } finally {
+        readable = false;
+        heldResults = undefined;
+        await act(() => reveal.resolve());
+      }
+      await vi.waitFor(() => expect(retryButtons()).toHaveLength(1));
+      expect(primaryStrip()).toBeUndefined();
+      expect(resultReads - beforeHide).toBe(1);
       await act(() => connection.dispose());
       expect(lifetime?.isCurrent()).toBe(false);
       await vi.waitFor(() => {

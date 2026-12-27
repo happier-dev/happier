@@ -25,7 +25,8 @@ import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { ServiceCheckBars } from './ServiceCheckBars';
 import { serviceCheckHistoryStrip, serviceCheckUptimeText } from './serviceCheckPresentation';
 import { useServicesDeploymentInventory } from './useDeploymentProject';
-import { savedChecksUnread, useDeploymentSavedCheckSnapshot } from './useDeploymentSavedChecks';
+import { savedChecksUnread } from './observeDeploymentSavedChecks';
+import { useDeploymentSavedCheckSnapshot } from './useDeploymentSavedChecks';
 
 type Item = DeploymentEnvironmentReadCollectionV1['items'][number];
 const EMPTY: readonly Item[] = [];
@@ -78,6 +79,7 @@ export function DeploymentStatusWidgetView(props: Readonly<{
   const fit = showSummary ? withSummary : fitWidgetBodyRows({ ...fitting, leadingHeight: incomplete ? 1 : 0 });
   const fitted = React.useMemo(() => items.slice(0, fit.count), [items, fit.count]);
   const summary = React.useMemo(() => showSummary ? statusSummary(fitted) : null, [fitted, showSummary]);
+  const healthPending = showSummary && summary === null;
   React.useEffect(() => {
     onFitted(fitted.map(keyOf));
   }, [fitted, onFitted]);
@@ -119,11 +121,12 @@ export function DeploymentStatusWidgetView(props: Readonly<{
       {...(summary.tone ? { tone: summary.tone } : {})} /> : null}
     {fitted.length > 0 ? <ServicesPageList testID={props.testID} model={model} anatomy={anatomy}
       accessibilityLabel={t('projects.deployments.environments')} /> : null}
-    {incomplete || (showSummary && summary === null) ? <SurfaceStateCard size="line" kind="unavailable" testID={`${props.testID}.coverage`}
+    {incomplete || healthPending ? <SurfaceStateCard size="line" kind={healthPending ? 'loading' : 'unavailable'}
+      testID={`${props.testID}.coverage`}
       {...(props.more ? { action: { label: t('common.more'), onPress: props.more } }
         : props.retry ? { action: { label: t('common.retry'), onPress: props.retry } } : {})}
       title={t(props.retry ? 'projects.deployments.allLoadErrorTitle'
-        : pending ? 'projects.deployments.loading' : 'projects.deployments.healthUnknown')} /> : null}
+        : pending ? 'projects.deployments.loading' : healthPending ? 'common.loading' : 'projects.deployments.healthUnknown')} /> : null}
   </>;
 }
 
@@ -154,12 +157,13 @@ function EnvironmentHealthDot({ item, colors }: Readonly<{ item: Item; colors: R
 
 /** What an Environment's health says in words: its state, then its cause when one is known. */
 function environmentHealthWords(item: Item): string {
-  const { fact, causeTitle } = deploymentEnvironmentHealthPresentation(item);
   const health = item.healthAggregate;
-  const offline = health?.members.some(member => member.evidence.some(
+  if (!health) return t('common.loading');
+  const { fact, causeTitle } = deploymentEnvironmentHealthPresentation(item);
+  const offline = health.members.some(member => member.evidence.some(
     evidence => evidence.source === 'presence' && evidence.reason === 'machine_offline'));
-  const state = offline && health?.status === 'unknown' ? t('systemStatus.machine.offline')
-    : health?.expectedDown === 'stop' && health.down === 0 && health.degraded === 0 && health.unknown === 0 && !health.failingSavedChecks?.length
+  const state = offline && health.status === 'unknown' ? t('systemStatus.machine.offline')
+    : health.expectedDown === 'stop' && health.down === 0 && health.degraded === 0 && health.unknown === 0 && !health.failingSavedChecks?.length
       ? t('machineServices.state.stopped')
       : fact.value === '—' ? t('projects.deployments.healthUnknown') : fact.value;
   return [state, causeTitle].filter(Boolean).join(' · ');

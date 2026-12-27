@@ -40,6 +40,11 @@ export type DeploymentSavedCheckSnapshot = Readonly<{
         /** Checks the Home runs. They carry their result: no computer keeps one. */
         homeChecks: readonly HomeCheck[]; failure?: unknown }>;
 }>;
+/** A failed read is distinct from an Environment with no saved Checks. */
+export function savedChecksUnread(snapshot: DeploymentSavedCheckSnapshot): boolean {
+    return snapshot.definitions.status === 'failed' || snapshot.resultFailure !== undefined;
+}
+
 const EMPTY = Object.freeze([]);
 const owners = new WeakMap<ServerAccountScopeLifetime, ReturnType<typeof createOwner>>();
 
@@ -388,7 +393,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         });
     }, { serverIds: [lifetime.scope.serverId],
         reconnect: { readNotCurrent: () => [...sharedTargets.values()].some(target => [...target.subscribers.values()].some(Boolean))
-            || [...targets.values()].some(target => target.snapshot.definitions.status === 'failed') } });
+            || [...targets.values()].some(target => savedChecksUnread(target.snapshot)) } });
     const stopAvailability = reader.subscribe(() => {
         if (storageUnavailable) for (const id of targets.keys()) mark(id);
     }, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
