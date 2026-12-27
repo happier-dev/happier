@@ -23,7 +23,7 @@ import { observePendingSessionFollowForDestinationInTx } from './sessionFollowEd
 import { readAdmittedSessionFollowInputInTx } from './sessionFollowRuleProgress';
 import { sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import {
-    readPendingStalledSessionFollowReceiverIdsInTx,
+    readPendingStalledSessionFollowSourcesByDestinationInTx,
     readStalledSessionFollowRulesInTx,
 } from './sessionFollowStalledRule';
 
@@ -597,7 +597,7 @@ describe('W35-A Session Follow observation & stalled-rule SQL cost contracts (SQ
         expect(mismatchEdgeSelects).toBe(0);
     });
 
-    it('Target 4B: readPendingStalledSessionFollowReceiverIdsInTx & readStalledSessionFollowRulesInTx short-circuit when zero rules are stalled while preserving stalled detection & fail-closed validation', async () => {
+    it('skips empty stalled-Follow discovery and keeps current, valid sources for reconnect', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const destination = await db.session.create({
             data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
@@ -665,8 +665,8 @@ describe('W35-A Session Follow observation & stalled-rule SQL cost contracts (SQ
             }),
         });
 
-        const { result: receiverIds, summary: receiverSummary } = await captureSqlTelemetry(
-            () => inReadSnapshot((tx) => readPendingStalledSessionFollowReceiverIdsInTx(tx, { accountId: owner.id })),
+        const { result: sourcesByDestination, summary: receiverSummary } = await captureSqlTelemetry(
+            () => inReadSnapshot((tx) => readPendingStalledSessionFollowSourcesByDestinationInTx(tx, { accountId: owner.id })),
         );
         const { result: ruleObs, summary: ruleSummary } = await captureSqlTelemetry(
             () =>
@@ -678,7 +678,7 @@ describe('W35-A Session Follow observation & stalled-rule SQL cost contracts (SQ
                 ),
         );
 
-        expect(receiverIds).toEqual([]);
+        expect(sourcesByDestination.size).toBe(0);
         expect(ruleObs).toEqual([]);
         const receiverAccountSelects = countTableVerb(receiverSummary!, 'SELECT', 'Account');
         const ruleAccountSelects = countTableVerb(ruleSummary!, 'SELECT', 'Account');
@@ -740,9 +740,9 @@ describe('W35-A Session Follow observation & stalled-rule SQL cost contracts (SQ
         });
 
         const detectedReceivers = await inReadSnapshot((tx) =>
-            readPendingStalledSessionFollowReceiverIdsInTx(tx, { accountId: owner.id }),
+            readPendingStalledSessionFollowSourcesByDestinationInTx(tx, { accountId: owner.id }),
         );
-        expect(detectedReceivers).toEqual([destination.id]);
+        expect([...detectedReceivers]).toEqual([[destination.id, [{ sourceSessionId: source.id, ruleId: stalledRuleId }]]]);
 
         const detectedObs = await inReadSnapshot((tx) =>
             readStalledSessionFollowRulesInTx(tx, { accountId: owner.id, destinationSessionId: destination.id }),
@@ -771,8 +771,8 @@ describe('W35-A Session Follow observation & stalled-rule SQL cost contracts (SQ
             },
         });
         const failClosedReceivers = await inReadSnapshot((tx) =>
-            readPendingStalledSessionFollowReceiverIdsInTx(tx, { accountId: owner.id }),
+            readPendingStalledSessionFollowSourcesByDestinationInTx(tx, { accountId: owner.id }),
         );
-        expect(failClosedReceivers).toEqual([]);
+        expect(failClosedReceivers.size).toBe(0);
     });
 });

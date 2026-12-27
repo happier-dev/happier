@@ -170,14 +170,12 @@ const SESSION_READ_CEILING_SELECT = {
     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
     seq: true,
     latestReadyEventSeq: true,
-    latestTurnStatus: true,
 } as const;
 
 type SessionReadCeilingRow = SessionTranscriptPublicationFields & Readonly<{
     accountId: string;
     seq: number;
     latestReadyEventSeq: number | null;
-    latestTurnStatus: string | null;
 }>;
 
 /** The publication-clamped sequence a viewer may legitimately claim to have read. */
@@ -668,7 +666,6 @@ type PostgresViewerReadCursorAdmissionRow = Omit<PostgresSessionAccessRawRow, "i
     id: string | null;
     viewerStatus: string;
     session_latestReadyEventSeq: number | bigint | null;
-    session_latestTurnStatus: string | null;
     follow_following: boolean | null;
     follow_followPolicy: string | null;
     follow_notifyOnce: string | null;
@@ -691,7 +688,6 @@ SELECT
     va."viewerStatus",
     sa.*,
     s."latestReadyEventSeq" AS "session_latestReadyEventSeq",
-    s."latestTurnStatus" AS "session_latestTurnStatus",
     f."following" AS "follow_following",
     f."followPolicy" AS "follow_followPolicy",
     f."notifyOnce" AS "follow_notifyOnce",
@@ -752,7 +748,6 @@ async function resolveViewerReadCursorAdmissionFromPostgresRow(
         materializedThroughSourceAt: accessRow.materializedThroughSourceAt,
         publishedThroughServerSeq: accessRow.publishedThroughServerSeq,
         latestReadyEventSeq: raw.session_latestReadyEventSeq === null ? null : Number(raw.session_latestReadyEventSeq),
-        latestTurnStatus: raw.session_latestTurnStatus,
     };
     const tracked = session.accountId === params.accountId
         ? true
@@ -847,7 +842,6 @@ async function admitViewerReadCursorOperation(
                 await readSessionAccessProjectionContextInTx(tx, [params.accountId]),
             ),
             latestReadyEventSeq: true,
-            latestTurnStatus: true,
         }),
     }).then(decodeSessionStoredContent);
 
@@ -1112,7 +1106,6 @@ export async function applyViewerMarkReadBatchInTx(
     const sessionSelect = withSessionContentSelect({
         ...buildSessionAccessProjectionSelect(params.accountId, projectionContext),
         latestReadyEventSeq: true,
-        latestTurnStatus: true,
     });
     const sessionRows: Array<Awaited<ReturnType<typeof decodeSessionStoredContent<any>>>[number]> = [];
     for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 10 })) {

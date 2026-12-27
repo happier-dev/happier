@@ -4855,6 +4855,7 @@ export type PatchSessionResult =
     | {
         ok: true;
         recipientCursors: RecipientCursor[];
+        currentView?: SessionCurrentViewPublicationSourceV1;
         metadata?: { version: number; value: string | null };
         agentState?: { version: number; value: string | null };
       }
@@ -5005,9 +5006,17 @@ async function patchSessionAfterAdmissionInTx(
         ...(metadata ? { metadata: written.current.metadata } : {}),
         ...(agentState ? { agentState: written.current.agentState } : {}),
     } } : {}) };
+    const legacyOwner = { kind: 'legacy_v0', sessionOwnerId: access.sessionOwnerId } as const;
+    const currentView: SessionCurrentViewPublicationSourceV1 | undefined = !params.publishCurrentView ? undefined
+        : written.metadataChanged ? {
+            ...legacyOwner,
+            metadata: written.metadata,
+            ...(written.agentStateChanged ? { agentState: written.agentState } : {}),
+        }
+        : written.agentStateChanged ? { ...legacyOwner, agentState: written.agentState } : undefined;
     const recipientCursors = written.didWrite ? await markSessionProjectionRecipientsChanged({
         tx, sessionId, recipientAccountIds: access.recipientAccountIds,
-        ...(params.publishCurrentView ? { currentViewPublication: { kind: 'legacy_v0', sessionOwnerId: access.sessionOwnerId } } as const : {}),
+        ...(currentView ? { currentViewPublication: currentView } : {}),
         followSourceChanged: written.agentStateChanged,
         usageAccountingChanged: false,
         ...(written.metadataChanged ? {} : { memoryInputsChanged: false as const }),
@@ -5018,6 +5027,7 @@ async function patchSessionAfterAdmissionInTx(
     }) : [];
     return sessionRecipientPublicationResult({
         ok: true, recipientCursors,
+        ...(currentView ? { currentView } : {}),
         ...(metadata ? { metadata: written.metadata } : {}),
         ...(agentState ? { agentState: written.agentState } : {}),
     });

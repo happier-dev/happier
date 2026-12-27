@@ -120,16 +120,12 @@ export function resolveManualUnreadReadableSessionSeq(
     session: Readonly<{
         seq?: number | null;
         latestReadyEventSeq?: number | null;
-        latestTurnStatus?: unknown;
     }> & SessionTranscriptPublicationFields,
 ): number {
     const publicationProjection = applySessionTranscriptPublicationCeilingToProjection({
         seq: normalizeReadSeq(session.seq) ?? 0,
         latestReadyEventSeq: normalizeReadSeq(session.latestReadyEventSeq),
     }, session);
-    let readableSeq = maxReadSeq(latestMainMessageSeq, normalizeReadSeq(publicationProjection.latestReadyEventSeq));
-    if (readableSeq === null && isTerminalPrimaryTurnStatus(parseStoredPrimaryTurnStatus(session.latestTurnStatus))) {
-        readableSeq = publicationProjection.seq;
-    }
+    const readableSeq = maxReadSeq(latestMainMessageSeq, normalizeReadSeq(publicationProjection.latestReadyEventSeq));
     return readableSeq ?? publicationProjection.seq;
 }
