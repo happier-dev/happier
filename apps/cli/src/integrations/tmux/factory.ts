@@ -2,7 +2,6 @@ import { formatTmuxSessionIdentifier, TmuxSessionIdentifierError } from './ident
 import { TmuxUtilities } from './TmuxUtilities';
 import type { TmuxSessionIdentifier } from './types';
 
-const TMUX_AVAILABILITY_PROBE_TIMEOUT_MS = 60_000;
 const MAX_TMUX_UTILITIES_CACHE_ENTRIES = 64;
 
 // Bounded LRU cache of disposable command wrappers so long-lived daemons do not retain
@@ -50,20 +49,11 @@ export function getTmuxUtilities(
 }
 
 export async function isTmuxAvailable(): Promise<boolean> {
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   try {
-    const utils = new TmuxUtilities();
-    const result = await Promise.race([
-      utils.executeTmuxCommand(['list-sessions']),
-      new Promise<null>((resolve) => {
-        timeoutHandle = setTimeout(() => resolve(null), TMUX_AVAILABILITY_PROBE_TIMEOUT_MS);
-      }),
-    ]);
-    return result !== null;
+    const result = await new TmuxUtilities().executeTmuxCommand(['list-sessions']);
+    return result !== null && result.timedOut !== true;
   } catch {
     return false;
-  } finally {
-    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
   }
 }
 

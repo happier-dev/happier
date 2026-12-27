@@ -19,27 +19,26 @@ describe('isTmuxAvailable', () => {
 
   it('fails closed when the ambient tmux server probe hangs', async () => {
     vi.useFakeTimers();
-    vi.stubEnv('HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS', '120000');
+    vi.stubEnv('HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS', undefined);
     const child = new ChildProcess();
     vi.spyOn(child, 'kill').mockReturnValue(true);
     vi.mocked(spawn).mockReturnValue(child);
 
     const availability = isTmuxAvailable();
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(15_000);
     const available = await availability;
 
     expect(available).toBe(false);
-    child.emit('close', 1);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(child.kill).toHaveBeenCalledOnce();
   });
 
-  it.each(['close', 'error'] as const)('releases the availability deadline after the command settles with %s', async (event) => {
+  it.each(['close', 'error'] as const)('treats a completed nonzero probe as available and a spawn error as unavailable (%s)', async (event) => {
     vi.useFakeTimers();
     const child = new ChildProcess();
     vi.mocked(spawn).mockReturnValue(child);
 
     const availability = isTmuxAvailable();
-    if (event === 'close') child.emit('close', 0);
+    if (event === 'close') child.emit('close', 1);
     else child.emit('error', new Error('spawn tmux ENOENT'));
 
     await expect(availability).resolves.toBe(event === 'close');
