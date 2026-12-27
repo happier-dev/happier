@@ -536,6 +536,72 @@ describe('account/encryptionMigrate', () => {
     }).sessionDrafts?.records[0]?.revision).toBe(5);
   });
 
+  describe.each(['plain', 'e2ee'] as const)('complete migration input to %s', (toMode) => {
+    const parse = (overrides: Record<string, unknown>) => {
+      const request = toMode === 'plain' ? createPlainRequest() : createUnsignedE2eeRequest();
+      return AccountEncryptionMigrateUnsignedRequestSchema.parse({ ...request, ...overrides });
+    };
+
+    it('accepts 501 Machines', () => {
+      const items = Array.from({ length: 501 }, (_, index) => ({
+        machineId: `machine-${index}`,
+        expectedMetadataVersion: 2,
+        expectedDaemonStateVersion: 0,
+        expectedDataEncryptionKey: toMode === 'plain' ? 'source-key' : 'plain-marker',
+        metadata: toMode === 'plain' ? 'plain-metadata' : 'encrypted-metadata',
+        daemonState: null,
+        dataEncryptionKey: toMode === 'plain' ? 'plain-marker' : 'target-key',
+        contentPublicKeyFingerprint: null,
+      }));
+      expect(parse({ machines: { action: 'migrate', items } }).machines)
+        .toEqual({ action: 'migrate', items });
+    });
+
+    it('accepts 1001 Todos', () => {
+      const items = Array.from({ length: 1_001 }, (_, index) => ({
+        key: `todo.${index}`,
+        expectedVersion: 4,
+        value: toMode === 'plain' ? 'plain-todo' : 'encrypted-todo',
+      }));
+      expect(parse({ todos: { action: 'migrate', items } }).todos)
+        .toEqual({ action: 'migrate', items });
+    });
+
+    it.each([1, 2] as const)('accepts 501 draft replacements in epoch %s', (epoch) => {
+      const items = Array.from({ length: 501 }, (_, index) => {
+        const draftId = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+        const address = { kind: 'newSession', draftId };
+        const content = toMode === 'plain' ? {
+          t: 'plain',
+          v: {
+            v: 1,
+            address,
+            document: {
+              v: 1,
+              composer: {
+                text: { mutationId: draftId, value: 'draft' },
+                mentions: { mutationId: draftId, value: [] },
+                attachments: { mutationId: draftId, value: [] },
+              },
+              target: { kind: 'newSession', authoring: {} },
+              extensions: {},
+            },
+          },
+        } : {
+          t: 'encrypted', ...(epoch === 2 ? { v: 2 } : {}), c: 'draft-ciphertext',
+        };
+        return { address, expectedRevision: 4, content };
+      });
+      const sessionDrafts = epoch === 2 ? { v: 2, items } : { items };
+      expect(parse({ sessionDrafts }).sessionDrafts).toEqual(sessionDrafts);
+      // The Home answers after it has saved the change, with one record per draft.
+      const records = items.map(({ address, content }) => ({ address, revision: 5, content, createdAt: 1, updatedAt: 2 }));
+      const response = { success: true, mode: toMode, accountVersion: 1, settingsVersion: 1,
+        sessionDrafts: epoch === 2 ? { v: 2, records } : { records } };
+      expect(AccountEncryptionMigrateSuccessResponseSchema.parse(response)).toEqual(response);
+    });
+  });
+
   it('carries successor draft content only through an explicit migration directive and response epoch', () => {
     const address = { kind: 'newSession' as const, draftId: '00000000-0000-4000-8000-000000000001' };
     const content = { t: 'encrypted' as const, v: 2 as const, c: 'successor-ciphertext' };
@@ -643,7 +709,7 @@ describe('account/encryptionMigrate', () => {
     ).toBe(false);
   });
 
-  it('requires bounded Machine, Todo, and Artifact directives without an artificial Session count ceiling', () => {
+  it('requires Machine, Todo, and Artifact directives without an artificial Session count ceiling', () => {
     const complete = {
       toMode: 'plain',
       expectedAccountVersion: 0,

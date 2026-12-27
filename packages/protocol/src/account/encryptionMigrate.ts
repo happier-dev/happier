@@ -119,9 +119,6 @@ import {
 import {
   MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
 } from '../automations/automationStoredContentEnvelopeV1.js';
-import {
-  AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS,
-} from '../automations/automationTemplateEnvelope.js';
 import { AccountSettingsStoredContentEnvelopeSchema } from './settings/accountSettingsStoredContentEnvelope.js';
 import { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema, type AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from './settings/savedSecretResourceActionsV1.js';
 import { AccountEncryptionMigrateManagedMachinePresetsDirectiveV1Schema, type AccountEncryptionMigrateManagedMachinePresetsDirectiveV1 } from '../machines/managed/managedMachinePresetV1.js';
@@ -343,11 +340,11 @@ export type AccountEncryptionMigrateConnectedServicesDirective = z.infer<
  * ceiling would make a validly persisted envelope unmigratable.
  */
 export const ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS = {
-  templateCiphertext: z.string().check(z.minLength(1), z.maxLength(AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS)),
+  templateCiphertext: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   triggerDefinitionEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
-  triggerEvidenceEnvelope: z.string().check(z.minLength(1), z.maxLength(220_000)),
+  triggerEvidenceEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema,
-  executionInputEnvelope: z.string().check(z.minLength(1), z.maxLength(220_512)),
+  executionInputEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   resultEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   replyContextEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   failureDetailEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
@@ -491,7 +488,7 @@ export const AccountEncryptionMigrateMachinesDirectiveSchema =
     z.strictObject({ action: z.literal('assert_empty') }),
     z.strictObject({
         action: z.literal('migrate'),
-        items: z.array(AccountEncryptionMigrateMachineItemSchema).check(z.maxLength(500)),
+        items: z.array(AccountEncryptionMigrateMachineItemSchema),
       }),
   ]));
 export type AccountEncryptionMigrateMachinesDirective = z.infer<
@@ -515,7 +512,7 @@ export const AccountEncryptionMigrateTodosDirectiveSchema =
     z.strictObject({ action: z.literal('assert_empty') }),
     z.strictObject({
         action: z.literal('migrate'),
-        items: z.array(AccountEncryptionMigrateTodoItemSchema).check(z.maxLength(1_000)),
+        items: z.array(AccountEncryptionMigrateTodoItemSchema),
       }),
   ]));
 export type AccountEncryptionMigrateTodosDirective = z.infer<
@@ -1631,14 +1628,14 @@ export const AccountEncryptionMigrateSessionDraftsDirectiveSchema: z.ZodMiniUnio
   }, z.core.$strict>,
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({
-    items: z.array(AccountEncryptionMigrateSessionDraftItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
+    items: z.array(AccountEncryptionMigrateSessionDraftItemSchema),
   }),
   z.strictObject({
     v: z.literal(2),
     items: z.array(z.extend(AccountEncryptionMigrateSessionDraftItemSchema, {
       address: AccountOwnedDraftAddressV2Schema,
       content: SessionDraftStoredContentEnvelopeV2Schema,
-    })).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
+    })),
   }),
 ]).check(z.superRefine((value, context) => {
   const seen = new Set<string>();
@@ -2342,11 +2339,11 @@ export const AccountEncryptionMigrateSuccessResponseSchema: z.ZodMiniType<Accoun
     projectTrust: z.optional(z.strictObject({ rows: z.array(ProjectTrustInventoryRowV1Schema) })),
     sessionDrafts: z.optional(z.union([
       z.strictObject({
-        records: z.array(SessionDraftRecordV1Schema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
+        records: z.array(SessionDraftRecordV1Schema),
       }),
       z.strictObject({
         v: z.literal(2),
-        records: z.array(SessionDraftRecordV2Schema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
+        records: z.array(SessionDraftRecordV2Schema),
       }),
     ])),
   }));

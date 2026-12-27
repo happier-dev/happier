@@ -1,8 +1,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
+import Fastify from "fastify";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import {
     admitAccountWritePolicy,
+    encodePlainMachineStoredContent,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
     signAccountContentKeyBindingV1,
     AutomationConversationAdmitInputV1Schema,
     AutomationConversationOccurrenceEvidenceV1Schema,
@@ -32,6 +37,9 @@ import {
     type JsonValue,
 } from "@happier-dev/protocol";
 
+import { registerAccountEncryptionMigrateRoutes } from "@/app/api/routes/account/registerAccountEncryptionMigrateRoutes";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
+import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
@@ -117,13 +125,14 @@ function strictConversationRunRecipe(
         sessionId: "session-conversation-target",
     },
     templateVersion = 3,
+    prompt = "Respond to the Conversation message.",
 ): string {
     const serialized = serializeAutomationStoredDefinitionExecutionRecipeV1({
         v: 1,
         templateVersion,
         template: {
             t: "plain",
-            v: { v: 1, prompt: "Respond to the Conversation message." },
+            v: { v: 1, prompt },
         },
         triggerEvidence: null,
         target,
@@ -220,6 +229,7 @@ type E2eeAccountFixture = Readonly<{
  */
 async function configureE2eeAccount(params: Readonly<{
     resealAutomationTemplate?: boolean;
+    prompt?: string;
     target?: "existingSession";
 }> = {}): Promise<E2eeAccountFixture> {
     const signing = tweetnacl.sign.keyPair();
@@ -253,7 +263,7 @@ async function configureE2eeAccount(params: Readonly<{
             where: { id: AUTOMATION_ID },
             data: {
                 targetType: "existing_session",
-                templateCiphertext: encryptedConversationDefinitionRecipe(snapshot),
+                templateCiphertext: encryptedConversationDefinitionRecipe(snapshot, params.prompt),
             },
         });
     }
@@ -272,6 +282,7 @@ async function configureE2eeAccount(params: Readonly<{
 
 function encryptedConversationDefinitionRecipe(
     snapshot: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>,
+    prompt = "Respond to the Conversation message.",
 ): string {
     const serialized = serializeAutomationStoredDefinitionExecutionRecipeV1({
         v: 1,
@@ -282,7 +293,7 @@ function encryptedConversationDefinitionRecipe(
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: "automation_template_payload",
                 material: snapshot.material,
-                payload: { v: 1, prompt: "Respond to the Conversation message." },
+                payload: { v: 1, prompt },
                 randomBytes: (length: number) => Uint8Array.from({ length }, (_, index) => index + 31),
             }),
         },
@@ -2048,6 +2059,140 @@ describe("Automation Conversation admission database boundary", () => {
                 replyHandoffId: true,
             },
         })).resolves.toEqual(frozen);
+    });
+
+    it("switches encryption with a large saved definition and Conversation occurrence", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none",
+        });
+        const prompt = "p".repeat(171_000);
+        const text = "m".repeat(171_000);
+        const account = await configureE2eeAccount({ prompt });
+        const saved = await db.automation.findUniqueOrThrow({
+            where: { id: AUTOMATION_ID },
+            select: { templateCiphertext: true, templateVersion: true },
+        });
+        const target = { kind: "existingSession", sessionId: "session-conversation-target" } as const;
+        const hostEvidence = encryptedConversationHostEvidence({ account, nonceSeed: 12, text });
+        const admitted = await admitEncryptedAutomationConversationV1({ accountId: ACCOUNT_ID, caller, hostEvidence });
+        if (admitted.kind !== "admitted") throw new Error(`Expected an admitted Run, got ${JSON.stringify(admitted)}`);
+
+        const run = await db.automationRun.findUniqueOrThrow({
+            where: { id: admitted.runId },
+            select: { revision: true, triggerEvidenceEnvelope: true, executionInputEnvelope: true },
+        });
+        for (const value of [saved.templateCiphertext, run.triggerEvidenceEnvelope, run.executionInputEnvelope]) {
+            const bytes = Buffer.byteLength(value ?? "");
+            expect(bytes).toBeGreaterThan(220_512);
+            expect(bytes).toBeLessThanOrEqual(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES);
+        }
+        const current = await db.account.findUniqueOrThrow({
+            where: { id: ACCOUNT_ID },
+            select: { seq: true, settingsVersion: true, publicKey: true, contentPublicKey: true },
+        });
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(current);
+        const occurrence = conversationInput({ resultDelivery: { kind: "none" } });
+        const evidence = buildAutomationConversationOccurrenceEvidenceV1({
+            ...occurrence,
+            accountMode: "plain",
+            caller: { pluginId: caller.pluginId, contributionLocalId: caller.contributionLocalId, machineId: caller.machineId },
+            text,
+        });
+        const frozen = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
+        if (frozen.kind !== "available") throw new Error("Expected an admitted Run recipe");
+        const executionInput = serializeAutomationRunExecutionRecipeV1({
+            ...frozen.recipe,
+            template: { t: "plain", v: { v: 1, prompt } },
+            triggerEvidence: { t: "plain", v: { ...evidence, observationReceivedAt: 1_723_247_200_500 } },
+            target,
+        });
+        if (executionInput.kind !== "available") throw new Error("Expected a valid plain Run recipe");
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        app.decorate("authenticate", async (request) => {
+            request.userId = ACCOUNT_ID;
+            request.authAuthority = "present_user";
+            request.authTokenKind = "account";
+            request.authMachineId = null;
+            request.authTokenLegacy = false;
+        });
+        registerAccountEncryptionMigrateRoutes(app);
+        try {
+            const inventory = await app.inject({
+                method: "GET",
+                url: "/v1/account/encryption/migrate/automations/inventory",
+            });
+            expect(inventory.statusCode, inventory.body).toBe(200);
+            expect(inventory.json()).toMatchObject({
+                templates: [{ automationId: AUTOMATION_ID, templateCiphertext: saved.templateCiphertext }],
+                runs: [{
+                    runId: admitted.runId,
+                    expectedRunRevision: run.revision,
+                    triggerEvidenceEnvelope: run.triggerEvidenceEnvelope,
+                    executionInputEnvelope: run.executionInputEnvelope,
+                }],
+            });
+
+            const response = await app.inject({
+                method: "POST",
+                url: "/v1/account/encryption/migrate",
+                payload: {
+                    toMode: "plain",
+                    expectedAccountVersion: current.seq,
+                    expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                    expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                    expectedSettingsVersion: current.settingsVersion,
+                    settingsContent: null,
+                    connectedServices: { action: "assert_empty" },
+                    automations: {
+                        action: "migrate",
+                        templates: [{
+                            automationId: AUTOMATION_ID,
+                            expectedTemplateVersion: saved.templateVersion,
+                            templateCiphertext: strictConversationRunRecipe(target, saved.templateVersion + 1, prompt),
+                            triggerDefinitionEnvelopes: [],
+                        }],
+                        runs: [{
+                            runId: admitted.runId,
+                            expectedRunRevision: run.revision,
+                            triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
+                            occurrenceEvidenceEqualityTag: null,
+                            executionInputEnvelope: executionInput.serialized,
+                            resultEnvelope: null,
+                            replyContextEnvelope: null,
+                            failureDetailEnvelope: null,
+                        }],
+                    },
+                    machines: { action: "migrate", items: [{
+                        machineId: MACHINE_ID,
+                        expectedMetadataVersion: 0,
+                        expectedDaemonStateVersion: 0,
+                        expectedDataEncryptionKey: null,
+                        metadata: encodePlainMachineStoredContent({ host: "test-machine" }),
+                        daemonState: null,
+                        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                        contentPublicKeyFingerprint: null,
+                    }] },
+                    todos: { action: "assert_empty" },
+                    artifacts: { action: "assert_empty" },
+                    sessions: { action: "assert_empty" },
+                    reviewComments: { action: "assert_empty" },
+                    sessionOrganization: { action: "assert_empty" },
+                    pets: { action: "assert_empty" },
+                },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ success: true, mode: "plain" });
+            await expect(db.automationRun.findUniqueOrThrow({
+                where: { id: admitted.runId },
+                select: { executionInputEnvelope: true },
+            })).resolves.toEqual({ executionInputEnvelope: executionInput.serialized });
+        } finally {
+            await app.close();
+        }
     });
 
     it("admits an E2EE Conversation occurrence from sealed host evidence and rejoins its replay by tag", async () => {
