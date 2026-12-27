@@ -22,6 +22,7 @@ import {
     ACCOUNT_SESSION_DRAFT_KV_PREFIX,
 } from '@/app/kv/reservedAccountScopedKvRow';
 import { db } from '@/storage/db';
+import { inAccountWriteTx, lockPostgresAccountForWriteInTx } from '@/storage/inAccountWriteTx';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { sessionDraftContentMatchesAddress } from './sessionDraftAddressBinding';
 
@@ -152,6 +153,8 @@ export async function tombstoneSessionDraftForLifecycleInTx(
     const address = parsedAddress.data;
     const key = sessionDraftPhysicalKey(address);
     if (!key) return false;
+    // Same order as a draft save: the Account row before the draft row.
+    await lockPostgresAccountForWriteInTx(tx, params.accountId);
     const current = await tx.userKVStore.findUnique({
         where: { accountId_key: { accountId: params.accountId, key } },
         select: { key: true, value: true, version: true, createdAt: true, updatedAt: true },
@@ -313,13 +316,18 @@ export async function listSessionDrafts(params: Readonly<{
     return { items, ...(nextAfter ? { nextAfter } : {}) };
 }
 
+/**
+ * Every draft writer, session deletion, share revocation and encryption-mode change also writes this
+ * Account row before it commits. Holding it first keeps the access, mode and revision reads below
+ * current until commit, so the revision check stays a compare-and-swap under Read Committed.
+ */
 export async function mutateSessionDraft(params: Readonly<{
     accountId: string;
     address: SessionDraftAddressV1;
     expectedRevision: SessionDraftExpectedRevisionV1;
     content: SessionDraftStoredContentEnvelopeV1 | null;
 }>): Promise<SessionDraftMutationServiceResult> {
-    return await inTx(async (tx) => {
+    return await inAccountWriteTx(params.accountId, async (tx) => {
         const mode = await resolveAddressMode(tx, params.accountId, params.address);
         if (!mode) return { status: 'sessionUnavailable' };
         if (!contentMatchesMode(params.content, mode)) return { status: 'invalidContentMode' };
