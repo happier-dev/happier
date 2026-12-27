@@ -684,7 +684,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     // The profile decodes this exact text and masks the prose of its decoded result while the
     // registered secrets are live; the sidechain line below goes through the message writer.
     let resultText = backendCtrl.buffer.trim();
-    const finishedAtMs = args.getNowMs();
+    let finishedAtMs = args.getNowMs();
     let completion = completeAnswer(resultText, finishedAtMs);
 
     const errorCode = (completion as any)?.toolResultOutput?.error?.code;
@@ -713,6 +713,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       if (backendCtrl.cancelled) return;
 
       resultText = backendCtrl.buffer.trim();
+      finishedAtMs = args.getNowMs();
       completion = completeAnswer(resultText, finishedAtMs);
     }
 
@@ -781,7 +782,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           .find(turn => turn?.turnId === exactTurnId)?.inputIds ?? [params.localInputId],
         state: completion.status === 'succeeded' ? 'completed' : 'failed',
         ...(completionError ? { error: completionError } : {}),
-        ...(result ? { result } : readUnfinishedExecutionRunTurnResult(rawText)),
+        ...(result ? { result } : readUnfinishedExecutionRunTurnResult(resultText)),
       };
       backendCtrl.currentInputTurn = undefined;
       const run = args.runs?.get(runId);

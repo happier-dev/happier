@@ -78,7 +78,7 @@ function createRuntime(params: Partial<ExecutionRunHostRuntime>): ExecutionRunHo
 }
 
 describe('executeBoundedBackendRun', () => {
-    it.each(['invalid result', 'person stops', 'Agent cancels after tool refusal'] as const)('settles the attached Delegate after %s', async ending => {
+    it.each(['invalid result', 'invalid result of a message', 'person stops', 'Agent cancels after tool refusal'] as const)('settles the attached Delegate after %s', async ending => {
       const boundary = createNativeSessionBoundary(undefined, undefined, 'providerCancelled');
       const state: ExecutionRunState = {
         runId: 'delegate-repair', callId: 'delegate-call', sidechainId: 'delegate-side', sessionId: 'session',
@@ -105,6 +105,7 @@ describe('executeBoundedBackendRun', () => {
         ctrl, runId: state.runId, sidechainId: state.sidechainId, computeSidechainStreamText: text => text,
         sendAcp, parentProvider: 'codex', runs, backendSupportsResume: false, getNowMs: Date.now, writeActivityMarker: async () => {},
       }));
+      let now = 1_000;
       let stopObserving = () => {};
       let signalReplyAttempt!: () => void;
       const replyAttempted = new Promise<void>(resolve => { signalReplyAttempt = resolve; });
@@ -116,7 +117,7 @@ describe('executeBoundedBackendRun', () => {
         readActiveTurnAdmissionWitness: () => null,
       });
       const run = executeBoundedBackendRun({
-        ...state, params: ending === 'invalid result' ? state : { ...state, localInputId: 'delegated-task' }, runs, controllers, sendAcp, parentProvider: 'codex', getNowMs: Date.now, boundedTimeoutMs: null,
+        ...state, params: ending === 'invalid result' ? state : { ...state, localInputId: 'delegated-task' }, runs, controllers, sendAcp, parentProvider: 'codex', getNowMs: () => now, boundedTimeoutMs: null,
         attachFollowUpInput: () => {
           stopObserving = observeRetainedExecutionRunTurns({ controller: ctrl, runId: state.runId }).dispose;
         },
@@ -128,7 +129,7 @@ describe('executeBoundedBackendRun', () => {
       });
       try {
         await boundary.waitForInputs(1);
-        if (ending !== 'invalid result') {
+        if (ending === 'person stops' || ending === 'Agent cancels after tool refusal') {
           if (ending === 'person stops') {
             await expect(cancelCurrentExecutionRunTurn({
               runId: state.runId, occurrenceId: occurrence.occurrence.occurrenceId, turnId: ctrl.currentInputTurn!.turnId,
@@ -151,9 +152,16 @@ describe('executeBoundedBackendRun', () => {
         boundary.complete('The tool checked the links.');
         await Promise.race([boundary.waitForInputs(2), run]);
         expect(boundary.inputs).toHaveLength(2);
+        now = 9_000;
         boundary.complete('The links work.');
-        await Promise.race([run, replyAttempted]);
-        expect(runs.get(state.runId)).toMatchObject({ status: 'failed', error: { code: 'invalid_output' } });
+        if (ending === 'invalid result of a message') {
+          await run;
+          expect(ctrl.lastInputTurn).toMatchObject({ state: 'failed', inputIds: ['delegated-task'],
+            error: { code: 'invalid_output' }, result: { value: 'The links work.' } });
+        } else {
+          await Promise.race([run, replyAttempted]);
+        }
+        expect(runs.get(state.runId)).toMatchObject({ status: 'failed', finishedAtMs: 9_000, error: { code: 'invalid_output' } });
       } finally {
         releaseReply();
         await run;
