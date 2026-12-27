@@ -10,6 +10,8 @@ import {
     recordSandboxCreditEntryInTx,
     recordHostedSandboxResourceInTx,
     readSandboxWalletInTx,
+    readSettledSandboxPurchasedBalanceInTx,
+    releaseHostedSandboxHold,
     reserveHostedSandboxLease,
     reserveHostedSandboxLeaseInTx,
     settleHostedSandboxLeaseInTx,
@@ -249,4 +251,129 @@ it.each([
         providerResourceId: 'one', resource: { machineId: 'one' }, startedAt }));
     await expect(inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: lease.managedMachineId, now: lease.expiresAt, env })))
         .resolves.toEqual({ expiresAt: new Date(lease.expiresAt.getTime() + 3600_000) });
+});
+
+const HOUR = 3600_000;
+const settledPurchased = (accountId: string, now: Date) => inTx(tx => readSettledSandboxPurchasedBalanceInTx(tx, accountId, now));
+const availablePurchased = async (accountId: string, now: Date) =>
+    (await inTx(tx => readSandboxWalletInTx(tx, { accountId, teamId: null }, none, now))).availablePurchased;
+
+/** A person with bought hours only, and one computer of one standard hour per hour. */
+async function createPurchasedComputer() {
+    const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const managedMachineId = randomUUID();
+    return {
+        accountId, managedMachineId,
+        buy: (credits: number, at: Date) => inTx(tx => recordSandboxCreditEntryInTx(tx, { key: randomUUID(), accountId, kind: 'purchased', credits, createdAt: at })),
+        start: async (at: Date) => {
+            const lease = await reserveHostedSandboxLease({ accountId, managedMachineId, provider: 'fly', resourceTier: 'large_4vcpu_8gb',
+                now: at, allowReopenHibernated: true });
+            return await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+                providerResourceId: 'one', resource: { machineId: 'one' }, startedAt: at }));
+        },
+        extend: (at: Date) => inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId, now: at })),
+        stop: async (at: Date) => {
+            const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId } });
+            return await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: at, status: 'hibernated' }));
+        },
+        debits: async () => (await db.sandboxCreditEntry.findMany({ where: { accountId, kind: 'adjustment', bucket: 'purchased' }, orderBy: { createdAt: 'asc' } }))
+            .map(({ credits, createdAt }) => [createdAt.toISOString(), credits]),
+    };
+}
+
+it('pays a later hour from credit bought after the start, and gives back what the last hour did not use', async () => {
+    const computer = await createPurchasedComputer();
+    const start = new Date('2027-01-10T08:00:00Z');
+    const at = (hours: number) => new Date(start.getTime() + hours * HOUR);
+    await computer.buy(1000, start);
+    await computer.start(start);
+    await computer.buy(1000, at(0.5));
+    await computer.extend(at(0.9));
+    expect(await availablePurchased(computer.accountId, at(0.9))).toBe(0);
+    await expect(computer.extend(at(0.95))).rejects.toMatchObject({ code: 'insufficient_credits' });
+    await computer.stop(at(1.25));
+    expect(await computer.debits()).toEqual([[start.toISOString(), -1000], [at(0.9).toISOString(), -250]]);
+    expect(await availablePurchased(computer.accountId, at(1.25))).toBe(750);
+    expect(await settledPurchased(computer.accountId, at(1.25))).toBe(750);
+});
+
+it('charges both hours in full when both were used, and a second start for itself', async () => {
+    const computer = await createPurchasedComputer();
+    const start = new Date('2027-01-10T08:00:00Z');
+    const at = (hours: number) => new Date(start.getTime() + hours * HOUR);
+    await computer.buy(1000, start);
+    await computer.start(start);
+    await computer.buy(1000, at(0.5));
+    await computer.extend(at(0.9));
+    await computer.stop(at(2));
+    expect(await settledPurchased(computer.accountId, at(2))).toBe(0);
+
+    await computer.buy(1000, at(5));
+    await computer.start(at(6));
+    await computer.buy(1000, at(6.5));
+    await computer.extend(at(6.9));
+    expect(await availablePurchased(computer.accountId, at(6.9))).toBe(0);
+    await computer.stop(at(7.5));
+    expect(await computer.debits()).toEqual([[start.toISOString(), -1000], [at(0.9).toISOString(), -1000],
+        [at(6).toISOString(), -1000], [at(6.9).toISOString(), -500]]);
+    expect(await availablePurchased(computer.accountId, at(7.5))).toBe(500);
+    expect(await settledPurchased(computer.accountId, at(7.5))).toBe(500);
+});
+
+it('takes an hour held after a purchase expired from the next purchase', async () => {
+    const computer = await createPurchasedComputer();
+    const expiry = new Date('2028-01-01T00:00:00Z');
+    const at = (hours: number) => new Date(expiry.getTime() + hours * HOUR);
+    await computer.buy(2500, new Date('2027-01-01T00:00:00Z'));
+    await computer.buy(1500, new Date('2027-06-01T00:00:00Z'));
+    await computer.start(at(-1));
+    // The first purchase ended with 1500 unused.
+    expect(await availablePurchased(computer.accountId, expiry)).toBe(1500);
+    await computer.extend(expiry);
+    expect(await availablePurchased(computer.accountId, expiry)).toBe(500);
+    await computer.stop(at(1));
+    expect(await availablePurchased(computer.accountId, at(1))).toBe(500);
+    expect(await settledPurchased(computer.accountId, at(1))).toBe(500);
+});
+
+it('lists only the purchased part of a hold, and nothing of one that was given back', async () => {
+    const computer = await createPurchasedComputer();
+    const start = new Date('2027-01-10T08:00:00Z');
+    const at = (hours: number) => new Date(start.getTime() + hours * HOUR);
+    await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: randomUUID(), accountId: computer.accountId, kind: 'included', credits: 1400, createdAt: start }));
+    await computer.start(start);
+    await computer.buy(1000, at(0.5));
+    await computer.extend(at(0.9));
+    expect(await availablePurchased(computer.accountId, at(0.9))).toBe(400);
+    await computer.stop(at(2));
+    expect(await computer.debits()).toEqual([[at(0.9).toISOString(), -600]]);
+
+    await reserveHostedSandboxLease({ accountId: computer.accountId, managedMachineId: computer.managedMachineId, provider: 'fly',
+        resourceTier: 'large_4vcpu_8gb', now: at(3), allowReopenHibernated: true });
+    expect(await availablePurchased(computer.accountId, at(3))).toBe(0);
+    await releaseHostedSandboxHold(computer.managedMachineId);
+    expect(await availablePurchased(computer.accountId, at(3))).toBe(400);
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: computer.managedMachineId } }))
+        .toMatchObject({ reservedCredits: 0, purchasedHolds: [] });
+});
+
+it('counts what an older Server held from the start, and later hours at their own time', async () => {
+    const computer = await createPurchasedComputer();
+    const start = new Date('2027-01-10T08:00:00Z');
+    const at = (hours: number) => new Date(start.getTime() + hours * HOUR);
+    await computer.buy(1000, start);
+    await computer.start(start);
+    await db.$executeRaw`UPDATE "HostedSandboxLease" SET "purchasedHolds" = NULL WHERE "managedMachineId" = ${computer.managedMachineId}`;
+    expect(await availablePurchased(computer.accountId, at(0.1))).toBe(0);
+    await computer.buy(1000, at(0.5));
+    await computer.extend(at(0.9));
+    expect(await availablePurchased(computer.accountId, at(0.9))).toBe(0);
+    await computer.stop(at(1.5));
+    expect(await computer.debits()).toEqual([[start.toISOString(), -1000], [at(0.9).toISOString(), -500]]);
+    expect(await settledPurchased(computer.accountId, at(1.5))).toBe(500);
+
+    await computer.start(at(3));
+    await db.$executeRaw`UPDATE "HostedSandboxLease" SET "purchasedHolds" = NULL WHERE "managedMachineId" = ${computer.managedMachineId}`;
+    await computer.stop(at(3.25));
+    expect((await computer.debits()).at(-1)).toEqual([at(3).toISOString(), -250]);
 });

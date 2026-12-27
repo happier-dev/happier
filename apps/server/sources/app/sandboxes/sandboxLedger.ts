@@ -91,13 +91,30 @@ function nextUtcDay(date: Date): Date {
 }
 
 type SandboxWalletEntryRow = Readonly<{ bucket: string; credits: number; createdAt: Date }>;
-const activeHoldSelect = { reservedCredits: true, includedReservedCredits: true, createdAt: true, startedAt: true, resourceTier: true } as const;
-type ActiveSandboxLeaseHoldRow = Readonly<{ reservedCredits: number; includedReservedCredits: number; createdAt: Date; startedAt: Date | null; resourceTier: string }>;
+const activeHoldSelect = { reservedCredits: true, includedReservedCredits: true, purchasedHolds: true, createdAt: true, startedAt: true, resourceTier: true } as const;
+type ActiveSandboxLeaseHoldRow = Readonly<{ reservedCredits: number; includedReservedCredits: number; purchasedHolds: Prisma.JsonValue; createdAt: Date; startedAt: Date | null; resourceTier: string }>;
 
 /** What a stay used of its hold until then. */
 function usedOfHold(lease: Pick<ActiveSandboxLeaseHoldRow, 'startedAt' | 'resourceTier' | 'reservedCredits'>, until: Date): number {
     const seconds = lease.startedAt ? Math.ceil(Math.max(0, until.getTime() - lease.startedAt.getTime()) / 1000) : 0;
     return Math.min(sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier), lease.reservedCredits);
+}
+
+const purchasedHoldsSchema = z.array(z.object({ at: z.iso.datetime(), credits: z.number().int().positive() }));
+
+/** The first `credits` of a lease's purchased holds, the oldest first, each at the time it was held. */
+function datePurchasedCredits(
+    lease: Pick<ActiveSandboxLeaseHoldRow, 'reservedCredits' | 'includedReservedCredits' | 'purchasedHolds' | 'createdAt'>, credits: number,
+): Array<{ credits: number; createdAt: Date }> {
+    const listed = purchasedHoldsSchema.parse(lease.purchasedHolds ?? []);
+    // An older Server lists no holds: what it held counts from the start.
+    const unlisted = lease.reservedCredits - lease.includedReservedCredits - listed.reduce((sum, hold) => sum + hold.credits, 0);
+    let left = credits;
+    return [{ at: lease.createdAt, credits: Math.max(0, unlisted) }, ...listed].flatMap(hold => {
+        const part = Math.min(left, hold.credits);
+        left -= part;
+        return part > 0 ? [{ credits: part, createdAt: new Date(hold.at) }] : [];
+    });
 }
 
 function computeSandboxWallet(
@@ -114,8 +131,8 @@ function computeSandboxWallet(
     const purchased = prepaidLotBalance([
         ...entries.filter(entry => entry.bucket === 'purchased')
             .map(entry => ({ amount: entry.credits, createdAt: entry.createdAt })),
-        ...active.map(lease => ({ amount: -(lease.reservedCredits - lease.includedReservedCredits),
-            createdAt: lease.createdAt })),
+        ...active.flatMap(lease => datePurchasedCredits(lease, lease.reservedCredits - lease.includedReservedCredits)
+            .map(hold => ({ amount: -hold.credits, createdAt: hold.createdAt }))),
     ], now);
     const availableIncluded = allowance.kind === 'unlimited' ? Infinity
         : included - active.reduce((sum, lease) =>
@@ -211,7 +228,10 @@ async function planHoldInTx(tx: Tx, input: Readonly<{
     const seconds = Math.min(limit, Math.floor(reservedCredits * 3600
         / (SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * resourceSizes[input.resourceTier].multiplier)));
     if (seconds <= 0) throw new SandboxCreditError('insufficient_credits');
-    return { reservedCredits, includedReservedCredits: Math.min(Math.max(wallet.availableIncluded, 0), reservedCredits), seconds };
+    const includedReservedCredits = Math.min(Math.max(wallet.availableIncluded, 0), reservedCredits);
+    const purchased = reservedCredits - includedReservedCredits;
+    return { reservedCredits, includedReservedCredits, seconds,
+        purchasedHolds: purchased > 0 ? [{ at: input.now.toISOString(), credits: purchased }] : [] };
 }
 
 /** Where an Account's hours come from each month: its plan and its Teams, or on a Home without plans what the operator set. The person's own is always first. */
@@ -291,7 +311,7 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{ man
     const expiresAt = new Date(Math.max(lease.expiresAt.getTime(), input.now.getTime()) + seconds * 1000);
     const changed = await tx.hostedSandboxLease.updateMany({ where: { id: lease.id, fenceToken: lease.fenceToken, status: 'running' }, data: {
         reservedCredits: { increment: hold.reservedCredits }, includedReservedCredits: { increment: hold.includedReservedCredits },
-        expiresAt,
+        purchasedHolds: [...purchasedHoldsSchema.parse(lease.purchasedHolds ?? []), ...hold.purchasedHolds], expiresAt,
     } });
     if (changed.count !== 1) throw new SandboxCreditError('lease_unavailable');
     return { expiresAt };
@@ -436,7 +456,7 @@ export async function beginHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
 /** Gives back the hours held for a computer nobody got. It stays an active one until its provider has deleted it. */
 export async function releaseHostedSandboxHold(managedMachineId: string): Promise<void> {
     await db.hostedSandboxLease.updateMany({ where: { managedMachineId, status: 'reserved', reservedCredits: { gt: 0 } },
-        data: { reservedCredits: 0, includedReservedCredits: 0 } });
+        data: { reservedCredits: 0, includedReservedCredits: 0, purchasedHolds: [] } });
 }
 
 /** Record an acquired resource before bootstrap, so failed-start cleanup can find it. */
@@ -460,6 +480,7 @@ export type LoadedHostedSandboxLeaseForSettlement = Readonly<{
     resourceTier: string;
     reservedCredits: number;
     includedReservedCredits: number;
+    purchasedHolds: Prisma.JsonValue;
     settledCredits: number;
     fenceToken: string;
     status: string;
@@ -547,9 +568,9 @@ export async function settleLoadedHostedSandboxLeaseInTx(
         until = usedBefore;
         if (isFirst) break;
     }
-    if (purchasedDebit > 0) {
-        entries.push({ key: `${keyBase}:purchased`, accountId: lease.accountId, teamId: lease.teamId, kind: 'adjustment',
-            bucket: 'purchased', credits: -purchasedDebit, createdAt: lease.createdAt });
+    for (const [index, { credits, createdAt }] of datePurchasedCredits(lease, purchasedDebit).entries()) {
+        entries.push({ key: index === 0 ? `${keyBase}:purchased` : `${keyBase}:purchased:${index}`, accountId: lease.accountId,
+            teamId: lease.teamId, kind: 'adjustment', bucket: 'purchased', credits: -credits, createdAt });
     }
     if (entries.length > 0) {
         if (options?.pendingEntries) {

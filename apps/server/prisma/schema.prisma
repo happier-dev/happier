@@ -1574,6 +1574,8 @@ model HostedSandboxLease {
     resource                Json?
     reservedCredits         Int
     includedReservedCredits Int
+    /// When each hold took purchased credit: `[{ at, credits }]`. Purchased credit not listed was held at `createdAt`.
+    purchasedHolds          Json?
     settledCredits          Int      @default(0)
     startedAt               DateTime?
     hibernatedAt            DateTime?
