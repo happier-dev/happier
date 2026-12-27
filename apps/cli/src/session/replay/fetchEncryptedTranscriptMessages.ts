@@ -108,8 +108,10 @@ type ConditionalTranscriptPageEntry = Readonly<{
 }>;
 const conditionalTranscriptPageCache = new Map<string, ConditionalTranscriptPageEntry>();
 
-export function resetEncryptedTranscriptMessagesHttpCacheForTests(): void {
+export function resetEncryptedTranscriptMessagesHttpCacheForTests(): number {
+  const retainedPages = conditionalTranscriptPageCache.size;
   conditionalTranscriptPageCache.clear();
+  return retainedPages;
 }
 
 function resolveTranscriptPageCacheKey(serverUrl: string, token: string, path: string): string {
@@ -160,7 +162,7 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
     const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path })
       ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
-    const cacheKey = !params.resolveAuthorizationHeaders
+    const cacheKey = afterSeq === undefined && !params.resolveAuthorizationHeaders
       ? resolveTranscriptPageCacheKey(serverUrl, params.token, path)
       : null;
     const cached = cacheKey ? conditionalTranscriptPageCache.get(cacheKey) : undefined;
