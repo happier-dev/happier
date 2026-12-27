@@ -179,6 +179,7 @@ describe('deployment role host admission', () => {
             return executor.execute(actionId, intent, { ...confirmed, originalActionEnvelope: envelope,
                 externalActionExecutionAuthorization: authorization });
         };
+        if (changedReceipt) accepted.rollbackOfDeploymentId = 'unapproved-receipt';
         const first = await execute(firstRequestId);
         const evidence = () => JSON.stringify({ first, reads, reserved, effects });
         if (requesterRole === 'reader') {
@@ -189,16 +190,22 @@ describe('deployment role host admission', () => {
             expect(effects).toBe(0);
             return;
         }
-        expect(first, evidence()).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
-        if (first.ok || !isRecord(first.details) || typeof first.details.reviewDigest !== 'string') throw new Error('Expected the Controller review');
-        expect(effects).toBe(0);
-        if (changedReceipt) accepted.rollbackOfDeploymentId = 'unapproved-receipt';
-        const confirmed = await execute('page-confirm', first.details.reviewDigest);
         if (changedReceipt) {
-            expect(confirmed).toMatchObject({ ok: false, errorCode: 'target_mismatch', effectAttempted: false });
+            expect(first, evidence()).toMatchObject({ ok: false, errorCode: 'target_mismatch', effectAttempted: false });
             expect(effects).toBe(0);
             return;
         }
+        if (rollback) {
+            // Going back to a retained version replaces no data, so one press runs it.
+            expect(first, evidence()).toMatchObject({ ok: true, result: { deploymentId: accepted.id } });
+            expect(reads).toEqual([{ account: requester, role: 'manager', environmentId }, { account: requester, role: 'reader', environmentId }]);
+            expect(effects).toBe(1);
+            return;
+        }
+        expect(first, evidence()).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+        if (first.ok || !isRecord(first.details) || typeof first.details.reviewDigest !== 'string') throw new Error('Expected the Controller review');
+        expect(effects).toBe(0);
+        const confirmed = await execute('page-confirm', first.details.reviewDigest);
         expect(confirmed, JSON.stringify({ confirmed, reads })).toMatchObject({ ok: true, result: { deploymentId: accepted.id } });
         expect(reads).toEqual([{ account: requester, role: 'manager', environmentId },
             { account: requester, role: 'manager', environmentId }, { account: requester, role: 'reader', environmentId }]);
