@@ -605,9 +605,12 @@ function projectOrphanedDeadDaemonSession(marker: DaemonSessionMarker): Orphaned
     ...(marker.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}) };
 }
 
-function isEndedMarkerRunner(marker: DaemonSessionMarker, identity?: LocalServiceProcessFact): boolean {
-  return Boolean(marker.hostedCommandEnded) || !isPidPresent(marker.pid)
-    || processGenerationProvesReuse(marker.processStartTimeMs, identity?.processStartTimeMs);
+function classifyMarkerRunner(
+  marker: DaemonSessionMarker,
+  identity?: LocalServiceProcessFact,
+): 'present' | 'ended' | 'pid_reused' {
+  if (marker.hostedCommandEnded || !isPidPresent(marker.pid)) return 'ended';
+  return processGenerationProvesReuse(marker.processStartTimeMs, identity?.processStartTimeMs) ? 'pid_reused' : 'present';
 }
 
 /** Reconnect consumes the same dead plain-runner evidence as cold startup. */
@@ -619,7 +622,7 @@ export async function readOrphanedDeadPlainRunnerMarkers(): Promise<readonly Orp
   );
   const orphans: OrphanedDeadDaemonSession[] = [];
   for (const marker of markers) {
-    if (!isEndedMarkerRunner(marker, identities.get(marker.pid))) continue;
+    if (classifyMarkerRunner(marker, identities.get(marker.pid)) === 'present') continue;
     const attachment = await readTerminalHostAttachmentState({ happyHomeDir: marker.happyHomeDir, sessionId: marker.happySessionId });
     if (attachment.status === 'absent') orphans.push(projectOrphanedDeadDaemonSession(marker));
   }
@@ -704,14 +707,17 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
       ...markers.filter(marker => !marker.hostedCommandEnded).map(marker => marker.pid),
       ...happyProcesses.map(processInfo => processInfo.pid),
     ]);
-    const processIdentityByPid = await (
+    const observedIdentities = await (
       params.readProcessIdentitiesByPidFn ?? readProcessIdentitiesByPid
     )([...processPids]);
     const aliveMarkers = [];
+    const markerlessRecoveryBlockedPidSet = new Set<number>();
     for (const marker of markers) {
-      if (!isEndedMarkerRunner(marker, processIdentityByPid.get(marker.pid))) {
+      const runner = classifyMarkerRunner(marker, observedIdentities.get(marker.pid));
+      if (runner === 'present') {
         aliveMarkers.push(marker);
       } else {
+        if (runner === 'pid_reused') markerlessRecoveryBlockedPidSet.add(marker.pid);
         const sessionId = normalizeSessionId(marker.happySessionId);
         const heldAgent = marker.heldAgentsV1?.find(agent => agent.role === 'primary');
         // The runner ended (its crash, or this daemon's predecessor's death) but its Agent is
@@ -785,6 +791,11 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
       happyProcesses,
       aliveMarkers,
     });
+    const processIdentityByPid = new Map<number, LocalServiceProcessFact>();
+    for (const pid of [...aliveMarkers.map(marker => marker.pid), ...happyProcessesForReattach.map(info => info.pid)]) {
+      const identity = observedIdentities.get(pid);
+      if (identity) processIdentityByPid.set(pid, identity);
+    }
     const { adopted } = await adoptSessionsFromMarkers({
       markers: aliveMarkers,
       happyProcesses: happyProcessesForReattach,
@@ -828,7 +839,7 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
         })
         .map((marker) => marker.pid),
     );
-    const markerlessRecoveryBlockedPidSet = new Set<number>([...adoptedPidSet, ...safetyBlockedMarkerPidSet]);
+    for (const pid of [...adoptedPidSet, ...safetyBlockedMarkerPidSet]) markerlessRecoveryBlockedPidSet.add(pid);
     const incompleteMarkerByPid = new Map(
       aliveMarkers
         .filter((marker) => {
