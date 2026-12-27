@@ -11,7 +11,8 @@ import {
 } from './normalizeBackendTargetKeys';
 import { createSessionCommandExecutor } from './createSessionCommandExecutor';
 import { normalizeSessionStartActionResults } from './sessionStartActionResults';
-import { formatCliActionFailureText, projectCliActionFailure } from './normalizeActionExecuteResult';
+import { formatCliActionFailureText, projectCliActionFailure, unwrapCliActionSuccessPayload } from './normalizeActionExecuteResult';
+import { tryHandleApprovalRequestCreated } from './tryHandleApprovalRequestCreated';
 
 /**
  * The one retained "start runs for selected Agent targets" workflow behind
@@ -120,6 +121,12 @@ export async function runBackendTargetStartWorkflow(
   const started = await executor.execute(workflow.actionId, composed.input, {
     defaultSessionId: sessionId,
   });
+  if (started.ok && await tryHandleApprovalRequestCreated({
+    envelopeKind: workflow.kind,
+    json,
+    result: unwrapCliActionSuccessPayload(started.result),
+    automationNotices: started.automationNotices,
+  })) return;
   const normalized = normalizeSessionStartActionResults(started);
 
   if (!normalized.ok) {
