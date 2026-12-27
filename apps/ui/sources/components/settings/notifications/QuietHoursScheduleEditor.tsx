@@ -9,6 +9,9 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { LocalTimeField, WeekdaysField } from '@/components/ui/dateTime/LocalScheduleFields';
 import { t } from '@/text';
+import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
 type Window = AttentionQuietHoursInput['windows'][number];
 
@@ -21,14 +24,18 @@ export function QuietHoursScheduleEditor(props: Readonly<{
 }>): React.ReactElement {
     const [draft, setDraft] = React.useState(() => ({ ...props.initial,
         windows: props.initial.windows.map(window => ({ ...window, ...(window.days ? { days: [...window.days] } : {}) })) }));
-    const [submitted, setSubmitted] = React.useState(false);
+    const [showErrors, setShowErrors] = React.useState(false);
     const [pending, setPending] = React.useState(false);
     const prefix = props.testIDPrefix;
+    const navigation = useNavigation();
+    const isDirty = retainDeep(props.initial, draft) !== props.initial;
+    useUnsavedDraftNavigationGuard({ navigation, isDirty, focused: isDirty,
+        onDiscard: props.onCancel, tag: 'notification-quiet-hours-draft' });
     const zoneValid = AttentionQuietHoursInputSchema.shape.timezone.safeParse(draft.timezone).success;
     const updateWindow = (index: number, window: Window) => setDraft(current => ({ ...current,
         windows: current.windows.map((value, at) => at === index ? window : value) }));
     const save = async () => {
-        setSubmitted(true);
+        setShowErrors(true);
         const parsed = AttentionQuietHoursInputSchema.safeParse(draft);
         if (!parsed.success || pending) return;
         setPending(true);
@@ -40,7 +47,8 @@ export function QuietHoursScheduleEditor(props: Readonly<{
             subtitle={t('settingsNotifications.quietHours.timezoneHint')}
             rightElement={<FieldTextInput testID={prefix + '-timezone'} value={draft.timezone}
                 accessibilityLabel={t('settingsNotifications.quietHours.timezone')}
-                autoCapitalize="none" editable={!pending} error={submitted && !zoneValid ? t('settingsNotifications.quietHours.invalidTimezone') : undefined}
+                autoCapitalize="none" editable={!pending} error={showErrors && !zoneValid ? t('settingsNotifications.quietHours.invalidTimezone') : undefined}
+                onBlur={() => { if (!zoneValid) setShowErrors(true); }}
                 onChangeText={timezone => setDraft(current => ({ ...current, timezone }))} />} />
         {draft.windows.map((window, index) => <React.Fragment key={index}>
             <Item title={t('settingsNotifications.quietHours.windowTitle', { number: index + 1 })}
@@ -50,11 +58,11 @@ export function QuietHoursScheduleEditor(props: Readonly<{
                     onPress={() => setDraft(current => ({ ...current, windows: current.windows.filter((_, at) => at !== index) }))} />} />
             <LocalTimeField title={t('settingsNotifications.quietHours.startTime')} value={window.startLocalTime}
                 testID={prefix + '-window-' + index + '-start'} disabled={pending}
-                invalid={submitted && !AttentionQuietHoursWindowInputSchema.shape.startLocalTime.safeParse(window.startLocalTime).success}
+                invalid={showErrors && !AttentionQuietHoursWindowInputSchema.shape.startLocalTime.safeParse(window.startLocalTime).success}
                 onChange={startLocalTime => updateWindow(index, { ...window, startLocalTime })} />
             <LocalTimeField title={t('settingsNotifications.quietHours.endTime')} value={window.endLocalTime}
                 testID={prefix + '-window-' + index + '-end'} disabled={pending}
-                invalid={submitted && !AttentionQuietHoursWindowInputSchema.shape.endLocalTime.safeParse(window.endLocalTime).success}
+                invalid={showErrors && !AttentionQuietHoursWindowInputSchema.shape.endLocalTime.safeParse(window.endLocalTime).success}
                 onChange={endLocalTime => updateWindow(index, { ...window, endLocalTime })} />
             <WeekdaysField days={window.days ?? []} disabled={pending} testID={prefix + '-window-' + index + '-days'}
                 onChange={days => updateWindow(index, { ...window, days })} />

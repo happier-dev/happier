@@ -22,7 +22,8 @@ import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { DEFAULT_NOTIFICATION_CHANNEL_TOPICS_V1 } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { loadNotificationsSettingsActionExecutorForTests, restoreNotificationsSettingsCatalog } from './notificationsSettingsCatalogTestHarness';
-import { clearActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { clearActiveUnsavedChangesGuard, runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import type { AlertButton } from '@/modal/types';
 import type { LiveActivityRemoteUpdateCapabilityDiagnostics } from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
 
 const nativePickerInstalled = vi.hoisted(() => ({ value: false }));
@@ -1407,6 +1408,60 @@ describe('NotificationsSettingsView', () => {
         await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
         expect(screen.findByTestId(prefix + '-window-0-start')?.props.value).toBe('23:00');
         expect(screen.findByTestId(prefix + '-timezone')?.props.value).toBe('UTC');
+    });
+
+    it('shows an invalid quiet-hours time zone on blur before Save', async () => {
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1,
+            quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '23:00', endLocalTime: '05:00' }] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        const id = 'settings-notifications-quiet-hours-account-editor-timezone';
+        await act(async () => screen.changeTextByTestId(id, 'QA/Invalid'));
+        expect(screen.findByTestId(id + '.error')).toBeNull();
+        await act(async () => screen.findByTestId(id)!.props.onBlur?.());
+        expect(screen.findByTestId(id + '.error')).not.toBeNull();
+        expect(screen.findByTestId(id)?.props.value).toBe('QA/Invalid');
+        await act(async () => screen.changeTextByTestId(id, 'Europe/Amsterdam'));
+        await act(async () => screen.findByTestId(id)!.props.onBlur?.());
+        expect(screen.findByTestId(id + '.error')).toBeNull();
+        expect(fixture!.settingsWrites).toEqual(settingsWritesBeforeControl);
+    });
+
+    it('guards Back for a changed quiet-hours draft and leaves a clean draft unprompted', async () => {
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1,
+            quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '23:00', endLocalTime: '05:00' }] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        const back = vi.fn<() => void>();
+        expect(await runGuardedNavigation(back, 'history')).toBe(true);
+        expect(back).toHaveBeenCalledOnce();
+        expect(modalAlertMock).not.toHaveBeenCalled();
+        back.mockClear();
+
+        const id = 'settings-notifications-quiet-hours-account-editor-timezone';
+        await act(async () => screen.changeTextByTestId(id, 'QA/Invalid'));
+        let leaving: true | Promise<boolean> | undefined;
+        await act(async () => { leaving = runGuardedNavigation(back, 'history'); });
+        expect(modalAlertMock).toHaveBeenCalledOnce();
+        expect(back).not.toHaveBeenCalled();
+        const buttons: AlertButton[] = modalAlertMock.mock.lastCall?.[2];
+        await act(async () => { buttons.find(button => button.style === 'cancel')!.onPress!(); });
+        expect(await leaving).toBe(false);
+        expect(screen.findByTestId(id)?.props.value).toBe('QA/Invalid');
+        expect(back).not.toHaveBeenCalled();
+
+        await act(async () => { leaving = runGuardedNavigation(back, 'history'); });
+        const discardButtons: AlertButton[] = modalAlertMock.mock.lastCall?.[2];
+        await act(async () => { discardButtons.find(button => button.style === 'destructive')!.onPress!(); });
+        expect(await leaving).toBe(true);
+        expect(back).toHaveBeenCalledOnce();
+        expect(fixture!.settingsWrites).toEqual(settingsWritesBeforeControl);
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        expect(screen.findByTestId(id)?.props.value).toBe('UTC');
     });
 
     it('clears a device schedule weekday restriction through the shared Every day choice', async () => {

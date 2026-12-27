@@ -438,6 +438,24 @@ describe('PromptDocEditorScreen', () => {
     } finally { flush.mockRestore(); await screen.unmount(); }
   });
 
+  it('leaves Save out of the departure prompt for a new prompt with only tags', async () => {
+    const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+    await home();
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
+    await act(async () => { screen.changeTextByTestId('promptDoc.tags', 'draft'); });
+    expect(screen.findByTestId('promptDoc.save')?.props.disabled).toBe(true);
+    let leaving: true | Promise<boolean> | undefined;
+    await act(async () => { leaving = runGuardedNavigation(navigation.back, 'history'); });
+    expect(modal.alert).toHaveBeenCalledOnce();
+    const buttons: import('@/modal/types').AlertButton[] = modal.alert.mock.lastCall?.[2];
+    expect(buttons.map(button => button.style)).toEqual(['destructive', 'cancel']);
+    await act(async () => { buttons.find(button => button.style === 'cancel')!.onPress!(); });
+    expect(await leaving).toBe(false);
+    expect(screen.findByTestId('promptDoc.tags')?.props.value).toBe('draft');
+    expect(navigation.back).not.toHaveBeenCalled();
+  });
+
   it('creates a real new draft and opens its saved document without an unsaved-navigation decision', async () => {
     const f = await home();
     const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);

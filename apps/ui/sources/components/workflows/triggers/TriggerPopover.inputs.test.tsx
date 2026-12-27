@@ -883,6 +883,51 @@ describe('Run a workflow trigger inputs', () => {
         });
     });
 
+    it.each(['attached', 'popover'] as const)('shows the cron field error on blur in the %s editor', async surface => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema } =
+            await import('@happier-dev/protocol/automations/automationSchedule');
+        const initial = { kind: 'schedule', schedule: null, expression: '0 9 * * 1-5', timezone: 'UTC' } as const;
+        const checked: string[] = [];
+        home.answer(serverId, 'POST /v3/automations/query', { select: raw => {
+            const { proposedSchedule } = AutomationSchedulePreviewRequestSchema.parse(raw);
+            if (proposedSchedule.kind !== 'cron') throw new Error('Expected a cron preview');
+            checked.push(proposedSchedule.scheduleExpr);
+            return { body: AutomationSchedulePreviewResultSchema.parse(proposedSchedule.scheduleExpr === 'broken-cron'
+                ? { status: 'invalid_schedule' } : { status: 'ready', nextRunAt: Date.now() + 3_600_000 }) };
+        } });
+        function AttachedSchedule() {
+            const [when, setWhen] = React.useState<React.ComponentProps<typeof WorkflowTriggerBlock>['when']>(initial);
+            return <WorkflowTriggerBlock testID="cron-preview" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null}
+                onChangeWhen={setWhen} />;
+        }
+        const screen = await renderScreen(surface === 'attached' ? <AttachedSchedule /> :
+            <TriggerPopover testID="cron-preview" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when: initial, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>(async () => {})} />);
+        const input = (value: string) => screen.findByProps({ accessibilityLabel: 'workflows.triggers.popover.expression', value });
+        const isInvalid = (value: string) => screen.findAll(node => node.props.value === value
+            && node.props.accessibilityLabel === 'workflows.triggers.popover.expression'
+            && node.props['aria-invalid'] === true).length > 0;
+        const invalid = 'workflows.triggers.popover.invalidSchedule';
+        await act(async () => input(initial.expression).props.onChangeText('broken-cron'));
+        expect(checked).not.toContain('broken-cron');
+        expect(isInvalid('broken-cron')).toBe(false);
+        await act(async () => input('broken-cron').props.onBlur());
+        await waitForHomeGovernance(() => expect(checked).toContain('broken-cron'));
+        await vi.waitFor(() => {
+            expect(isInvalid('broken-cron')).toBe(true);
+            expect(screen.getTextContent()).toContain(invalid);
+        });
+        await act(async () => input('broken-cron').props.onChangeText('0 10 * * 1-5'));
+        await act(async () => input('0 10 * * 1-5').props.onBlur());
+        await waitForHomeGovernance(() => expect(checked).toContain('0 10 * * 1-5'));
+        expect(isInvalid('0 10 * * 1-5')).toBe(false);
+        expect(screen.getTextContent()).not.toContain(invalid);
+    });
+
     it('stops promising the saved occurrence when the schedule draft changes', async () => {
         const screen = await renderScreen(<TriggerPopover testID="schedule-preview" anchorRef={React.createRef()}
             onRequestClose={vi.fn()} whenKinds={['schedule', 'pluginEvent']} sessionId={null}

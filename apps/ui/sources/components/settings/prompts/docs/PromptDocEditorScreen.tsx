@@ -440,7 +440,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     navigation,
     isDirty: dirty,
     onDiscard: discard,
-    onSave: save,
+    onSave: canSave ? save : undefined,
     onLeave: leave,
     onBack: returnToTeam ? backToTeam : undefined,
     tag: 'PromptDocEditorScreen.leave',

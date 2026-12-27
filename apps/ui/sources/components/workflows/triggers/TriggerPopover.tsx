@@ -596,9 +596,12 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         : preview?.status === 'ready' ? preview.nextRunAt : null;
     const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRunAt, nowMs), [nextRunAt]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, nextRunAt !== null && props.pushedPage === undefined);
-    const subtitle = nextRunAt === null ? preview?.status === 'invalid_schedule' ? t('workflows.triggers.popover.invalidSchedule')
-        : preview?.status === 'failed' ? preview.message
-            : preview?.status === 'loading' ? t('common.loading') : props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
+    const scheduleError = preview?.status === 'invalid_schedule' ? t('workflows.triggers.popover.invalidSchedule') : null;
+    const cronError = displayedWhen.kind === 'schedule' && displayedWhen.schedule === null
+        && displayedTrigger?.kind === 'schedule' && displayedTrigger.schedule.kind === 'cron' ? scheduleError : null;
+    const previewSubtitle = preview?.status === 'failed' ? preview.message
+        : preview?.status === 'loading' ? t('common.loading') : cronError === null ? scheduleError : null;
+    const subtitle = nextRunAt === null ? previewSubtitle ?? props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
         time: formatNextScheduledRunTime(nextRunAt, enabled, nowMs, scheduleUnchanged ? presentScheduleHold(props.savedScheduleHold, nextRunAt, nowMs) : null),
     });
     const failureMessage = props.submitRefusal ?? (failure === null ? null : failure.code === 'legacy_conversion_unsupported'
@@ -774,7 +777,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 mode="info" title={t('workflows.triggers.card.howOften')}
                                 detail={t('workflows.triggers.card.howOftenKind.thisTurn')} showChevron={false} /> : null}
                             {!props.manual && displayedWhen.kind === 'schedule' ? <ScheduleRows testID={props.testID}
-                                currentUiContextCommandScope={commandScope} when={displayedWhen}
+                                currentUiContextCommandScope={commandScope} when={displayedWhen} cronError={cronError}
                                 recurringTimezoneFixed={props.recurringScheduleTimezone !== undefined}
                                 onChange={next => setWhen(next.kind === 'schedule' && next.once === undefined && when.kind === 'schedule'
                                     && props.recurringScheduleTimezone ? { ...next, timezone: when.timezone } : next)} /> : null}
@@ -933,6 +936,7 @@ export function ScheduleRows(props: Readonly<{
     currentUiContextCommandScope?: string;
     recurringTimezoneFixed?: boolean;
     recurringOnly?: boolean;
+    cronError?: string | null;
     testID: string;
     when: Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
     onChange: (next: TriggerWhenValue) => void;
@@ -992,7 +996,8 @@ export function ScheduleRows(props: Readonly<{
         return <>{repeatRow}<FieldValueItem
             accessoryLayout={accessoryLayout} testID={`${props.testID}-expression`}
             title={t('workflows.triggers.popover.expression')}
-            value={when.expression} monospace autoCapitalize="none" onCommit={commands.commitExpression} />{timezoneRow}</>;
+            value={when.expression} monospace autoCapitalize="none" error={props.cronError}
+            onCommit={commands.commitExpression} />{timezoneRow}</>;
     }
     return (
         <>

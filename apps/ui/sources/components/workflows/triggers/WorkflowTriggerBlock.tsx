@@ -831,15 +831,14 @@ function ScheduleTrackRows(
     readNextRefresh,
     nextRunAt !== null,
   );
+  const scheduleError = proposed?.status === 'invalid_schedule' ? t('workflows.triggers.popover.invalidSchedule') : null;
   const next =
     nextRunAt !== null
       ? t('workflows.triggers.popover.nextOccurrence', {
           time: formatNextScheduledRunTime(nextRunAt, true, nowMs,
             props.savedNextRunAt !== undefined ? presentScheduleHold(props.savedScheduleHold, nextRunAt, nowMs) : null),
         })
-      : proposed?.status === 'invalid_schedule'
-        ? t('workflows.triggers.popover.invalidSchedule')
-        : null;
+      : scheduleError;
   return (
     <>
       <TrackRow
@@ -966,6 +965,7 @@ function ScheduleTrackRows(
             label={t('workflows.triggers.popover.expression')}
             value={when.expression}
             monospace
+            error={scheduleError}
             onCommit={commands.commitExpression}
           />
         </TrackRow>
