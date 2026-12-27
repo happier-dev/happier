@@ -346,6 +346,40 @@ describe('Store → My listings', () => {
     }
   });
 
+  it('saves and reopens restricted listing metadata with the same status and version', async () => {
+    const publisherListings = [listing({ status: 'restricted', restrictionReason: 'Copyright review' })];
+    const { screen, writes } = await open('warm-paper', false, undefined, publisherListings);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.edit.title')).not.toBeNull());
+      await screen.pressByTestIdAsync('store.mine.details.edit.title');
+      await act(async () => screen.changeTextByTestId('store.mine.details.title', 'Warm Paper Revised'));
+      await screen.pressByTestIdAsync('store.mine.details.edit.summary');
+      await act(async () => screen.changeTextByTestId('store.mine.details.summary', 'Corrected description.'));
+      await screen.pressByTestIdAsync('store.mine.details.save');
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull());
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({
+        method: 'PATCH',
+        path: '/v1/community-index/listings/warm-paper',
+        body: { title: 'Warm Paper Revised', summary: 'Corrected description.' },
+      });
+    } finally {
+      await screen.unmount();
+      await disposeServedHome();
+    }
+
+    const { screen: reopened } = await open('warm-paper', false, undefined, publisherListings);
+    try {
+      await vi.waitFor(() => expect(reopened.getTextContent()).toContain('Warm Paper Revised'));
+      expect(reopened.getTextContent()).toContain('Corrected description.');
+      expect(reopened.getTextContent()).toContain('Copyright review');
+      expect(reopened.findByTestId('store.mine.version.6.current')).not.toBeNull();
+      expect(reopened.findByTestId('store.mine.detail.openListing')).toBeNull();
+    } finally {
+      await reopened.unmount();
+    }
+  });
+
   it.each([false, true])('sends an appeal from the restricted listing page (Account Service: %s)', async (remote) => {
     const { screen, writes } = await open('pricing-page-kit', remote);
     try {
@@ -355,11 +389,6 @@ describe('Store → My listings', () => {
       expect(
         screen.getTextContent(screen.findByTestId('store.mine.restricted')!),
       ).toContain('A copyright notice from Northwind Studio.');
-      // A restricted listing's details can't change until an operator restores it.
-      expect(
-        screen.findByTestId('store.mine.details.save')?.props.disabled,
-      ).toBe(true);
-      expect(screen.findByTestId('store.mine.details.edit.title')).toBeNull();
       await screen.pressByTestIdAsync('store.mine.appeal');
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.appeal.details')).not.toBeNull(),

@@ -590,7 +590,7 @@ function ListingDetail(
     setDraft(current => ({ ...current, gallery: change(current.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
     setSave(current => current.kind === 'saving' ? current : { kind: 'idle' });
   }, []);
-  const editable = listing.status === 'live' && save.kind !== 'saving';
+  const editable = (listing.status === 'live' || listing.status === 'restricted') && save.kind !== 'saving';
   const patch = patchOf(listing, draft);
   const current = currentVersion(listing);
   const live = listing.status === 'live';
