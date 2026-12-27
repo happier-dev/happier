@@ -21,6 +21,7 @@ import { estimateTokensV1 } from '../../../capabilities/estimateTokensV1.js';
 import { readSkillLibraryCatalog } from './readSkillLibraryCatalog.js';
 import { listArtifactHeadersV1 } from '../../../artifacts/artifactListSelectionV1.js';
 import { createSkillsUpdateTracker } from '../../../registries/updates/skillsUpdateTrackerV1.js';
+import { createRegistryUpdateCheck } from '../../../registries/updates/registryUpdateCheckV1.js';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '../../../actions/actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../../approvals/approvalRequestV1.js';
 import { prepareArtifactHeaderForBodyV1, prepareArtifactHeaderForRevisionV1 } from '../../../artifacts/artifactHeaderRestorationV1.js';
@@ -1111,6 +1112,52 @@ describe('skill library Actions', () => {
     const resolved = SkillReadResultV1Schema.parse(await readSkillInLibrary({ store: h.store, request: { skillId } }));
     expect(resolved.skillMd).toBe(markdown + '\nUpstream');
     expect(readSkillLockV1(h.artifacts.get(skillId)!.header).importedDigest).not.toBe(before.importedDigest);
+  });
+  it.each(['symlink', 'missing document', 'unexpected failure'] as const)('applies the next automatic Skill update after one is refused (%s)', async refusal => {
+    const initial = '1'.repeat(40), latest = '2'.repeat(40);
+    let head = initial;
+    const source: RegistrySourceDescriptorV1 = { id: 'repo', title: 'Repo', format: 'git', kinds: ['skill'], url: 'https://github.com/a/b',
+      enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
+    const bytesAt = (url: string) => new TextEncoder().encode(markdown + (url.includes(latest) ? '\nUpstream' : ''));
+    // GitHub HTTP is the external boundary; the refusal comes from the real registry and Skill owners.
+    const http: RegistryHttpV1 = {
+      getJson: async url => {
+        if (url.includes('/commits/')) return { ok: true, fetchedAt: 1, value: { sha: url.endsWith('/HEAD') ? head : url.split('/').at(-1) } };
+        const bytes = bytesAt(url), sha = computeGitTreeShaV1([{ path: 'SKILL.md', unixMode: 0o644, bytes }]);
+        return { ok: true, fetchedAt: 1, value: { sha: 'root', tree: ['first', 'second'].flatMap(path => [{ path, mode: '040000', type: 'tree', sha },
+          { path: `${path}/SKILL.md`, mode: '100644', type: 'blob', sha: computeGitBlobShaV1(bytes), size: bytes.length },
+          ...(refusal === 'symlink' && path === 'first' && url.includes(latest) ? [{ path: 'first/link', mode: '120000', type: 'blob', sha: 'link' }] : [])]) } };
+      },
+      getText: async url => {
+        if (url.includes(`${latest}/first/`)) {
+          if (refusal === 'missing document') return { ok: false, status: { state: 'not_found' } };
+          if (refusal === 'unexpected failure') throw new Error('unexpected failure');
+        }
+        return { ok: true, fetchedAt: 1, value: new TextDecoder().decode(bytesAt(url)) };
+      },
+      getBytes: async url => ({ ok: true, fetchedAt: 1, value: bytesAt(url) }),
+    };
+    const h = harness(createRegistryHostV1({ host: 'node', http, readSources: async () => [source] })), caller = { surface: 'ui' as const };
+    for (const [index, itemId] of ['first', 'second'].entries()) {
+      await h.execute('skills.install', { source: { kind: 'registry', sourceId: source.id, itemId, version: initial } }, caller);
+      await h.execute('skills.update', { skillId: `skill-${index + 1}`, expectedRevision: '1:1', updatePolicy: 'auto' }, caller);
+    }
+    head = latest;
+    const checker = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ execute: h.execute, surface: 'ui' })],
+      ctx: { http }, readSources: async () => [source] });
+    if (refusal === 'unexpected failure') {
+      await expect(checker.checkNow()).rejects.toThrow('unexpected failure');
+      return;
+    }
+    expect((await checker.checkNow()).results).toMatchObject([
+      { key: 'skill-1', upstream: { state: 'update_available' } }, { key: 'skill-2', upstream: { state: 'update_available' } }]);
+    const listed = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, caller)).items;
+    expect(listed.find(item => item.skillId === 'skill-1')).toMatchObject({ upstream: { state: 'update_available' } });
+    expect(listed.find(item => item.skillId === 'skill-2')).toMatchObject({ upstream: { state: 'current' } });
+    expect(SkillReadResultV1Schema.parse(await readSkillInLibrary({ store: h.store, request: { skillId: 'skill-2' } })).skillMd).toBe(markdown + '\nUpstream');
+    // The refused one is offered again by the next check, which still completes.
+    expect((await checker.checkNow()).results).toMatchObject([
+      { key: 'skill-1', upstream: { state: 'update_available' } }, { key: 'skill-2', upstream: { state: 'current' } }]);
   });
   it('keeps a file kept in one update through the next automatic update', async () => {
     const { initial, latest, third, source, registry } = gitRegistryHarness();

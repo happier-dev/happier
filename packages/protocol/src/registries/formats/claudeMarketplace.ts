@@ -1,10 +1,10 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { createGitHubRegistryOperationV1, githubRegistryAdapterV1, readGitHubRepositoryV1, registryRelativePathV1 } from './github.js';
-import type { RegistryDetectedSourceV1, RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpResultV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
+import type { RegistryDetectedSourceV1, RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpResultV1, RegistryLatestRefV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
 import { REGISTRY_FORMAT_KINDS_V1, type RegistrySourceV1 } from '../registrySourcesV1.js';
 import { RegistryVendorPluginSummaryV1Schema } from '../registryItemsV1.js';
-import type { RegistryContentRefV1, RegistryItemSummaryV1, RegistryRemoteProvenanceV1, RegistrySkillItemV1, RegistryVendorPluginSummaryV1 } from '../registryItemsV1.js';
-import { RegistryFetchErrorV1, type RegistrySourceStatusV1 } from '../registryListV1.js';
+import type { RegistryItemSummaryV1, RegistryRemoteProvenanceV1, RegistrySkillItemV1, RegistryVendorPluginSummaryV1 } from '../registryItemsV1.js';
+import { RegistryFetchErrorV1, settleRegistryEntryV1, type RegistrySourceStatusV1 } from '../registryListV1.js';
 import { normalizePluginGitRepositoryUrl, PluginGitCatalogSourceV1Schema, PluginGitCommitV1Schema } from '../../plugins/sourceSpecV1.js';
 import { PluginWorkflowContributionV1Schema } from '../../plugins/contributions/workflowDeclarationV1.js';
 
@@ -229,24 +229,24 @@ return {
   },
   read,
   async latest(ctx,items,options){
-    const result=new Map<string,RegistryContentRefV1|'removed'>();
+    const result=new Map<string,RegistryLatestRefV1>();
     if(!items.length)return result;
     const source:RegistrySourceV1=options?.source??{id:items[0]!.sourceId,title:items[0]!.sourceUrl,format:'claude-marketplace',kinds:['skill'],url:items[0]!.sourceUrl,enabled:true,addedAt:0};
     const catalog=await plugins(ctx,source);
     const groups=new Map<string,{source:RegistrySourceV1;items:{original:string;provenance:RegistryRemoteProvenanceV1}[]}>();
     for(const item of items){
-      const slash=item.itemId.indexOf('/'),name=item.itemId.slice(0,slash);
-      if(slash<1)throw new RegistryFetchErrorV1({state:'invalid_source'});
-      const plugin=catalog.items.find(plugin=>plugin.name===name);
-      if(!plugin){
-        if(catalog.declaredNames.has(name))throw new RegistryFetchErrorV1({state:'invalid_source'});
-        result.set(item.itemId,'removed');continue;
-      }
-      const target=pluginSource(catalog.source,plugin,catalog.repo);
-      if(!target||item.ref.kind!=='gitTree')throw new RegistryFetchErrorV1({state:'invalid_source'});
+      const selected=await settleRegistryEntryV1(()=>{
+        const slash=item.itemId.indexOf('/'),name=item.itemId.slice(0,slash);
+        const plugin=slash<1?undefined:catalog.items.find(plugin=>plugin.name===name);
+        if(slash>0&&!plugin&&!catalog.declaredNames.has(name))return 'removed' as const;
+        const target=plugin&&pluginSource(catalog.source,plugin,catalog.repo);
+        if(!target||item.ref.kind!=='gitTree')throw new RegistryFetchErrorV1({state:'invalid_source'});
+        return {target,path:registryRelativePathV1([target.path,item.itemId.slice(slash+1)].filter(Boolean).join('/'))};
+      });
+      if(selected==='removed'||selected instanceof RegistryFetchErrorV1){result.set(item.itemId,selected);continue;}
+      const {target,path}=selected;
       const key=JSON.stringify([target.url,target.ref??'']);
       const group=groups.get(key)??{source:{...target,path:''},items:[]};
-      const path=registryRelativePathV1([target.path,item.itemId.slice(slash+1)].filter(Boolean).join('/'));
       group.items.push({original:item.itemId,provenance:{...item,sourceUrl:target.url,itemId:path}});groups.set(key,group);
     }
     // The resolved plugin may be hosted elsewhere; its URL never becomes the
@@ -255,8 +255,9 @@ return {
       getJson:url=>ctx.http.getJson(url,{source}),getText:url=>ctx.http.getText(url,{source}),getBytes:url=>ctx.http.getBytes(url,{source}),
     }};
     for(const group of groups.values()){
-      const latest=await github.latest(scoped,group.items.map(item=>item.provenance),{source:group.source});
-      for(const item of group.items){const ref=latest.get(item.provenance.itemId);if(ref!==undefined)result.set(item.original,ref);}
+      // Each group is one plugin repository: its refusal says nothing about the others.
+      const latest=await settleRegistryEntryV1(()=>github.latest(scoped,group.items.map(item=>item.provenance),{source:group.source}));
+      for(const item of group.items){const ref=latest instanceof RegistryFetchErrorV1?latest:latest.get(item.provenance.itemId);if(ref!==undefined)result.set(item.original,ref);}
     }
     return result;
   },

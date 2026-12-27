@@ -1,6 +1,6 @@
 import type { RegistryContentRefV1, RegistryItemV1 } from '../registryItemsV1.js';
-import { RegistryFetchErrorV1, type RegistryListPageV1 } from '../registryListV1.js';
-import type { RegistryFormatAdapterV1, RegistryFetchContextV1 } from './registryFormatAdapterV1.js';
+import { RegistryFetchErrorV1, settleRegistryEntryV1, type RegistryListPageV1 } from '../registryListV1.js';
+import type { RegistryFormatAdapterV1, RegistryFetchContextV1, RegistryLatestRefV1 } from './registryFormatAdapterV1.js';
 import { normalizeComposeTemplateV1, templateRecordV1, type TemplateDiagnosticV1 } from './composeTemplateNormalizationV1.js';
 import { readGitHubRepositoryV1, registryRelativePathV1 } from './github.js';
 import { appCatalogContentRefV1, appCatalogFileUrlV1, appCatalogRefVersionV1, appCatalogSummaryV1, appCatalogTreeRefV1,
@@ -137,7 +137,7 @@ export const composeCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
     });
   },
   async latest(ctx, items, options) {
-    const result = new Map<string, RegistryContentRefV1 | 'removed'>();
+    const result = new Map<string, RegistryLatestRefV1>();
     if (!items.length) return result;
     const source = options?.source;
     if (!source) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
@@ -149,19 +149,20 @@ export const composeCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
     const tree = location.repo ? await readAppCatalogTreeV1(ctx, location) : undefined;
     for (const item of demanded) {
       if (result.has(item.itemId)) continue;
-      const listing = index.get(item.itemId)!;
-      if (listing.diagnostics.length) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-      const path = bodyPath(location, item.itemId, listing.metadata);
-      if (!tree) {
-        // HTTP catalogs have no Git blob metadata. Hash only the demanded raw
-        // body through the same selected-file reader and pin owner as read().
-        const selected = await readSelected(ctx, location, path);
-        result.set(item.itemId, appCatalogContentRefV1(location, [{ path: selected.path, content: selected.document }]));
-        continue;
-      }
-      const selected = tree.has(path) ? path : path.endsWith('.yaml') ? path.replace(/\.yaml$/, '.yml') : path;
-      const blobSha = tree.get(selected);
-      result.set(item.itemId, blobSha ? appCatalogTreeRefV1(location, [{ path: selected, blobSha }]) : 'removed');
+      result.set(item.itemId, await settleRegistryEntryV1(async () => {
+        const listing = index.get(item.itemId)!;
+        if (listing.diagnostics.length) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+        const path = bodyPath(location, item.itemId, listing.metadata);
+        if (!tree) {
+          // HTTP catalogs have no Git blob metadata. Hash only the demanded raw
+          // body through the same selected-file reader and pin owner as read().
+          const selected = await readSelected(ctx, location, path);
+          return appCatalogContentRefV1(location, [{ path: selected.path, content: selected.document }]);
+        }
+        const selected = tree.has(path) ? path : path.endsWith('.yaml') ? path.replace(/\.yaml$/, '.yml') : path;
+        const blobSha = tree.get(selected);
+        return blobSha ? appCatalogTreeRefV1(location, [{ path: selected, blobSha }]) : 'removed';
+      }));
     }
     return result;
     });

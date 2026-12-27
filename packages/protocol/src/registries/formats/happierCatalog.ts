@@ -214,7 +214,8 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
     const response = await acquireCatalog(ctx, source);
     if (isHappierCatalogV1Envelope(response.value)) {
       const catalog = parseHappierCatalogV1(response.value);
-      const versions = new Map(catalog.items.map(({ summary }) => [summary.itemId, summary.version]));
+      const versions = new Map(catalog.items.filter(({ summary }) => !options.kind || summary.kind === options.kind)
+        .map(({ summary }) => [summary.itemId, summary.version]));
       for (const { itemId } of items) {
         const version = versions.get(itemId);
         if (version) result.set(itemId, { kind: 'version', version });
@@ -232,9 +233,9 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
     const groups = new Map<string, { source: RegistrySourceV1; adapter: RegistryFormatAdapterV1;
       items: { catalogId: string; provenance: RegistryRemoteProvenanceV1 }[] }>();
     for (const item of items) {
-      const theme = catalog.themes?.find(entry => entry.itemId === item.itemId);
+      const theme = !options.kind || options.kind === 'theme' ? catalog.themes?.find(entry => entry.itemId === item.itemId) : undefined;
       if (theme) { result.set(item.itemId, { kind: 'version', version: theme.version }); continue; }
-      const matches = catalog.picks.filter(pick => pickItemId(pick) === item.itemId);
+      const matches = catalog.picks.filter(pick => pickItemId(pick) === item.itemId && (!options.kind || pick.kind === options.kind));
       if (matches.length === 0) { result.set(item.itemId, 'removed'); continue; }
       const pick = matches.length === 1 ? matches[0] : undefined;
       const adapter = pick && targetAdapter(pick);

@@ -740,9 +740,10 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         if ((args.kind === undefined || args.kind === 'theme') && deps.readThemeUpdateItems) {
           const readThemeItems = deps.readThemeUpdateItems;
           const checkThemes = async () => {
-            const items = (await readThemeItems()).filter(item => !args.keys || args.keys.includes(item.key));
+            const items = (await readThemeItems()).filter(item => !args.keys || args.keys.includes(item.key))
+              .map(item => ({ ...item, kind: 'theme' as const }));
             const sources = await deps.readSources();
-            const observations = await checkRegistryUpstreamV1(ctx, { sources, items, admitSource: deps.admitSource,
+            const observations = await checkRegistryUpstreamV1(ctx, { sources, items, admitSource: source => admitSource(source, ctx),
               readLatest: async (source, installed, readDirect) => {
                 try {
                   return await withFetchPlacement(source, { op: 'read' }, async placement => {

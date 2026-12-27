@@ -249,6 +249,17 @@ describe('Open VSX theme acquisition through the registry host', () => {
     expect([...result.values()].map(value => value.state)).toEqual(['update_available', 'update_available']);
     expect(f.calls).toHaveLength(1);
   });
+  it('keeps the update of one installed package when another package is gone', async () => {
+    const f = await fixture(); f.setLatest('2.0.0');
+    const http: RegistryHttpV1 = { ...f.http, getJson: async url => url.includes('/sample/gone/')
+      ? { ok: false, status: { state: 'not_found' } } : f.http.getJson(url) };
+    const items = ['sample/gone', 'sample/palette'].map(itemId => ({ key: itemId, provenance: { sourceId: source.id, sourceUrl: source.url,
+      format: 'open-vsx' as const, itemId, ref: { kind: 'version' as const, version: '1.0.0' }, importedAt: 1 } }));
+    expect(Object.fromEntries(await checkRegistryUpstreamV1({ http }, { sources: [source], items }))).toEqual({
+      'sample/gone': { state: 'unchecked', reason: { state: 'not_found' } },
+      'sample/palette': { state: 'update_available', latest: { kind: 'version', version: '2.0.0' } },
+    });
+  });
   it('routes theme updates through client-owned installed provenance', async () => {
     const f = await fixture(); f.setLatest('2.0.0');
     const provenance = { sourceId: source.id, sourceUrl: source.url, format: 'open-vsx' as const, itemId: 'sample/palette', ref: { kind: 'version' as const, version: '1.0.0' }, importedAt: 1 };

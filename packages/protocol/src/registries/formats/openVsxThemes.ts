@@ -2,11 +2,11 @@ import { z } from '../../zodRuntimePolicy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { VS_CODE_THEME_IMPORT_ADAPTER, resolveVsCodeThemeIncludes, ThemeImportIssueError } from '../../account/settings/themeProfileExternalThemeImportVsCode.js';
-import { RegistryFetchErrorV1 } from '../registryListV1.js';
-import { admitRegistryThemeItemV1, type RegistryItemSummaryV1, type RegistryContentRefV1 } from '../registryItemsV1.js';
+import { RegistryFetchErrorV1, settleRegistryEntryV1 } from '../registryListV1.js';
+import { admitRegistryThemeItemV1, type RegistryItemSummaryV1 } from '../registryItemsV1.js';
 import type { RegistryThemeListingV1, RegistryThemeFaceV1 } from '../registryThemeV1.js';
 import { OpenVsxThemePackageV1Schema, RegistryThemeContentUrlV1Schema } from '../registryThemeV1.js';
-import type { RegistryFormatAdapterV1, RegistryFetchContextV1 } from './registryFormatAdapterV1.js';
+import type { RegistryFormatAdapterV1, RegistryFetchContextV1, RegistryLatestRefV1 } from './registryFormatAdapterV1.js';
 import type { RegistrySourceV1 } from '../registrySourcesV1.js';
 
 const nonempty = () => z.string().check(z.minLength(1));
@@ -151,13 +151,13 @@ export const openVsxThemesRegistryAdapterV1: RegistryFormatAdapterV1 = {
   async latest(ctx, items, options) {
     if (!options?.source) throw invalid();
     const source = options.source;
-    const result = new Map<string, RegistryContentRefV1 | 'removed'>();
-    await Promise.all([...new Set(items.map(item => item.itemId))].map(async itemId => {
+    const result = new Map<string, RegistryLatestRefV1>();
+    await Promise.all([...new Set(items.map(item => item.itemId))].map(async itemId => result.set(itemId, await settleRegistryEntryV1(async () => {
       const response = await json(ctx, source, api(source, `${selectedPath(itemId)}/latest`));
       const detail = parse(detailSchema, response.value);
       if (`${detail.namespace}/${detail.name}` !== itemId) throw invalid();
-      result.set(itemId, { kind: 'version', version: detail.version });
-    }));
+      return { kind: 'version' as const, version: detail.version };
+    }))));
     return result;
   },
 };

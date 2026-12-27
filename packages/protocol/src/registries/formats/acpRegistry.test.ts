@@ -183,6 +183,6 @@ describe('ACP Registry through the registered host reader', () => {
       ['goose', { kind: 'version', version: '1.54.0' }], ['removed', 'removed'],
     ]));
     const corrupt = context({ version: '1.0.0', agents: [{ ...ACP_REGISTRY_V1_FIXTURE.agents[2], version: null }] });
-    await expect(acpRegistryAdapterV1.latest({ http: corrupt.http }, [provenance('goose')])).rejects.toMatchObject({ status: { state: 'invalid_source' } });
+    expect((await acpRegistryAdapterV1.latest({ http: corrupt.http }, [provenance('goose')])).get('goose')).toMatchObject({ status: { state: 'invalid_source' } });
   });
 });

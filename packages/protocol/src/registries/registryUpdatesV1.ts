@@ -1,7 +1,7 @@
 import type { RegistryHostDepsV1 } from './registryHostV1.js';
 import type { RegistryProvenanceV1, RegistryRemoteProvenanceV1 } from './registryItemsV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
-import { registrySourceSupportsKindV1, resolveLegacyRegistrySourceRefV1, type RegistryRemoteSourceDescriptorV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
+import { registrySourceSupportsKindV1, resolveLegacyRegistrySourceRefV1, type RegistryKindV1, type RegistryRemoteSourceDescriptorV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
 import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpV1, RegistryLatestRefV1 } from './formats/registryFormatAdapterV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
 import { compareRegistryContentRefV1, type RegistryUpstreamCheckV1 } from './registryUpstreamV1.js';
@@ -52,7 +52,7 @@ export async function checkRegistryAppUpdatesV1(ctx: RegistryFetchContextV1, inp
       descriptors = sources;
       ctx.signal?.throwIfAborted();
       const byId = new Map(sources.map(source => [source.id, source]));
-      const items: { key: string; provenance: RegistryProvenanceV1 }[] = [];
+      const items: { key: string; kind: 'app'; provenance: RegistryProvenanceV1 }[] = [];
       for (const { key, templateRef } of templates) {
         const source = byId.get(resolveLegacyRegistrySourceRefV1(templateRef.sourceId));
         if (!source?.enabled || !source.kinds.includes('app')) {
@@ -64,14 +64,14 @@ export async function checkRegistryAppUpdatesV1(ctx: RegistryFetchContextV1, inp
             results.push({ kind: 'app', key, upstream: { state: 'unchecked', reason: { state: 'invalid_source' } } });
             continue;
           }
-          items.push({ key, provenance: { sourceId: source.id, format: source.format,
+          items.push({ key, kind: 'app', provenance: { sourceId: source.id, format: source.format,
             itemId: templateRef.itemId, ref: templateRef.ref, importedAt: 0 } });
         } else {
           if (templateRef.ref.kind === 'packageContent') {
             results.push({ kind: 'app', key, upstream: { state: 'unchecked', reason: { state: 'invalid_source' } } });
             continue;
           }
-          items.push({ key, provenance: { sourceId: source.id, format: source.format, sourceUrl: source.url,
+          items.push({ key, kind: 'app', provenance: { sourceId: source.id, format: source.format, sourceUrl: source.url,
             itemId: templateRef.itemId, ref: templateRef.ref, importedAt: 0 } });
         }
       }
@@ -137,14 +137,15 @@ type RegistryLatestRefsV1 = ReadonlyMap<string, RegistryLatestRefV1>;
 export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input: Readonly<{
   sources: readonly RegistrySourceDescriptorV1[];
   admitSource?: RegistryHostDepsV1['admitSource'];
-  items: readonly Readonly<{ key: string; provenance: RegistryProvenanceV1 }>[];
+  items: readonly Readonly<{ key: string; provenance: RegistryProvenanceV1; kind?: RegistryKindV1 }>[];
   /** The host can place reads on a carrier. This checker still owns source binding and comparison. */
   readLatest?: (source: RegistryRemoteSourceDescriptorV1, items: readonly RegistryRemoteProvenanceV1[],
     readDirect: () => Promise<RegistryLatestRefsV1>) => Promise<RegistryLatestRefsV1>;
 }>): Promise<ReadonlyMap<string, RegistryUpstreamCheckV1>> {
   ctx.signal?.throwIfAborted();
   const result = new Map<string, RegistryUpstreamCheckV1>();
-  const groups = new Map<RegistrySourceDescriptorV1, typeof input.items[number][]>();
+  // Published identity includes kind, so each installed kind of a source is its own lookup.
+  const groups = new Map<string, { source: RegistrySourceDescriptorV1; kind?: RegistryKindV1; items: typeof input.items[number][] }>();
   for (const item of input.items) {
     const source = input.sources.find(source => source.id === resolveLegacyRegistrySourceRefV1(item.provenance.sourceId));
     const ref = item.provenance.ref;
@@ -155,8 +156,9 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
       result.set(item.key, { state: 'unchecked', reason: { state: 'invalid_source' } });
       continue;
     }
-    const group = groups.get(source) ?? [];
-    group.push(item); groups.set(source, group);
+    const groupKey = JSON.stringify([source.id, item.kind]);
+    const group = groups.get(groupKey) ?? { source, kind: item.kind, items: [] };
+    group.items.push(item); groups.set(groupKey, group);
   }
   // Classify rejection at the HTTP boundary, not TypeErrors in format/domain code.
   const transport = async <T>(read: () => Promise<T>): Promise<T> => {
@@ -167,7 +169,7 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
       throw error;
     }
   };
-  await Promise.all([...groups].map(async ([source, items]) => {
+  await Promise.all([...groups.values()].map(async ({ source, kind, items }) => {
     try {
       const operationCtx = input.admitSource ? await input.admitSource(source) : ctx;
       const { postJson } = operationCtx.http;
@@ -188,7 +190,7 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
         if (!adapter) throw new RegistryFetchErrorV1({ state: 'newer_format', found: source.format });
         const remote = items.map(item => item.provenance).filter((provenance): provenance is RegistryRemoteProvenanceV1 =>
           provenance.sourceUrl !== undefined);
-        const readDirect = () => adapter.latest({ ...operationCtx, http }, remote, { source });
+        const readDirect = () => adapter.latest({ ...operationCtx, http }, remote, { source, kind });
         latest = await (input.readLatest ? input.readLatest(source, remote, readDirect) : readDirect());
       }
       ctx.signal?.throwIfAborted();

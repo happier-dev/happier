@@ -54,7 +54,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
 });
 
 const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web', unreachableList: false, registryMethodMissing: false,
-    petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>), skillRead: undefined as unknown }));
+    petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>), skillRead: undefined as unknown, themeRead: undefined as unknown }));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // Machine RPC leaves this process; source ownership, supplier selection and REACH stay real.
@@ -66,6 +66,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
         if ('kind' in input && input.kind === 'pet' && transport.petFetch) return transport.petFetch(input);
         if (input.op === 'link') return { op: 'error', status: { state: 'unreachable' } };
         if (input.op === 'read' && input.kind === 'skill' && transport.skillRead) return { op: 'read', item: transport.skillRead };
+        if (input.op === 'read' && input.kind === 'theme' && transport.themeRead) return { op: 'read', item: transport.themeRead };
         if (input.op === 'read' && input.kind === 'browserExtension') return { op: 'read', item: {
             summary: { sourceId: input.sourceId, kind: 'browserExtension', itemId: input.itemId, title: 'Dark Reader', version: `sha256:${'a'.repeat(64)}` },
             payload: { kind: 'browserExtension', extension: { kind: 'webStore', extensionId: input.itemId },
@@ -261,7 +262,7 @@ it.each(['public', 'private'] as const)('checks installed %s theme header proven
         await execute({ actionId: 'registries.updates.check', input: { kind: 'theme' }, context }));
     if (visibility === 'private') {
         expect(result.results.map(item => item.upstream)).toEqual(fixture.inventory.map(() => ({
-            state: 'unchecked', reason: { state: 'unreachable' },
+            state: 'unchecked', reason: { state: 'needs_machine' },
         })));
         expect(checkedMachineIds).toEqual([]);
         const input = { kind: 'theme', sourceId: themeSource.id, itemId: provenance.itemId };
@@ -290,6 +291,46 @@ it.each(['public', 'private'] as const)('checks installed %s theme header proven
     expect(fixture.pages).toEqual([{ kinds: '["theme_profile.v1"]', headers: 2 }]);
     expect(fixture.network.httpRequests.filter(request => request.url.startsWith('https://open-vsx.org/'))
         .map(request => request.token)).toEqual([null]);
+});
+
+it('checks installed themes of an own registry through the online computer when the browser cannot reach it', async () => {
+    const themeSource: RegistrySourceV1 = { id: 'own-theme-registry', title: 'Own themes', enabled: true, addedAt: 0,
+        format: 'open-vsx', kinds: ['theme'], url: 'https://own-themes.example.test/api' };
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, disabledSourceIds: [], sources: [themeSource] } }], revision: 1, settingsVersion: 1 });
+    const fixture = await createArtifactInventoryDemandHarness({ serverIdentityId: 'srv_own_theme_registry', handleRequest: async (url, init) => {
+        if (url.origin === new URL(themeSource.url).origin) throw new TypeError('Failed to fetch');
+        return await catalog.handle(`${url.pathname}${url.search}`, init) ?? null;
+    } });
+    onTestFinished(async () => { transport.themeRead = undefined; await standardCleanup(); await fixture.dispose(); });
+    const scope = storage.getState().settingsScope!;
+    const parsed = parseThemeProfileDocument({ schemaVersion: 1, id: '11111111-1111-4111-8111-000000000009', name: 'dark',
+        createdAt: '2026-11-16', updatedAt: '2026-11-16', base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} },
+        assetAppearance: 'dark', source: { kind: 'store', contributionId: 'dark', provenance: { sourceId: themeSource.id, sourceUrl: themeSource.url,
+            format: 'open-vsx', itemId: 'sample/palette', ref: { kind: 'version', version: '1.0.0' }, importedAt: 1 } } });
+    if (!parsed.ok) throw new Error('Invalid theme boundary fixture');
+    const entry = projectThemeLibraryEntry(parsed.document);
+    fixture.inventory = [{ ...fixture.inventory[0]!, id: entry.id, ownerAccountId: scope.accountId, kindHint: 'theme_profile.v1',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent({ v: 1, kind: 'theme_profile.v1', title: entry.name, mode: entry.mode,
+            themeSource: entry.source, compatibility: entry.compatibility, palette: projectThemeMiniaturePalette(parsed.document.profile) }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(parsed.document.raw) }) }];
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    onTestFinished(() => account.dispose());
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'theme-carrier', activeAt: Date.now(), ...heldBy(account.accountId) })]);
+    transport.themeRead = { summary: { sourceId: themeSource.id, kind: 'theme', itemId: 'sample/palette', title: 'Palette', version: '2.0.0' },
+        fetchedAt: 1, payload: { kind: 'theme', state: 'listing', version: '2.0.0', listing: { includes: [{ key: 'dark', label: 'Dark', mode: 'dark' }] },
+            acquisition: { namespace: 'sample', name: 'palette', version: '2.0.0', downloadUrl: 'https://own-themes.example.test/package.vsix',
+                checksumUrl: 'https://own-themes.example.test/package.sha256' } } };
+    transport.calls.length = 0;
+    const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
+    const checked = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(await createUiRegistryActionExecuteV1(account, port)({
+        actionId: 'registries.updates.check', input: { kind: 'theme' },
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }));
+    expect(checked.results).toEqual([{ kind: 'theme', key: entry.id, upstream: { state: 'update_available', latest: { kind: 'version', version: '2.0.0' } } }]);
+    expect(transport.calls.map(call => [call.machineId, call.payload.op])).toEqual([['theme-carrier', 'read']]);
 });
 
 it('reads the Environment database picker on its controller when another own Machine is first', async () => {
