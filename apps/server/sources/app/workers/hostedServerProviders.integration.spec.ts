@@ -29,6 +29,7 @@ import { createDeferred } from '@/testkit/createDeferred';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { createHostedSshServers } from './hostedServerSsh.testkit';
 import { createCloudRunPreset } from './hostedServerProviders.testkit';
 import { createHostedServerProviderWeb, hostedServerProviders, type HostedServerProviderName } from './hostedServerProviderWeb.testkit';
@@ -74,6 +75,83 @@ function signedInServer(name: HostedServerProviderName, web: ReturnType<typeof c
         return { nativeResource, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
     };
 }
+
+it('retries one waiting Run for a minute without sweeping ten occupied computers', async () => {
+    const web = createHostedServerProviderWeb('hetzner', token);
+    const { account, presetId, admitRun } = await createCloudRunPreset(homeId, 'hetzner', { token, retention: { kind: 'until-delete' } });
+    const onError = vi.fn();
+    let serverId = 40;
+    const workerOptions = { redisEnabled: false, fetch: web.fetch, onError,
+        provisionSandbox: signedInServer('hetzner', web, () => ++serverId) };
+    const setup = startHostedPresetWorker(workerOptions);
+    try {
+        for (let index = 0; index < 10; index++) {
+            const run = await admitRun();
+            setup.wake();
+            await setup.settled();
+            const row = await db.managedMachine.findFirstOrThrow({ where: { admittedActionRequestId: run.id } });
+            await db.machine.update({ where: { id: row.enrolledMachineId! }, data: {
+                active: true, lastActiveAt: new Date(), managedActivityKind: 'busy',
+            } });
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+        }
+        expect(web.servers.size).toBe(10);
+    } finally { await setup.stop(); }
+    await db.managedMachinePreset.update({ where: { id: presetId }, data: { simultaneousMaximum: 10 } });
+    const waiting = await admitRun();
+    const runState = () => db.automationRun.findUniqueOrThrow({ where: { id: waiting.id } });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const worker = startHostedPresetWorker({ ...workerOptions, serverRole: 'all' });
+    try {
+        await worker.settled();
+        expect(await runState()).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
+        let sweeps = 0;
+        let admissions = 0;
+        onError.mockClear();
+        const stopObserving = observeSqliteRequests({ before: request => {
+            if (request.model !== 'ManagedMachine') return;
+            if (request.action === 'findMany' && selectsField(request, 'enrolledMachine')) {
+                const args = request.args as { take?: number; where?: { enrolledMachineId?: { not?: null } } };
+                if (args.take === 32 && args.where?.enrolledMachineId?.not === null) sweeps++;
+            }
+            if (request.action === 'aggregate' && (request.args as { where?: { presetId?: string } }).where?.presetId === presetId) admissions++;
+        } });
+        try {
+            for (let index = 0; index < 12; index++) {
+                await vi.advanceTimersByTimeAsync(5000);
+                await worker.settled();
+            }
+        } finally { stopObserving(); }
+        expect(sweeps).toBe(0);
+        expect(admissions).toBe(12);
+        expect(onError).toHaveBeenCalledTimes(12);
+        const { id, intentRevision } = await db.managedMachine.findFirstOrThrow({ where: { presetId }, orderBy: { id: 'asc' } });
+        await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+            action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId: id, when: 'now', expectedRevision: intentRevision, intent: 'delete', reviewedDependencies: true },
+        } });
+        await worker.settled();
+        const placed = await db.managedMachine.findFirstOrThrow({ where: { admittedActionRequestId: waiting.id, allocation: 'bound' } });
+        await db.machine.update({ where: { id: placed.enrolledMachineId! }, data: {
+            active: true, lastActiveAt: new Date(), managedActivityKind: 'busy',
+        } });
+        await db.automationRun.update({ where: { id: waiting.id }, data: {
+            state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date(),
+        } });
+        const missed = await admitRun();
+        await worker.settled();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: missed.id } }))
+            .toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
+        // Capacity becomes available with no wake reaching this worker.
+        await db.managedMachinePreset.update({ where: { id: presetId }, data: { simultaneousMaximum: 11 } });
+        await vi.advanceTimersByTimeAsync(5000);
+        await worker.settled();
+        expect(await db.managedMachine.findFirst({ where: { admittedActionRequestId: missed.id, allocation: 'bound' } })).not.toBeNull();
+    } finally {
+        await worker.stop();
+        vi.useRealTimers();
+    }
+}, 90_000);
 
 it.each(names)('stops, starts and deletes a signed-in %s server with every device off', async name => {
     const web = createHostedServerProviderWeb(name, token);

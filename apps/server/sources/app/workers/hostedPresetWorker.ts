@@ -372,6 +372,7 @@ function isGivenUp(row: Pick<StoredManagedMachine, 'cleanup' | 'allocation'>): b
 /** Reap an allocation, or the hold left of one that is gone, whose admission has ended without enrolling a guest. Answers when to ask again for what is left. */
 async function reapHostedPresetOrphans(input: Readonly<{
     homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch; retryDelayMs: number; providerRefusals: ProviderRefusals;
+    onSlotFreed(): void;
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch }>) => Promise<boolean>;
     now?: () => Date;
 }>, onError: (error: unknown) => void): Promise<number | undefined> {
@@ -439,7 +440,10 @@ async function reapHostedPresetOrphans(input: Readonly<{
                 noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs);
                 reaped = false;
             }
-            if (reaped) return;
+            if (reaped) {
+                if (row.allocation !== 'confirmed-absent') input.onSlotFreed();
+                return;
+            }
             await releaseHostedSandboxHold(row.id).catch(onError);
             const lease = await db.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id }, select: { expiresAt: true } });
             const tryAt = nextDeleteTryAt(row, lease?.expiresAt, endedAt().getTime(), input.retryDelayMs);
@@ -741,6 +745,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
     changePower(enrolledMachineId: string, change: () => Promise<void>): void;
     /** False for every failure except a computer that no longer exists. */
     settleIfGone(error: unknown): Promise<boolean>;
+    onSlotFreed(): void;
     onMachineReady?: (row: Readonly<{
         managedId: string;
         runId: string;
@@ -1233,6 +1238,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                             fetch: input.fetch,
                             ...(input.now ? { now: input.now } : {}),
                         })) {
+                            input.onSlotFreed();
                             const endedAt = (input.now ?? (() => new Date()))();
                             await inTx(async tx => {
                                 if (privateExpiresAt === undefined) {
@@ -1615,13 +1621,21 @@ export function startHostedPresetWorker(options: Readonly<{
     };
     const presetCapacityChecks = new Map<string, PresetCapacityCheck>();
 
+    function considerLifecycleAt(nextAt: number | undefined): void {
+        if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;
+    }
+
+    function wakeForFreedSlot(): void {
+        if (retryPending || jobs.size > 0) wake();
+    }
+
     function changePower(enrolledMachineId: string, change: () => Promise<void>): void {
         if (powering.has(enrolledMachineId)) return;
         powering.set(enrolledMachineId, change().then(() => true, (error: unknown) => { onError(error); return settleIfGone(error); }).then(changed => {
             powering.delete(enrolledMachineId);
             // What comes next for this computer is decided from its new state.
             if (changed) wake({ kind: 'machine', machineId: enrolledMachineId });
-            else { retryPending = true; scheduleRecovery(); }
+            else { considerLifecycleAt(Date.now() + recoveryDelayMs); scheduleRecovery(); }
         }));
     }
 
@@ -1632,6 +1646,7 @@ export function startHostedPresetWorker(options: Readonly<{
             const { settled, waitingRunId } = await settleGoneHostedMachine(error.managedId, { signal, fetch: options.fetch ?? fetch,
                 destroyHostedMachine: options.destroyHostedMachine, now: clockNow });
             if (waitingRunId) wake({ kind: 'run', runId: waitingRunId });
+            if (settled) wakeForFreedSlot();
             return settled;
         } catch (settlementError) {
             onError(settlementError);
@@ -1713,7 +1728,6 @@ export function startHostedPresetWorker(options: Readonly<{
                 }
                 const fireJobScan = needsRemoteWakeFallback || retryPending;
                 const fireLifecycle = needsRemoteWakeFallback
-                    || retryPending
                     || fullLifecyclePending
                     || (lifecycleNextAt !== undefined && lifecycleNextAt <= Date.now());
                 if (!fireJobScan && !fireLifecycle) {
@@ -2331,10 +2345,10 @@ export function startHostedPresetWorker(options: Readonly<{
                         where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
                         now: new Date(), tellPerson: true,
                     })).changed);
-                    if (failed && managedId && await reapHostedPresetOrphans({ homeId, managedId,
-                        signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs, providerRefusals,
-                        destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError) !== undefined) {
-                        retryPending = true;
+                    if (failed && managedId) {
+                        considerLifecycleAt(await reapHostedPresetOrphans({ homeId, managedId, onSlotFreed: wakeForFreedSlot,
+                            signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs, providerRefusals,
+                            destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError));
                         scheduleRecovery();
                     }
                     return;
@@ -2371,8 +2385,12 @@ export function startHostedPresetWorker(options: Readonly<{
                     await settleManagedHomeCreationInTx(tx, managedId, reason, readManagedCurrentRequestId(row));
                     return true;
                 });
-                if (await reapHostedPresetOrphans({ homeId, managedId, signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs, providerRefusals,
-                    destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError) === undefined) return;
+                const deleteTryAt = await reapHostedPresetOrphans({ homeId, managedId, onSlotFreed: wakeForFreedSlot,
+                    signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs, providerRefusals,
+                    destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError);
+                considerLifecycleAt(deleteTryAt);
+                scheduleRecovery();
+                return;
             } catch (settlementError) { onError(settlementError); }
             retryPending = true;
             scheduleRecovery();
@@ -2441,15 +2459,14 @@ export function startHostedPresetWorker(options: Readonly<{
             fetch: options.fetch ?? fetch, nextRenewAt, providerRefusals, guestUpdates, retryDelayMs: recoveryDelayMs,
             now: clockNow, stopHostedMachine: options.stopHostedMachine,
             wakeStoppedMachine: options.wakeStoppedMachine,
-            destroyHostedMachine: options.destroyHostedMachine, changePower, settleIfGone, onMachineReady, onError });
-        const considerLifecycleAt = (nextAt: number | undefined) => {
-            if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;
-        };
+            destroyHostedMachine: options.destroyHostedMachine, changePower, settleIfGone, onSlotFreed: wakeForFreedSlot, onMachineReady, onError });
         if (scanLifecycle) {
-            const deleteTryAt = await reapHostedPresetOrphans({ homeId, signal: controller.signal, retryDelayMs: recoveryDelayMs, providerRefusals,
+            lifecycleNextAt = undefined;
+            const deleteTryAt = await reapHostedPresetOrphans({ homeId, onSlotFreed: wakeForFreedSlot,
+                signal: controller.signal, retryDelayMs: recoveryDelayMs, providerRefusals,
                 fetch: options.fetch ?? fetch, destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError);
-            lifecycleNextAt = await sweep();
             considerLifecycleAt(deleteTryAt);
+            considerLifecycleAt(await sweep());
         } else if (machineIds.length > 0) {
             considerLifecycleAt(await sweep(machineIds));
         }
@@ -2503,6 +2520,9 @@ export function startHostedPresetWorker(options: Readonly<{
                 try { await drain(); } catch (error) {
                     onError(error);
                     retryPending = true;
+                    const now = Date.now();
+                    if (lifecycleNextAt !== undefined && lifecycleNextAt <= now) lifecycleNextAt = undefined;
+                    considerLifecycleAt(now + recoveryDelayMs);
                 }
             } while (dirty && !controller.signal.aborted);
         })().finally(() => {
