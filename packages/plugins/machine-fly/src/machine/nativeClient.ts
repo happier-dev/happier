@@ -552,16 +552,20 @@ export function flyGuestSizeName(cpuKind: FlyLaunchV1['guest']['cpuKind'], cpus:
   return cpuKind === 'shared' ? `shared-cpu-${cpus}x` : `performance-${cpus}x`;
 }
 
+/** Whether Fly sells this size with this much memory. */
+export function offersFlyMemory(size: Readonly<{ memoryMb: number; maxMemoryMb: number }>, cpuKind: FlyLaunchV1['guest']['cpuKind'], memoryMb: number): boolean {
+  // docs.fly.io/machines/guides-examples/machine-sizing qualifies memory as
+  // multiples of 256 MB (shared) or 2048 MB (performance); range is current API.
+  return memoryMb >= size.memoryMb && memoryMb <= size.maxMemoryMb && memoryMb % (cpuKind === 'shared' ? 256 : 2048) === 0;
+}
+
 /** Current native catalog and scope admission, shared by review and acquisition. */
 export function isLaunchAvailable(launch: FlyLaunchV1, facts: Extract<FlyOptionsResult, { kind: 'available' }>, organizationSlug: string) {
   if (launch.app.organizationSlug !== undefined && launch.app.organizationSlug !== organizationSlug) return false;
   if (!facts.regions.some(region => region.code === launch.region && !region.deprecated)) return false;
-  // docs.fly.io/machines/guides-examples/machine-sizing qualifies memory as
-  // multiples of 256 MB (shared) or 2048 MB (performance); range is current API.
   const sizeName = flyGuestSizeName(launch.guest.cpuKind, launch.guest.cpus);
   const size = facts.sizes.find(value => value.name === sizeName && value.cpuCores === launch.guest.cpus);
-  if (!size || launch.guest.memoryMb < size.memoryMb || launch.guest.memoryMb > size.maxMemoryMb
-    || launch.guest.memoryMb % (launch.guest.cpuKind === 'shared' ? 256 : 2048) !== 0) return false;
+  if (!size || !offersFlyMemory(size, launch.guest.cpuKind, launch.guest.memoryMb)) return false;
   const app = facts.apps.find(value => value.name === launch.app.name);
   if (launch.app.ownership === 'created' ? app !== undefined : app === undefined) return false;
   if (launch.volume.kind === 'attach') {

@@ -622,12 +622,17 @@ describe('public fly machine provisioner', () => {
     const custom = writeInputPath(sized, 'guest.memoryMb', 1536);
     const refreshed = await read(custom);
     expect(choose(custom, refreshed.dimensions.size[1]!)).toEqual({
-      region: 'ams', guest: { cpuKind: 'performance', cpus: 2, memoryMb: 1536 },
+      region: 'ams', guest: { cpuKind: 'performance', cpus: 2, memoryMb: 4096 },
+    });
+    const large = writeInputPath(sized, 'guest.memoryMb', 6144);
+    expect(choose(large, (await read(large)).dimensions.size[1]!)).toEqual({
+      region: 'ams', guest: { cpuKind: 'performance', cpus: 2, memoryMb: 6144 },
     });
     const complete = { ...choose(custom, refreshed.dimensions.size[0]!),
       app: { name: 'new-app', ownership: 'created', organizationSlug: 'selected-org' },
       volume: { kind: 'create', sizeGb: 2 },
     };
+    expect(complete).toMatchObject({ guest: { cpuKind: 'shared', cpus: 1, memoryMb: 1536 } });
     expect(projectOptions(await read(complete))).toMatchObject({ kind: 'ready', launch: complete });
   });
   it.each(['create', 'attach'] as const)('lets the shared Action form enter a root-aligned complete reviewed launch with %s volume ownership', async kind => {

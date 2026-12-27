@@ -10,7 +10,7 @@ import { observeMachineProvisionerNativeRead, defineMachineProvisionerReconcilia
   projectMachineProvisionerOptionsFailure, readMachineProvisionerCredentialRefusal, type MachineProvisionerAuthorDefinitionV1,
   type MachineProvisionerNativeCauseV1, type MachineProvisionerPowerResultV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { createFlyNativeClient, flyGuestSizeName, isLaunchAvailable, type FlyCleanup } from './machine/nativeClient.js';
+import { createFlyNativeClient, flyGuestSizeName, isLaunchAvailable, offersFlyMemory, type FlyCleanup } from './machine/nativeClient.js';
 import { createFlyPreparationClient, FlyPreparationInputSchema, FlyPreparationOperationSchema, FlyPreparedArtifactSchema,
   FLY_PREPARATION_HOME, PREPARATION_SCHEMAS } from './machine/preparation.js';
 import { FLY_DEFAULT_IMAGE, FLY_GUEST_BOOT, FLY_ROLE_SCHEMAS, FlyLaunchQueryV1Schema, FlyLaunchV1Schema, FlyNativeOperationV1Schema, FlyResourceV1Schema, resolveFlyLaunchQueryCandidate, type FlyAcquireOperationV1, type FlyLaunchV1, type FlyResourceV1 } from './machine/schemas.js';
@@ -216,8 +216,8 @@ export const PLUGIN = definePlugin({
               assignments: [
                 { path: 'guest.cpuKind', value: cpuKind },
                 { path: 'guest.cpus', value: size.cpuCores },
-                // A preset supplies the default until the form has a memory choice of its own.
-                ...(input.guest?.memoryMb === undefined ? [{ path: 'guest.memoryMb', value: size.memoryMb }] : []),
+                // The preset's default steps in unless this size also offers the memory already chosen.
+                ...(input.guest?.memoryMb === undefined || !offersFlyMemory(size, cpuKind, input.guest.memoryMb) ? [{ path: 'guest.memoryMb', value: size.memoryMb }] : []),
               ],
               nativeFacts: { size: { id: size.name, title: size.name, cpuCores: size.cpuCores, memoryBytes: size.memoryMb * 1024 * 1024 } } }];
           }),
