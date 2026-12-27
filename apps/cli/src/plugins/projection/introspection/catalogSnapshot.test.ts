@@ -8,6 +8,7 @@ import {
   joinInstalledCatalogRuntimeIntrospection,
   projectPluginCatalogEntriesSnapshot,
   projectPluginCatalogEntrySnapshot,
+  projectPluginListDisplay,
   resolveInstalledCatalogTargetActivationSnapshot,
 } from './catalogSnapshot';
 
@@ -84,6 +85,28 @@ describe('plugin catalog introspection snapshot', () => {
     ]);
     expect(projectPluginCatalogEntrySnapshot(joined[0]!).diagnostics)
       .toEqual(joined[0]!.contributionIntrospection.diagnostics);
+  });
+
+  it('lists an installed download address without its query', () => {
+    const locator = 'https://downloads.example.test/acme.tgz?expires=1&signature=private-signature';
+    const entry = {
+      pluginId: 'acme.archive', title: 'Archive', description: null, version: '1.0.0', enabled: true,
+      desiredGeneration: 'generation-1', appliedGeneration: null, admittedIntegrity: null,
+      source: { kind: 'archive', locator, trustPolicy: 'prompt', installPolicy: 'managed_install',
+        resolvedPath: '/plugins/acme.archive', manifestPath: '/plugins/acme.archive/plugin.json' },
+      install: { mode: 'managed_install', manifestVersion: '1.0.0', trust: { pluginId: 'acme.archive', state: 'trusted', approvedAtMs: 1,
+        distribution: { kind: 'archive', source: { kind: 'remoteUrl', canonicalUrl: locator }, integrity: 'sha256-value' } } },
+      compatibility: { status: 'compatible', diagnostics: [] },
+      manifestPath: '/plugins/acme.archive/plugin.json', manifest: null, diagnostics: [],
+      contributionIntrospection: { version: 1, generation: 0, diagnostics: [], contributions: [] },
+    } satisfies PluginCatalogEntry;
+
+    for (const listed of [projectPluginCatalogEntrySnapshot(entry), ...projectPluginListDisplay([entry], 'summary')]) {
+      expect(listed.source.locator).toBe('https://downloads.example.test/acme.tgz');
+      expect(listed.install.trust?.distribution).toMatchObject({ source: { canonicalUrl: 'https://downloads.example.test/acme.tgz' } });
+      expect(JSON.stringify(listed)).not.toContain('private-signature');
+    }
+    expect(entry.source.locator).toBe(locator);
   });
 
   it('returns one serialization model for CLI and dev-loop consumers', () => {

@@ -8,6 +8,7 @@ import type { NpmArtifactCompatibilitySelection } from '@/plugins/distribution/n
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import { projectConnectedAccountPurposeDeclarationsToHostAccess } from '@/plugins/runtime/hostAccess/projectConnectedAccountPurpose';
 import { createDefaultPluginAccessScopeRegistry } from '@/plugins/store/install/accessScopeRegistry';
+import { displayPluginArchiveLocator } from '@/plugins/store/install/archiveUrl';
 
 import { projectPluginInstallationReviewRequestInterceptor } from './changeContract';
 
@@ -251,7 +252,7 @@ function projectUpdateChannel(
     });
   }
   if (source.kind === 'archive') {
-    return Object.freeze({ kind: 'archive', locator: source.locator });
+    return Object.freeze({ kind: 'archive', locator: displayPluginArchiveLocator(source.locator) });
   }
   return Object.freeze({
     kind: 'npm',
@@ -278,7 +279,7 @@ function projectInstallationReviewSource(
   if (source.kind === 'archive') {
     return Object.freeze({
       kind: 'archive',
-      locator: source.locator,
+      locator: displayPluginArchiveLocator(source.locator),
       integrity: source.integrity,
       integrityBasis: source.integrityBasis,
     });

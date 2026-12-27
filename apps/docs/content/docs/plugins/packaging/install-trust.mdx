@@ -182,6 +182,7 @@ hdev plugins install ./my-plugin-0.1.0.tgz --kind archive
 In the current Developer Preview source, archive URLs keep all query parameters
 for later updates. Happier saves the full URL in the selected machine's local
 plugin state, including any credentials or signed access parameters it contains.
+Reviews and plugin lists show the address without the part after the `?`.
 Use a URL you are comfortable
 storing there; an expired or revoked URL can make a later update fail.
 Parameters removed by an earlier build cannot be recovered from the saved

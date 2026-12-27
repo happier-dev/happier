@@ -405,12 +405,13 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       optionalSessionsAccess: ['read', 'write'],
     });
     let servedBytes = await readFile(initial.archivePath);
-    // Secret-looking query parameters select the user's resource: they are
-    // retained verbatim for review, trust, and updates rather than redacted.
+    // Query parameters select the user's resource and are retained verbatim for trust and
+    // updates. What is shown leaves them out: a signed address carries its own permission.
     const pathAndQuery = '/download?project=acme%20tools&asset=plugin.tgz&asset=portable'
       + '&opaqueGrant=opaque-private-secret&token=private-archive-secret';
     const origin = await startArchiveServer(() => servedBytes, pathAndQuery);
     const locator = `http://127.0.0.1:${origin.port}${pathAndQuery}`;
+    const shownLocator = `http://127.0.0.1:${origin.port}/download`;
     const reloadController = createPluginReloadController({ happyHomeDir });
     const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({ happyHomeDir, reloadController });
     const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
@@ -439,10 +440,11 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     expect(begun).toMatchObject({
       kind: 'reviewRequired', reviewKind: 'installation', reason: 'firstInstall',
       review: {
-        source: { kind: 'archive', locator, integrity: initial.integrity },
-        updateChannel: { kind: 'archive', locator },
+        source: { kind: 'archive', locator: shownLocator, integrity: initial.integrity },
+        updateChannel: { kind: 'archive', locator: shownLocator },
       },
     });
+    expect(JSON.stringify(begun)).not.toContain('private');
     if (begun.kind !== 'reviewRequired') throw new Error('Expected initial archive review');
     await expect(service.decidePluginChange({
       pendingChangeId: begun.pendingChangeId,

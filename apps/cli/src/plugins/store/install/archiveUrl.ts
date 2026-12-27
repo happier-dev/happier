@@ -21,3 +21,8 @@ export function canonicalizeRemotePluginArchiveUrl(value: string): string {
   // ordering, and duplicates: dropping any parameter can select another archive.
   return url.toString();
 }
+
+/** The archive address as shown to people and Agents: a download address can carry its own permission after the `?`. */
+export function displayPluginArchiveLocator(locator: string): string {
+  return isRemotePluginArchiveLocator(locator) ? locator.split('?', 1)[0]! : locator;
+}
