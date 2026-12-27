@@ -179,6 +179,22 @@ describe('captureLoopbackOauthRedirect', () => {
     expect(openAuthorizationUrl).not.toHaveBeenCalled();
   });
 
+  it('accepts the answer below the path a Home serves its App from, by whole path segments', async () => {
+    const statuses: number[] = [];
+    await expect(captureLoopbackOauthRedirect({
+      callbackPath: '/oauth/provider',
+      timeoutMs: 5_000,
+      resolveAuthorizationUrl: async (origin) => origin,
+      openAuthorizationUrl: async (origin) => {
+        for (const path of ['/xoauth/provider', '/ui/oauth/provider/more', '/ui/oauth/provider']) {
+          statuses.push((await fetch(`${origin}${path}?pending=answer`)).status);
+        }
+      },
+    })).resolves.toEqual({ pending: 'answer' });
+    // The capture settles before the browser has read its last answer.
+    await vi.waitFor(() => expect(statuses).toEqual([404, 404, 200]));
+  });
+
   it('settles once on later abort, closes the listener, and ignores a late browser-open completion', async () => {
     const controller = new AbortController();
     let callbackOrigin = '';

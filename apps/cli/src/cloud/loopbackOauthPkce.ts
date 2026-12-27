@@ -283,7 +283,8 @@ export async function captureLoopbackOauthRedirect(opts: Readonly<{
         return;
       }
       const requestUrl = new URL(req.url ?? '/', callbackOrigin);
-      if (requestUrl.pathname !== opts.callbackPath) {
+      // A Home whose App lives under a path, such as /ui, answers below that path.
+      if (!requestUrl.pathname.endsWith(opts.callbackPath)) {
         res.writeHead(404).end('Not found');
         return;
       }
