@@ -249,6 +249,11 @@ export async function resolveManagedProviderRuntimeExecutable(
   const executableName = relativePath.split('/').at(-1)!;
 
   const pathApi = pathApiForPlatform(platform);
+  const runtimeModuleUrl = dependencies.runtimeModuleUrl ?? import.meta.url;
+  const retainedIdentity = dependencies.retainedRunnerRuntimeIdentity;
+  const retainedSourcePath = retainedIdentity?.startsWith('path:')
+    ? retainedIdentity.slice('path:'.length)
+    : undefined;
   let retainedRuntimeRoot: string | null = null;
   let executablePath: string;
   try {
@@ -262,11 +267,18 @@ export async function resolveManagedProviderRuntimeExecutable(
         ...executable.directorySegments,
         executableName,
       );
-    } else if (dependencies.retainedRunnerRuntimeIdentity) {
-      retainedRuntimeRoot = await resolveRetainedRunnerRuntimeRoot(
-        dependencies,
-        platform,
-      );
+    } else if (retainedIdentity) {
+      if (retainedSourcePath !== undefined) {
+        const sourceRoot = projectPathFromModuleUrl(runtimeModuleUrl);
+        if (
+          !pathApi.isAbsolute(retainedSourcePath)
+          || canonicalPath(retainedSourcePath, platform) !== canonicalPath(sourceRoot, platform)
+          || !isExecutingFirstPartySourceRuntime(runtimeModuleUrl)
+        ) return null;
+        retainedRuntimeRoot = sourceRoot;
+      } else {
+        retainedRuntimeRoot = await resolveRetainedRunnerRuntimeRoot(dependencies, platform);
+      }
       if (!retainedRuntimeRoot) return null;
       const root = await (dependencies.statFile ?? lstat)(
         retainedRuntimeRoot,
@@ -336,14 +348,14 @@ export async function resolveManagedProviderRuntimeExecutable(
     })) {
       return null;
     }
-    const runtimeModuleUrl = dependencies.runtimeModuleUrl ?? import.meta.url;
-    // Source bundles stage current native code beside their executing graph;
-    // packaged-dist metadata belongs only to prepared distribution bytes.
-    // A source caller cannot use that distinction to borrow another root.
-    const isExactSourceRuntime = !retainedRuntimeRoot
+    // Source bundles stage native code beside their executing graph.
+    // A retained source path has already been matched to that exact root.
+    const isExactSourceRuntime = retainedSourcePath !== undefined || (
+      !retainedRuntimeRoot
       && isExecutingFirstPartySourceRuntime(runtimeModuleUrl)
       && canonicalPath(await resolveRealPath(projectPathFromModuleUrl(runtimeModuleUrl)), platform)
-        === canonicalPath(verifiedRuntimeRoot, platform);
+        === canonicalPath(verifiedRuntimeRoot, platform)
+    );
     if (dependencies.installedPluginGenerationRuntimeRoot === undefined && !isExactSourceRuntime) {
       const integrity = cliDistBuildManifest.readCliRuntimeAssetIntegrity({
         runtimeRoot: verifiedRuntimeRoot,

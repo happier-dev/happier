@@ -83,7 +83,7 @@ async function writeRuntimeRoot(input: Readonly<{
 }
 
 describe('managed Provider packaged runtime launch resolution', () => {
-  it('admits a physical executable from the exact executing source root without packaged metadata', async () => {
+  it.each(['unretained', 'retained'] as const)('admits an executable from the exact %s source root without packaged metadata', async (kind) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-source-managed-runtime-'));
     try {
       const runtime = await writeRuntimeRoot({ runtimeRoot: root, recordRuntimeAsset: false });
@@ -94,27 +94,35 @@ describe('managed Provider packaged runtime launch resolution', () => {
         platform: 'linux',
         runtimeModuleUrl: pathToFileURL(join(root, 'src/chunks/managed-runtime.mjs')).href,
         resolveAssetPath: (...segments) => join(root, ...segments),
+        ...(kind === 'retained' ? { retainedRunnerRuntimeIdentity: `path:${root}` } : {}),
       })).resolves.toBe(await realpath(runtime.executablePath));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it.each(['different source root', 'packaged module'] as const)(
-    'does not exempt a %s from packaged asset integrity', async (kind) => {
+  it.each([
+    ['different source root', 'unretained'],
+    ['different source root', 'retained'],
+    ['packaged module', 'unretained'],
+    ['packaged module', 'retained'],
+  ] as const)(
+    'does not exempt a %s (%s) from packaged asset integrity', async (kind, retention) => {
       const root = await mkdtemp(join(tmpdir(), 'happier-unproven-managed-runtime-'));
       try {
         const runtime = await writeRuntimeRoot({ runtimeRoot: root, recordRuntimeAsset: false });
         await rm(runtime.manifestPath);
-        // The npm package and an installed version carry no source.
-        if (kind === 'different source root') await mkdir(join(root, 'src'), { recursive: true });
-        await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
         const moduleRoot = kind === 'different source root' ? join(root, 'another-cli') : root;
+        if (kind === 'different source root') {
+          await mkdir(join(moduleRoot, 'src/chunks'), { recursive: true });
+        }
+        await writeFile(join(moduleRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
         await expect(resolveManagedProviderRuntimeExecutable(MANAGED_RUNTIME_REF, {
           platform: 'linux',
           runtimeModuleUrl: pathToFileURL(join(moduleRoot,
             kind === 'different source root' ? 'src/chunks' : 'package-dist', 'managed-runtime.mjs')).href,
           resolveAssetPath: (...segments) => join(root, ...segments),
+          ...(retention === 'retained' ? { retainedRunnerRuntimeIdentity: `path:${root}` } : {}),
         })).resolves.toBeNull();
       } finally {
         await rm(root, { recursive: true, force: true });
