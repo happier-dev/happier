@@ -16,6 +16,7 @@ import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/ses
 import { Modal } from '@/modal';
 import { ModalProvider } from '@/modal/ModalProvider';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { PlanHistorySection } from '@/components/settings/plans/PlanHistorySection';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readDirectHomeCopies } from '@/sync/domains/session/retention/directHomeCopies';
 import { storage } from '@/sync/domains/state/storage';
@@ -67,6 +68,8 @@ let itemNumber = 0;
 const item = (text: string, role = 'user', createdAtMs: number | null = BEGAN + MINUTE) => ({ id: `item-${++itemNumber}`, ...(createdAtMs === null ? {} : { createdAtMs }),
     raw: role === 'user' ? { role, content: { type: 'text', text } }
         : { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: `item-${itemNumber}`, message: { role: 'assistant', content: [{ type: 'text', text }] } } } } });
+const toolResult = () => ({ id: `item-${++itemNumber}`, createdAtMs: BEGAN + MINUTE, raw: { role: 'agent', content: { type: 'output', data: { type: 'user', uuid: `item-${itemNumber}`,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'ok' }] } } } } });
 const page = (items: unknown[], older?: string) => ({ ok: true, items, hasMore: older !== undefined, ...(older ? { nextCursor: older } : {}) });
 
 beforeEach(async () => {
@@ -176,6 +179,27 @@ it('tells once about the copies from 0.2, and deletes only one whose conversatio
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot')).toBeNull());
 });
 
+it('leads from Settings to a copy whose Session is archived, which the notice cannot know', async () => {
+    listed = [createPlainV2SessionRecordFixture({ id: 'ordinary', seq: 4 })];
+    const screen = await renderScreen(<ModalProvider><PlanHistorySection /></ModalProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('plan-home-copies')).not.toBeNull());
+
+    await screen.pressByTestIdAsync('plan-home-copies');
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-archived')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-copies-delete-archived');
+    await vi.waitFor(() => expect(deleted).toEqual(['archived']));
+});
+
+it('shows no row in Settings to a person without such copies', async () => {
+    listed = [createPlainV2SessionRecordFixture({ id: 'ordinary', seq: 4 })];
+    archived = [createPlainV2SessionRecordFixture({ id: 'ordinary-archived', seq: 4, archivedAt: 2 })];
+    const account = captureActiveServerAccountScopeLifetime()!;
+    const screen = await renderScreen(<ModalProvider><PlanHistorySection /></ModalProvider>);
+    await act(async () => { await readDirectHomeCopies(account, new AbortController().signal); });
+    expect(screen.findByTestId('plan-local-history')).not.toBeNull();
+    expect(screen.findByTestId('plan-home-copies')).toBeNull();
+});
+
 it('offers nothing to delete while the computer cannot be asked, and stays away once dismissed', async () => {
     onComputer = () => { throw new Error('The computer is off'); };
     const screen = await renderFoot();
@@ -217,6 +241,20 @@ it('offers a copy only where everything the person wrote is in the conversation 
         // The last answer is on the Home only, with and without a role on its row.
         'last-answer-cut': { computer: [ONE, item(TWO)], deletable: false },
         'last-answer-cut-no-role': { home: [ONE, asked(TWO), answered(null)], computer: [ONE, item(TWO)], deletable: false },
+        // An earlier answer is on the Home only, with and without a role on its row, or before a later question.
+        'first-answer-missing': { computer: [item(ONE), TWO], deletable: false },
+        'first-answer-missing-no-role': { home: [asked(ONE), answered(null), TWO], computer: [item(ONE), TWO], deletable: false },
+        'middle-answer-missing': { home: [ONE, 'And then', TWO], computer: [ONE, item('And then'), TWO], deletable: false },
+        // Tool work isn't the answer the Home holds.
+        'only-tool-work': { computer: [item(ONE), toolResult(), TWO], deletable: false },
+        'only-tool-work-at-the-end': { computer: [ONE, item(TWO), toolResult()], deletable: false },
+        'tool-work-before-the-answer': { computer: [item(ONE), toolResult(), item('Done.', 'agent'), TWO], deletable: true },
+        // The same words once more, later, don't make up for it.
+        'asked-again-later': { home: [ONE, asked(TWO)], computer: [item(ONE), TWO, item(TWO)], deletable: false },
+        // The Agent wrote the end of an answer while two messages waited, and got both as one.
+        'waiting-sent-as-one': { home: [ONE, 'And then', answered(), TWO], computer: [ONE, `And then\n${TWO}`], deletable: true },
+        // The first of the two was stopped, so nobody answered it on either side.
+        'stopped-then-asked-again': { home: [asked(ONE), TWO], computer: [item(ONE), TWO], deletable: true },
         // Stopped before any answer: there is none to miss.
         'never-answered': { home: [ONE, asked(TWO)], computer: [ONE, item(TWO)], deletable: true },
         // Typed in the terminal with a picture: 0.2 stored the person's words in the shape of the Agent's output.

@@ -1520,6 +1520,8 @@ export const ca: TranslationStructure = {
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} les conserva ${period}`,
         planKeepsAll: ({ plan }: { plan: string }) => `${plan} ho conserva tot`,
         homeCopies: {
+            settingsRow: "Còpies de les teves sessions directes",
+            settingsRowDetail: "Desades per Happier 0.2",
             foot: ({ home }: { home: string }) => `Les teves sessions directes es queden al teu ordinador. També hi ha missatges seus desats a ${home}.`,
             title: ({ home }: { home: string }) => `Vols suprimir les còpies de ${home}?`,
             subtitle: "Pots suprimir una còpia si la conversa també és al seu ordinador.",

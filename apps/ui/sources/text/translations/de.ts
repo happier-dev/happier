@@ -1323,6 +1323,8 @@ export const de: TranslationStructure = {
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} behält sie ${period}`,
         planKeepsAll: ({ plan }: { plan: string }) => `${plan} behält alles`,
         homeCopies: {
+            settingsRow: "Kopien deiner direkten Sessions",
+            settingsRowDetail: "Von Happier 0.2 gespeichert",
             foot: ({ home }: { home: string }) => `Deine direkten Sessions bleiben auf deinem Rechner. Nachrichten daraus sind auch auf ${home} gespeichert.`,
             title: ({ home }: { home: string }) => `Kopien auf ${home} löschen?`,
             subtitle: "Du kannst eine Kopie löschen, wenn die Unterhaltung auch auf ihrem Rechner ist.",

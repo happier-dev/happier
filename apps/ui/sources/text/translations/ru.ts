@@ -1568,6 +1568,8 @@ export const ru: TranslationStructure = {
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} хранит их ${period}`,
         planKeepsAll: ({ plan }: { plan: string }) => `${plan} хранит всё`,
         homeCopies: {
+            settingsRow: "Копии ваших прямых сессий",
+            settingsRowDetail: "Сохранены Happier 0.2",
             foot: ({ home }: { home: string }) => `Ваши прямые сессии остаются на вашем компьютере. Сообщения из них хранятся и на ${home}.`,
             title: ({ home }: { home: string }) => `Удалить копии на ${home}?`,
             subtitle: "Копию можно удалить, если разговор есть и на своём компьютере.",

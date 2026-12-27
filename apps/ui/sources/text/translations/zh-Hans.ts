@@ -1554,6 +1554,8 @@ export const zhHans: TranslationStructure = {
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} 可保留 ${period}`,
         planKeepsAll: ({ plan }: { plan: string }) => `${plan} 可全部保留`,
         homeCopies: {
+            settingsRow: "直连会话的副本",
+            settingsRowDetail: "由 Happier 0.2 存储",
             foot: ({ home }: { home: string }) => `你的直连会话保留在你的电脑上。其中的消息也存储在 ${home} 上。`,
             title: ({ home }: { home: string }) => `删除 ${home} 上的副本？`,
             subtitle: "当对话也在其电脑上时，你可以删除副本。",

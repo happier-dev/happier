@@ -20,11 +20,10 @@ import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { isDirectHomeCopy } from '@/sync/domains/session/retention/directHomeCopies';
 import { readLeavingSessionPolicy, useLeavingSessionsValue, type LeavingSessionsEntry } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { useLeavingFootDismissal, writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useMachineListForServerSelection, useSessionListRowsByServerId, type SessionListRowChanges } from '@/sync/store/hooks';
+import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
@@ -32,6 +31,7 @@ import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { formatLeavingDate } from './keepOrLetGoCopy';
 import { dismissLeavingNotice } from './keepOrLetGoActions';
 import { useLeavingSessionsView } from './leavingSessionsView';
+import { useHasHomeCopies } from './useHasHomeCopies';
 
 // The sheets bring export and every Action with them, so they load when they are opened.
 const showHomeCopiesSheet = () => fireAndForget(import('./HomeCopiesSheet').then(sheet => sheet.showHomeCopiesSheet()),
@@ -124,29 +124,9 @@ function LocalHistoryLeavingFoot({ serverId }: Readonly<{ serverId: string }>) {
     );
 }
 
-type SessionRowsByServerId = ReturnType<typeof useSessionListRowsByServerId>;
-
-/** Whether any listed Session has a copy 0.2 left. After the first look, only changed rows are read again. */
-function createHomeCopySelector() {
-    let known = new Set<string>();
-    return (rowsByServerId: SessionRowsByServerId, changes: SessionListRowChanges | null): boolean => {
-        const next = changes ? new Set(known) : new Set<string>();
-        for (const rows of Object.values(rowsByServerId)) {
-            for (const id of changes ? changes.sessionIds : Object.keys(rows)) {
-                const row = rows[id];
-                if (row && isDirectHomeCopy(row)) next.add(id);
-                else next.delete(id);
-            }
-        }
-        known = next;
-        return known.size > 0;
-    };
-}
-
 /** Told once, to a person who comes from 0.2: their "Direct" Sessions also have a copy on this Home. */
 function HomeCopiesFoot({ serverId }: Readonly<{ serverId: string }>) {
-    const [selectHasCopies] = React.useState(createHomeCopySelector);
-    const hasCopies = useSessionListRowsByServerId([serverId], selectHasCopies);
+    const hasCopies = useHasHomeCopies(serverId);
     const home = useHomeSentenceLabel(getServerProfileById(serverId));
     if (!hasCopies) return <LocalHistoryLeavingFoot serverId={serverId} />;
     return (

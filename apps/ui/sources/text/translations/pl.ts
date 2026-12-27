@@ -1567,6 +1567,8 @@ export const pl: TranslationStructure = {
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} przechowuje je przez ${period}`,
         planKeepsAll: ({ plan }: { plan: string }) => `${plan} przechowuje wszystko`,
         homeCopies: {
+            settingsRow: "Kopie Twoich sesji bezpośrednich",
+            settingsRowDetail: "Zapisane przez Happier 0.2",
             foot: ({ home }: { home: string }) => `Twoje sesje bezpośrednie zostają na Twoim komputerze. Wiadomości z nich są też zapisane na ${home}.`,
             title: ({ home }: { home: string }) => `Usunąć kopie na ${home}?`,
             subtitle: "Możesz usunąć kopię, jeśli rozmowa jest też na swoim komputerze.",

@@ -1589,6 +1589,8 @@ export const pt: TranslationStructure = {
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `O ${plan} guarda-as por ${period}`,
         planKeepsAll: ({ plan }: { plan: string }) => `O ${plan} guarda tudo`,
         homeCopies: {
+            settingsRow: "Cópias das tuas sessões diretas",
+            settingsRowDetail: "Guardadas pelo Happier 0.2",
             foot: ({ home }: { home: string }) => `As tuas sessões diretas ficam no teu computador. Também há mensagens delas guardadas em ${home}.`,
             title: ({ home }: { home: string }) => `Eliminar as cópias em ${home}?`,
             subtitle: "Podes eliminar uma cópia se a conversa também estiver no computador dela.",

@@ -26705,6 +26705,8 @@ const enKeepOrLetGo = {
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} keeps them for ${period}`,
         planKeepsAll: ({ plan }: { plan: string }) => `${plan} keeps everything`,
         homeCopies: {
+            settingsRow: "Copies of your direct sessions",
+            settingsRowDetail: "Stored by Happier 0.2",
             foot: ({ home }: { home: string }) => `Your direct sessions stay on your computer. Messages from them are also stored on ${home}.`,
             title: ({ home }: { home: string }) => `Delete the copies on ${home}?`,
             subtitle: "You can delete a copy when the conversation is also on its computer.",

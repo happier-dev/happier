@@ -1536,6 +1536,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} 可保留 ${period}`,
         planKeepsAll: ({ plan }: { plan: string }) => `${plan} 可全部保留`,
         homeCopies: {
+            settingsRow: "直接工作階段的副本",
+            settingsRowDetail: "由 Happier 0.2 儲存",
             foot: ({ home }: { home: string }) => `你的直接工作階段保留在你的電腦上。其中的訊息也儲存在 ${home} 上。`,
             title: ({ home }: { home: string }) => `刪除 ${home} 上的副本？`,
             subtitle: "當對話也在其電腦上時，你可以刪除副本。",

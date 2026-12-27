@@ -1538,6 +1538,8 @@ export const ja: TranslationStructure = {
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} なら ${period}間保存`,
         planKeepsAll: ({ plan }: { plan: string }) => `${plan} ならすべて保存`,
         homeCopies: {
+            settingsRow: "直接セッションのコピー",
+            settingsRowDetail: "Happier 0.2 が保存",
             foot: ({ home }: { home: string }) => `直接セッションの会話はあなたのコンピューターに残ります。そのメッセージは ${home} にも保存されています。`,
             title: ({ home }: { home: string }) => `${home} のコピーを削除しますか？`,
             subtitle: "会話がそのコンピューターにもある場合に、コピーを削除できます。",

@@ -9,6 +9,8 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { showExportSheet } from '@/components/sessions/export/ExportSheet';
 import { showKeepOrLetGoSheet } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
+import { showHomeCopiesSheet } from '@/components/sessions/keepOrLetGo/HomeCopiesSheet';
+import { useHasHomeCopies } from '@/components/sessions/keepOrLetGo/useHasHomeCopies';
 import { formatLeavingDate } from '@/components/sessions/keepOrLetGo/keepOrLetGoCopy';
 import { LeavingSessionsProvider, useLeavingSessionsView } from '@/components/sessions/keepOrLetGo/leavingSessionsView';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -21,6 +23,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { fetchSessionRetentionSummary, type SessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { useAccountPlan, useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { readDirectHomeCopies } from '@/sync/domains/session/retention/directHomeCopies';
 import { captureActiveServerAccountScopeCurrentness, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -130,7 +133,33 @@ function YourHistoryGroup(props: Readonly<{ title: string; totalSessions: number
                 icon={<Icon name="hard-drives" size={22} color={theme.colors.text.secondary} />}
                 onPress={() => router.push(SETTINGS_ROUTES.machines)}
             />
+            <HomeCopiesRow />
         </ItemGroup>
+    );
+}
+
+/** The way to the copies 0.2 stored of "Direct" Sessions, for everyone who has one: the Session list's notice doesn't know archived ones. */
+function HomeCopiesRow() {
+    const { theme } = useUnistyles();
+    const presented = useLayoutPresentationActive();
+    const { serverId } = useActiveServerSnapshot();
+    const account = useActiveServerAccountScopeLifetime(presented);
+    React.useEffect(() => {
+        if (!account) return undefined;
+        const reading = new AbortController();
+        // Without an answer there is no row; the next visit asks again.
+        void readDirectHomeCopies(account, reading.signal).catch(() => undefined);
+        return () => reading.abort();
+    }, [account]);
+    if (!useHasHomeCopies(serverId)) return null;
+    return (
+        <Item
+            testID="plan-home-copies"
+            title={t('keepOrLetGo.homeCopies.settingsRow')}
+            detail={t('keepOrLetGo.homeCopies.settingsRowDetail')}
+            icon={<Icon name="copy" size={22} color={theme.colors.text.secondary} />}
+            onPress={showHomeCopiesSheet}
+        />
     );
 }
 
