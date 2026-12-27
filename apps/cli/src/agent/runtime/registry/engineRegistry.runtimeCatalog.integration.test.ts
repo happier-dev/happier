@@ -13,6 +13,7 @@ import { seedCurrentLocalPathPluginFixture } from '../../../plugins/store/regist
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 import { createAgentRuntimeSwitchState } from '@/agent/runtime/mode/switching/createSwitchState';
 import type { AgentState, Metadata } from '@/api/types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -331,9 +332,12 @@ describe('resolveCliEngineRegistry', () => {
         socketIoFactory.mockImplementation(actualIo);
         const { spawn: actualSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
         const statesAtSpawn: AgentState[] = [];
-        spawnBoundary.mockImplementation((...args: Parameters<typeof childProcess.spawn>) => {
+        // Shipped builds bundle the launcher; its source file needs built workspace packages.
+        const launcher = scenario === 'spawn_failed' ? null : await createBundledTerminalLauncher();
+        if (launcher) onTestFinished(launcher.dispose);
+        spawnBoundary.mockImplementation((...[command, args, options]: Parameters<typeof childProcess.spawn>) => {
             statesAtSpawn.push(structuredClone(runner.__getAgentState()));
-            if (scenario !== 'spawn_failed') return actualSpawn(...args);
+            if (launcher) return actualSpawn(command, [launcher.path, ...args.slice(1)], options);
             const failed = new childProcess.ChildProcess();
             queueMicrotask(() => failed.emit('error', new Error('native process failed to spawn')));
             return failed;
