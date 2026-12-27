@@ -921,10 +921,10 @@ export async function scaffoldLocalPlugin(params: Readonly<{
       admitted.error.issues.map(issue => [issue.path.join('.'), issue.message].filter(Boolean).join(': ')).join('\n'))] };
   }
 
-  const targetDir = resolve(expandHomeDirPath(rawTargetDir));
   const baseDir = typeof params.baseDir === 'string' && params.baseDir.trim().length > 0
     ? resolve(expandHomeDirPath(params.baseDir.trim()))
     : null;
+  const targetDir = resolve(baseDir ?? process.cwd(), expandHomeDirPath(rawTargetDir));
   if (baseDir && !isCanonicalAbsolutePathInsideRoot(baseDir, targetDir)) {
     return {
       ok: false,
