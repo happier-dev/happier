@@ -5,6 +5,8 @@ import * as privacyKit from "privacy-kit";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { setHomeSettings } from "@/app/home/settings/homeSettings";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { TransactionDeadlineExceededError } from "@/storage/transactionErrors";
 import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { deriveSavedSecretImportResourceIdV1, readSavedSecretTransferSourceV1,
@@ -102,6 +104,7 @@ describe("accountRoutes (/v2/account/settings/history) (integration)", () => {
         await harness.resetDbTables([
             () => db.accountChange.deleteMany(),
             () => db.repeatKey.deleteMany(),
+            () => db.homeSettings.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -570,6 +573,45 @@ describe("accountRoutes (/v2/account/settings/history) (integration)", () => {
                 expect(history.json().snapshots.map((snapshot: { version: number }) => snapshot.version)).toEqual([4, 3]);
             },
         );
+    });
+
+    it("applies a live Home history limit on Settings API saves using one Home settings read", async () => {
+        delete process.env.HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT;
+        const account = await db.account.create({
+            data: { encryptionMode: "plain", homeRole: "owner", status: "active" },
+        });
+        const setLimit = (expectedRevision: number, limit: number) => setHomeSettings({
+            actorAccountId: account.id,
+            write: { expectedRevision, values: { HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT: limit } },
+        });
+        await expect(setLimit(0, 4)).resolves.toMatchObject({ status: "applied" });
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const headers = { "x-test-user-id": account.id, ...currentAccountStoredContentCompatibilityHeaders };
+            const save = (expectedVersion: number, preferredLanguage: string) => app.inject({
+                method: "POST",
+                url: "/v2/account/settings",
+                headers,
+                payload: { expectedVersion, content: { t: "plain", v: { preferredLanguage } } },
+            });
+            expect((await save(0, "en")).json()).toEqual({ success: true, version: 1 });
+            expect((await save(1, "de")).json()).toEqual({ success: true, version: 2 });
+            await expect(setLimit(1, 2)).resolves.toMatchObject({ status: "applied" });
+
+            let homeSettingsReads = 0;
+            const stop = observeSqliteRequests({ before(request) {
+                if (request.model === "HomeSettings" && request.action === "findUnique") homeSettingsReads++;
+            } });
+            try {
+                expect((await save(2, "fr")).json()).toEqual({ success: true, version: 3 });
+            } finally {
+                stop();
+            }
+            expect(homeSettingsReads).toBe(1);
+
+            const history = await app.inject({ method: "GET", url: "/v2/account/settings/history", headers });
+            expect(history.statusCode).toBe(200);
+            expect(history.json().snapshots.map((snapshot: { version: number }) => snapshot.version)).toEqual([3, 2]);
+        });
     });
 
     it("does not retain history snapshots when the configured limit is zero", async () => {

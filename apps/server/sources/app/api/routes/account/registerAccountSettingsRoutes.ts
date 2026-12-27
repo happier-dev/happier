@@ -327,6 +327,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 accountId: userId,
                 authenticatedTokenEpoch: request.authTokenEpoch,
                 expectedVersion,
+                homeEnv: requestHomeEnv,
                 ...(expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision }),
                 next: {
                     kind: "v2",

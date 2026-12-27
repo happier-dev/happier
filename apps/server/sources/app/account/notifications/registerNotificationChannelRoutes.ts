@@ -49,16 +49,17 @@ export function registerNotificationChannelRoutes(app: Fastify): void {
         403: PresentUserRequiredResponseSchema, 426: AccountStoredContentUpgradeRequiredV1Schema } },
   }, async (request, reply) => {
     let settingsMutation = request.body.settingsMutation;
+    let homeEnv: NodeJS.ProcessEnv | undefined;
     if (settingsMutation) {
       await requirePresentUser(request, reply);
       if (reply.sent || !await enforceProfilePreservingSettingsWriterCompatibilityForHttpRequest(request, reply)) return;
-      const requestHomeEnv = await readRequestHomeEnv(request);
-      if (!isServerFeatureEnabledForRequest('sessions.following', requestHomeEnv)) {
+      homeEnv = await readRequestHomeEnv(request);
+      if (!isServerFeatureEnabledForRequest('sessions.following', homeEnv)) {
         const { remoteAlertPolicy: _suppressedPolicy, ...admitted } = settingsMutation;
         settingsMutation = admitted;
       }
     }
     return reply.send(await mutateNotificationChannelCatalog({ accountId: request.userId,
-      authentication: readTeamOperationAuthenticationFromRequest(request), ...request.body, settingsMutation }));
+      authentication: readTeamOperationAuthenticationFromRequest(request), ...request.body, settingsMutation, homeEnv }));
   });
 }

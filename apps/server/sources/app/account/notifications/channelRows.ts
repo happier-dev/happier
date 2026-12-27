@@ -92,7 +92,7 @@ export async function validateNotificationChannelReferenceCensusInTx(tx: Tx, inp
 }
 
 type MutationInput = NotificationChannelCatalogMutationV1 & Readonly<{
-  accountId: string; authentication?: TeamOperationAuthenticationContext;
+  accountId: string; authentication?: TeamOperationAuthenticationContext; homeEnv?: NodeJS.ProcessEnv;
 }>;
 type MutationResponse = z.infer<typeof NotificationChannelCatalogMutationResponseV1Schema>;
 type MutationSuccess = Extract<MutationResponse, { status: 'updated' }>;
@@ -141,7 +141,7 @@ export async function mutateNotificationChannelCatalogInTx(tx: Tx, input: Mutati
   if (result.status !== 'updated' || !mutation.settingsMutation) return result;
   const settings = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
     authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
-    expectedVersion: mutation.settingsMutation.expectedSettingsVersion,
+    expectedVersion: mutation.settingsMutation.expectedSettingsVersion, homeEnv: input.homeEnv,
     next: { kind: 'v2', content: mutation.settingsMutation.content, remoteAlertPolicy: mutation.settingsMutation.remoteAlertPolicy } });
   if (settings.status !== 'success') throw new NotificationChannelCatalogPairedMutationRejected(settings.status === 'version_mismatch'
     ? { status: 'settings-conflict', revision: settings.currentVersion } : { status: 'invalid-stored-content' });

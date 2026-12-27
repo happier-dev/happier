@@ -295,7 +295,12 @@ describe('notification channel row authority (SQLite)', () => {
         expect(await write(source, expected)).toEqual({ status: 'settings-conflict', revision: 3 });
       }
       expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'absent' });
-      expect(await write(3, 3)).toMatchObject({ status: 'updated', revision: 0, settingsVersion: 4 });
+      let homeSettingsReads = 0;
+      const stopObserving = observeSqliteRequests({ before(request) {
+        if (request.model === 'HomeSettings' && request.action === 'findUnique') homeSettingsReads++;
+      } });
+      expect(await write(3, 3).finally(stopObserving)).toMatchObject({ status: 'updated', revision: 0, settingsVersion: 4 });
+      expect(homeSettingsReads).toBe(1);
       expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'present', revision: 0, content });
       expect((await app.inject({ method: 'GET', url: '/v2/account/settings', headers })).json()).toEqual({ content: settings, version: 4 });
       expect(await write(4, 4)).toMatchObject({ status: 'conflict' });

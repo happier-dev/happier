@@ -50,6 +50,7 @@ import {
     type StoredConnectedPresentationContentV1,
     type StoredConnectedAcknowledgementsContentV1,
 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
 import { PROFILE_TRANSFER_ACCOUNT_KV_KEY } from "@/app/kv/accountScopedKv";
 import {
     readReservedAccountScopedKvRowWithModeInTx,
@@ -854,7 +855,8 @@ export async function recordAccountSettingsSnapshotsForWrite(params: Readonly<{
     next: AccountSettingsSnapshotInput;
     env?: NodeJS.ProcessEnv;
 }>): Promise<void> {
-    const limit = resolveAccountSettingsHistoryLimitFromEnv(params.env ?? process.env);
+    const env = params.env ?? await readHomeConfigEnvInTx(params.tx);
+    const limit = resolveAccountSettingsHistoryLimitFromEnv(env);
     if (limit === 0) {
         await params.tx.accountSettingsSnapshot.deleteMany({
             where: { accountId: params.next.accountId },

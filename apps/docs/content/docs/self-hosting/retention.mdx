@@ -133,6 +133,14 @@ them and selects eligible detail for deletion without opening their content. Cha
 `keep_forever` to preserve detail, or change `DAYS` to choose a different detail window. These options
 also appear in the existing Home data and retention settings.
 
+## Account Settings history (0.3 development)
+
+Home applies the Account Settings history limit on the next Settings save for
+each Account. Set it in Home Administration or through
+`HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT`. The limit includes the current
+version when history is enabled. Set it to zero to clear that Account's
+history on its next save.
+
 ## Global retention env vars
 
 These env vars control the retention worker itself:

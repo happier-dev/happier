@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { mutateNotificationChannelCatalog } from "@/app/account/notifications/channelRows";
+import { setHomeSettings } from "@/app/home/settings/homeSettings";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -43,6 +45,7 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
         await harness.resetDbTables([
             () => db.accountChange.deleteMany(),
             () => db.accountSettingsSnapshot.deleteMany(),
+            () => db.homeSettings.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -142,6 +145,42 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({
             settingsVersion: 3, remoteAlertPolicy: null,
         });
+    });
+
+    it("prunes Settings saved by a paired notification channel write using the live Home history limit", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
+        delete process.env.HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT;
+        const account = await db.account.create({
+            data: { encryptionMode: "plain", homeRole: "owner", status: "active" },
+        });
+        const setLimit = (expectedRevision: number, limit: number) => setHomeSettings({
+            actorAccountId: account.id,
+            write: { expectedRevision, values: { HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT: limit } },
+        });
+        const save = (expectedVersion: number, preferredLanguage: string) => inTx(tx => writeAccountSettingsInTx({
+            tx,
+            accountId: account.id,
+            expectedVersion,
+            next: { kind: "v2", content: { t: "plain", v: { preferredLanguage } } },
+        }));
+        await expect(setLimit(0, 4)).resolves.toMatchObject({ status: "applied" });
+        await expect(save(0, "en")).resolves.toMatchObject({ status: "success", version: 1 });
+        await expect(save(1, "de")).resolves.toMatchObject({ status: "success", version: 2 });
+        await expect(setLimit(1, 2)).resolves.toMatchObject({ status: "applied" });
+        await expect(mutateNotificationChannelCatalog({
+            accountId: account.id,
+            expectedRevision: "absent",
+            sourceSettingsVersion: 2,
+            content: { t: "plain", v: { v: 1, channels: [] } },
+            savedSecretRevisions: [],
+            settingsMutation: { expectedSettingsVersion: 2, content: { t: "plain", v: { preferredLanguage: "fr" } } },
+        })).resolves.toMatchObject({ status: "updated", settingsVersion: 3 });
+
+        expect(await db.accountSettingsSnapshot.findMany({
+            where: { accountId: account.id },
+            select: { version: true },
+            orderBy: { version: "desc" },
+        })).toEqual([{ version: 3 }, { version: 2 }]);
     });
 
     it("commits the Settings CAS, history, change cursor, and publications together", async () => {
