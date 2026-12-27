@@ -20,7 +20,7 @@ import { isSocketRpcActionApiServerOriginAuthorizationContext, resolveSocketRpcS
 import { type SocketRpcAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import {
     SOCKET_RPC_EVENTS,
-    SocketRpcTransportResponseEnvelopeV1Schema,
+    projectSocketRpcTargetAcknowledgementV1,
     type SocketRpcRequestPayload,
     type SessionTransferRoutingV1,
     type WorkspaceSyncSourceRoutingV1,
@@ -706,16 +706,11 @@ async function executeRpcForwardCall(params: Readonly<{
             durationMs: Date.now() - callStartedAt,
             result: "ok",
         });
-        const envelope = SocketRpcTransportResponseEnvelopeV1Schema.safeParse(response);
         return {
-            ok: true,
-            result: envelope.success ? envelope.data.result : response,
+            ...projectSocketRpcTargetAcknowledgementV1(response),
             ...(params.answeringClient ? { answeringClientId: selection.target.id } : {}),
             ...(verifiedMachineInstallationId ? { verifiedMachineInstallationId } : {}),
             ...(selection.clientIds ? { answeringClientIds: selection.clientIds, answeringClients: selection.clients } : {}),
-            ...(envelope.success && envelope.data.acknowledgement
-                ? { transportAcknowledgement: envelope.data.acknowledgement }
-                : {}),
         };
     } catch (error) {
         if (params.retainedObservation
