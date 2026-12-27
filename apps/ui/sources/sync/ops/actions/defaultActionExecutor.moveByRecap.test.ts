@@ -184,7 +184,8 @@ describe("an encrypted Session moves to another person's computer", () => {
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
       body: await createMachineReadBatchResponseFixture(body, id => rows.find(machine => machine.id === id) ?? null).json() }) });
     for (const machine of rows) homes.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine } });
-    homes.answer(serverId, `GET /v1/machines/${BENS}/access`, { body: { machineId: BENS, custodian: bensRow.access.custodian, access: bensRow.access,
+    homes.answer(serverId, `GET /v1/machines/${BENS}/access`, { body: { machineId: BENS, custodian: bensRow.access.custodian,
+      access: { ...bensRow.access, effectiveAccessClass: 'full' },
       canManage: !options.guestCanOnlyUse, grants: [], ownDirectGrant: false, ownAccessSources: [] } });
 
     connection = await restoreServerAccountForTest({ serverUrl: 'https://move.test', accountId: 'ada', serverIdentityId: HOME, credentials,
