@@ -114,6 +114,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
   const enrollmentEnv = tls ? { NODE_EXTRA_CA_CERTS: tls.caCertificatePath } : {};
   const serverEnv = { NODE_OPTIONS: serverSourceOptions, HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1',
     HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
+    // These journeys share one loopback IP while signing in many independent App clients.
+    HAPPIER_AUTH_KEY_CHALLENGE_ISSUE_RATE_LIMIT_MAX: '0',
     // Real CLI enrollment retains the authenticated descriptor published for this ingress.
     HAPPIER_PUBLIC_SERVER_URL: ingress?.baseUrl ?? requestProxy?.baseUrl ?? homeTarget, ...params.serverEnv };
   // Transform the real UI approver while Home is being prepared. Enrollment
