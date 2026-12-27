@@ -95,37 +95,28 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
     const previewOnly = flags.dryRun || !flags.yes;
     if (previewOnly) {
         if (flags.json) {
-            await printJson(plan.kind === 'npm-global-installation'
-                ? {
-                    ok: true,
-                    executed: false,
-                    installation: {
-                        id: plan.installation.id,
-                        source: plan.installation.source,
-                        ring: plan.installation.ring,
-                        path: plan.installation.path,
-                    },
+            await printJson({
+                ok: true,
+                executed: false,
+                installation: {
+                    id: plan.installation.id,
+                    source: plan.installation.source,
+                    ring: plan.installation.ring,
+                    path: plan.installation.path,
+                },
+                serviceTargets: plan.serviceTargets.map((service) => ({
+                    id: service.id,
+                    label: service.label,
+                    ring: service.ring,
+                    instanceId: service.instanceId,
+                })),
+                ...(plan.kind === 'npm-global-installation' ? {
                     actions: [{
                         command: [plan.command.cmd, ...plan.command.args].join(' '),
                         reason: 'npm-global-installation',
                     }],
-                }
-                : {
-                    ok: true,
-                    executed: false,
-                    installation: {
-                        id: plan.installation.id,
-                        source: plan.installation.source,
-                        ring: plan.installation.ring,
-                        path: plan.installation.path,
-                    },
-                    serviceTargets: plan.serviceTargets.map((service) => ({
-                        id: service.id,
-                        label: service.label,
-                        ring: service.ring,
-                        instanceId: service.instanceId,
-                    })),
-                });
+                } : {}),
+            });
             return;
         }
         process.stdout.write(`${usage()}\n`);
@@ -170,14 +161,8 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
             ok: true,
             executed: true,
             removedPaths: result.removedPaths,
-            ...(plan.kind === 'npm-global-installation'
-                ? { actions: result.actions ?? [] }
-                : {
-                    serviceTargets: plan.serviceTargets.map((service) => ({
-                        id: service.id,
-                        label: service.label,
-                    })),
-                }),
+            serviceTargets: result.serviceTargets,
+            ...(plan.kind === 'npm-global-installation' ? { actions: result.actions ?? [] } : {}),
         });
         return;
     }
