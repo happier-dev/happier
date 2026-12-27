@@ -156,18 +156,30 @@ class TermuxBackedRemoteSession(
     emitSurfaceReady()
   }
 
+  override fun writeDisplayBytes(bytes: ByteArray): Boolean {
+    requireTermuxMainThread()
+    if (disposed || bytes.isEmpty()) return false
+    return parseOutput(bytes) { TermuxWriteResult(accepted = true) }.accepted
+  }
+
   override fun writeBytes(bytes: ByteArray, byteOffset: Long): TermuxWriteResult {
     requireTermuxMainThread()
     if (disposed) return rejected("surface-not-ready", "Android Termux surface has been disposed.")
     if (bytes.isEmpty()) return rejected("invalid-ack", "Native terminal writes must contain at least one byte.")
     if (byteOffset < 0) return rejected("invalid-ack", "byteOffset must be non-negative.")
 
-    return try {
-      trackAccessibleLinks(bytes)
-      emulator.append(bytes, bytes.size)
+    return parseOutput(bytes) {
       val nextOffset = byteOffset + bytes.size
       callbacks.emitWriteAck(nextOffset)
       TermuxWriteResult(accepted = true, byteOffset = nextOffset)
+    }
+  }
+
+  private inline fun parseOutput(bytes: ByteArray, finish: () -> TermuxWriteResult): TermuxWriteResult {
+    return try {
+      trackAccessibleLinks(bytes)
+      emulator.append(bytes, bytes.size)
+      finish()
     } catch (error: Throwable) {
       callbacks.emitRendererCrash(error.message ?: error.javaClass.simpleName)
       rejected("renderer-unavailable", "Android Termux failed while parsing terminal bytes.")

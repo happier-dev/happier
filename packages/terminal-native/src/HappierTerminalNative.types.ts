@@ -147,6 +147,7 @@ export type TerminalNativeQaRendererCrashInjectionResult =
 export type TerminalNativeModule = Readonly<{
   getAvailability: () => TerminalNativeAvailability;
   createSurface?: (surfaceId: string) => Promise<unknown> | unknown;
+  writeDisplayText?: (surfaceId: string, text: string) => Promise<unknown> | unknown;
   writeBytes?: (surfaceId: string, base64Bytes: string, byteOffset: number) => Promise<unknown> | unknown;
   resizeSurface?: (surfaceId: string, cols: number, rows: number) => Promise<void> | void;
   focusSurface?: (surfaceId: string) => Promise<void> | void;

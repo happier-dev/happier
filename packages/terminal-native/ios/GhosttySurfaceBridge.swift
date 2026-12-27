@@ -133,21 +133,10 @@ final class GhosttySurfaceBridge {
   }
 
   func write(bytes: Data, byteOffset: Int64, fontSize: Double) -> [String: Any] {
-    guard ensureSurface(fontSize: fontSize) else {
-      return GhosttyRuntime.unavailableWriteResult
-    }
-
 #if HAPPIER_TERMINAL_NATIVE_HAS_GHOSTTY
-    guard let surface else {
+    guard writeDisplayBytes(bytes, fontSize: fontSize) else {
       return GhosttyRuntime.unavailableWriteResult
     }
-
-    bytes.withUnsafeBytes { rawBuffer in
-      guard let pointer = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
-      ghostty_surface_write_buffer(surface, pointer, UInt(bytes.count))
-    }
-    drawIfVisible(surface)
-    refreshAccessibilitySummary()
     let nextByteOffset = byteOffset + Int64(bytes.count)
     emitWriteAck(nextByteOffset)
     return [
@@ -155,9 +144,22 @@ final class GhosttySurfaceBridge {
       "byteOffset": nextByteOffset,
     ]
 #else
-    _ = bytes
-    _ = byteOffset
     return GhosttyRuntime.unavailableWriteResult
+#endif
+  }
+
+  func writeDisplayBytes(_ bytes: Data, fontSize: Double) -> Bool {
+#if HAPPIER_TERMINAL_NATIVE_HAS_GHOSTTY
+    guard ensureSurface(fontSize: fontSize), let surface else { return false }
+    bytes.withUnsafeBytes { rawBuffer in
+      guard let pointer = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
+      ghostty_surface_write_buffer(surface, pointer, UInt(bytes.count))
+    }
+    drawIfVisible(surface)
+    refreshAccessibilitySummary()
+    return true
+#else
+    return false
 #endif
   }
 

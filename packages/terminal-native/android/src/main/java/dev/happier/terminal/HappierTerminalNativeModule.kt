@@ -62,6 +62,17 @@ class HappierTerminalNativeModule : Module() {
       }
     }.runOnQueue(Queues.DEFAULT)
 
+    AsyncFunction("writeDisplayText") { surfaceId: String, text: String, promise: Promise ->
+      val bytes = text.toByteArray(Charsets.UTF_8)
+      mainHandler.post {
+        try {
+          promise.resolve(TermuxBridge.writeDisplayBytes(surfaceId, bytes))
+        } catch (error: Throwable) {
+          promise.reject("terminal_write_failed", error.message, error)
+        }
+      }
+    }.runOnQueue(Queues.DEFAULT)
+
     AsyncFunction("sendInputBytes") { surfaceId: String, base64Bytes: String ->
       return@AsyncFunction TermuxBridge.sendInputBytes(surfaceId, base64Bytes)
     }.runOnQueue(Queues.MAIN)

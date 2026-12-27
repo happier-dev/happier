@@ -178,6 +178,11 @@ final class GhosttySurfaceView: ExpoView, UITextInput, UITextInputTraits {
     return ensureBridge().write(bytes: bytes, byteOffset: byteOffset, fontSize: fontSize)
   }
 
+  func writeDisplayBytes(_ bytes: Data) -> Bool {
+    guard diagnostic.isAvailable, !surfaceId.isEmpty, !bytes.isEmpty else { return false }
+    return ensureBridge().writeDisplayBytes(bytes, fontSize: fontSize)
+  }
+
   func resize(cols: Int, rows: Int) {
     guard cols > 0, rows > 0, !surfaceId.isEmpty else { return }
     eventEmitter?("resize", [

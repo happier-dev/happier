@@ -135,7 +135,19 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
     React.useImperativeHandle(
         ref,
         () => ({
-            write: () => false,
+            write: (text) => {
+                if (!nativeModule?.writeDisplayText || unavailableReason || !text) return false;
+                const surfaceId = props.surfaceId;
+                try {
+                    const result = nativeModule.writeDisplayText(surfaceId, text);
+                    void Promise.resolve(result).catch(() => {
+                        if (propsRef.current.surfaceId === surfaceId) propsRef.current.onUnavailable?.('renderer-unavailable');
+                    });
+                    return true;
+                } catch {
+                    return false;
+                }
+            },
             writeBytes: (input) => {
                 if (!nativeModule?.writeBytes || unavailableReason) return false;
                 if (input.bytes.byteLength === 0 || input.byteOffset < 0) return false;
