@@ -9,7 +9,7 @@ import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approva
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
 import { StrictJsonValueSchema} from '@happier-dev/protocol/json/strictJsonValue';
-import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -2384,6 +2384,50 @@ describe('ApprovalPromptCard', () => {
         expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(true);
         expect(screen.findByTestId('approval-prompt-reject')?.props.disabled).toBe(true);
         expect(screen.getTextContent()).toContain('actionConfirmations.homeUnavailable');
+    });
+
+
+    it.each(['built-in', 'plugin'] as const)('withdraws an unreachable %s request only for its requester', async (family) => {
+        for (const isRequester of [false, true]) {
+            const id = isRequester ? 'own-withdrawal' : 'other-withdrawal';
+            const builtIn = localUiApprovalRequest(headerHomeId);
+            const origin = { ...builtIn.executionOriginV1, serverIdentityId: 'srv_missing-home',
+                accountId: isRequester ? 'account-1' : 'account-2' };
+            const approval = family === 'built-in' ? ApprovalRequestV2Schema.parse({ ...builtIn, executionOriginV1: origin })
+                : TargetActionApprovalRequestV1Schema.parse({
+                    v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                    createdBy: { surface: 'system', sessionId: 'session-1' }, requestedSurface: 'ui',
+                    qualifiedActionId: 'dev.leads-fixture/actions/update-stage', input: { stage: 'qualified' },
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+                    policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+                    replayPlacement: { serverId: headerHomeId, machineId: 'machine-1' },
+                    executionOriginV1: { ...origin, machineId: 'machine-1', actionId: 'action.invoke' }, summary: 'Update the lead stage?',
+                });
+            const header = 'kind' in approval ? buildTargetActionApprovalArtifactHeaderV1(approval) : buildApprovalRequestArtifactHeaderV1(approval);
+            const seeded = await home.artifacts(headerHomeId).handle('/v1/artifacts', {
+                method: 'POST', body: JSON.stringify({ id, header: encodePlainArtifactStoredContent(header),
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }),
+            });
+            expect(seeded?.ok).toBe(true);
+            const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+                artifact={{ id, header: { ...header, serverId: headerHomeId } }}
+                approval={approval} sessionId="session-1" canApprove chrome="inline"
+            />, { ...createApprovalTestSource(), serverId: headerHomeId });
+            expect(screen.getTextContent()).toContain('actionConfirmations.homeUnavailable');
+            expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(true);
+            expect(screen.getTextContent()).toContain(isRequester ? 'approvals.cancelRequest' : 'common.decline');
+            expect(screen.findByTestId('approval-prompt-reject')?.props.disabled).toBe(!isRequester);
+            const { Modal } = await import('@/modal');
+            vi.mocked(Modal.alert).mockClear();
+            await screen.pressByTestIdAsync('approval-prompt-reject');
+            expect(Modal.alert).not.toHaveBeenCalled();
+            const read = () => JSON.parse(home.artifacts(headerHomeId).readPlainBody(id) ?? 'null');
+            if (isRequester) await vi.waitFor(() => expect(read()).toMatchObject({ status: 'canceled' }));
+            else expect(read()).toMatchObject({ status: 'open' });
+            const updates = home.requestsFor(`/v1/artifacts/${id}`).filter(request => request.input !== null);
+            expect(updates.map(request => request.serverId)).toEqual(isRequester ? [headerHomeId] : []);
+        }
+        expect(daemonRpc).not.toHaveBeenCalled();
     });
 
     it('retains exact-route decisions for a V2 approval stamped by the UI/Home owner', async () => {

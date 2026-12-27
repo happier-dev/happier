@@ -120,6 +120,9 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
             return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
         }
         const route = resolveApprovalReplayRoute(request);
+        if (args.decision === 'cancel' && request.status === 'open' && !route) {
+            return local({ ...args, initialRead: { request } });
+        }
         if (!machineId || !route || route.serverIdentityId !== account.serverIdentityId) {
             return { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
         }
