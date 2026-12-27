@@ -43,7 +43,7 @@ export function readSliceSelection(value: unknown): Readonly<{ featureId: string
 export function readSliceReviewCheckpoint(value: unknown, expectedId: string) {
   const native = versioned(value);
   if (native.featureId !== expectedId) throw new Error('Native slice identity mismatch');
-  const analysis = array(native.analysisHistory).map(record).findLast(entry => entry.kind === 'review');
+  const analysis = array(native.analysisHistory).map(record).filter(entry => entry.kind === 'review').at(-1);
   return analysis ? { runId: text(analysis.runId), finishedAt: Date.parse(text(analysis.createdAt)),
     findingIds: array(native.findingIds).map(text) } : null;
 }
