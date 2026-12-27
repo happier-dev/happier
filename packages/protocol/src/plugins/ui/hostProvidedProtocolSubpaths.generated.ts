@@ -1281,6 +1281,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/databases/databaseResourceIdentityV1',
     '@happier-dev/protocol/databases/databaseTargetIdentityV1',
     '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1',
+    '@happier-dev/protocol/deployments/composeInterpolationV1',
     '@happier-dev/protocol/deployments/deployHostReadiness',
     '@happier-dev/protocol/deployments/deployShapeV1',
     '@happier-dev/protocol/deployments/deploymentAcceptedExecutionV1',

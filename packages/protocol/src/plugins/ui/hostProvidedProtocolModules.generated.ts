@@ -1283,6 +1283,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/databases/databaseResourceIdentityV1': () => import('../../databases/databaseResourceIdentityV1.js'),
     '@happier-dev/protocol/databases/databaseTargetIdentityV1': () => import('../../databases/databaseTargetIdentityV1.js'),
     '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1': () => import('../../deployments/cloudflareTunnelConnectorsV1.js'),
+    '@happier-dev/protocol/deployments/composeInterpolationV1': () => import('../../deployments/composeInterpolationV1.js'),
     '@happier-dev/protocol/deployments/deployHostReadiness': () => import('../../deployments/deployHostReadiness.js'),
     '@happier-dev/protocol/deployments/deployShapeV1': () => import('../../deployments/deployShapeV1.js'),
     '@happier-dev/protocol/deployments/deploymentAcceptedExecutionV1': () => import('../../deployments/deploymentAcceptedExecutionV1.js'),
