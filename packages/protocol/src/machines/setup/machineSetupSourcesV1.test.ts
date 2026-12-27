@@ -252,27 +252,20 @@ describe('Machine setup saved-copy publication', () => {
     expect(unchanged.policy).not.toHaveProperty('sourceFacts');
     expect(unknown.compareAndSwap).not.toHaveBeenCalled();
   });
-  it('reads retained singular attachment copies in order without rewriting Machine metadata', async () => {
+  it('reopens ordered attachment scripts without rewriting Machine metadata', async () => {
     const stored = { version: 1, revision: 7, exclusions: [], sources: [
       { kind: 'accountPreset', presetId: 'preset', presetRevision: 4, contentEncryptionMode: 'plain',
-        setup: { setupScript: 'echo account\r\n', setupScriptAffects: 'none' } },
+        setup: { scripts: [{ body: 'echo account\r\n', affects: 'none' }, { body: 'echo second' }] } },
       { kind: 'bundledPreset', ref: { pluginId: 'fixture.setup', localId: 'tools', revision: '1' },
-        setup: { setupScript: '' } },
+        setup: { scripts: [{ body: '' }] } },
       { kind: 'direct', setup: {} },
     ] };
     const compareAndSwap = vi.fn<MachineMetadataFieldPortV1['compareAndSwap']>();
     const result = await getMachineSetupDesiredV1({
       read: async () => ({ status: 'ready', metadata: { setup: stored }, metadataVersion: 9 }), compareAndSwap,
     });
-    expect(result.status).toBe('ready');
-    if (result.status !== 'ready') throw new Error('Expected retained saved copies');
-    expect(result.policy).toEqual({ ...stored, sources: [
-      { ...stored.sources[0], setup: { scripts: [{ body: 'echo account\r\n', affects: 'none' }] } },
-      { ...stored.sources[1], setup: { scripts: [{ body: '' }] } },
-      stored.sources[2],
-    ] });
+    expect(result).toMatchObject({ status: 'ready', policy: stored });
     expect(compareAndSwap).not.toHaveBeenCalled();
-    expect(stored.sources[0]?.setup).toHaveProperty('setupScript', 'echo account\r\n');
   });
   it('derives only exact read-only target plans from combined Plan or reviewed Apply roots', () => {
     const current = { homeId: 'home', machineId: 'target' };

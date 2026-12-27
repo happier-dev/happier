@@ -119,14 +119,15 @@ describe('managed resource persistence and input contracts', () => {
     expect(schema.parse({ ...row, enrollmentIdentity }).enrollmentIdentity).toEqual(enrollmentIdentity);
     expect(schema.parse(row)).toEqual(row);
   });
-  it('normalizes a retained creation snapshot before retry without changing its lifecycle facts', () => {
+  it('refuses an old single-script creation snapshot before retry and preserves ordered snapshots', () => {
     const body = 'echo retained\r\n';
     const stored = { ...row, preset: { id: 'preset', revision: 4, contentEncryptionMode: 'e2ee' }, enrolledMachineId: 'guest',
       machineSetup: { setup: { setupScript: body, setupScriptAffects: 'none' }, state: 'failed',
         errorCode: 'setup_failed', operation: { operationId: 'retained-setup' } } };
     const canonical = { ...stored, machineSetup: { ...stored.machineSetup,
       setup: { scripts: [{ body, affects: 'none' }] } } };
-    expect(createStoredReadSchema(schema).parse(stored)).toEqual(canonical);
+    expect(createStoredReadSchema(schema).parse(canonical)).toEqual(canonical);
+    expect(createStoredReadSchema(schema).safeParse(stored).success).toBe(false);
     expect(schema.parse(canonical)).toEqual(canonical);
     expect(schema.safeParse(stored).success).toBe(false);
   });

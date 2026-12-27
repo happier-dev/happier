@@ -38,16 +38,12 @@ describe('MachineSetupV1', () => {
         expect(MachineSetupV1ReadSchema.parse({ items: [{ kind: 'app', definition }] }).items?.[0])
             .not.toHaveProperty('authoredKey');
     });
-    it('reads the retained single script once and emits only the canonical ordered list', () => {
-        const body = '\r\necho retained\r\n';
-        const check = { executable: '/usr/bin/test', args: ['-f', '/tmp/ready'], unsatisfiedExitCodes: [1] };
-        expect(MachineSetupV1ReadSchema.parse({ setupScript: body, setupScriptAffects: 'none', setupScriptCheck: check }))
-            .toEqual({ scripts: [{ body, affects: 'none', check }] });
-        expect(MachineSetupV1ReadSchema.parse({ setupScript: '' })).toEqual({ scripts: [{ body: '' }] });
-        expect(MachineSetupV1ReadSchema.parse({})).toEqual({});
-        expect(MachineSetupV1Schema.safeParse({ setupScript: body }).success).toBe(false);
-        expect(MachineSetupV1Schema.parse({ scripts: [{ body, affects: 'none', check }] }))
-            .toEqual({ scripts: [{ body, affects: 'none', check }] });
+    it('refuses old single-script records instead of discarding their scripts', () => {
+        for (const old of [{ setupScript: '' }, { setupScript: 'echo old', setupScriptAffects: 'none' }]) {
+            expect(MachineSetupV1ReadSchema.safeParse(old).success).toBe(false);
+        }
+        const ordered = { scripts: [{ body: 'echo first' }, { body: 'echo second' }] };
+        expect(MachineSetupV1ReadSchema.parse({ ...ordered, futureField: true })).toEqual(ordered);
     });
     it('captures both Presets scripts verbatim in source order through the one setup union', () => {
         const base = { homeId: 'home', revision: 1, owner: { kind: 'account', accountId: 'account' },

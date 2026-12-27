@@ -195,7 +195,7 @@ describe('managed Machine host Action contracts', () => {
     expect(StoredMachinePublishedMetadataV1Schema.parse(metadata)).toEqual(metadata);
     const retainedSources = [{ ...publishedSources[0], setup: { setupScript: 'echo retained' } }, publishedSources[1]];
     const retainedMetadata = { ...metadata, setup: { ...metadata.setup, sources: retainedSources } };
-    expect(StoredMachinePublishedMetadataV1Schema.parse(retainedMetadata)).toEqual(metadata);
+    expect(StoredMachinePublishedMetadataV1Schema.safeParse(retainedMetadata).success).toBe(false);
     expect(MachinePublishedMetadataV1Schema.safeParse(retainedMetadata).success).toBe(false);
     expect(spec.inputSchema.safeParse({ ...input, targets: [{ ...target, sources: retainedSources }] }).success).toBe(false);
     expect(MachinePublishedMetadataV1Schema.safeParse({ ...metadata, setup: { ...metadata.setup, appRefs: ['not-desired'] } }).success).toBe(false);

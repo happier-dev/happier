@@ -95,18 +95,19 @@ describe('managed preset content and structural contracts', () => {
       .toMatchObject({ patch: { controllerPoolId: value.controllerPoolId } });
   });
 
-  it('normalizes retained singular setup scripts at the private content reader', () => {
+  it('saves and reopens ordered scripts and refuses old single-script Presets', () => {
     const body = '\r\necho retained\r\n';
     const check = { executable: 'fixture-check', args: [], unsatisfiedExitCodes: [1], requiredFacts: [] };
     const storedSetup = { setupScript: body, setupScriptAffects: 'none', setupScriptCheck: check,
       toolchain: { adapterId: 'mise', config: '[tools]\nnode = "22"' } };
     const stored = { v: 1, name: 'Retained', launch, setup: storedSetup };
     const canonical = { v: 1, name: 'Retained', launch,
-      setup: { toolchain: storedSetup.toolchain, scripts: [{ body, affects: 'none', check }] } };
+      setup: { toolchain: storedSetup.toolchain, scripts: [{ body, affects: 'none', check }, { body: 'echo next' }] } };
     const contentSchema = createManagedMachinePresetContentV1Schema(PluginJsonValueV2Schema);
     expect(contentSchema.safeParse({ v: 1, name: 'Hosted', launch, hostedProviderSecretRef: { resourceId: 'saved-secret', resourceRevision: 2 } }).success).toBe(true);
-    expect(createStoredReadSchema(contentSchema).parse(stored)).toEqual(canonical);
-    expect(contentSchema.parse(canonical)).toEqual(canonical);
+    const saved = contentSchema.parse(canonical);
+    expect(createStoredReadSchema(contentSchema).parse(JSON.parse(JSON.stringify(saved)))).toEqual(canonical);
+    expect(createStoredReadSchema(contentSchema).safeParse(stored).success).toBe(false);
     expect(contentSchema.safeParse(stored).success).toBe(false);
   });
 

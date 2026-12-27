@@ -88,22 +88,15 @@ const setupShape = {
   secretRefs: z.optional(SecretReferenceOverlayV1Schema),
 };
 
-/** One persisted predecessor reader; current admission and every write use scripts. */
 export const MachineSetupV1Schema: z.ZodMiniType<MachineSetupV1> = defineStoredReadProjection(
   lazyZodSchema(() => z.strictObject(setupShape)),
-  () => z.pipe(createStoredReadSchema(z.strictObject({
+  // Stored reads drop unknown fields. Refuse the retired script fields so an
+  // old record cannot be reopened as a setup with its script silently lost.
+  () => createStoredReadSchema(z.strictObject({
     ...setupShape,
-    setupScript: z.optional(z.string()),
-    setupScriptAffects: z.optional(scriptAffectsSchema),
-    setupScriptCheck: z.optional(MachineSetupScriptCheckV1Schema),
-  })).check(z.refine(value => value.scripts === undefined || value.setupScript === undefined
-    && value.setupScriptAffects === undefined && value.setupScriptCheck === undefined,
-  { message: 'Stored setup cannot mix singular and ordered scripts.' })), z.transform((value): MachineSetupV1 => {
-    const { setupScript, setupScriptAffects, setupScriptCheck, ...setup } = value;
-    return setupScript === undefined ? setup : { ...setup, scripts: [{ body: setupScript,
-      ...(setupScriptAffects === undefined ? {} : { affects: setupScriptAffects }),
-      ...(setupScriptCheck === undefined ? {} : { check: setupScriptCheck }),
-    }] };
+    setupScript: z.optional(z.never()),
+    setupScriptAffects: z.optional(z.never()),
+    setupScriptCheck: z.optional(z.never()),
   })),
 );
 export const MachineSetupV1ReadSchema = createStoredReadSchema(MachineSetupV1Schema);
