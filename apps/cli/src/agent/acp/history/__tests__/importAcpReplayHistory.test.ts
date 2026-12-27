@@ -13,7 +13,7 @@ import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '@happier-dev/
 import { buildHappierBaseSystemPromptV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { AcpReplayCapture } from '../acpReplayCapture';
 import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
-import { pageExternalAcpReplay } from '../externalAcpReplayPage';
+import { pageExternalAcpReplay, readAfterExternalAcpReplay } from '../externalAcpReplayPage';
 import { createAcpTransportHandlerFromDefinition } from '../../runtime/definition/transport';
 import { buildGeminiAcpToolNameResolver } from '../../../../../../../packages/plugins/gemini/src/agent/acp/toolNames';
 import { vi } from 'vitest';
@@ -145,6 +145,60 @@ it.each([{}, { _meta: { observed: true } }])('replays Gemini title-only execute 
   });
   if (!page.ok) throw new Error('Expected the replay page');
   expect(page.value.items.map(item => item.raw?.content)).toEqual(expected.map(data => expect.objectContaining({ data })));
+});
+
+it.each(['older', 'newer'] as const)('pages one ACP record at a time toward %s even with media', async direction => {
+  const capture = new AcpReplayCapture();
+  const media = { type: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' };
+  capture.handleUpdate({ sessionUpdate: 'user_message_chunk', content: media });
+  capture.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: [
+    { type: 'text', text: 'mixed message' }, media,
+  ] });
+  const replay = capture.finalize();
+  const request = {
+    ...createExternalSessionsInvocationFixture(new AbortController().signal), source: { kind: 'fixtureAcpSessions' }, remoteSessionId: 'media-history',
+    direction, maxItems: 1, maxSerializedBytes: 100_000,
+  };
+  const page = await pageExternalAcpReplay('gemini', 'media-history', replay, request);
+  if (!page.ok || !page.value.nextCursor) throw new Error('Expected the adjacent page cursor');
+  const adjacent = await pageExternalAcpReplay('gemini', 'media-history', replay, { ...request, cursor: page.value.nextCursor });
+  const [mixedPage, mediaPage] = direction === 'older' ? [page, adjacent] : [adjacent, page];
+  if (!mixedPage.ok || !mediaPage.ok) throw new Error('Expected both replay pages');
+  expect(mixedPage.value.items).toHaveLength(1);
+  expect(mediaPage.value.items).toHaveLength(1);
+  const diagnostics = [{ code: 'unsupported_native_record', count: 1 }];
+  expect(mixedPage).toMatchObject({ ok: true, value: {
+    items: [{ raw: { content: { data: { message: 'mixed message' } } } }], diagnostics,
+  } });
+  expect(mediaPage).toMatchObject({ ok: true, value: { items: [{ messageRole: 'agent' }], diagnostics } });
+});
+
+it('reads an appended mixed ACP record and continues from its cursor without skipping the next record', async () => {
+  const capture = new AcpReplayCapture();
+  capture.handleUpdate({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'first' } });
+  const original = capture.finalize();
+  const request = {
+    ...createExternalSessionsInvocationFixture(new AbortController().signal), source: { kind: 'fixtureAcpSessions' }, remoteSessionId: 'media-delta',
+    direction: 'newer' as const, maxItems: 1, maxSerializedBytes: 100_000,
+  };
+  const page = await pageExternalAcpReplay('gemini', 'media-delta', original, request);
+  if (!page.ok || !page.value.tailCursor) throw new Error('Expected the initial tail cursor');
+  capture.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: [
+    { type: 'text', text: 'mixed message' }, { type: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' },
+  ] });
+  capture.handleUpdate({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'next' } });
+  const replay = capture.finalize();
+  const delta = await readAfterExternalAcpReplay('gemini', 'media-delta', replay, { ...request, cursor: page.value.tailCursor });
+  if (!delta.ok || delta.value.outcome !== 'advanced') throw new Error('Expected the next delta cursor');
+  expect(delta.value.items).toHaveLength(1);
+  expect(delta).toMatchObject({ ok: true, value: {
+    outcome: 'advanced', hasMore: true, items: [{ raw: { content: { data: { message: 'mixed message' } } } }],
+    diagnostics: [{ code: 'unsupported_native_record', count: 1 }],
+  } });
+  await expect(readAfterExternalAcpReplay('gemini', 'media-delta', replay, { ...request, cursor: delta.value.nextCursor }))
+    .resolves.toMatchObject({ ok: true, value: {
+      outcome: 'advanced', hasMore: false, items: [{ raw: { content: { text: 'next' } } }],
+    } });
 });
 
 describe('importAcpReplayHistoryV1', () => {

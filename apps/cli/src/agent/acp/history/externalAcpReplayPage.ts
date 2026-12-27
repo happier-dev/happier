@@ -33,8 +33,9 @@ function projectReplayEvent(agentId: string, id: string, event: AcpReplayEvent) 
       items.push(event.role === 'user'
         ? { id, messageRole: 'user', raw: { role: 'user', content: { type: 'text', text: event.text } } }
         : { id, messageRole: 'agent', raw: { role: 'agent', content: { type: 'acp', agentId, data: { type: 'message', message: event.text } } } });
+    } else if (partial) {
+      items.push(createExternalSessionUnsupportedTranscriptItem({ agentId, id: `${id}:content`, createdAtMs: 0 }));
     }
-    if (partial) items.push(createExternalSessionUnsupportedTranscriptItem({ agentId, id: `${id}:content`, createdAtMs: 0 }));
     return { items, partial };
   }
   const toolCallId = event.toolCallId;
