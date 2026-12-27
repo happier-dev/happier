@@ -1,6 +1,6 @@
 import { clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readSignedInHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
+import { deriveServerIdFromName, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
 import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { createHomeCredentialDestinationV1, HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -519,9 +519,12 @@ export async function getServerProfile(
 
 /** What a person is told when no Home is active: choose a saved one, or set one up when none is saved. */
 export async function describeNoActiveHome(): Promise<string> {
+  const hasEnvironmentSelection = !configuration.serverUrl
+    && isServerIdFilesystemSafe(process.env.HAPPIER_ACTIVE_SERVER_ID?.trim() ?? '');
+  const instruction = hasEnvironmentSelection ? 'Unset HAPPIER_ACTIVE_SERVER_ID, then run' : 'Run';
   return (await listServerProfiles()).length > 0
-    ? 'No Home is active now. Run "happier server use <name>" to choose a saved one.'
-    : 'No Home is set up on this computer. Run "happier setup" to choose one.';
+    ? `No Home is active now. ${instruction} "happier server use <name>" to choose a saved one.`
+    : `No Home is set up on this computer. ${instruction} "happier setup" to choose one.`;
 }
 
 export function getActiveServerProfile(options: Readonly<{ required: false }>): Promise<ServerProfile | null>;

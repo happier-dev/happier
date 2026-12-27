@@ -176,6 +176,11 @@ it.each(cases)('routes a report for $name', async ({
         await expect(runReport()).rejects.toBe(exit);
         expect(exitProcess).toHaveBeenCalledWith(1);
         expect(errorOutput).toHaveBeenCalledWith(expect.stringContaining('No Home is active now.'));
+        if (environmentIdOnly === 'unknown') {
+          expect(errorOutput).toHaveBeenCalledWith(expect.stringMatching(/unset HAPPIER_ACTIVE_SERVER_ID/i));
+        } else {
+          expect(errorOutput).toHaveBeenCalledWith(expect.stringContaining('happier server use'));
+        }
         expect(received).toEqual([]);
         expect(sessionRequests).toEqual([]);
         return;

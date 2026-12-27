@@ -159,6 +159,7 @@ export function resolveLightweightActiveServerContext(
       }
 
       if (persistedActive) {
+        if (envActiveServerId && envActiveServerId !== persistedActiveId) return null;
         if (persistedActive.homeConnectionDescriptor !== undefined) return null;
         const canonical = normalizeUrl(persistedActive.serverUrl);
         const persistedWebapp = normalizeUrl(persistedActive.webappUrl);
