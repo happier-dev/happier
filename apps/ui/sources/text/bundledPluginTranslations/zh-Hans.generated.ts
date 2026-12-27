@@ -8952,6 +8952,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.languageCode": "语言代码",
   "plugins.seo.ui.largestContentfulPaint": "最大内容绘制（LCP）",
   "plugins.seo.ui.lastCrawl": "上次抓取",
+  "plugins.seo.ui.lastDailySyncFailed": "上次 Search Console 每日同步失败。请在“编辑站点”中检查 Google 账号。",
   "plugins.seo.ui.latestCrawl": "最近一次抓取",
   "plugins.seo.ui.learning": "经验",
   "plugins.seo.ui.linksAndCanonicals": "链接和规范网址",

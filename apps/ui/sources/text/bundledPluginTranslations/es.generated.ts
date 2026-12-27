@@ -8952,6 +8952,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.languageCode": "Código de idioma",
   "plugins.seo.ui.largestContentfulPaint": "Renderizado del mayor elemento (LCP)",
   "plugins.seo.ui.lastCrawl": "Último rastreo",
+  "plugins.seo.ui.lastDailySyncFailed": "La última sincronización diaria de Search Console falló. Revisa la cuenta de Google en «Editar sitio».",
   "plugins.seo.ui.latestCrawl": "Último rastreo",
   "plugins.seo.ui.learning": "Aprendizaje",
   "plugins.seo.ui.linksAndCanonicals": "Enlaces y URL canónicas",

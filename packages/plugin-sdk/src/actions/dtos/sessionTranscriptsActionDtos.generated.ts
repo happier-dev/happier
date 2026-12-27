@@ -268,6 +268,7 @@ export type SessionTranscriptsActionResultById = {
                     agentId: string;
                     label?: string | undefined;
                 };
+                modelChoiceByOwner?: true | undefined;
                 externalSessionOperationPresentationV1?: undefined | ActionDtoShape_679bc43f11196ece;
                 publicAgentState?: undefined | {
                     completedRequests: Record<string, {
