@@ -1413,9 +1413,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     ]);
     if (cancellation.status === 'rejected') throw cancellation.reason;
   };
-  const settleExplicitlyStoppedTurn = async (): Promise<void> => {
+  const settleExplicitlyStoppedTurn = async (runtimeReleased: boolean): Promise<void> => {
     if (!sessionTurnLifecycle.hasActiveTurn() || !activeRuntimeTranscriptTurnId) return;
-    if (runtimeForPromptLoop.explicitTurnCancellationSupported === false) {
+    if (runtimeReleased && runtimeForPromptLoop.explicitTurnCancellationSupported === false) {
       // Best effort: the Session's own close delivers what it still can.
       const { providerName } = params.config;
       const localId = `${activeRuntimeTranscriptTurnId}:disconnected`;
@@ -1426,10 +1426,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         logger.debug(`${params.config.uiLogPrefix} The line about the running turn was not written`);
       });
     }
-    // Successful disposal after an admitted person Stop establishes host
-    // cancellation even when native cleanup retires its event subscribers.
-    // Reuse terminal projection and reply custody; an abort request alone
-    // cannot establish this outcome, nor replace an observed native terminal.
+    // An explicit Stop settles the Session's transcript after native cleanup
+    // is attempted. The daemon separately reports whether processes survived.
     observeRuntimeLifecycleMessage({
       sequence: 0,
       sessionId: params.session.sessionId,
@@ -1667,9 +1665,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           () => permissionRetirement,
           async () => {
             if (!stoppedByPerson && !isExplicitStop()) return;
-            if (await runtimeRelease?.then(() => true, () => false)) {
-              await settleExplicitlyStoppedTurn();
-            }
+            const runtimeReleased = await runtimeRelease?.then(() => true, () => false) ?? false;
+            await settleExplicitlyStoppedTurn(runtimeReleased);
           },
           async () => {
             if (!stoppedByPerson && !isExplicitStop()) return;

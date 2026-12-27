@@ -1901,7 +1901,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     }
   });
 
-  it.each([0, 1, 'pending Run'] as const)('ends the active turn on App Stop with cleanup result %s', { timeout: 120_000 }, async failure => {
+  it.each([0, 1, 'pending Run', 'surviving Agent'] as const)('ends the active turn on App Stop with cleanup result %s', { timeout: 120_000 }, async failure => {
     const ready = new Set<string>();
     const closed: string[] = [];
     const turnId = 'running-answer';
@@ -1936,6 +1936,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         dispose() {
           if (sessionId !== 'target') return;
           ++releaseAttempts;
+          if (failure === 'surviving Agent') throw new Error('Native release failed before the provider closed');
           // A provider can report its own cancellation as its connection closes.
           emit({ kind: 'turn-cancelled', turnId, cause: 'providerCancelled' });
           if (failure === 'pending Run') {
@@ -1947,7 +1948,9 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         context: {} as AgentSessionRuntimeContext, cwd: testHome, connectedAccounts: [],
         capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
         cancellation: { declared: true, cancel: async request => {
-          emit({ kind: 'turn-cancelled', turnId: request.turnId, cause: 'providerCancelled' });
+          if (failure !== 'surviving Agent') {
+            emit({ kind: 'turn-cancelled', turnId: request.turnId, cause: 'providerCancelled' });
+          }
           return { status: 'requested', turnId: request.turnId };
         } },
         configuration: { declared: false }, compaction: { capability: null },
@@ -1984,9 +1987,19 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     harness.setExitObserver(observeHostedStartupExit(harness));
     const a = await harness.spawnSession('stop-clean-a', { STOPCLEAN_SESSION: 'target' });
     const b = await harness.spawnSession('stop-clean-b', { STOPCLEAN_SESSION: 'sibling' });
+    const survivor = { pid: 7102, outcome: 'survived' as const };
+    const endRemainder: OwnerRemainderPort['end'] = async owner =>
+      owner.kind === 'session' && owner.sessionId === 'stop-clean-a'
+        ? { status: 'incomplete', outcomes: [survivor] }
+        : { status: 'complete', outcomes: [] };
+    const end = vi.fn(endRemainder);
     const stop = createStopSession({ trackedSessionsByKey: harness.tracked,
       waitForTrackedRunnersExit: ({ runners }) => waitForTrackedRunnerProcessesExit({
         runners, timeoutMs: 0, pollIntervalMs: 0 }),
+      ...(failure === 'surviving Agent' ? { ownerRemainder: {
+        capture: async () => undefined, captureTree: async () => undefined,
+        observeEnd: async () => ({ status: 'incomplete' as const, outcomes: [survivor] }), end,
+      } } : {}),
     });
     const stopA = () => stop('stop-clean-a', { stoppedByPerson: true });
     const answerFromSibling = async () => expect(await readLocalSessionHostLiveWork({
@@ -2016,7 +2029,11 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         await answerFromSibling();
         releaseRun();
       }
-      await expect(stopA()).resolves.toEqual({ status: 'stopped' });
+      await expect(stopA()).resolves.toEqual(failure === 'surviving Agent'
+        ? { status: 'incomplete', reason: 'runner_signal_incomplete' } : { status: 'stopped' });
+      if (failure === 'surviving Agent') {
+        expect(end).toHaveBeenCalledWith(expect.objectContaining({ kind: 'session', sessionId: 'stop-clean-a' }), undefined);
+      }
       expect(releaseAttempts).toBe(1);
       expect(closed).toEqual(['target']);
       expect(session.settleExplicitStopTurn).toHaveBeenCalledWith(turnId, expect.any(Number));
@@ -2030,6 +2047,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         status: 'canceled', reason: 'Foreground turn stopped',
       });
       await answerFromSibling();
+      if (failure === 'surviving Agent') return;
       const reopened = await harness.spawnSession('stop-clean-a', { STOPCLEAN_SESSION: 'reopened' });
       expect(reopened.record.pid).toBe(b.record.pid);
       await vi.waitFor(() => expect(ready.has('reopened')).toBe(true));
