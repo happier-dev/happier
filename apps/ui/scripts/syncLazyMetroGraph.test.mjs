@@ -1,11 +1,13 @@
 // @happier-test-preparation source
 // Builds authored UI entries with installed tooling; no workspace publication outputs are consumed.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { Script, createContext } from 'node:vm';
 import { createServer } from 'node:http';
 import test from 'node:test';
@@ -14,6 +16,13 @@ import { prepareExpoMetro } from './prepareExpoMetro.mjs';
 
 const uiRoot = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(path.join(uiRoot, 'package.json'));
+const runFile = promisify(execFile);
+
+// Release the production export graph before the other Metro and locale builds.
+test('web markdown consumers keep their shared engine outside required production chunks', async () => {
+    const { stdout } = await runFile(process.execPath, [path.join(uiRoot, 'scripts/verifyWebMarkdownChunks.mjs')]);
+    process.stdout.write(stdout);
+});
 
 test('New app starter gallery does not pull the whole protocol into the runtime bundle', async () => {
     const { build } = require('esbuild');
@@ -72,11 +81,11 @@ test('compiled web clipboard hook starts its platform write in the gesture and h
 
 test('default Action factory keeps capture runtimes outside startup and preserves the compiled annotation import', async () => {
     const { prepareHostedHtmlGuest } = await import('./prepareUiBrowserBundles.mjs');
-    const { generateArtifactReadOnlyViewerLoaders } = await import('./generateArtifactReadOnlyViewerLoaders.mjs');
     const { generateShikiGrammarAssets } = await import('./generateShikiGrammarAssets.mjs');
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     await prepareHostedHtmlGuest(uiRoot);
-    await generateArtifactReadOnlyViewerLoaders(uiRoot);
+    // Viewer generation registers a source loader. Expo resolves its plugins in this test process.
+    await runFile(process.execPath, [path.join(uiRoot, 'scripts/generateArtifactReadOnlyViewerLoaders.mjs')]);
     await generateShikiGrammarAssets({ uiPackageDir: uiRoot });
     await prepareLocaleAssets({ uiPackageDir: uiRoot, projection: 'web' });
     const { build } = require('esbuild');
@@ -442,55 +451,6 @@ globalThis.text = text;`);
     }
 });
 
-test('web markdown consumers keep their shared engine outside required production chunks', async () => {
-    const fixture = mkdtempSync(path.join(tmpdir(), 'happier-markdown-chunks-'));
-    let server;
-    try {
-        const { ensureUiWorkspacePackagesBuilt } = await import('./ensureWorkspacePackagesBuilt.mjs');
-        await ensureUiWorkspacePackagesBuilt({ uiPackageDir: uiRoot, source: true });
-        writeFileSync(path.join(fixture, 'index.js'), `import { MarkdownEditor } from ${JSON.stringify(path.join(uiRoot, 'sources/components/ui/markdown/editor/MarkdownEditor.web.tsx'))};
-import { useRichEligibility } from ${JSON.stringify(path.join(uiRoot, 'sources/components/ui/markdown/editor/core/eligibility/richEligibility.web.ts'))};
-globalThis.markdownConsumers = [MarkdownEditor, useRichEligibility];`);
-        const { config, start, webExportOptions } = await prepareExpoMetro(uiRoot, { isExporting: true });
-        const bundle = webExportOptions(path.join(fixture, 'index.js'));
-        config.watchFolders = [...config.watchFolders, fixture];
-        config.maxWorkers = 2;
-        config.cacheStores = [new (require('metro-cache').FileStore)({ root: path.join(fixture, 'transforms') })];
-        config.fileMapCacheDirectory = path.join(fixture, 'filemap');
-        mkdirSync(config.fileMapCacheDirectory, { recursive: true });
-        config.reporter = { update() {} };
-        const originalSerializer = config.serializer.customSerializer;
-        let artifacts;
-        config.serializer.customSerializer = async (entry, prepend, graph, options) => {
-            const result = await originalSerializer(entry, prepend, graph, {
-                ...options,
-                serializerOptions: bundle.serializerOptions,
-            });
-            artifacts = (typeof result === 'string' ? JSON.parse(result) : result).artifacts;
-            return { code: '', map: '{}' };
-        };
-        const Server = require('metro/private/Server').default;
-        server = await start();
-        await server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS, ...bundle });
-        assert.ok(Array.isArray(artifacts), 'inspect the actual production serializer artifacts');
-        const javascript = artifacts.filter((artifact) => artifact.type === 'js');
-        const required = javascript.filter((artifact) => artifact.metadata.isAsync !== true);
-        const engines = (artifact) => artifact.metadata.modulePaths.filter((file) =>
-            /\/node_modules\/(?:@tiptap|prosemirror-[^/]+)\//.test(file.replaceAll('\\', '/')));
-        assert.ok(required.length > 0, 'the real entry chunk must be serialized');
-        assert.ok(javascript.some((artifact) => artifact.metadata.isAsync === true && engines(artifact).length > 0),
-            'the demanded engine must remain present in an async chunk');
-        const eager = required.flatMap((artifact) => engines(artifact));
-        console.log(JSON.stringify({ entry: 'markdown surface and HTML eligibility',
-            requiredChunks: required.map((artifact) => ({ file: artifact.filename, bytes: Buffer.byteLength(artifact.source) })),
-            eagerEngineModules: eager.length }));
-        assert.deepEqual(eager, [], 'two demand consumers must not hoist their shared engine into required startup chunks');
-    } finally {
-        if (server) await server.end();
-        rmSync(fixture, { recursive: true, force: true });
-    }
-});
-
 test('optional web renderers stay outside their entry static closures', async () => {
     const cache = mkdtempSync(path.join(tmpdir(), 'happier-optional-renderers-'));
     let server;
@@ -681,15 +641,14 @@ test('local settings parsing does not load folder mutations or the plugin UI con
     const cache = mkdtempSync(path.join(tmpdir(), 'happier-local-settings-graph-'));
     let server;
     try {
-        delete require.cache[require.resolve(path.join(uiRoot, 'metro.config.js'))];
-        const config = require(path.join(uiRoot, 'metro.config.js'));
+        const { config, start } = await prepareExpoMetro(uiRoot, { isExporting: false });
         config.maxWorkers = 2;
         config.cacheStores = [new (require('metro-cache').FileStore)({ root: path.join(cache, 'transforms') })];
         config.fileMapCacheDirectory = path.join(cache, 'filemap');
         mkdirSync(config.fileMapCacheDirectory, { recursive: true });
         config.reporter = { update() {} };
         const Server = require('metro/private/Server').default;
-        server = new Server(config, { watch: false });
+        server = await start();
         const entry = 'sources/sync/domains/settings/localSettings.ts';
         await server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
             entryFile: path.join(uiRoot, entry), platform: 'web', dev: true, minify: false, lazy: true,
@@ -699,7 +658,24 @@ test('local settings parsing does not load folder mutations or the plugin UI con
         const unrelated = paths.filter(file =>
             /\/sync\/domains\/session\/folders\/(?:mutations|sessionListFolders|tree)\.ts$/.test(file)
             || /\/plugins\/contributions\/ui\/v2\.(?:ts|js)$/.test(file));
-        console.log(JSON.stringify({ entry, modules: paths.length, unrelated }));
+        if (unrelated.length > 0) {
+            const start = path.join(uiRoot, entry);
+            const parents = new Map([[start, null]]);
+            const pending = [start];
+            for (const file of pending) {
+                for (const { absolutePath } of graph.dependencies.get(file)?.dependencies.values() ?? []) {
+                    if (parents.has(absolutePath)) continue;
+                    parents.set(absolutePath, file);
+                    pending.push(absolutePath);
+                }
+            }
+            const importChains = unrelated.map(file => {
+                const chain = [];
+                for (let cursor = file; cursor != null; cursor = parents.get(cursor)) chain.unshift(cursor);
+                return chain;
+            });
+            console.log(JSON.stringify({ entry, modules: paths.length, importChains }));
+        }
         assert.deepEqual(unrelated, [], 'device settings must use their canonical schema owners without evaluating unrelated catalogs');
     } finally {
         if (server) await server.end();
@@ -718,6 +694,7 @@ test('sync consumers and lazy presence never pull the sync implementation into t
         mkdirSync(config.fileMapCacheDirectory, { recursive: true });
         config.reporter = { update() {} };
         const Server = require('metro/private/Server').default;
+        const splitBundleOptions = require('metro/private/lib/splitBundleOptions').default;
         server = await start();
         for (const entry of [
             'sources/sync/domains/sessionHandoff/workspaceSyncStatusStore.ts',
@@ -727,15 +704,17 @@ test('sync consumers and lazy presence never pull the sync implementation into t
             'sources/components/appShell/workspace/workspaceRouteBodies.ts',
             'sources/app/(app)/settings/index.tsx',
         ]) {
-            await server.build({
+            const { transformOptions, resolverOptions, graphOptions } = splitBundleOptions({
                 ...Server.DEFAULT_BUNDLE_OPTIONS,
                 entryFile: path.join(uiRoot, entry),
                 platform: 'web', dev: true, minify: false, lazy: true,
                 customTransformOptions: { engine: 'hermes', routerRoot: './sources/app' },
                 unstable_transformProfile: 'hermes-stable',
             });
-            const graph = [...server.getBundler().getDeltaBundler()._deltaCalculators.keys()].at(-1);
-            const paths = [...graph.dependencies.keys()].map((file) => file.replaceAll('\\', '/'));
+            const dependencies = await server.getBundler().getDependencies(
+                [path.join(uiRoot, entry)], transformOptions, resolverOptions, graphOptions,
+            );
+            const paths = [...dependencies.keys()].map((file) => file.replaceAll('\\', '/'));
             console.log(JSON.stringify({ entry, modules: paths.length }));
             if (entry.includes('workspaceSyncStatusStore')) {
                 assert.equal(paths.some((file) => file.endsWith('/sync/ops/actions/defaultActionExecutor.ts')), false,
@@ -771,15 +750,14 @@ test('native Mermaid runtime enters the app as a packaged asset, not JavaScript 
     const cache = mkdtempSync(path.join(tmpdir(), 'happier-mermaid-native-metro-'));
     let server;
     try {
-        delete require.cache[require.resolve(path.join(uiRoot, 'metro.config.js'))];
-        const config = require(path.join(uiRoot, 'metro.config.js'));
+        const { config, start } = await prepareExpoMetro(uiRoot, { isExporting: false });
         config.maxWorkers = 2;
         config.cacheStores = [new (require('metro-cache').FileStore)({ root: path.join(cache, 'transforms') })];
         config.fileMapCacheDirectory = path.join(cache, 'filemap');
         mkdirSync(config.fileMapCacheDirectory, { recursive: true });
         config.reporter = { update() {} };
         const Server = require('metro/private/Server').default;
-        server = new Server(config, { watch: false });
+        server = await start();
         const result = await server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
             entryFile: path.join(uiRoot, 'sources/components/markdown/mermaidWebViewBundle.generated.ts'),
             platform: 'ios', dev: false, minify: false, lazy: false,
