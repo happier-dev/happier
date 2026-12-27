@@ -13,8 +13,6 @@ import { installSkills, retrySkillInstall, describeSkillInstallIncomplete, type 
 import { useOpenSkillAddModal } from './add/useOpenSkillAddModal';
 import { useSkillSourceNames } from './useSkillSourceNames';
 import { skillHref } from './skillsCollectionModel';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 const SHELF_SIZE = 3;
@@ -80,8 +78,7 @@ export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
       openAdd({ modeKey: 'browse', sourceId: card.sourceId, query: card.title });
       return;
     }
-    const result = runGuardedNavigation(() => router.push(skillHref(held.skillId) as never));
-    if (result !== true) fireAndForget(result, { tag: 'SkillsRegistryShelf.open' });
+    router.push(skillHref(held.skillId) as never);
   }, [library.items, openAdd, router]);
 
   const add = React.useCallback(
