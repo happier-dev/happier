@@ -10483,6 +10483,7 @@ localTailscale: {
       title: "このセッションを開始できませんでした",
       modelSelectionRequired: "このセッションを開始するにはモデルが必要です。",
       modelUnavailable: "このモデルは利用できません。",
+      namedModelUnavailable: ({ modelId }: { modelId: string }) => `モデル「${modelId}」は利用できません。`,
       cause: {
           workspace_path_invalid: "フォルダーのパスが無効です。別のフォルダーを選んでください。",
           workspace_not_directory: "このパスにはファイルがあります。別のフォルダーを選んでください。",

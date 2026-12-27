@@ -10852,6 +10852,7 @@ const enSession = {
     title: 'Couldn’t start this session',
     modelSelectionRequired: "This session needs a model before it can start.",
     modelUnavailable: "This model isn't available.",
+    namedModelUnavailable: ({ modelId }: { modelId: string }) => `Model ${modelId} isn't available.`,
     cause: {
         workspace_path_invalid: "The folder path is invalid. Choose another folder.",
         workspace_not_directory: "A file occupies this folder path. Choose another folder.",

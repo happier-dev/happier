@@ -697,10 +697,11 @@ const MODEL_TRANSITIONS_SETTLED_BY_RESTART: ReadonlySet<SessionModelTransitionFa
 export function presentModelChangeRefusedByAgent(
     status: SessionModelTransitionFailureStatusV1 | null,
     failureCause: SessionRuntimeIssueV1['failureCause'],
+    modelId?: string,
 ): string | null {
     const code = failureCause?.code;
     if (status === 'apply_failed' && (code === 'provider_model_not_found' || failureCause?.failureReason === 'model_selection_invalid')) {
-        return t('session.startFailure.modelUnavailable');
+        return modelId ? t('session.startFailure.namedModelUnavailable', { modelId }) : t('session.startFailure.modelUnavailable');
     }
     return (status === 'apply_failed' && code === 'agent_own_model_unavailable')
         || (status === 'unsupported' && code === 'agent_conversation_stays_with_provider')

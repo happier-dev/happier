@@ -10715,6 +10715,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       title: "Не удалось запустить эту сессию",
       modelSelectionRequired: "Этой сессии нужна модель, чтобы запуститься.",
       modelUnavailable: "Эта модель недоступна.",
+      namedModelUnavailable: ({ modelId }: { modelId: string }) => `Модель ${modelId} недоступна.`,
       cause: {
           workspace_path_invalid: "Недопустимый путь к папке. Выберите другую папку.",
           workspace_not_directory: "Этот путь занят файлом. Выберите другую папку.",

@@ -10405,6 +10405,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       title: "Impossibile avviare questa sessione",
       modelSelectionRequired: "Questa sessione ha bisogno di un modello per avviarsi.",
       modelUnavailable: "Questo modello non è disponibile.",
+      namedModelUnavailable: ({ modelId }: { modelId: string }) => `Il modello ${modelId} non è disponibile.`,
       cause: {
           workspace_path_invalid: "Il percorso della cartella non è valido. Scegli un’altra cartella.",
           workspace_not_directory: "Un file occupa questo percorso. Scegli un’altra cartella.",

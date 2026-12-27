@@ -294,6 +294,19 @@ describe('Action failure presentation', () => {
         }, 'fallback')).toBe('fallback');
     });
 
+    it('names the requested model when the Agent refuses it', () => {
+        const activeSelection = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: null, modelId: 'running-model' };
+        const requestedSelection = { ...activeSelection, modelId: 'example/requested-model' };
+        const message = resolveActionExecutionFailureMessage({
+            ok: false, errorCode: 'apply_failed', error: 'apply_failed', details: {
+                ok: false, status: 'apply_failed', activeSelection, requestedSelection,
+                failureCause: { phase: 'turn_start', failureReason: 'model_selection_invalid', code: 'provider_model_not_found' },
+            },
+        }, 'fallback');
+        expect(message).toContain(requestedSelection.modelId);
+        expect(message).not.toContain(activeSelection.modelId);
+    });
+
     it.each(['restart_required', 'superseded', 'apply_failed', 'publication_failed_rolled_back', 'reconciliation_required', 'owner_unavailable'] as const)(
         'says why an in-session model change was refused (%s)', status => {
         const selection = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: null, modelId: 'old' };

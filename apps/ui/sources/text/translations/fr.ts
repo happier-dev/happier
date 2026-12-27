@@ -10017,6 +10017,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       title: "Impossible de démarrer cette session",
       modelSelectionRequired: "Cette session a besoin d’un modèle pour démarrer.",
       modelUnavailable: "Ce modèle n’est pas disponible.",
+      namedModelUnavailable: ({ modelId }: { modelId: string }) => `Le modèle ${modelId} n’est pas disponible.`,
       cause: {
           workspace_path_invalid: "Le chemin du dossier est invalide. Choisissez un autre dossier.",
           workspace_not_directory: "Un fichier occupe ce chemin. Choisissez un autre dossier.",
