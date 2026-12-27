@@ -232,7 +232,7 @@ describe('Team artifact reference review', () => {
         const editReview = await reviewTeamArtifactReferencesV1({
             teamId: 'team-release', references: collectCrewTeamReferencesV1(editedCrew, 'team-release'), list,
         });
-        expect(editReview.map(({ replacements }) => replacements.map(({ id }) => id))).toEqual([['draft', 'ready']]);
+        expect(editReview.map(({ replacements }) => replacements.map(({ id }) => id))).toEqual([['ready']]);
     });
 
     it('opens no catalog when a draft has no references', async () => {

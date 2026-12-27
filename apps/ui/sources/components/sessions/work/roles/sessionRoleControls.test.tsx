@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions';
 import type { Metadata } from '@happier-dev/session-core/state';
 
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -13,7 +14,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -438,6 +440,90 @@ describe('Session Role and notes controls', () => {
         await vi.waitFor(() => expect(form.findByTestId('session-crew-row.roleProblem')).not.toBeNull());
         // The Role field names the Role, not the row that lost it.
         expect(declared(form, 'session-crew-row.role', 'selectedLabel')!.props.selectedLabel).toBe('roles.rail.unavailableRole');
+    });
+
+    it('explains how to repair withdrawn Crew setups on pending rows', async () => {
+        const { SessionCrewTree } = await import('../SessionCrewTree');
+        const { projectSessionCrewTree } = await import('../projectSessionCrewTree');
+        const { snapshotSessionRolesAtSpawnV1 } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const { ExpandableItem } = await import('@/components/ui/lists/ExpandableItem');
+        const withdrawnIds = ['crew-research', 'crew-review'];
+        const batches: string[][] = [];
+        const restore = pushRuntimeFetchOverlay(next => async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/artifacts/read') return next(input, init);
+            const body = JSON.parse(String(init?.body));
+            const ids = body.artifactIds.filter((id: string) => withdrawnIds.includes(id));
+            if (!ids.length) return next(input, init);
+            batches.push(ids);
+            return createArtifactReadBatchHttpResponse(body, artifactId => ({
+                artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false,
+            }));
+        });
+        onTestFinished(restore);
+        const rows = withdrawnIds.map((crewId, index) => ({
+            rowId: `row-${index}`, as: 'session' as const, label: `Row ${index}`, job: '',
+            setup: { kind: 'crew' as const, crewId, crewName: `Crew ${index}` },
+        }));
+        const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
+        const { CrewEditor } = await import('@/components/settings/crews/CrewEditor');
+        const { CrewRowSetupField } = await import('@/components/settings/crews/CrewRowSetupField');
+        const { useCrewRowEngines } = await import('@/components/settings/crews/useCrewRowEngines');
+        const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: async () => ({
+            ok: false as const, error: 'artifact_not_found', errorCode: 'artifact_not_found',
+        }) };
+        function Editor() {
+            const engines = useCrewRowEngines({ scope, roleEntries: [] });
+            return <CrewEditor {...engines} scope={scope} api={api} roleEntries={[]} rolesStatus="ready" depthLimit={4}
+                initial={{ crew: { name: 'Delivery', members: rows }, saved: null }} SetupControl={CrewRowSetupField}
+                onCreated={() => {}} onClose={() => {}} />;
+        }
+        const editor = await renderScreen(<Editor />);
+        await vi.waitFor(() => expect(editor.getTextContent()).toContain('crews.memberCrewGone'));
+        await editor.pressByTestIdAsync('crew.row.row-0.setupProblem.action');
+        expect(editor.findByTestId('crew.row.row-0.setup')).not.toBeNull();
+        expect(batches).toEqual([withdrawnIds]);
+        await editor.unmount();
+        batches.length = 0;
+
+        const onEditRow = vi.fn();
+        const groups = { needsYou: [], working: [], recent: [], archived: [] };
+        const inner = projectSessionCrewTree({ rows, rowIdByItemKey: new Map(), groups }).roots;
+        const panel = await renderScreen(<SessionCrewTree onEditRow={onEditRow} inner={inner} groups={groups} title="Ship it"
+            sessionId="worker" serverId={connection!.serverId} presented reportsRead
+            roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
+            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+        await act(async () => { panel.findAllByType(ExpandableItem).find(row => row.props.testID === 'session-crew-pending')!.props.onExpandedChange(true); });
+        await vi.waitFor(() => expect(panel.getTextContent()).toContain('crews.memberCrewGone'));
+        await panel.pressByTestIdAsync('session-crew-pending-row:row-0.problem.action');
+        expect(onEditRow).toHaveBeenCalledWith(rows[0]);
+        expect(batches).toEqual([withdrawnIds]);
+    });
+
+    it.each([true, false])('limits setup choices according to whether the row has children (%s)', async hasChildren => {
+        const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
+        const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
+        const row = { rowId: 'research', as: 'session' as const, label: 'Research', job: '' };
+        const crew = { name: 'Delivery', lead: { rowId: 'lead', as: 'session' as const, label: 'Lead', job: '' }, members: [] };
+        const stored = createPlainArtifactHttpFixture({ id: 'delivery', title: crew.name, sourceServerId: scope.serverId,
+            ownerAccountId: scope.accountId, access: 'owner', isDecrypted: true, rawHeader: buildCrewArtifactHeaderV1(crew),
+            body: JSON.stringify(crew), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 0, updatedAt: 0 }, scope.accountId);
+        const listCrews = vi.fn((url: URL) => createArtifactListHttpResponse(url, [stored]));
+        const restore = pushRuntimeFetchOverlay(next => async (input, init) => {
+            const url = new URL(String(input));
+            return url.pathname === '/v1/artifacts' && url.searchParams.get('kinds')?.includes('crew.v1')
+                ? listCrews(url) : await next(input, init);
+        });
+        onTestFinished(restore);
+        const screen = await renderScreen(<SessionCrewRowSheet hasChildren={hasChildren} sessionId="worker" scope={scope} as="session"
+            row={row} usedRoleIds={[]} onClose={() => {}} setChrome={() => {}} />);
+        const getSetup = () => declared(screen, 'crew.row.research.setup', 'items')!;
+        await act(async () => { getSetup().props.onOpenChange(true); });
+        const crewOffered = () => getSetup().props.items.some((item: { title: string }) => item.title === crew.name);
+        if (!hasChildren) await vi.waitFor(() => expect(crewOffered()).toBe(true));
+        else {
+            expect(crewOffered()).toBe(false);
+            expect(listCrews).not.toHaveBeenCalled();
+        }
     });
 
     it('does not offer an empty notes form for an unavailable exact-Home Session', async () => {

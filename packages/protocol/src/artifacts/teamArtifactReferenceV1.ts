@@ -158,7 +158,7 @@ export const collectCrewTeamReferencesV1 = (crew: CrewArtifactV1, teamId: string
   const row = ({ roleId, setup }: CrewRowV1, path: Path) => {
     addRole(add, [...path, 'roleId'], roleId, { omit: [...path, 'roleId'], edit: 'crewRole' });
     if (setup?.kind === 'preset') addPreset(add, [...path, 'setup'], setup.presetId, { omit: [...path, 'setup'], edit: 'presetSetup' }, setup.presetName);
-    if (setup?.kind === 'crew') add([...path, 'setup'], 'crew', { id: setup.crewId, kind: CREW_ARTIFACT_KIND_V1,
+    if (setup?.kind === 'crew') add([...path, 'setup'], 'crew', { id: setup.crewId, kind: CREW_ARTIFACT_KIND_V1, forStart: true,
       title: setup.crewName, repair: { omit: [...path, 'setup'], edit: 'crewSetup' } });
     if (setup?.kind === 'custom') addSessionSetup(add, [...path, 'setup', 'setup'], setup.setup, teamId);
   };

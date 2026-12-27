@@ -30,6 +30,7 @@ export type SessionCrewRowSheetInput = Readonly<{
     as: CrewRowV1['as'];
     /** The row to change; absent, a new one is added. */
     row?: SessionCrewRowV1;
+    hasChildren?: boolean;
     /** Roles this Session's rows already use: using one again needs a name of its own. */
     usedRoleIds: readonly string[];
 }>;
@@ -95,7 +96,7 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
             </View>
             <View>
                 <Text variant="label">{t('crews.setup')}</Text>
-                <CrewRowSetupField row={row} role={role} scope={scope} lead={false} hasChildren={false} startedBySession
+                <CrewRowSetupField row={row} role={role} scope={scope} lead={false} hasChildren={props.hasChildren ?? false} startedBySession
                     editing={customAgent} onEditingChange={setCustomAgent} onSelect={setup => change({ setup })}
                     onSavePreset={async preset => {
                         setPresetRefusal(null);

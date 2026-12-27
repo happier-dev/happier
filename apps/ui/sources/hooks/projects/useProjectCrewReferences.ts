@@ -11,7 +11,7 @@ import { createScopedSnapshotLoader } from '@/sync/engine/scope/scopedSnapshotLo
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 type CrewReference =
-    | Readonly<{ kind: 'ready'; title: string; description?: string; icon?: CrewSummary['icon']; marks: CrewSummary['marks'];
+    | Readonly<{ kind: 'ready'; title: string; description?: string; icon?: CrewSummary['icon']; marks: CrewSummary['marks']; startable: boolean;
         /** The owner's name when someone else shared this Crew. */
         sharedBy?: string;
         /** The Teams whose members can all open it: the one that owns it, and those it is shared with. */
@@ -20,7 +20,9 @@ type CrewReference =
     | (Readonly<{ kind: 'locked' }> & LockedArtifactPresentation)
     | Readonly<{ kind: 'unavailable'; code: string }>;
 
-const EMPTY: ReadonlyMap<string, CrewReference> = new Map();
+export type CrewReferences = ReadonlyMap<string, CrewReference>;
+
+const EMPTY: CrewReferences = new Map();
 const NO_IDS: readonly string[] = [];
 const ANY_LOCKED_PRESET: readonly string[] = [LAUNCH_PROFILE_ARTIFACT_KIND_V1];
 type AccountContext = Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
@@ -37,13 +39,13 @@ async function readFirstLockedPreset(account: AccountContext, signal: AbortSigna
 }
 
 /** One exact-Home batch opens only the headers for the references the page displays. */
-export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: readonly string[]) {
+export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: readonly string[]): CrewReferences {
     const idsKey = JSON.stringify([...new Set(ids)].sort());
     const orderedIds = React.useMemo<readonly string[]>(() => JSON.parse(idsKey), [idsKey]);
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
     const key = JSON.stringify([serverId, accountId, idsKey]);
-    const [snapshot, setSnapshot] = React.useState<{ key: string; values: ReadonlyMap<string, CrewReference> } | null>(null);
+    const [snapshot, setSnapshot] = React.useState<{ key: string; values: CrewReferences } | null>(null);
     const lifecycle = React.useMemo(() => {
         // Keyed by the scope's ids, not its object: callers may build an equal scope on every render.
         if (serverId === undefined || accountId === undefined || !orderedIds.length) return null;
@@ -67,7 +69,7 @@ export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: 
                                 const header = CrewArtifactHeaderV1Schema.safeParse(row.value.rawHeader);
                                 values.set(id, header.success
                                     ? { kind: 'ready', title: header.data.title, description: header.data.description,
-                                        icon: header.data.icon, marks: header.data.marks,
+                                        icon: header.data.icon, marks: header.data.marks, startable: header.data.startable,
                                         sharedBy: row.value.access === 'owner' ? undefined : row.value.ownerDisplayName ?? undefined,
                                         teamIds: readArtifactTeamIds(row.value) }
                                     : { kind: 'unavailable', code: 'artifact_content_unavailable' });
@@ -93,7 +95,7 @@ export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: 
 }
 
 /** Undefined until the Home has answered, so a page can wait instead of first calling the item missing. */
-function readLockedReference(references: ReadonlyMap<string, CrewReference>, scope: ServerAccountScope | null, id: string | null): LockedArtifactPresentation | null | undefined {
+function readLockedReference(references: CrewReferences, scope: ServerAccountScope | null, id: string | null): LockedArtifactPresentation | null | undefined {
     if (scope === null || id === null) return null;
     const reference = references.get(id);
     return reference && (reference.kind === 'locked' ? reference : null);

@@ -3,10 +3,11 @@ import 'fake-indexeddb/auto';
 
 import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions';
 
+import { useStartAsCrewSource } from '@/components/sessions/new/startAs/useStartAsCrewSource';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { renderHook } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -41,6 +42,31 @@ describe('useProjectCrewReferences', () => {
         await new Promise(resolve => setTimeout(resolve, 50));
         // Before: each equal scope object made a new loader, a new header read and a second render with a new Map.
         expect([renders, hook.getCurrent() === settled]).toEqual([3, true]);
+    });
+
+    it.each([true, false])('keeps an attached Crew without a lead unavailable (on the loaded page: %s)', async listed => {
+        const account = await createSecretSettingsTestHarness();
+        onTestFinished(account.dispose);
+        const crew = { name: 'Research team', members: [] };
+        const id = 'research-team';
+        const stored = createPlainArtifactHttpFixture({ id, title: crew.name,
+            sourceServerId: account.scope.serverId, ownerAccountId: account.scope.accountId, access: 'owner', isDecrypted: true,
+            rawHeader: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew), headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 0, updatedAt: 0 }, account.scope.accountId);
+        account.artifacts.replaceStoredRow(stored);
+        const restoreFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+            const url = new URL(String(input));
+            return url.pathname === '/v1/artifacts' && url.searchParams.get('kinds')?.includes('crew.v1')
+                ? createArtifactListHttpResponse(url, listed ? [stored] : []) : await next(input, init);
+        });
+        onTestFinished(restoreFetch);
+        const hook = await renderHook(() => useStartAsCrewSource({
+            value: null, onChange: () => {}, keepRunningAsBot: false, onKeepRunningAsBotChange: () => {},
+            selectedCrew: null, selectedCrewMark: null, selectedCrewFailed: false, retrySelectedCrew: () => {},
+            project: { name: null, presetId: null, crewIds: [id] },
+        }, () => {}, account.scope.serverId));
+        await vi.waitFor(() => expect(hook.getCurrent().projectRows[0]).toMatchObject({ title: crew.name }));
+        expect(hook.getCurrent().projectRows[0]?.unavailable?.reason).toBe(t('projects.sessionDefaults.referenceUnavailable'));
     });
 
     it('says a Crew whose key is on its way is waiting for access, not unavailable', async () => {

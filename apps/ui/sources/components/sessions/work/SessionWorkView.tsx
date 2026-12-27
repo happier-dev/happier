@@ -545,12 +545,14 @@ export const SessionWorkView = React.memo((props: Readonly<{
     }, [openLauncherRun, roles, sessionAgentId, sessionServerId, startCrewMember, startableRowsKey]);
     // The person's own list for this Session (plan F11): the row is offered to this Session, never saved to a Crew.
     const crewScope = lifetime?.scope ?? null;
-    const usedRoleIdsKey = JSON.stringify(roles?.crew?.rows.flatMap(row => row.roleId ? [row.roleId] : []) ?? []);
+    const crewRows = roles?.crew?.rows;
+    const usedRoleIdsKey = JSON.stringify(crewRows?.flatMap(row => row.roleId ? [row.roleId] : []) ?? []);
     const openCrewRow = React.useMemo(() => ownerMetadata === null || crewScope === null ? null : (as: 'session' | 'subagent', row?: SessionCrewRowV1) => {
         Modal.show({ component: SessionCrewRowSheet, props: {
             sessionId: props.sessionId, scope: crewScope, as, row, usedRoleIds: JSON.parse(usedRoleIdsKey) as string[],
+            hasChildren: row !== undefined && crewRows?.some(candidate => candidate.parentRowId === row.rowId) === true,
         } });
-    }, [crewScope, ownerMetadata === null, props.sessionId, usedRoleIdsKey]);
+    }, [crewRows, crewScope, ownerMetadata === null, props.sessionId, usedRoleIdsKey]);
     const headerAction = React.useMemo(() => stepRunId ? null : (
         <View style={styles.headerActions}>
             {phone || nothingYet ? null : viewTabs}

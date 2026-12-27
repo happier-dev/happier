@@ -418,6 +418,24 @@ it.each([
   expect(presetReads).toBe(1);
 });
 
+it('carries the same Preset prompt behavior in a person and an Agent delegation', async () => {
+  const presetId = 'delegation-prompt';
+  const codingPromptBehaviorOverrides = { responseOptions: 'agent', planStepsGuidance: false };
+  const deps = createDeps({ profileActionExecute: createRunPresetActionPort(presetId, () => ({
+    agentTargetKey: START_TARGET_KEY, permission: 'read-only', codingPromptBehaviorOverrides,
+  })) });
+  const executor = createActionExecutor(deps);
+  const agent = await executor.execute('execution.run.start', { ...RUN_START_BASE, presetId }, RUN_DISPATCHER_CALLER);
+  expect(agent, JSON.stringify(agent)).toMatchObject({ ok: true });
+  const person = await executor.execute('subagents.delegate.start', {
+    sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], launchProfileId: presetId, instructions: 'Do the work',
+  }, UI_CALLER);
+  expect(person, JSON.stringify(person)).toMatchObject({ ok: true });
+  expect(vi.mocked(deps.executionRunStart!).mock.calls.map(call =>
+    ExecutionRunStartRequestSchema.parse(call[1]).codingPromptBehaviorOverrides))
+    .toEqual([codingPromptBehaviorOverrides, codingPromptBehaviorOverrides]);
+});
+
 it.each(['preset', 'review', 'reviewer'] as const)('starts a Review Run with tool and prompt choices from the %s', async source => {
   const presetId = 'review-preset';
   const choices = {

@@ -282,6 +282,8 @@ async function prepareIntentRunPresetV1(intent: 'delegate' | 'voice_agent', inpu
     ...selected.secrets,
     ...selected.options,
     ...(fields?.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
+    ...(intent === 'delegate' && input.codingPromptBehaviorOverrides === undefined && fields?.codingPromptBehaviorOverrides
+      ? { codingPromptBehaviorOverrides: fields.codingPromptBehaviorOverrides } : {}),
     ...(fields?.approvalProfileId !== undefined ? { approvalProfileId: fields.approvalProfileId } : {}),
   } };
 }

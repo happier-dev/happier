@@ -61,8 +61,8 @@ export function useStartAsCrewSource(
   const homeAccount = useServerCredentialAccountScopeResolution(unlistedCrewIds.length > 0 ? serverId : null);
   const references = useProjectCrewReferences(homeAccount.kind === 'bound' ? homeAccount.scope : null, unlistedCrewIds);
 
-  const toRow = React.useCallback((crew: Pick<CrewSummary, 'crewId' | 'name' | 'description' | 'icon' | 'marks'> & Partial<Pick<CrewSummary, 'owner' | 'ownerDisplayName'>>): StartAsRow => {
-    const problem = leadProblem({ marks: crew.marks, startable: true });
+  const toRow = React.useCallback((crew: Pick<CrewSummary, 'crewId' | 'name' | 'description' | 'icon' | 'marks' | 'startable'> & Partial<Pick<CrewSummary, 'owner' | 'ownerDisplayName'>>): StartAsRow => {
+    const problem = crew.startable ? leadProblem(crew) : t('projects.sessionDefaults.referenceUnavailable');
     const team = describeArtifactTeam(crew);
     return {
     ...(problem ? { unavailable: { reason: problem } } : {}),
@@ -71,7 +71,7 @@ export function useStartAsCrewSource(
     title: crew.name,
     ...(team ? { tag: team } : {}),
     summary: crew.description ?? '',
-    mark: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds({ marks: crew.marks, startable: true }, markId)} size={ICON_SIZE.sm} />,
+    mark: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds(crew, markId)} size={ICON_SIZE.sm} />,
     keepsOpen: true,
     details: {
       ...(crew.description ? { description: crew.description } : {}),
@@ -100,13 +100,7 @@ export function useStartAsCrewSource(
   const projectRows = projectCrewIds.map((id): StartAsRow => {
     const tag = t('newSession.crewStart.projectCrew');
     const crew = crews.items.find((item) => item.crewId === id);
-    if (crew) {
-      return {
-        ...toRow(crew),
-        tag,
-        ...(crew.startable ? {} : { unavailable: { reason: t('projects.sessionDefaults.referenceUnavailable') } }),
-      };
-    }
+    if (crew) return { ...toRow(crew), tag };
     const reference = references.get(id);
     if (reference?.kind === 'ready') {
       return { ...toRow({ ...reference, crewId: id, name: reference.title }), tag };

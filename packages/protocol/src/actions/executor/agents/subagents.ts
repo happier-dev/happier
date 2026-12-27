@@ -165,7 +165,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
             approvalProfileId: _approvalProfileId,
             ...runIntentInput
           } = data;
-          const { capabilitySelection, ...delegateIntentInput } = runIntentInput;
+          const { capabilitySelection, codingPromptBehaviorOverrides, ...delegateIntentInput } = runIntentInput;
           const display = actionId === 'subagents.delegate.start' ? data.display : undefined;
           const results = await fanoutStarts({
             keys: startKeys,
@@ -191,6 +191,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   ...(data.childSelection !== undefined ? { childSelection: data.childSelection } : {}),
                   ...(data.modelSelection !== undefined ? { modelSelection: data.modelSelection } : {}),
                   ...(intent !== 'plan' && capabilitySelection !== undefined ? { capabilitySelection } : {}),
+                  ...(intent === 'delegate' && codingPromptBehaviorOverrides !== undefined ? { codingPromptBehaviorOverrides } : {}),
                   ...(intent === 'voice_agent' && typeof data.chatModelId === 'string' ? { chatModelId: data.chatModelId } : {}),
                   ...(intent === 'voice_agent' && typeof data.commitModelId === 'string' ? { commitModelId: data.commitModelId } : {}),
                   permissionMode,

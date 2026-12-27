@@ -18,8 +18,10 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
+import { useProjectCrewReferences, type CrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
 import { useSessionRunListAnswered } from '@/hooks/session/useSessionRunningExecutionRuns';
+import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import { CrewRowProblem } from '@/components/settings/crews/CrewRosterRow';
 import { t } from '@/text';
@@ -101,6 +103,9 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     /** The tree's closing line: Update crew, when this session's rows changed (lab updateCrew:a). */
     footer?: React.ReactNode;
 }>) {
+    const crewIds = props.roles.crew?.rows.flatMap(row => row.setup?.kind === 'crew' ? [row.setup.crewId] : []) ?? [];
+    const resolution = useServerCredentialAccountScopeResolution(props.presented && crewIds.length > 0 ? props.serverId : null);
+    const crewReferences = useProjectCrewReferences(resolution.kind === 'bound' ? resolution.scope : null, crewIds);
     const started = props.inner.filter(branch => branch.starts.length > 0);
     const pending = useNotStarted(props.inner.filter(branch => branch.starts.length === 0), props);
     const [expanded, setExpanded] = React.useState(true);
@@ -127,11 +132,11 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
                 )}
             >
                 {expanded ? started.map((branch, index) => (
-                    <CrewBranch key={branch.row.rowId} {...props} branch={branch} parentKey={null}
+                    <CrewBranch key={branch.row.rowId} {...props} branch={branch} parentKey={null} crewReferences={crewReferences}
                         place={childPlace(LEAD_PLACE, index, started.length)} />
                 )) : null}
             </ExpandableItem>
-            {pending.length > 0 ? <CrewPendingRows rows={pending} serverId={props.serverId} place={LEAD_PLACE} sessionAgentId={props.leadAgentId ?? null} onEditRow={props.onEditRow} /> : null}
+            {pending.length > 0 ? <CrewPendingRows rows={pending} serverId={props.serverId} place={LEAD_PLACE} sessionAgentId={props.leadAgentId ?? null} onEditRow={props.onEditRow} crewReferences={crewReferences} /> : null}
             {props.footer}
             </WorkFlatSheet>
         </WorkSection>
@@ -149,7 +154,7 @@ function useNotStarted(rows: readonly SessionCrewTreeRow[], address: Readonly<{ 
 
 /** "Writer and Scout haven't started": one sentence at the tree's edge, opening to their rows. */
 function CrewPendingRows({ rows, starters = NO_STARTERS, onEditRow, ...shared }: Readonly<{
-    rows: readonly SessionCrewTreeRow[]; serverId: string; place: TreePlace; onEditRow?: EditRow;
+    rows: readonly SessionCrewTreeRow[]; serverId: string; place: TreePlace; onEditRow?: EditRow; crewReferences: CrewReferences;
     /** The Agent of the Session that starts them, and the rows between it and these, nearest first. */
     sessionAgentId: string | null; starters?: readonly SessionCrewRowV1[];
 }>) {
@@ -179,10 +184,10 @@ function CrewPendingRows({ rows, starters = NO_STARTERS, onEditRow, ...shared }:
 }
 
 /** Someone who has not started: what they are for, and why they can't start when their Role or Setup is gone. */
-function CrewPendingRow({ row, starters, serverId, sessionAgentId, place, onEditRow }: Readonly<{
-    row: SessionCrewRowV1; starters: readonly SessionCrewRowV1[]; serverId: string; sessionAgentId: string | null; place: TreePlace; onEditRow?: EditRow;
+function CrewPendingRow({ row, starters, serverId, sessionAgentId, place, onEditRow, crewReferences }: Readonly<{
+    row: SessionCrewRowV1; starters: readonly SessionCrewRowV1[]; serverId: string; sessionAgentId: string | null; place: TreePlace; onEditRow?: EditRow; crewReferences: CrewReferences;
 }>) {
-    const problem = useSessionCrewRowProblem(row, starters, serverId);
+    const problem = useSessionCrewRowProblem(row, starters, serverId, crewReferences);
     const edit = onEditRow ? () => onEditRow(row) : undefined;
     const testID = `session-crew-pending-row:${row.rowId}`;
     return <Item {...treeRowProps(place)} testID={testID} title={readSessionCrewRowTitleV1(row)} titleStyle={styles.name} subtitle={row.job || undefined} density="compact"
@@ -193,7 +198,9 @@ function CrewPendingRow({ row, starters, serverId, sessionAgentId, place, onEdit
         onPress={edit} />;
 }
 
-function CrewBranch(props: CrewTreeControls & Readonly<{
+type CrewBranchControls = CrewTreeControls & Readonly<{ crewReferences: CrewReferences }>;
+
+function CrewBranch(props: CrewBranchControls & Readonly<{
     branch: SessionCrewTreeRow;
     parentKey: string | null;
     presented: boolean;
@@ -206,7 +213,7 @@ function CrewBranch(props: CrewTreeControls & Readonly<{
     ));
 }
 
-function CrewStart(props: CrewTreeControls & Readonly<{
+function CrewStart(props: CrewBranchControls & Readonly<{
     branch: SessionCrewTreeRow;
     start: SessionCrewTreeStart;
     presented: boolean;
@@ -274,7 +281,7 @@ function CrewStart(props: CrewTreeControls & Readonly<{
                 {started.map((branch, index) => <CrewBranch key={branch.row.rowId} {...props} branch={branch} parentKey={item.key}
                     place={childPlace(props.place, index, started.length + (props.presented ? 1 : 0))} />)}
                 {props.presented ? <CrewBranchActivity sessionId={sessionId} agentId={item.agentId} serverId={props.serverId} reportsRead={props.reportsRead} pending={pending}
-                    place={props.place} before={started.length} /> : null}
+                    place={props.place} before={started.length} crewReferences={props.crewReferences} /> : null}
             </> : null}
         </ExpandableItem>
     );
@@ -295,7 +302,7 @@ function CrewRunRow({ run, sessionId, serverId, ...header }: Readonly<{ run: Cre
 
 /** Only an opened branch mounts the narrow owner. The Work pane already owns the lead's activity. */
 function CrewBranchActivity(props: Readonly<{
-    sessionId: string; agentId: string | null; serverId: string; reportsRead: boolean; pending: readonly SessionCrewTreeRow[];
+    sessionId: string; agentId: string | null; serverId: string; reportsRead: boolean; pending: readonly SessionCrewTreeRow[]; crewReferences: CrewReferences;
     /** The opened row's place, and how many of its children were drawn above these. */
     place: TreePlace; before: number;
 }>) {
@@ -324,7 +331,7 @@ function CrewBranchActivity(props: Readonly<{
             density="compact" onPress={row.attention ? undefined : open} />;
     });
     return <>{rows}{unstarted.length > 0 ? <CrewPendingRows rows={unstarted} serverId={serverId} sessionAgentId={props.agentId}
-        place={childPlace(props.place, count - 1, count)} /> : null}</>;
+        place={childPlace(props.place, count - 1, count)} crewReferences={props.crewReferences} /> : null}</>;
 }
 
 const styles = StyleSheet.create(theme => ({

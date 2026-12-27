@@ -5,6 +5,7 @@ import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtif
 import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { resolveRoleEngineTargetKey, useDefaultRoleEngineEntry, useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import type { CrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
@@ -54,8 +55,16 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) =>
             markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), startedBySession), [markId]),
         startEngineForRow,
-        /** A missing preset is said only once this person's presets are read, an Agent's limits only when it declares them. */
-        setupProblemForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false): CrewRowSetupProblem | null => {
+        /** Reports withdrawn setups once the Home has answered, and Agent limits when the Agent declares them. */
+        setupProblemForRow: React.useCallback((
+            row: CrewRowV1,
+            starters: readonly CrewRowV1[] = [],
+            startedBySession = false,
+            crewReferences?: CrewReferences,
+        ): CrewRowSetupProblem | null => {
+            if (row.setup?.kind === 'crew') {
+                return crewReferences?.get(row.setup.crewId)?.kind === 'notShared' ? { kind: 'gone', name: row.setup.crewName } : null;
+            }
             if (hasCompleteData && row.setup?.kind === 'preset' && !findCrewRowPreset(row, presets)) return { kind: 'gone', name: row.setup.presetName };
             if (!row.roleId || roles.get(row.roleId)?.workspaceWrites !== 'deny') return null;
             const engine = startEngineForRow(row, starters);

@@ -1,14 +1,6 @@
 import { buildSessionFolderTree, type SessionFolderTreeItem, type SessionFolderTreeNode } from './tree';
 import type { SessionFoldersV1, SessionFolderWorkspaceRefV1 } from './types';
 
-export type SessionFolderMoveTarget = Readonly<{
-    id: string;
-    folderId: string | null;
-    title: string;
-    depth: number;
-    disabled: boolean;
-}>;
-
 export type SessionFolderWorkspaceTarget = Readonly<{
     folderId: string;
     title: string;
@@ -40,29 +32,5 @@ export function buildSessionFolderWorkspaceTargets(params: Readonly<{
 }>): readonly SessionFolderWorkspaceTarget[] {
     const targets: SessionFolderWorkspaceTarget[] = [];
     pushFolderWorkspaceTargets(buildSessionFolderTree(params.folders, params.workspace).rootNodes, targets);
-    return targets;
-}
-
-export function buildSessionFolderMoveTargets(params: Readonly<{
-    folders: SessionFoldersV1;
-    workspace: SessionFolderWorkspaceRefV1;
-    currentFolderIds: readonly (string | null)[];
-    workspaceRootTitle: string;
-}>): readonly SessionFolderMoveTarget[] {
-    const targets: SessionFolderMoveTarget[] = [{
-        id: 'session-folder-move-root',
-        folderId: null,
-        title: params.workspaceRootTitle,
-        depth: 0,
-        disabled: params.currentFolderIds.every((current) => current === null),
-    }];
-    targets.push(...buildSessionFolderWorkspaceTargets({
-        folders: params.folders,
-        workspace: params.workspace,
-    }).map((target) => ({
-        id: `session-folder-move-folder-${target.folderId}`,
-        ...target,
-        disabled: params.currentFolderIds.every((current) => current === target.folderId),
-    })));
     return targets;
 }
