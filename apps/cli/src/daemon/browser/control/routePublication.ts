@@ -166,6 +166,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     dispose: () => Promise<void>;
     stopRecording: () => Promise<void>;
     releaseBrowserForEndedRunner: (sessionId: string) => Promise<void>;
+    endSimulatorRecordingsForStoppedSession: (sessionId: string) => Promise<void>;
     purgeBrowserStorageForSessionDeleted: (sessionId: string) => Promise<void>;
     purgeBrowserStorageForLogout: () => Promise<void>;
     purgeBrowserStorageForRoleDeactivation: () => Promise<void>;
@@ -1150,7 +1151,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     const trimmed = sessionId.trim();
     if (!trimmed) return;
     // Discard active capture before engine retirement can finish it as a save.
-    await browserRecordingRuntime?.service.endActiveRecordings(recording => recording.browserSessionId === trimmed);
+    await browserRecordingRuntime?.service.endActiveRecordings(recording => recording.browserSessionId === trimmed, 'discard');
     // Engine custody is Session-scoped even when its profile storage is retained.
     // Retire through the launch owner without depending on a discoverable view.
     await stopBrowserSidecarSession?.(trimmed);
@@ -1175,6 +1176,11 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     if (browserAutomationServiceForCapture?.hasSessionViewer(sessionId)) return;
     await Promise.all(readBrowserResourceTargets().filter(target => target.ownerRef === sessionId)
       .map(target => target.root.stop?.()));
+  };
+  const endSimulatorRecordingsForStoppedSession = async (sessionId: string): Promise<void> => {
+    const trimmed = sessionId.trim();
+    await browserRecordingRuntime?.service.endActiveRecordings(recording =>
+      recording.targetKind === 'simulatorPreview' && recording.browserSessionId === trimmed, 'save');
   };
   // The devices role was turned off: no Session can reach its Session/ephemeral profiles until it
   // is on again, and nothing removes them when a Session is deleted meanwhile, so purge them now.
@@ -1321,6 +1327,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   // Mounted views must be able to read and watch the broker while feature and Chromium setup is pending.
   params.onBrowserViewDiscoveryReady?.(browserViewDiscovery, extensionBridgeActionHandler ?? undefined);
   return { refreshBrowserRouteOwners, publishBrowserRouteOwners, publishBrowserAutomationRuntimeProvisioner,
-    retire, dispose, stopRecording, releaseBrowserForEndedRunner, purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout,
+    retire, dispose, stopRecording, releaseBrowserForEndedRunner, endSimulatorRecordingsForStoppedSession,
+    purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout,
     purgeBrowserStorageForRoleDeactivation };
 }

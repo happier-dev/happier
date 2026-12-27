@@ -5,6 +5,8 @@ import { resolveBrowserRecordingControl, type BrowserRecordingControlInput } fro
 import { SimulatorPreviewPane } from '@/components/devices/simulator/SimulatorPreviewPane';
 import type { SimulatorPreviewActions } from '@/sync/domains/devices/simulator/useSimulatorPreview';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import { useSessionSelector } from '@/sync/store/hooks';
 
 import { useSessionBrowserRecordingRuntime } from '../browser/sessionBrowserRecordingRuntime';
 
@@ -19,6 +21,8 @@ export function SessionSimulatorPreviewPane(props: Readonly<{
     testID?: string;
 }>): React.ReactElement {
     const testID = props.testID ?? `session-simulator:${props.sessionId}`;
+    const sessionStopped = useSessionSelector(props.sessionId, props.serverId,
+        session => session != null && !session.active && isSessionHeldByPersonStop(session));
     const runtime = useSessionBrowserRecordingRuntime({
         enabled: Boolean(props.machineId),
         sessionId: props.sessionId,
@@ -26,6 +30,7 @@ export function SessionSimulatorPreviewPane(props: Readonly<{
         machineId: props.machineId,
         scopeKey: props.scopeKey,
         nowMs: props.nowMs,
+        simulatorSessionStopped: sessionStopped,
     });
     const model = runtime?.browserShellRecording;
     const { resource, controls, stream } = props.viewModel;

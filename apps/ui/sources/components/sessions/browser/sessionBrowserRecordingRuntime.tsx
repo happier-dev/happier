@@ -8,9 +8,11 @@ import type {
     BrowserRecordingSessionV1,
 } from '@happier-dev/protocol/browser/recording/v1';
 import { DEFAULT_BROWSER_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
+import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { simulatorCaptureStreamFamilyV1 } from '@happier-dev/protocol/devices/simulator/v1';
 import {
+    BrowserRecordingSessionV1Schema,
     DaemonBrowserRecordingStartResultV1Schema,
     DaemonBrowserRecordingStopResultV1Schema,
     DaemonBrowserRecordingTerminalResultV1Schema,
@@ -53,6 +55,7 @@ export type SessionBrowserRecordingRuntimeInput = Readonly<{
     recordingCapabilities?: BrowserRecordingCapabilities;
     nowMs?: () => number;
     onUnavailable?: BrowserShellRecordingState['onUnavailable'];
+    simulatorSessionStopped?: boolean;
 }>;
 
 function readRecordingCapabilitiesFromSnapshot(
@@ -196,6 +199,28 @@ export function useSessionBrowserRecordingRuntime(
         })();
         return () => controller.abort();
     }, [enabled, execute, isCurrent, machineId, sessionId]);
+
+    // Session Stop finalizes capture independently of Simulator stream attachment.
+    const stoppedSimulatorRecordingId = params.simulatorSessionStopped
+        ? Object.values(state.activeRecordingIdByViewId)
+            .find(id => state.sessionsById[id]?.targetKind === 'simulatorPreview'
+                && state.sessionsById[id]?.browserSessionId === sessionId)
+        : undefined;
+    React.useEffect(() => {
+        if (!enabled || !machineId || !stoppedSimulatorRecordingId) return;
+        const controller = new AbortController();
+        void (async () => {
+            try {
+                const result = await execute(BROWSER_RECORDING_ACTION_IDS_V1.status, { recordingId: stoppedSimulatorRecordingId }, {
+                    signal: controller.signal, defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId },
+                });
+                if (controller.signal.aborted || !isCurrent() || !result.ok) return;
+                const { data: recording } = BrowserRecordingSessionV1Schema.safeParse(result.result);
+                if (recording) setState(current => applyBrowserRecordingSessionSnapshot(current, recording));
+            } catch { /* The next view attach reconciles recording state if the Machine could not answer. */ }
+        })();
+        return () => controller.abort();
+    }, [enabled, execute, isCurrent, machineId, sessionId, stoppedSimulatorRecordingId]);
 
     const isCaptureSourceAvailable = React.useCallback<NonNullable<BrowserShellRecordingState['isCaptureSourceAvailable']>>((input) => {
         if (!machineId) return false;

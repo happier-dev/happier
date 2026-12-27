@@ -95,7 +95,7 @@ export type BrowserRecordingStorageRecord = Readonly<{
 
 export type BrowserRecordingDaemonService<R extends RecordingSession = BrowserRecordingSessionV1, S extends RecordingStartInput = BrowserRecordingRuntimeStartInput, Q = BrowserRecordingTarget> = Readonly<{
   dispose(): Promise<void>;
-  endActiveRecordings(matches: (recording: R) => boolean): Promise<void>;
+  endActiveRecordings(matches: (recording: R) => boolean, disposition: 'save' | 'discard'): Promise<void>;
   startRecording(input: S, context?: RecordingOperationContext): Promise<BrowserRecordingRuntimeStartResult<R>>;
   stopRecording(input: BrowserRecordingRuntimeStopInput, context?: RecordingStopContext): Promise<BrowserRecordingRuntimeStopResult<R>>;
   cancelRecording(input: BrowserRecordingRuntimeCancelInput): Promise<BrowserRecordingRuntimeTerminalResult<R>>;
@@ -558,12 +558,12 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     }
   }
 
-  async function endActiveRecordings(matches: (recording: R) => boolean): Promise<void> {
+  async function endActiveRecordings(matches: (recording: R) => boolean, disposition: 'save' | 'discard'): Promise<void> {
     for (const [recordingId, active] of activeAdapterByRecordingId) {
       const recording = readRecording(recordingId);
       if (!recording || !matches(recording)) continue;
-      // Let an admitted save settle. Discard clips still being captured.
       if (active.stop) await active.stop;
+      else if (disposition === 'save') await service.endRecordingWithSource(recordingId);
       else await terminalOutcome(recording, 'session_closed', now());
     }
   }
@@ -572,7 +572,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     endActiveRecordings,
 
     async dispose() {
-      await endActiveRecordings(() => true);
+      await endActiveRecordings(() => true, 'discard');
       for (const { recording, capture } of sessionsById.values()) {
         if (!capture) continue;
         const discarded = await discardFinalizedStoredMedia(recording, 'session_closed', now());

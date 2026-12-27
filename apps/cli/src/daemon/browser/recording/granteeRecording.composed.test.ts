@@ -55,6 +55,7 @@ it.for([
     { account: 'owner', surface: 'agent', explicitTarget: false },
     { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'stop' },
     { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'device close' },
+    { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'session stop' },
 ] as const)('finalizes $account frames from $surface into their own Session ($simulator)', async (scenario, { skip }) => {
     const { account, surface, explicitTarget } = scenario;
     const simulator = 'simulator' in scenario ? scenario.simulator : null;
@@ -220,7 +221,15 @@ it.for([
             expect(refused).toMatchObject({ ok: false, errorCode: 'profile_policy_denied' });
             expect(messages).toHaveLength(0);
             expect(await invoke(RECORDING.start, start)).toMatchObject({ ok: true, result: { status: 'started' } });
-            if (simulator === 'device close') {
+            if (simulator === 'session stop') {
+                await publication.endSimulatorRecordingsForStoppedSession('another-session');
+                expect(await invoke(RECORDING.status, { recordingId: start.recordingId }))
+                    .toMatchObject({ ok: true, result: { status: 'recording' } });
+                await runWithServerHttpBaseUrl(serverBaseUrl, () => publication.endSimulatorRecordingsForStoppedSession(sessionId));
+                expect(await invoke(RECORDING.status, { recordingId: start.recordingId }))
+                    .toMatchObject({ ok: true, result: { status: 'finalized', outcomeReason: 'session_closed', mediaRef: { mediaKind: 'video' } } });
+                expect(messages).toHaveLength(1);
+            } else if (simulator === 'device close') {
                 runWithServerHttpBaseUrl(serverBaseUrl, loseDevice);
             } else {
                 expect(await invoke(RECORDING.stop, { recordingId: start.recordingId, navigationGenerationEnd: 0 }))

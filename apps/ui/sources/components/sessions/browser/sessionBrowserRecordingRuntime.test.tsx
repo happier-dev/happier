@@ -26,6 +26,7 @@ const daemonMock = vi.hoisted(() => ({
     stop: vi.fn(),
     cancel: vi.fn(),
     listForView: vi.fn(),
+    status: vi.fn(),
 }));
 const nativeCaptureDisposers: Array<() => void> = [];
 const modalSpies = vi.hoisted(() => ({ alert: vi.fn() }));
@@ -132,7 +133,7 @@ describe('session browser recording runtime', () => {
         await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId: homeId,
             accountId: 'owner', machineId: 'machine_1' });
         daemonMock.listForView.mockResolvedValue({ ok: true, result: [] });
-        for (const operation of ['start', 'stop', 'cancel', 'listForView'] as const) {
+        for (const operation of ['start', 'stop', 'cancel', 'listForView', 'status'] as const) {
             const actionId = `browser.recording.${operation}` as const;
             homes.answer(homeId, `/v1/actions/${actionId}`, { select: async (body, request) => {
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
@@ -146,6 +147,35 @@ describe('session browser recording runtime', () => {
                         : response?.errorCode ? response : { ok: false, errorCode: 'rpc_unavailable', error: 'rpc_unavailable' } }) };
             } });
         }
+    });
+
+    it('clears the active Simulator capsule when Session Stop saves its clip', async () => {
+        const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
+        const active = recording({
+            browserSessionId: 'session_1', targetKind: 'simulatorPreview', adapterKind: 'simulatorPreview',
+            renderEngineKind: 'streamedSurface', captureKind: 'streamFrameCapture', fidelity: 'streamFrame', mimeType: 'video/mp4',
+        });
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+        daemonMock.status.mockResolvedValue({
+            ok: true, result: { ...active, status: 'finalized', outcomeReason: 'session_closed', stoppedAtMs: 12_000,
+                mediaRef: { refKind: 'sessionMedia', mediaId: 'media_1', mediaKind: 'video', mimeType: 'video/mp4', sizeBytes: 2048 } },
+        });
+        const hook = await renderHook(({ stopped }: { stopped: boolean }) => {
+            const options = {
+                enabled: true, sessionId: 'session_1', machineId: 'machine_1', serverId: 'srv_recording',
+                recordingCapabilities, simulatorSessionStopped: stopped,
+            };
+            const runtime = useSessionBrowserRecordingRuntime(options);
+            const attach = runtime?.browserShellRecording.onViewAttached;
+            React.useEffect(() => attach?.({ browserSessionId: 'session_1', viewId: 'view_1' }), [attach]);
+            return runtime;
+        }, { initialProps: { stopped: false } });
+        await waitForHomeGovernance(() => expect(hook.getCurrent()?.state.activeRecordingIdByViewId.view_1).toBe(active.recordingId));
+        expect(modalSpies.alert).not.toHaveBeenCalled();
+        await hook.rerender({ stopped: true });
+        await waitForHomeGovernance(() => expect(hook.getCurrent()?.state.sessionsById[active.recordingId]?.status).toBe('finalized'));
+        expect(hook.getCurrent()?.state.activeRecordingIdByViewId.view_1).toBeUndefined();
+        expect(modalSpies.alert).not.toHaveBeenCalled();
     });
 
     afterEach(async () => {

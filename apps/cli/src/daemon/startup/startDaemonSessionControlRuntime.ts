@@ -9087,6 +9087,11 @@ export async function startDaemonSessionControlRuntime(
         if (tracked) await protectedOwnerPublications.get(tracked);
         const stopOptions: StopSessionOptions | undefined =
           recordedExplicitStop === true ? { ...options, stoppedByPerson: true } : options;
+        if (stopOptions?.stoppedByPerson || stopOptions?.stopIntent === 'explicit_stop') {
+          // Finish attaching the Simulator clip before stopping the Session runner.
+          await devicesRole()?.browser.endSimulatorRecordingsForStoppedSession(sessionId).catch(error =>
+            logger.warn('[DAEMON STOP] Simulator recording could not end', { sessionId, error: serializeAxiosErrorForLog(error) }));
+        }
         const trackedStopResult = await stopSessionCore(sessionId, options?.expectedTrackedRunner ? {
           ...stopOptions,
           beforeSignalExactTrackedRunner: async (tracked) => {
