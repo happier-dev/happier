@@ -13,6 +13,7 @@ import { auth } from '@/app/auth/auth';
 import { deleteAutomation, setAutomationEnabled } from '@/app/automations/automationCrudService';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { destroyHostedPresetMachine } from '@/app/machines/managed/hostedMachineCleanup';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { readManagedAdmissionState, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { readHomeCompute } from '@/app/sandboxes/homeComputeAdministration';
@@ -233,6 +234,40 @@ it('gets the computer from the next provider when the first one made nothing, an
 }, 120_000);
 
 const providerUnavailableRefusal = { state: 'nothing_made', code: 'provider_unavailable' };
+
+it('deletes an exact Boat sandbox with degraded guest health and settles only after absence', async () => {
+    const { web, vendor, lease, row, start, control, why } = await openHomeAndBroker({ home: ['first'], broker: ['first'] });
+    const worker = start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running' }); }, soon);
+    await worker.stop();
+    const [sandboxId] = [...web.sandboxes.keys()];
+    await control('delete', { intent: 'delete', reviewedDependencies: true });
+
+    const cleanup = async () => destroyHostedPresetMachine(await row(), { signal: new AbortController().signal });
+    const deleteCalls = () => vendor.calls.map(({ call }) => call).filter(call => call.startsWith('DELETE '));
+    // Boat GET sandbox.info can confirm identity independently of its guest health.
+    const degraded = (id: string) => Response.json({ ok: true, type: 'sandbox.info', sandbox: { id, state: 'ready', health: 'degraded' } });
+    for (const refuse of [() => degraded('bx_abcdefgh'),
+        () => Response.json({ ok: false, code: 'api_key_org_forbidden' }, { status: 403 }),
+        () => Response.json({ ok: false, code: 'service_unavailable' }, { status: 503 })]) {
+        vendor.answersSandbox = (_id, method) => method === 'GET' ? refuse() : undefined;
+        await expect(cleanup()).rejects.toThrow();
+        expect(deleteCalls()).toEqual([]);
+        expect(await lease()).toMatchObject({ status: 'running' });
+    }
+
+    vendor.answersSandbox = (id, method) => method === 'GET' ? degraded(id) : undefined;
+    await expect(cleanup()).rejects.toThrow();
+    expect(deleteCalls()).toEqual([`DELETE /api/v1/sandboxes/${sandboxId}`]);
+    expect(await lease()).toMatchObject({ status: 'running' });
+    expect(await row()).toMatchObject({ allocation: 'bound' });
+
+    delete vendor.answersSandbox;
+    await expect(cleanup()).resolves.toBe(true);
+    expect(deleteCalls()).toHaveLength(1);
+    expect(await lease()).toMatchObject({ status: 'settled' });
+    expect(await row()).toMatchObject({ allocation: 'confirmed-absent' });
+}, 120_000);
 
 it.each(['entry', 'key'] as const)('uses the second provider when the first provider’s Broker %s is missing', async missing => {
     const { web, vendor, brokerEnv, managedId, asked, lease, start, why } = await openHomeAndBroker({

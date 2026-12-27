@@ -255,9 +255,8 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
               ? { at: Date.parse(response.sandbox.stoppedAt) + BOAT_STOPPED_STORAGE_NOTICE.rule.afterMs } : {}),
           }] : [],
         };
-        // Sandbox.health (same OpenAPI): a live but unreachable VM is not ready
-        // for bootstrap or confirmed resume. Keep the existing observation reason.
-        if (response.sandbox.health === 'degraded') return { kind: 'unknown' as const, power: 'unknown' as const,
+        // Boat confirmed the sandbox ID. Degraded guest health still prevents bootstrap and confirmed resume.
+        if (response.sandbox.health === 'degraded') return { kind: 'degraded' as const, power: 'unknown' as const,
           reason: 'native_resource_degraded', ...facts };
         if (isRunningState(state)) return { kind: 'present' as const, power: 'running' as const, ...facts };
         if (state === 'archived') return { kind: 'present' as const, power: 'stopped' as const, ...facts };

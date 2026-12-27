@@ -91,7 +91,7 @@ async function openHome(size: HomeComputeSizeV1 = 'small', ids: readonly string[
     return { web, press, row, lease, signedIn, control, remove, cancel, charged, online, errors, lastStarts };
 }
 
-it('makes a Boat computer, stops it, starts the same one with Happier back on it, and deletes it', async () => {
+it('makes a Boat computer, stops it, starts the same one, and deletes it when its guest is degraded', async () => {
     const { web, press, row, lease, signedIn, control, online, errors } = await openHome();
     const id = await press();
     await signedIn(id);
@@ -117,8 +117,11 @@ it('makes a Boat computer, stops it, starts the same one with Happier back on it
     expect([...web.sandboxes.keys()]).toEqual([sandboxId]);
     expect(web.state.created).toBe(1);
 
+    sandbox.health = 'degraded';
     await control(id, 'delete', { intent: 'delete', reviewedDependencies: true });
-    await vi.waitFor(() => { expect(web.sandboxes.size, errors()).toBe(0); }, { timeout: 30_000 });
+    await vi.waitFor(async () => { expect(await lease(id), errors()).toMatchObject({ status: 'settled' }); }, { timeout: 30_000 });
+    expect(web.calls).toContain(`DELETE /api/v1/sandboxes/${sandboxId}`);
+    expect(web.sandboxes.size).toBe(0);
 }, 120_000);
 
 it.each([

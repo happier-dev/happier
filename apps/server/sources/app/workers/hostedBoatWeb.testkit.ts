@@ -5,6 +5,7 @@ import { answerPlatformProbe, createHostedPlainGuest } from './hostedPlainGuest.
 type Refusal = Readonly<{ status: number; code: string }>;
 type Sandbox = {
     managedId: string; type: string; ttlSeconds: number; state: 'provisioning' | 'ready' | 'archiving' | 'archived';
+    health?: 'degraded';
     guest: ReturnType<typeof createHostedPlainGuest>;
     /** What of Happier comes back after a stop: Boat ends every process and only starts the system's enabled services again. */
     enabled: { service: boolean; userServicesAtBoot: boolean };
@@ -28,7 +29,7 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
         await db.machine.update({ where: { id: machineId }, data: { active, lastActiveAt: new Date() } });
         emitHostedPresetWake({ kind: 'machine', machineId });
     };
-    const show = (id: string, { state, ttlSeconds, stoppedAt }: Sandbox) => ({ id, state, ttlSeconds,
+    const show = (id: string, { state, health, ttlSeconds, stoppedAt }: Sandbox) => ({ id, state, health, ttlSeconds,
         archiveAfter: state === 'ready' ? new Date(Date.now() + ttlSeconds * 1000).toISOString() : null,
         ...(state === 'archived' ? { stoppedAt: new Date(stoppedAt!).toISOString(), dataExpiredAt: null } : {}) });
     const ok = (body: object) => Response.json({ ok: true, type: 'answer', ...body });
