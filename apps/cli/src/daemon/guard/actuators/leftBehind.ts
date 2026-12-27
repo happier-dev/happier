@@ -91,11 +91,14 @@ export function createLeftBehindActuator(input: LeftBehindActuatorInput) {
       const current = plan().due.find(item => item.signature === decision.signature);
       if (!current) return { status: 'stale' };
       const restoration = input.readRestoration(current.owner);
-      if (!restoration?.wayBack.some(item => item.label === 'start_again')) {
+      const attribution = restoration?.attribution ?? { kind: 'unknown' };
+      const wayBack = [...(restoration?.wayBack ?? [])];
+      const canStartAgain = wayBack.some(item => item.label === 'start_again');
+      if (current.mode === 'automatic' && !canStartAgain) {
         await input.activity.append({ v: 1, id: randomUUID(), at: now(),
           kind: 'stop_failed', rule: 'left_behind', outcome: 'failed', subject: { kind: 'processes', count: 0 },
           note: 'Recovery information is unavailable; nothing was cleaned up.',
-          attribution: restoration?.attribution ?? { kind: 'unknown' } });
+          attribution });
         failed.add(current.signature);
         return { status: 'unsupported' };
       }
@@ -103,7 +106,7 @@ export function createLeftBehindActuator(input: LeftBehindActuatorInput) {
         failed.add(current.signature);
         if (current.mode === 'automatic') await input.activity.append({ v: 1, id: randomUUID(), at: now(),
           kind: 'stop_failed', rule: 'left_behind', outcome: 'failed', subject: { kind: 'processes', count: 0 },
-          note: reason, attribution: restoration.attribution, wayBack: [...restoration.wayBack] });
+          note: reason, attribution, wayBack });
         return { status: 'failed' as const, reason };
       };
       let result: ActionExecuteResult;
@@ -134,7 +137,7 @@ export function createLeftBehindActuator(input: LeftBehindActuatorInput) {
         kind: ended.length ? 'stopped_left_behind' : 'stop_failed', outcome: ended.length ? 'done' : 'failed',
         subject: { kind: 'processes', count: ended.length }, freedBytes: ended.reduce((sum, item) => sum + item.freedBytes, 0),
         ...(skipped.length ? { note: skipped.map(item => item.reason).join(', ') } : {}),
-        attribution: restoration.attribution, wayBack: [...restoration.wayBack] });
+        attribution, wayBack });
       return { status: 'cleaned', ended: ended.length, skipped: skipped.length };
     },
   };

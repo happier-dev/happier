@@ -132,9 +132,8 @@ describe('Left-behind Guard policy consumes confirmed native verdicts', () => {
     }
   });
 
-  it.each(['ask', 'automatic'] as const)('records unavailable %s recovery truthfully without borrowing requester authority or entering cleanup', async mode => {
+  it('refuses Automatic cleanup when Start again is unavailable', async () => {
     const f = await actionFixture();
-    f.setPolicy({ mode, graceMs: 0 });
     const restored = reconstructEndedSessionProcessRoot({ marker: { pid: 200, happySessionId: owner.sessionId,
       processStartTimeMs: 200, createdAt: 200 },
       session: { pid: 200, sessionId: owner.sessionId, processStartTimeMs: 200 }, endedAtMs: f.now() });
@@ -192,11 +191,13 @@ describe('Left-behind Guard policy consumes confirmed native verdicts', () => {
 
   it('creates one Session-bound Ask for the exact set and approval cleans only that set after native recheck', async () => {
     const f = await actionFixture(); f.setPolicy({ mode: 'ask', graceMs: 0 });
+    f.setRestoration(null);
     const decision = f.decision();
     expect(await f.actuator.execute(decision, new AbortController().signal)).toEqual({ status: 'requested', artifactId: 'approval' });
     expect(await f.actuator.execute(decision, new AbortController().signal)).toEqual({ status: 'already_requested' });
     expect(f.requests).toHaveLength(1);
     expect(f.requests[0]).toMatchObject({ actionId: 'machines.processes.leftBehind.cleanUp',
+      summary: expect.stringContaining('This cleanup does not provide Start again'),
       actionArgs: { serverId: 'home-identity', machineId: 'machine', refs: [...decision.refs] }, createdBy: { sessionId: owner.sessionId } });
     expect(f.signals).toEqual([]);
     f.rows.set(301, { ...f.rows.get(301)!, start: { startTimeMs: 999, native: 'darwin-proc:301:0:999' } });
