@@ -12,13 +12,11 @@ import {
   Button,
   DetailsPane,
   DetailsPaneFooter,
-  HappierBrandMark,
   Item,
   ItemGroup,
   Row,
   Stack,
   Text,
-  usePluginTheme,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -33,7 +31,7 @@ import {
   type SeoInspection,
   type SeoLlmsDocument,
 } from './crawlModel.js';
-import { SECTION_INSET } from './parts.js';
+import { SECTION_INSET, VendorMark } from './parts.js';
 import { sourceSetup } from './sources.js';
 import type { SeoFailure } from './useSeoRead.js';
 
@@ -81,18 +79,6 @@ export function SeoLinkGraph(
         />
       ))}
     </ItemGroup>
-  );
-}
-
-function VendorMark(props: Readonly<{ vendor: string }>) {
-  const theme = usePluginTheme();
-  return (
-    <HappierBrandMark
-      displayName={props.vendor}
-      size="small"
-      theme={theme}
-      externallyLabelled
-    />
   );
 }
 

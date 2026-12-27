@@ -3,6 +3,7 @@
  * referrals side by side, then Social referrals by post with Open post. Every number keeps its source; one that a
  * missing plugin or unconnected source cannot supply says so in place and is never drawn as 0.
  */
+import type { ReactNode } from 'react';
 import type { SeoFailure } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
 import { SECTION_INSET } from './parts.js';
@@ -59,6 +60,8 @@ export type SeoReferralsProps = Readonly<{
   openPostError?: SeoFailure;
   onOpenPost: (targetKey: string) => void;
   onAddAnalytics: () => void;
+  /** Bots that visited, once Analytics answers for this site. */
+  bots?: ReactNode;
 }>;
 
 function Column(
@@ -155,6 +158,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
         </Row>
       </ItemGroup>
       {props.analyticsFailure ? <Action.Failure execution={props.analyticsFailure} onRetry={props.retryAnalytics} /> : null}
+      {props.bots}
       <ItemGroup
         title={text('plugins.seo.ui.socialReferralsByPost', 'Social referrals by post')}
         description={

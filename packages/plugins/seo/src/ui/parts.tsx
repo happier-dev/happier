@@ -1,6 +1,7 @@
 /** The small marks every SEO page shares, each drawn through its shared owner. */
 import {
   Avatar,
+  HappierBrandMark,
   HappierStatusDot,
   Stack,
   Text,
@@ -55,6 +56,19 @@ export function SeoStateText(props: Readonly<{ state: SeoStateWord }>) {
       tone={props.state.tone}
       value={props.state.text}
       numberOfLines={1}
+    />
+  );
+}
+
+/** A crawler vendor's mark beside a row that already names it. */
+export function VendorMark(props: Readonly<{ vendor: string }>) {
+  const theme = usePluginTheme();
+  return (
+    <HappierBrandMark
+      displayName={props.vendor}
+      size="small"
+      theme={theme}
+      externallyLabelled
     />
   );
 }

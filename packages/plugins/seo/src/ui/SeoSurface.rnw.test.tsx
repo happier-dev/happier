@@ -99,6 +99,10 @@ function handlers(offline: boolean, sessions: unknown[]) {
   };
 }
 
+/** The hosted Analytics query for one operation; the Referrals tab also reads the bots that visited. */
+const isAnalyticsRead = (call: { action: unknown; input?: unknown }, operation: 'referralChannels' | 'botTraffic') =>
+  call.action === 'deployments.environments.analytics.query' && (call.input as { operation?: string }).operation === operation;
+
 async function settle(page: MountedSeo, text: string) {
   for (let attempt = 0; attempt < 50 && !page.text().includes(text); attempt++)
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -2667,6 +2671,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         return json({ ok: true, environment: { telemetryPlacement: 'machine', telemetryMachineId: 'referral-computer' } });
       if (collector && localId === 'events/referral-channels')
         return json({ rows: [{ channel: 'ai_referrals', entries: 17 }, { channel: 'social_referrals', entries: 5 }] });
+      if (collector && localId === 'events/bot-traffic') return json({ source: 'traces', hasMore: false,
+        rows: [{ at: Math.floor(Date.now() / 86_400_000) * 86_400_000, family: 'gptbot', purpose: 'training', count: 6 }] });
+      if (isAnalyticsRead(call, 'botTraffic'))
+        return json({ ok: true, result: { source: 'script', rows: [], hasMore: false } });
       if (call.action === 'deployments.environments.analytics.query')
         return json({
           ok: true, result: { rows: [
@@ -2688,7 +2696,14 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     } else {
       expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
       const actions = executeAction.mock.calls.map(([call]) => call.action);
-      expect(actions.filter(action => action === 'deployments.environments.analytics.query')).toHaveLength(collector ? 0 : 1);
+      expect(executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'))).toHaveLength(collector ? 0 : 1);
+      await vi.waitFor(() => expect(mounted!.byTestId('seo-bots')?.textContent)
+        .toContain(collector ? 'GPTBot' : "No bot ran the page's script in the last 28 days."));
+      if (collector) expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+        action: { pluginId: 'happier.telemetry', localId: 'events/bot-traffic' },
+        input: { serverId: SITES[0]!.serverId, environmentId: 'referral-environment',
+          since: expect.any(Number), until: expect.any(Number), offset: 0 },
+      }));
       expect(actions).not.toContainEqual(expect.objectContaining({ pluginId: 'happier.social' }));
     }
     const input = {
@@ -2731,6 +2746,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect(mounted!.byTestId('seo-referrals-social')).toBeNull();
     });
     expect(mounted.byTestId('seo-referrals-organic')).not.toBeNull();
+    expect(mounted.byTestId('seo-bots')).toBeNull();
     expect(await mounted.queryByRole('button', { name: 'Retry' })).toBeUndefined();
     const queryId = typeof query === 'string' ? query : 'happier.telemetry/actions/events/referral-channels';
     expect(executeAction).not.toHaveBeenCalledWith(expect.objectContaining({
@@ -2738,14 +2754,39 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }));
   });
 
+  it('reads Analytics again when the computer that keeps it comes back', async () => {
+    const boundary = handlers(false, []);
+    let online = false;
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList)
+        return json({ items: [{ ...SITES[0], environmentId: 'referral-environment' }] });
+      if (call.action === 'deployments.environments.get')
+        return json({ ok: true, environment: { telemetryPlacement: 'machine', telemetryMachineId: 'referral-computer' } });
+      if (localId === 'events/referral-channels') {
+        if (!online) throw new PluginError({ code: 'machine_unavailable', message: 'The computer is offline' });
+        return json({ rows: [{ channel: 'ai_referrals', entries: 17 }] });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => expect(mounted!.text()).toContain('The computer is offline'));
+    await act(async () => { await mounted!.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', machineExecutionReady: false })); });
+    online = true;
+    await act(async () => { await mounted!.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', machineExecutionReady: true })); });
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toContain('17'));
+  });
+
   it('lets a failed Analytics read retry to a measured zero', async () => {
     const boundary = handlers(false, []);
     let reads = 0;
-    const executeAction = vi.fn(async (call: { action: unknown }) => {
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitesList)
         return json({ items: [{ ...SITES[0], environmentId: 'referral-environment' }] });
       if (call.action === 'action.spec.get') return json({ actionSpec: {} });
-      if (call.action === 'deployments.environments.analytics.query') {
+      if (isAnalyticsRead(call, 'referralChannels')) {
         if (++reads === 1) throw new PluginError({ code: 'analytics_store_unavailable', message: 'Analytics history read failed' });
         return json({ ok: true, result: { rows: [] } });
       }
@@ -2810,7 +2851,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect(mounted!.byTestId('seo-referrals-social')?.textContent).toContain('5');
     });
     expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—');
-    const analyticsCalls = executeAction.mock.calls.filter(([call]) => call.action === 'deployments.environments.analytics.query');
+    const analyticsCalls = executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'));
     expect(analyticsCalls).toEqual([[expect.objectContaining({
       action: 'deployments.environments.analytics.query',
       input: { operation: 'referralChannels', input: {
@@ -2846,7 +2887,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         expect(mounted.byTestId('seo-referrals-social')?.textContent).toContain('5');
         expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
       }
-      expect(executeAction.mock.calls.filter(([call]) => call.action === 'deployments.environments.analytics.query')).toHaveLength(1);
+      expect(executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'))).toHaveLength(1);
       expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
         .toHaveLength(0);
     }

@@ -2,6 +2,7 @@
  * Crawl and indexation view model: graph-backed findings grouped for the summary, crawlers by purpose with their
  * vendor, the read-only Search Console URL Inspection, and IndexNow receipts per host.
  */
+import { crawlerPurposes } from '../robots.js';
 import { seoCrawlGroup, type SeoFindingGroup } from '../checkRegistry.js';
 import type { SeoIssue } from './model.js';
 import { formatSeoTimeUtc, formatSeoDateUtc } from './seoIntlCache.js';
@@ -62,11 +63,19 @@ const VENDOR_BY_AGENT: ReadonlyArray<readonly [RegExp, string]> = [
   [/^perplexity/iu, 'Perplexity'],
   [/^applebot/iu, 'Apple'],
   [/^ccbot$/iu, 'Common Crawl'],
+  [/^duckduckbot$/iu, 'DuckDuckGo'],
+  [/^yandexbot$/iu, 'Yandex'],
+  [/^baiduspider$/iu, 'Baidu'],
 ];
 
 export function crawlerVendor(agent: string): string {
   return VENDOR_BY_AGENT.find(([pattern]) => pattern.test(agent))?.[1] ?? agent;
 }
+
+/** A crawler as its owner writes it. Traffic names it in lower case; robots.txt keeps the spelling for those it checks. */
+const CRAWLER_NAMES = new Map([...Object.values(crawlerPurposes).flat(), 'DuckDuckBot', 'YandexBot', 'Baiduspider', 'Applebot']
+  .map((name) => [name.toLowerCase(), name]));
+export const crawlerName = (family: string): string => CRAWLER_NAMES.get(family) ?? family;
 
 export type SeoBotRow = Readonly<{
   agent: string;

@@ -5,8 +5,9 @@
  */
 import * as React from 'react';
 import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
-import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
+import { SeoSiteBots } from './BotTraffic.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView } from '../seoActionIds.js';
 import type { SeoAgentIntent, SeoReport } from './model.js';
 import { SeoReferrals, type SeoReferralColumn, type SeoReferralPost } from './Referrals.js';
@@ -109,6 +110,13 @@ export function SeoSiteReferrals(
     [host, site.serverId, environmentId, since, until, goalEvent],
     true,
   );
+  // The computer that keeps the events came back: read again what failed while it was away.
+  const { revision } = usePluginHostReadiness();
+  const channelsFailed = React.useRef(false);
+  channelsFailed.current = channelRead.kind === 'failed';
+  React.useEffect(() => {
+    if (channelsFailed.current) retryChannels();
+  }, [revision, retryChannels]);
   const analyticsMissing = environmentId === null ||
     (channelRead.kind === 'failed' && unavailableAnalytics.has(channelRead.code));
   const hasTaggedPost = channelRead.kind === 'ready' && channelRead.value.posts?.some(post => post.targetKey !== null) === true;
@@ -199,6 +207,9 @@ export function SeoSiteReferrals(
       onChooseGoal={channelRead.kind === 'ready' ? props.onChooseGoal : undefined}
       onOpenPost={openPost}
       onAddAnalytics={addAnalytics}
+      bots={environmentId && channelRead.kind === 'ready' ? (
+        <SeoSiteBots key={`${site.serverId}:${environmentId}`} address={{ serverId: site.serverId, environmentId }} since={since} until={until} />
+      ) : null}
     />
   );
 }
