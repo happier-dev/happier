@@ -2152,7 +2152,7 @@ describe('createCliApprovalsArtifactStore', () => {
         id: `approval-change-${cursor}`, seq: cursor, createdAt: cursor,
         body: { t: 'account-change', rows: { v: 1, after: cursor - 1, page: { full: false, nextCursor: cursor,
           changes: [{ kind: 'artifact', entityId: artifactId, cursor, changedAt: cursor,
-            hint: { artifactKinds: [encodeArtifactKindV1(APPROVAL_ARTIFACT_KINDS_V1.builtIn)] } }] } } },
+            hint: { artifactKinds: [encodeArtifactKindV1({ kind: 'other', kindHint: APPROVAL_ARTIFACT_KINDS_V1.builtIn })] } }] } } },
       });
 
       // The separate App writes the durable decision. Only Home's feed informs the watcher.
