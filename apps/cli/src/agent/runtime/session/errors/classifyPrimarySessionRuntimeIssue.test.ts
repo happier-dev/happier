@@ -96,6 +96,15 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     expect(issue).toMatchObject({ source: 'usage_limit', sanitizedPreview: reason, failureCause: { providerErrorCode: 'FreeUsageLimitError' } });
     expect(projectRuntimeIssueForServer(issue).sanitizedPreview).toBe(reason);
   });
+  it('names missing credit when a spent account is refused for billing', () => {
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'claude', occurredAt: 100, error: {
+      code: 'claude.usage_limit', severity: 'error', message: 'Credit balance is too low', details: { v: 1, source: 'usage_limit', agentId: 'claude',
+        usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account', limitCategory: 'usage_limit' },
+        failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error' } } } });
+    const reason = 'The provider refused this for billing. Add credit there, or choose another model.';
+    expect(issue).toMatchObject({ source: 'usage_limit', sanitizedPreview: reason });
+    expect(projectRuntimeIssueForServer(issue).sanitizedPreview).toBe(reason);
+  });
   it('says that the provider refused, not that the sign-in failed, for a plain HTTP 403', () => {
     const refused = projectRuntimeIssueForServer({ v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
       code: 'opencode_provider_error', occurredAt: 1, sanitizedPreview: 'PRIVATE vendor words',

@@ -68,6 +68,8 @@ export const SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW =
 
 export const PROVIDER_REQUEST_REFUSED_PREVIEW = 'The provider refused this request. Check what your plan and region allow there, or choose another model.';
 
+const PROVIDER_BILLING_REFUSED_PREVIEW = 'The provider refused this for billing. Add credit there, or choose another model.';
+
 const ACP_TERMINAL_PREVIEWS: Readonly<Record<string, string>> = Object.freeze({
   acp_stop_refusal: 'The agent refused to answer.',
   acp_stop_max_tokens: 'The agent stopped at its output limit.',
@@ -98,7 +100,7 @@ export function presentSessionRuntimeIssueSourcePreview(
       return 'Too many requests. Try again shortly.';
     }
     if (failureCause?.httpStatus === 402) {
-      return 'The provider refused this for billing. Add credit there, or choose another model.';
+      return PROVIDER_BILLING_REFUSED_PREVIEW;
     }
     if (failureCause?.phase === 'turn' && failureCause.providerErrorCode === 'CyberPolicy') {
       return 'This content was flagged for possible cybersecurity risk.';
@@ -107,6 +109,9 @@ export function presentSessionRuntimeIssueSourcePreview(
     if (failureCause?.httpStatus === 403) {
       return PROVIDER_REQUEST_REFUSED_PREVIEW;
     }
+  }
+  if (source === 'usage_limit' && failureCause?.providerErrorCode === 'billing_error') {
+    return PROVIDER_BILLING_REFUSED_PREVIEW;
   }
   if (source === 'usage_limit' && failureCause?.providerErrorCode === 'FreeUsageLimitError') {
     return 'The free models have reached their limit. Sign in or add a key for this Agent in Settings → Agents, or choose another model.';
