@@ -11,11 +11,25 @@ export async function prepareExpoMetro(uiDir, { isExporting } = { isExporting: t
   const { runMetro } = projectRequire('metro');
   const { exp } = getConfig(uiDir, { skipSDKVersionRequirement: true });
   let metro;
-  const { config } = await loadMetroConfigAsync(uiDir, {}, {
+  const { config: resolvedConfig } = await loadMetroConfigAsync(uiDir, {}, {
     exp, isExporting, getMetroBundler: () => metro.getBundler().getBundler(),
   });
+  const config = {
+    ...resolvedConfig,
+    resolver: { ...resolvedConfig.resolver },
+    serializer: { ...resolvedConfig.serializer },
+    server: { ...resolvedConfig.server },
+    transformer: { ...resolvedConfig.transformer },
+  };
   return {
     config,
+    webExportOptions(entryFile) {
+      const { getMetroDirectBundleOptionsForExpoConfig } = sdkRequire('@expo/cli/build/src/start/server/middleware/metroOptions.js');
+      return getMetroDirectBundleOptionsForExpoConfig(uiDir, exp, {
+        mainModuleName: entryFile, platform: 'web', mode: 'production', environment: 'client',
+        output: 'static', splitChunks: true, isExporting: true, includeSourceMaps: false,
+      });
+    },
     async start() {
       await replaceMetroFileMap(async () => {
         metro = await runMetro(config, { watch: false, waitForBundler: true });

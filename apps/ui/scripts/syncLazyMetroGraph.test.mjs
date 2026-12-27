@@ -429,15 +429,13 @@ test('web markdown consumers keep their shared engine outside required productio
     const fixture = mkdtempSync(path.join(tmpdir(), 'happier-markdown-chunks-'));
     let server;
     try {
-        const preparation = await import('./ensureWorkspacePackagesBuilt.mjs');
-        if (!(await preparation.hasUsableUiWorkspaceLastGreen({ uiPackageDir: uiRoot }))) {
-            await preparation.ensureUiWorkspacePackagesBuilt({ uiPackageDir: uiRoot });
-        }
+        const { ensureUiWorkspacePackagesBuilt } = await import('./ensureWorkspacePackagesBuilt.mjs');
+        await ensureUiWorkspacePackagesBuilt({ uiPackageDir: uiRoot, source: true });
         writeFileSync(path.join(fixture, 'index.js'), `import { MarkdownEditor } from ${JSON.stringify(path.join(uiRoot, 'sources/components/ui/markdown/editor/MarkdownEditor.web.tsx'))};
 import { useRichEligibility } from ${JSON.stringify(path.join(uiRoot, 'sources/components/ui/markdown/editor/core/eligibility/richEligibility.web.ts'))};
 globalThis.markdownConsumers = [MarkdownEditor, useRichEligibility];`);
-        delete require.cache[require.resolve(path.join(uiRoot, 'metro.config.js'))];
-        const config = require(path.join(uiRoot, 'metro.config.js'));
+        const { config, start, webExportOptions } = await prepareExpoMetro(uiRoot, { isExporting: true });
+        const bundle = webExportOptions(path.join(fixture, 'index.js'));
         config.watchFolders = [...config.watchFolders, fixture];
         config.maxWorkers = 2;
         config.cacheStores = [new (require('metro-cache').FileStore)({ root: path.join(fixture, 'transforms') })];
@@ -449,18 +447,14 @@ globalThis.markdownConsumers = [MarkdownEditor, useRichEligibility];`);
         config.serializer.customSerializer = async (entry, prepend, graph, options) => {
             const result = await originalSerializer(entry, prepend, graph, {
                 ...options,
-                serializerOptions: { output: 'static', splitChunks: true, exporting: true, includeSourceMaps: false },
+                serializerOptions: bundle.serializerOptions,
             });
             artifacts = (typeof result === 'string' ? JSON.parse(result) : result).artifacts;
             return { code: '', map: '{}' };
         };
         const Server = require('metro/private/Server').default;
-        server = new Server(config, { watch: false });
-        await server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
-            entryFile: path.join(fixture, 'index.js'), platform: 'web', dev: false, minify: false, lazy: false,
-            customTransformOptions: { engine: 'hermes', routerRoot: './sources/app' },
-            unstable_transformProfile: 'hermes-stable',
-        });
+        server = await start();
+        await server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS, ...bundle });
         assert.ok(Array.isArray(artifacts), 'inspect the actual production serializer artifacts');
         const javascript = artifacts.filter((artifact) => artifact.type === 'js');
         const required = javascript.filter((artifact) => artifact.metadata.isAsync !== true);
