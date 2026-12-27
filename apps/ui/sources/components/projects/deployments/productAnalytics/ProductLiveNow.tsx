@@ -15,6 +15,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatExactChartTime } from '@/utils/datetime/formatMoment';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 import { formatProductCount } from './productAnalyticsFormat';
@@ -226,6 +227,7 @@ function LiveNowPanel(
         variant="bar"
         size="full"
         viewportHeight={props.phone ? 88 : 120}
+        coordinateFormatter={(at) => formatExactChartTime(at, locale)}
         showLegend={false}
         showReadout={false}
         showGrid

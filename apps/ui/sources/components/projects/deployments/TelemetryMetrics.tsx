@@ -36,6 +36,7 @@ import { serviceCheckWindowEnds } from './serviceCheckPresentation';
 import { TelemetryCard } from './TelemetryCard';
 import { DeploymentTelemetryComparison } from './DeploymentTelemetryComparison';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatExactChartTime } from '@/utils/datetime/formatMoment';
 
 const METRICS_PROJECTION: PluginUiResourceProjection<ReturnType<typeof readTelemetryCaptureMetricsSnapshot>> = {
   decode: content => readTelemetryCaptureMetricsSnapshot(content.bytes),
@@ -199,6 +200,7 @@ export function TelemetryMetrics(props: Readonly<{
                   series={[series]}
                   variant="line"
                   size="full"
+                  coordinateFormatter={(at) => formatExactChartTime(at, locale)}
                   showLegend={false}
                   showReadout={false}
                   valueFormatter={(y: number) =>

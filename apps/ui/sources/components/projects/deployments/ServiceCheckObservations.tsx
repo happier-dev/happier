@@ -14,6 +14,7 @@ import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatExactChartTime } from '@/utils/datetime/formatMoment';
 
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
@@ -200,6 +201,7 @@ export function ServiceCheckObservations(props: Readonly<{
             }]}
             variant="line"
             size="full"
+            coordinateFormatter={formatExactChartTime}
             showLegend={false}
             showReadout={false}
             {...(average ? { reference: { value: average.averageMs, label: t(`${m}.average`) } } : {})}

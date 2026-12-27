@@ -15,6 +15,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatExactChartTime } from '@/utils/datetime/formatMoment';
 
 import {
   formatServiceCheckKeyFlowValue,
@@ -127,6 +128,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
               <ChartHead title={charts.latency.label} latest={emptyRequestWindow ? null : latestOf(charts.latency, formatValue)}
                 detail={errorsMeasured || spend ? span : `${limitLabel} ${formatServiceCheckKeyFlowValue(config, threshold.value)} · ${span}`} />
               <StackedSeriesChart theme={pluginTheme} label={charts.latency.label} series={[charts.latency]} variant="line" size="full"
+                coordinateFormatter={formatExactChartTime}
                 showLegend={false} showReadout={false} {...(routeFlow || spend ? { valueFormatter: formatValue } : {})} {...(charts.axisTicks ? { axisTicks: charts.axisTicks } : {})}
                 {...(!errorsMeasured && !spend ? { threshold: { value: threshold.value, label: limitLabel, tone: props.limitTone } } : {})} />
             </View>
@@ -135,6 +137,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
                 <ChartHead title={charts.errors.label} latest={emptyRequestWindow ? null : latestOf(charts.errors, formatServiceCheckShare)}
                   detail={errorsMeasured ? `${limitLabel} ${formatServiceCheckKeyFlowValue(config, threshold.value)} · ${span}` : span} />
                 <StackedSeriesChart theme={pluginTheme} label={charts.errors.label} series={[charts.errors]} variant="line" size="full"
+                  coordinateFormatter={formatExactChartTime}
                   showLegend={false} showReadout={false} valueFormatter={formatServiceCheckShare} {...(charts.axisTicks ? { axisTicks: charts.axisTicks } : {})}
                   {...(errorsMeasured ? { threshold: { value: threshold.value, label: limitLabel, tone: props.limitTone } } : {})} />
               </View>

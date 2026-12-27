@@ -22,6 +22,7 @@ import type { HealthCheckSourceConfigV1 } from '@happier-dev/plugin-sdk';
 import { HealthCheckResultV1Schema } from '@happier-dev/protocol/deployments/healthCheckV1';
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
@@ -68,6 +69,47 @@ afterEach(async () => {
 });
 
 const NOW = Date.UTC(2026, 10, 15, 10, 0, 0);
+
+it('reads exact local times for response samples taken within the same second', async () => {
+  const id = 'response-clock';
+  const triggerId = '33333333-3333-4333-8333-333333333331';
+  const native = createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({
+    id, name: 'Availability', description: null, enabled: true,
+    targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
+    createdAt: 1, updatedAt: 1, assignments: [], observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+    triggers: [{ id: triggerId, kind: 'pluginEvent', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+      eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
+      sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null },
+      sourceStatus: null, sourceCatalogStatus: null }],
+  }));
+  const firstAt = NOW + 89;
+  const lastAt = NOW + 368;
+  const resultAt = (observedAt: number, latencyMs: number) => HealthCheckResultV1Schema.parse({
+    status: 'up', observedAt, latencyMs, evidence: { v: 1, items: [
+      { source: { kind: 'entry', label: 'HTTP' }, author: { kind: 'process' }, text: 'HTTP 200' },
+    ] },
+  });
+  const result = resultAt(lastAt, 20);
+  const row: ManagedConfiguredCheckRow = {
+    kind: 'configuredCheck', key: id, scope: { serverId: 'server-1', accountId: 'account-1' },
+    automationId: id, triggerId, native, definitionFacts: { kind: 'loading' },
+    lastResults: { kind: 'available', checks: [{ checkId: 'http', result, recentResults: [resultAt(firstAt, 10), result] }] },
+  };
+  const screen = await renderScreen(<ServiceCheckDetail row={row} nowMs={NOW + 1000} />);
+  const chart = screen.findHostByTestId('services.check.response');
+  expect(chart).toBeTruthy();
+  const labels = chart?.findAll(node => typeof node.props.accessibilityLabel === 'string')
+    .map(node => node.props.accessibilityLabel).join(' ');
+  const locale = getAppFormattingLocale();
+  const clock = new Intl.DateTimeFormat(locale, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+    fractionalSecondDigits: 3,
+  });
+  for (const at of [firstAt, lastAt]) {
+    expect(labels).toContain(clock.format(at));
+    expect(labels).not.toContain(new Intl.NumberFormat(locale).format(at));
+  }
+});
 
 // LIVE-FID-1115: opening a Check whose recent results hold a failure crashed the app ("Happier UI theme is
 // unavailable") because a result's state word used the plugin-ui Status outside any plugin-ui scope.

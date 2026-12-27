@@ -1,6 +1,20 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const EXACT_TIMESTAMP_OPTIONS = Object.freeze({
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  second: '2-digit',
+  fractionalSecondDigits: 3,
+} satisfies Intl.DateTimeFormatOptions);
+
+/** Format a chart reading with the date and time down to its captured millisecond. */
+export function formatExactChartTime(atMs: number, locale?: Intl.LocalesArgument): string {
+  return formatWithCachedDateTimeFormatter(atMs, locale, EXACT_TIMESTAMP_OPTIONS);
+}
 
 /** A moment near now in the app's language: today's clock time, a nearby weekday and time, else its calendar date. */
 export function formatMoment(atMs: number, nowMs: number): string {

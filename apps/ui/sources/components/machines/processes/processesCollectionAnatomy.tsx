@@ -31,6 +31,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { formatExactChartTime } from '@/utils/datetime/formatMoment';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
@@ -523,6 +524,7 @@ const ProcessSpark = React.memo(function ProcessSpark(
       series={series}
       variant="line"
       size="inline"
+      coordinateFormatter={formatExactChartTime}
       fitLine
       width={SPARK_WIDTH_PX}
     />
