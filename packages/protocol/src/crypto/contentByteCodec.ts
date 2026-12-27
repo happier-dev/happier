@@ -27,9 +27,9 @@ export function frameContentBytes(raw: Uint8Array, gzip: Uint8Array): Uint8Array
   return frame;
 }
 
-export function readContentFrame(frame: Uint8Array): ContentFrameResult {
+export function readContentFrame(frame: Uint8Array, maxDecodedBytes = CONTENT_VALUE_MAX_DECODED_BYTES): ContentFrameResult {
   if (frame[0] !== 0 && frame[0] !== 1) return { status: 'invalid_payload' };
-  if (frame[0] === 0 && frame.byteLength - 1 > CONTENT_VALUE_MAX_DECODED_BYTES) return { status: 'invalid_payload' };
+  if (frame[0] === 0 && frame.byteLength - 1 > maxDecodedBytes) return { status: 'invalid_payload' };
   return { status: 'ready', encoding: frame[0] === 0 ? 'raw' : 'gzip', bytes: frame.subarray(1) };
 }
 
@@ -47,14 +47,14 @@ export function encodeContentValue(value: unknown, gzip: (bytes: Uint8Array) => 
   return frameContentBytes(raw, gzip(raw));
 }
 
-export function decodeContentValue(frame: Uint8Array, gunzip: ContentGunzip): ContentValueResult {
-  const content = readContentFrame(frame);
+export function decodeContentValue(frame: Uint8Array, gunzip: ContentGunzip, maxDecodedBytes = CONTENT_VALUE_MAX_DECODED_BYTES): ContentValueResult {
+  const content = readContentFrame(frame, maxDecodedBytes);
   if (content.status !== 'ready') return content;
   try {
     const bytes = content.encoding === 'gzip'
-      ? gunzip(content.bytes, { maxOutputLength: CONTENT_VALUE_MAX_DECODED_BYTES })
+      ? gunzip(content.bytes, { maxOutputLength: maxDecodedBytes })
       : content.bytes;
-    if (bytes.byteLength > CONTENT_VALUE_MAX_DECODED_BYTES) return { status: 'invalid_payload' };
+    if (bytes.byteLength > maxDecodedBytes) return { status: 'invalid_payload' };
     return parseContentValue(bytes);
   } catch {
     return { status: 'invalid_payload' };

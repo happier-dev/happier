@@ -1,3 +1,4 @@
+import { constants as bufferConstants } from 'node:buffer';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -10,7 +11,7 @@ export function encodeWorkspaceSyncSeedBaseline(manifest: WorkspaceManifest): st
 }
 
 export function decodeWorkspaceSyncSeedBaseline(encoded: string): WorkspaceManifest {
-  const decoded = decodeContentValue(decodeBase64(encoded), gunzipSync);
+  const decoded = decodeContentValue(decodeBase64(encoded), gunzipSync, bufferConstants.MAX_LENGTH);
   if (decoded.status === 'authenticated') {
     const manifest = WorkspaceManifestSchema.safeParse(decoded.value);
     if (manifest.success) return manifest.data;
