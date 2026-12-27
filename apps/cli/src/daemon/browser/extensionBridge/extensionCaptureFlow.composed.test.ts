@@ -211,4 +211,22 @@ describe('toolbar element capture handoff', () => {
       expect(mock.chrome.scripting.executeScript).toHaveBeenCalledOnce();
     } finally { closePopup(); controller.disconnect(); }
   });
+
+  it.each(['click', 'Escape'] as const)('lets a second Pick element take over from the first, then ends on %s', async (end) => {
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
+    const listeners = new Set<unknown>();
+    vi.stubGlobal('chrome', { runtime: { sendMessage: async () => {}, onMessage: {
+      addListener: (listener: unknown) => listeners.add(listener), removeListener: (listener: unknown) => listeners.delete(listener),
+    } } });
+    document.documentElement.innerHTML = '<body><button>Save changes</button></body>';
+    const first = runActiveTabCapture('element', 'for-session-a');
+    const second = runActiveTabCapture('element', 'for-session-b');
+    expect(document.querySelectorAll('[data-happier-element-picker]')).toHaveLength(1);
+    if (end === 'click') document.querySelector('button')!.click();
+    else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await expect(first).resolves.toEqual({ kind: 'element', cancelled: true });
+    await expect(second).resolves.toMatchObject(end === 'click' ? { kind: 'element', text: 'Save changes' } : { cancelled: true });
+    // Only a sent element still waits for its outcome.
+    expect(listeners.size).toBe(end === 'click' ? 1 : 0);
+  });
 });

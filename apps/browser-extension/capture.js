@@ -400,6 +400,8 @@ export function runActiveTabCapture(mode, requestId) {
 
   function startElementPicker() {
     return new Promise((resolve) => {
+      // A pick the person left open for another destination ends here, or one click would answer both.
+      globalThis.__happierCancelElementPick?.();
       const host = document.createElement('div');
       host.setAttribute('data-happier-element-picker', '1');
       host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
@@ -475,7 +477,13 @@ export function runActiveTabCapture(mode, requestId) {
         return false;
       }
 
+      function cancel() {
+        cleanup();
+        resolve({ kind: 'element', cancelled: true });
+      }
+
       function cleanup(removeHost = true) {
+        delete globalThis.__happierCancelElementPick;
         document.removeEventListener('mousemove', onMove, true);
         document.removeEventListener('click', onClick, true);
         document.removeEventListener('keydown', onKeyDown, true);
@@ -534,11 +542,11 @@ export function runActiveTabCapture(mode, requestId) {
       function onKeyDown(event) {
         if (event.key === 'Escape') {
           event.preventDefault();
-          cleanup();
-          resolve({ kind: 'element', cancelled: true });
+          cancel();
         }
       }
 
+      globalThis.__happierCancelElementPick = cancel;
       document.addEventListener('mousemove', onMove, true);
       document.addEventListener('click', onClick, true);
       document.addEventListener('keydown', onKeyDown, true);
