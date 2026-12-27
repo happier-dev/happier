@@ -115,7 +115,6 @@ describe('createVoiceInferenceWorkerExecution request lifecycle', () => {
       packId: sttPackId, language,
       normalization: { inputTransport: 'upload_transfer', strategy: 'daemon_decode', systemFfmpegAllowed: false },
     })).rejects.toMatchObject({ code });
-    expect(await readdir(resolveVoiceInferencePaths().tempDir)).not.toContain('missing-french.wav');
   });
 
   it('refuses French streaming when the catalog has no matching streaming pack', async () => {
@@ -385,7 +384,7 @@ describe('createVoiceInferenceWorkerExecution request lifecycle', () => {
     }
   });
 
-  it('lets cancellation win over a late STT result and removes the uploaded audio', async () => {
+  it('lets cancellation win over a late STT result and leaves input cleanup to its caller', async () => {
     const lateTranscription = deferred<Readonly<{ text: string; language: string | null }>>();
     const runtime: VoiceInferenceRuntime = {
       synthesizeTts: vi.fn(async () => { throw new Error('unused'); }),
@@ -421,7 +420,7 @@ describe('createVoiceInferenceWorkerExecution request lifecycle', () => {
     try {
       await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
       expect(captured).toBe(false);
-      expect(await readdir(tempDir)).not.toContain(fileName);
+      expect(await readdir(tempDir)).toContain(fileName);
     } finally {
       await rm(filePath, { force: true });
     }
@@ -465,8 +464,7 @@ describe('createVoiceInferenceWorkerExecution request lifecycle', () => {
       captureRelease.resolve();
     }
     await expect(pending).resolves.toMatchObject({ text: 'completed-input' });
-    expect(await readdir(tempDir)).not.toContain('completed-input.wav');
-    expect(await readdir(tempDir)).not.toContain('next-input.wav');
+    expect(await readdir(tempDir)).toEqual(expect.arrayContaining(['completed-input.wav', 'next-input.wav']));
   });
 
   it('lets cancellation win over a late streaming append result', async () => {

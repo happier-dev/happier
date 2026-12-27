@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonVoiceInferenceSttUploadInitResponseSchema, DaemonVoiceInferenceSttUploadFinalizeResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { ingestPluginManifestV2, ModelPackManifestSchema } from '@happier-dev/protocol';
 import type {
   DaemonVoiceInferenceModelLicenseAcceptRequest,
@@ -41,7 +42,7 @@ afterAll(async () => { await pluginReloadController.shutdown(); });
 // operation keeps the real filesystem and all Voice/RPC owners remain real.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const native = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...native, stat: vi.fn(native.stat), open: vi.fn(native.open) };
+  return { ...native, stat: vi.fn(native.stat), open: vi.fn(native.open), rm: vi.fn(native.rm) };
 });
 
 
@@ -827,6 +828,53 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     expect(transcribeAudio).toHaveBeenCalledWith(expect.objectContaining({
       inputMimeType: 'audio/webm',
     }));
+  });
+
+  it.each([
+    { packId: null, cancelled: false, removalFails: false, errorCode: 'model_not_installed' },
+    { packId: sttPackId, cancelled: true, removalFails: false, errorCode: 'cancelled' },
+    { packId: null, cancelled: false, removalFails: true, errorCode: 'model_not_installed' },
+  ])('releases the consumed recording on $errorCode (removal fails: $removalFails)', async ({
+    packId, cancelled, removalFails, errorCode,
+  }) => {
+    const worker = await createWorker({ transcribeAudio: async () => { throw new Error('unexpected recognition'); } });
+    const mgr = createRpcHandlerManager();
+    registrations.push(registerMachineVoiceInferenceRpcHandlers({ rpcHandlerManager: mgr, voiceInferenceWorker: worker }));
+    const requestId = 'early-stt-result';
+    const audio = createWavPayload(Buffer.from('hello\0'));
+    const upload = DaemonVoiceInferenceSttUploadInitResponseSchema.parse(await mgr.invokeLocal(
+      RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT, { requestId, sizeBytes: audio.byteLength, inputMimeType: 'audio/wav' },
+    ));
+    if (!upload.success) throw new Error('Recording upload did not open');
+    await expect(mgr.invokeLocal(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK, {
+      uploadId: upload.uploadId, index: 0, contentBase64: audio.toString('base64'),
+    })).resolves.toEqual({ success: true });
+    const finalized = DaemonVoiceInferenceSttUploadFinalizeResponseSchema.parse(await mgr.invokeLocal(
+      RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE, { uploadId: upload.uploadId },
+    ));
+    if (!finalized.success) throw new Error('Recording upload did not finalize');
+    const filePath = join(resolveVoiceInferencePaths().tempDir, finalized.path);
+    await expect(access(filePath)).resolves.toBeUndefined();
+    if (cancelled) {
+      await expect(mgr.invokeLocal(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_CANCEL, { requestId })).resolves.toEqual({ ok: true });
+    }
+    if (removalFails) {
+      vi.mocked(fsPromises.rm).mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+    }
+    try {
+      await expect(mgr.invokeLocal(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE, {
+        requestId, uploadId: upload.uploadId, packId, language: null,
+        normalization: { inputTransport: 'upload_transfer', strategy: 'daemon_decode', systemFfmpegAllowed: false },
+      })).resolves.toMatchObject({ ok: false, errorCode });
+      if (removalFails) {
+        expect(fsPromises.rm).toHaveBeenCalledWith(filePath, { force: true });
+        await expect(access(filePath)).resolves.toBeUndefined();
+      } else {
+        await expect(access(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    } finally {
+      vi.mocked(fsPromises.rm).mockReset();
+    }
   });
 
   it('cleans up finalized STT uploads after transcribe failures', async () => {
