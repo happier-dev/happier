@@ -4672,10 +4672,16 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       expect(manager.getPublic(started.runId)).toMatchObject({
         runId: started.runId,
         status: 'cancelled',
+        error: { code: 'execution_run_idle_ended' },
       });
 
       await expect(manager.ensure(started.runId, { resume: true })).resolves.toEqual({ ok: true });
       expect(manager.get(started.runId)?.status).toBe('running');
+      expect(manager.getPublic(started.runId)?.error).toBeUndefined();
+
+      await manager.stop(started.runId);
+      expect(manager.getPublic(started.runId)).toMatchObject({ status: 'cancelled' });
+      expect(manager.getPublic(started.runId)?.error).toBeUndefined();
     } finally {
       await manager.dispose();
       vi.useRealTimers();

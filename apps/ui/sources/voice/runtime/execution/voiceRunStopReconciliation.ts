@@ -19,7 +19,7 @@ export class VoiceRunStopUnconfirmedError extends Error {
   }
 }
 
-/** Asks the execution owner whether this exact Run was stopped, or ended or is gone. A refusal code alone never says so. */
+/** Asks the execution owner whether this exact Run was stopped by somebody, or ended or is gone. A refusal code alone never says so. */
 export async function observeVoiceRunEnd(input: Readonly<{
   accountLifetime: ServerAccountScopeLifetime;
   rpcSessionId: string;
@@ -36,7 +36,9 @@ export async function observeVoiceRunEnd(input: Readonly<{
   }, { scope: input.accountLifetime.scope, signal: input.signal }).catch(() => null);
   input.signal?.throwIfAborted();
   if (observed && 'run' in observed && observed.run.runId === input.runId
-    && isExecutionRunTerminalStatus(observed.run.status)) return observed.run.status === 'cancelled' ? 'stopped' : 'gone';
+    && isExecutionRunTerminalStatus(observed.run.status)) {
+    return observed.run.status === 'cancelled' && observed.run.error?.code !== 'execution_run_idle_ended' ? 'stopped' : 'gone';
+  }
   if (observed && 'errorCode' in observed && observed.errorCode === 'execution_run_not_found') return 'gone';
   return 'unreachable';
 }

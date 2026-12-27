@@ -35,7 +35,7 @@ afterEach(async () => {
     finally { disposeStreamingFixture = undefined; }
 });
 
-async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; persistent?: boolean; resumabilityMode?: 'replay'; staleRpc?: boolean; bootstrapReceipt?: boolean; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>> }> = {}) {
+async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; persistent?: boolean; resumabilityMode?: 'replay'; idleTtlSeconds?: number; staleRpc?: boolean; bootstrapReceipt?: boolean; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>> }> = {}) {
     const starts: Array<ReturnType<typeof ExecutionRunTurnStreamStartRequestSchema.parse>> = [];
     const reads: Array<ReturnType<typeof ExecutionRunTurnStreamReadRequestSchema.parse>> = [];
     let events: ExecutionRunTurnStreamEvent[] = [{ t: 'done', assistantText: 'assistant reply', actions: [] }];
@@ -143,6 +143,7 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
         ...local, streaming: { ...local.streaming, enabled: options.streaming !== false },
         ...(options.daemon ? { tts: { ...local.tts, autoSpeakReplies: false } } : {}),
         agent: { ...local.agent, resumabilityMode: options.resumabilityMode ?? 'provider_resume',
+            idleTtlSeconds: options.idleTtlSeconds ?? local.agent.idleTtlSeconds,
             transcript: { ...local.agent.transcript, persistenceMode: options.persistent ? 'persistent' : 'ephemeral' } },
     }) }, storage.getState().settings));
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -222,7 +223,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     const { createBackgroundTaskRuntime } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/runtime/backgroundTaskRuntime');
     const { startExecutionRun } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/startExecutionRun');
     const { ensureExecutionRun } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/ensureExecutionRun');
-    const { projectExecutionRunHostLoss, projectRetainedExecutionRunState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/retainedState');
+    const { projectExecutionRunHostLoss, projectIdleEndedExecutionRun, projectRetainedExecutionRunState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/retainedState');
     const { projectExecutionRunPublicState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/publicState');
     const { startVoiceAgentTurnStream, readVoiceAgentTurnStream, cancelVoiceAgentTurnStream } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/voiceAgentTurnStreams');
     const bodies: Array<{ input: Array<Record<string, unknown>> }> = [];
@@ -250,10 +251,16 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     });
     const createRuntime = ({ runId }: { runId?: string }) =>
         createBackgroundTaskRuntime(runId!, generate, bindDirectVoiceTurn(generate.createStreaming!, generate.imageDestination));
-    const createManager = () => new VoiceAgentManager({ createRuntime: () => { throw new Error('Expected the admitted Run runtime'); } });
-    let manager = createManager();
     const runs: Parameters<typeof startExecutionRun>[0]['runs'] = new Map();
     const controllers: Parameters<typeof startExecutionRun>[0]['controllers'] = new Map();
+    const createManager = () => new VoiceAgentManager({
+        createRuntime: () => { throw new Error('Expected the admitted Run runtime'); },
+        async onIdleReaped(id) {
+            runs.set(id, { ...runs.get(id)!, ...projectIdleEndedExecutionRun(2) });
+            controllers.delete(id);
+        },
+    });
+    let manager = createManager();
     const bridge = {
         runs, controllers, get voiceAgentManager() { return manager; }, getNowMs: () => 1, writeActivityMarker: async () => {},
     };
@@ -296,6 +303,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
         /** The Run ends on its computer between the next turn and the one after it, without the App knowing. */
         loseRunBeforeNextTurn() { turnsUntilRunIsLost = 1; },
         readRunId: () => runId,
+        readRunStatus: () => runs.get(runId)?.status,
         restart,
         /** The computer restarts after it accepted the turn and before the App reads the answer. */
         restartBeforeNextRead(record: 'kept' | 'gone' | 'away') { restartsBeforeNextRead = record; },
@@ -366,9 +374,9 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     };
 }
 
-async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported', target: boolean | 'available' = false, persistent = true, resumabilityMode?: 'replay') {
+async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported', target: boolean | 'available' = false, persistent = true, resumabilityMode?: 'replay', idleTtlSeconds?: number) {
     const daemon = await createPictureTurnDaemon(imageInput);
-    const f = await createStreamingFixture({ daemon, persistent, target, resumabilityMode });
+    const f = await createStreamingFixture({ daemon, persistent, target, resumabilityMode, idleTtlSeconds });
     const voiceImageDestination = imageInput === 'supported' ? 'vision-model' : undefined;
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -633,6 +641,25 @@ describe('Voice streaming through retained initialization, execution transport a
             await expect(f.ask('Do it once.')).rejects.toMatchObject({ rpcErrorCode });
             expect(f.daemon.bodies.length).toBeLessThanOrEqual(1);
             expect(f.daemon.readRunId()).toBe(before);
+        } finally {
+            await f.close();
+        }
+    });
+
+    it('answers the first words after a silence so long that the computer ended the Run', async () => {
+        const f = await createSharedPictureFixture('unsupported', false, true, 'replay', 1);
+        try {
+            // The fixture's first Run began before the short idle time was set.
+            await f.daemon.restart('gone');
+            await f.say('Hello.');
+            const before = f.daemon.readRunId();
+            await vi.waitFor(() => expect(f.daemon.readRunStatus()).toBe('cancelled'), { timeout: 5_000 });
+
+            await f.say('Are you still there?');
+            expect(f.daemon.readRunId()).not.toBe(before);
+            expect(f.daemon.bodies).toHaveLength(2);
+            expect(JSON.stringify(f.daemon.bodies[1]).match(/Are you still there\?/g)).toHaveLength(1);
+            expect(f.daemon.pastWordsByStart.at(-1)!.join()).not.toContain('Are you still there?');
         } finally {
             await f.close();
         }

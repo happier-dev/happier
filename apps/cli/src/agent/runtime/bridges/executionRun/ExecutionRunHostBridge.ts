@@ -187,7 +187,7 @@ import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type E
 import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunStartCaller } from './executionRunBridgeContract';
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
-import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, type RetainedExecutionRunRecord } from './retainedState';
+import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, projectIdleEndedExecutionRun, type RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
   bindExecutionRunInputPermissionStore,
@@ -1736,9 +1736,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
     controller.cancelled = true;
     const finishedAtMs = this.getNowMs();
+    const ended = projectIdleEndedExecutionRun(finishedAtMs);
     const output = {
-      status: 'cancelled',
-      summary: 'Cancelled after inactivity',
+      status: ended.status,
+      summary: ended.summary,
       runId: run.runId,
       callId: run.callId,
       sidechainId: run.sidechainId,
@@ -1751,7 +1752,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     try {
       await this.finishRun(
         runId,
-        { status: 'cancelled', summary: 'Cancelled after inactivity', finishedAtMs },
+        ended,
         { output },
       );
     } finally {

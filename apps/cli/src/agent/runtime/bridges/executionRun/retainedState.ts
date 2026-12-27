@@ -153,6 +153,12 @@ export function projectInterruptedExecutionRun(run: Pick<ExecutionRunState, 'run
   };
 }
 
+/** The computer ended a Run nobody used for its idle time. The code tells it from a Run somebody stopped. */
+export function projectIdleEndedExecutionRun(finishedAtMs: number) {
+  const summary = 'Cancelled after inactivity';
+  return { status: 'cancelled' as const, finishedAtMs, summary, error: { code: 'execution_run_idle_ended', message: summary } };
+}
+
 export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, nowMs: number): RetainedExecutionRunRecord {
   const run = record.state;
   if (run.status !== 'running') return record;
