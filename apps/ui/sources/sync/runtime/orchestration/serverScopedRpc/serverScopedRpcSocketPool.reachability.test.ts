@@ -241,6 +241,28 @@ describe('scoped socket pool with real reachability admission', () => {
         }
     });
 
+    it('tells only the views that are still open when a shared connection is replaced', async () => {
+        const scope = { serverUrl: 'https://closed-view.example.test', token: 'test-token', timeoutMs: 1000 };
+        setRuntimeFetch(async () => Response.json({ ok: true }));
+        const pool = createServerScopedRpcSocketPool({ createSocket: () => createSocketIoBoundaryStub().socket });
+        const closedView = vi.fn();
+        const openView = vi.fn();
+        const closed = await pool.acquire({ ...scope, onCertificateRetired: closedView });
+        const open = await pool.acquire({ ...scope, onCertificateRetired: openView });
+        try {
+            closed.disconnect();
+            expect(open.connected).toBe(true);
+            setServerReachabilityNetworkAllowed(false);
+            await vi.waitFor(() => expect(open.connected).toBe(false));
+            setServerReachabilityNetworkAllowed(true);
+            await vi.waitFor(() => expect(openView).toHaveBeenCalledOnce());
+            expect(closedView).not.toHaveBeenCalled();
+        } finally {
+            open.disconnect();
+            await pool.stopAll();
+        }
+    });
+
     it('acquires a fresh connection in the same page after background retirement interrupts a dial', async () => {
         vi.useFakeTimers();
         const scope = { serverUrl: 'https://foreground-reconnect.example.test', token: 'test-token', timeoutMs: 1000 };
