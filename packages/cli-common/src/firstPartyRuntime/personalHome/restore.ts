@@ -602,16 +602,14 @@ function bytesForTarget(manifest: PersonalHomeRestoreResult['manifest'], target:
             : (path: string) => path === 'secrets/server-auth-keyring.json';
   return manifest.entries.filter((entry) => matches(entry.path)).reduce((total, entry) => total + entry.size, 0);
 }
-async function ownedBytes(path: string): Promise<number> {
+async function assertRestoreTargetHasNoSymlinks(path: string): Promise<void> {
   try {
     const info = await lstat(path);
     if (info.isSymbolicLink()) throw new PersonalHomeRestoreError('restore_failed', `Restore target is a symbolic link: ${path}`);
-    if (info.isFile()) return info.size;
-    if (!info.isDirectory()) return 0;
-    let total = 0;
-    for (const name of await readdir(path)) total += await ownedBytes(join(path, name));
-    return total;
-  } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error; }
+    if (info.isDirectory()) {
+      for (const name of await readdir(path)) await assertRestoreTargetHasNoSymlinks(join(path, name));
+    }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 async function assertRestoreTargetFilesystemCapacity(
   layout: PersonalHomeRuntimeLayout,
@@ -632,9 +630,11 @@ async function assertRestoreTargetFilesystemCapacity(
     { path: layout.derivedDataDir, bytes: 0 },
   ];
   for (const target of targets) {
+    await assertRestoreTargetHasNoSymlinks(target.path);
     const capacity = await readCapacity(target.path);
     availableByDevice.set(capacity.deviceId, Math.min(availableByDevice.get(capacity.deviceId) ?? capacity.availableBytes, capacity.availableBytes));
-    const required = await ownedBytes(target.path) + (capacity.deviceId === stageDeviceId ? 0 : target.bytes);
+    // Rollback preserves existing targets with a sibling rename.
+    const required = capacity.deviceId === stageDeviceId ? 0 : target.bytes;
     requiredByDevice.set(capacity.deviceId, (requiredByDevice.get(capacity.deviceId) ?? 0) + required);
   }
   const configCapacity = await readCapacity(configuration.targetPath);
