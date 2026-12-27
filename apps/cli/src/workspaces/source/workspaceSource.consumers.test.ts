@@ -3,7 +3,15 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix, relative, resolve, sep } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createNativeAgentCurrentSessionUiServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
+import { createPublicAcpPermissionHandler } from '@/agent/acp/runtime/publicSession/createPublicAcpPermissionHandler';
 
 import type { RpcHandler } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -299,6 +307,57 @@ describe('workspace source consumers', () => {
       connection.close();
       await connection.closed;
       await terminal.dispose();
+    }
+  });
+
+  it('offers only a one-time approval for each ACP workspace terminal launch', async () => {
+    const root = process.platform === 'win32' ? '/session-workspace' : visibleRoot;
+    const { source, calls } = createFakeTargetSource(root, backingRoot, 'linux');
+    const sessionId = 'terminal-approval-session';
+    const rpc = new ServerBoundPermissionRpcHandlerManager(sessionId);
+    const session = createMutableApiSessionClientFixture({
+      sessionId,
+      overrides: { rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'] },
+    });
+    const hostPermission = new ProviderEnforcedPermissionHandler(session, {
+      logPrefix: '[ACP terminal approval test]', getWorkspaceWrites: () => 'allow',
+    });
+    hostPermission.setPermissionMode('default');
+    const lifetime = new AbortController();
+    const { interactions } = createNativeAgentCurrentSessionUiServices({
+      permissionHandler: hostPermission, pluginId: 'happier.agent.test', contributionId: 'test',
+      runtimeId: 'test', sessionId, occurrenceId: 'occurrence-1', signal: lifetime.signal, isCurrent: () => true,
+    });
+    const permissionHandler = createPublicAcpPermissionHandler({
+      interactions, signal: lifetime.signal,
+      resolveRequestId: toolCallId => `turn-1:${toolCallId}`,
+      resolveTurnId: () => 'turn-1',
+      resolveCausalPermissionAuthority: () => ({
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
+      }),
+    });
+    const terminal = createAcpWorkspaceTerminal({
+      source, rootPath: root, permissionHandler, async beforeRequest() {},
+      onCleanupFailure(error) { throw error; },
+    });
+    try {
+      for (let launch = 0; launch < 2; launch++) {
+        const created = terminal.handlers.create({ sessionId, command: 'fixture-terminal' }, lifetime.signal);
+        void created.catch(() => undefined);
+        await vi.waitFor(() => expect(Object.keys(session.__getAgentState().requests ?? {})).toHaveLength(1));
+        const [id, request] = Object.entries(session.__getAgentState().requests ?? {})[0]!;
+        expect(request.source).toBe(NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE);
+        expect(calls.filter(call => call === `spawn:fixture-terminal:${root}`)).toHaveLength(launch);
+        await rpc.handlers.get('session.permission.respond')!({ id, turnId: 'turn-1', approved: true, decision: 'approved' });
+        const { terminalId } = await created;
+        await terminal.handlers.release({ sessionId, terminalId });
+      }
+      expect(calls.filter(call => call === `spawn:fixture-terminal:${root}`)).toHaveLength(2);
+    } finally {
+      lifetime.abort();
+      await hostPermission.reset();
+      await terminal.dispose();
+      await session.close();
     }
   });
 

@@ -161,7 +161,10 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
             name: toolName,
             input: parsedInput.data,
           }),
-          allowSessionPersistence: context?.requireExplicitApproval !== true && context?.nativePlanReview !== true,
+          allowSessionPersistence:
+            context?.requireExplicitApproval !== true
+            && context?.nativePlanReview !== true
+            && context?.origin !== 'host_acp_terminal',
           ...(context?.nativeChoices ? { nativeChoices: context.nativeChoices } : {}),
         }, {
           signal: AbortSignal.any([params.signal, controller.signal, ...(context?.signal ? [context.signal] : [])]),
