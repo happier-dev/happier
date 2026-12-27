@@ -5,7 +5,7 @@ import { readPluginActionError, readPluginActionFailureAuthorPayload } from '../
 import { ApprovalRequestConflict, ApprovalRequestInvalid } from '../../approvals/creationErrors.js';
 import { RegistryFetchErrorV1, RegistrySourceStatusV1Schema } from '../../registries/registryListV1.js';
 import { readRegistrySourceUrlErrorCodeV1 } from '../../registries/registryRpcV1.js';
-import { MemoryDocFailureV1 } from '../../prompts/library/promptLibraryActionOperations.js';
+import { MemoryDocFailureV1 } from '../../prompts/library/memoryDocFailureV1.js';
 import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFailureDetailsV1Schema } from '../../prompts/library/promptFolderActionsV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { SessionOrganizationContentUnavailableError } from '../../sessions/organization/content.js';

@@ -33,6 +33,7 @@ import { MemoryDocArtifactHeaderV1Schema, MemoryDocArtifactHeaderV1StoredSchema,
   type MemoryDocBodyV1, type MemoryDocIndexV1, type MemoryFactV1, type MemoryTopicReadV1 } from './memoryDocV1.js';
 import type { PromptDocArtifactRefV1 } from './promptArtifactRefsV1.js';
 import type { MemoryChangeV1, MemoryMutationResultV1, MemoryUpdateInputV1, MemoryDuplicateChoiceV1, MemorySemanticMutationResultV1 } from './memoryActionsV1.js';
+import { MemoryDocFailureV1 } from './memoryDocFailureV1.js';
 import { findMemoryFactCandidatesV1, reviewMemoryFactWriteV1 } from './memoryFactCandidatesV1.js';
 import { redactBugReportSensitiveText } from '../../bugs/reports/redaction.js';
 import type { ReadOnlySkillV1 } from './skills/firstPartySkillsV1.js';
@@ -106,6 +107,7 @@ type PromptLibraryMutationFailure = Readonly<{
 }>;
 
 export { normalizeArtifactTagsV1 as normalizePromptTags } from '../../artifacts/artifactOrganizationV1.js';
+export { MemoryDocFailureV1 };
 
 /** Resolves the one delivered identity that may be read by a scoped runner. */
 export function resolveDeliveredSkillReadItemV1(
@@ -203,12 +205,6 @@ export type MemoryDocReadResultV1 = MemoryDocVersionFieldsV1 & (
   Readonly<{ body: MemoryDocIndexV1 }> | Readonly<{ topic: MemoryTopicReadV1 }>
 );
 
-export class MemoryDocFailureV1 extends Error {
-  constructor(readonly code: string, readonly details?: Readonly<{ current: MemoryDocVersionV1 }>) {
-    super(code);
-    this.name = 'MemoryDocFailureV1';
-  }
-}
 function memoryFailure(code: string, details?: Readonly<{ current: MemoryDocVersionV1 }>) {
   return new MemoryDocFailureV1(code, details);
 }
