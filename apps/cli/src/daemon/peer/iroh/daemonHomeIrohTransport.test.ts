@@ -1044,6 +1044,64 @@ describe('prepareDaemonHomeIrohTransport', () => {
     await transport.release();
   });
 
+  it('returns over the declared address as soon as a restarted Home answers there, not when the Iroh dial gives up', async () => {
+    vi.useFakeTimers();
+    try {
+      const httpsUrl = 'https://public-home.example.test';
+      const startedAt = Date.now();
+      let homeReadyAt = startedAt;
+      const lateRelease = vi.fn(async () => undefined);
+      // The peer is gone with the Home; the native dial only ends at its own idle limit.
+      const ensureHomeTunnel = vi.fn(async () => {
+        await new Promise(resolve => setTimeout(resolve, 30_000));
+        return { runtimeOrigin: 'http://127.0.0.1:48123', observedPath: 'direct' as const, release: lateRelease };
+      });
+      const probe = vi.fn(async () => Date.now() >= homeReadyAt
+        ? { status: 'ready' as const }
+        : { status: 'server_unreachable' as const, errorMessage: 'connect ECONNREFUSED' });
+      const transport = await prepareDaemonHomeIrohTransport({
+        runtime: { ensureHomeTunnel },
+        profile: { serverUrl: httpsUrl, homeConnectionDescriptor: { ...descriptor, canonicalServerUrl: httpsUrl,
+          endpoints: [...descriptor.endpoints, { kind: 'https', url: httpsUrl }] } },
+        token: 'account-token',
+        probe,
+        publishRuntimeOrigin: () => () => {},
+      });
+
+      homeReadyAt = Date.now() + 6_000;
+      probe.mockClear();
+      let returnedAfterMs = Number.POSITIVE_INFINITY;
+      const outageStartedAt = Date.now();
+      const returned = transport.reacquire().then(readiness => {
+        returnedAfterMs = Date.now() - outageStartedAt;
+        return readiness;
+      });
+      await vi.advanceTimersByTimeAsync(31_000);
+
+      await expect(returned).resolves.toEqual({ status: 'ready' });
+      expect(transport.carrier).toBe('standard');
+      expect(returnedAfterMs).toBeLessThan(12_000);
+      // Growing pauses, not a tight loop against a Home that many computers are waiting for.
+      expect(probe.mock.calls.length).toBeLessThanOrEqual(7);
+      expect(lateRelease).toHaveBeenCalledOnce();
+
+      // A Home that stays away is asked no more often than by the connection owner's own tries.
+      homeReadyAt = Number.POSITIVE_INFINITY;
+      const firstTry = transport.reacquire();
+      await vi.advanceTimersByTimeAsync(31_000);
+      await expect(firstTry).resolves.toMatchObject({ status: 'server_unreachable' });
+      probe.mockClear();
+      const secondTry = transport.reacquire();
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(probe).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(secondTry).resolves.toMatchObject({ status: 'server_unreachable' });
+      await transport.release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the selected Iroh lease published until a verified replacement is installed', async () => {
     const releaseInitialNative = vi.fn(async () => undefined);
     const releaseReplacementNative = vi.fn(async () => undefined);

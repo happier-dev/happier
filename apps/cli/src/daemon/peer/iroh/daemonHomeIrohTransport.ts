@@ -197,6 +197,8 @@ function withReacquisition(
   let reacquireInFlight: Promise<ReadinessProbeResult> | null = null;
   let authenticatedToken = input.token;
   let acceptedDescriptorRevision = input.profile.homeConnectionDescriptor?.revision ?? null;
+  // Later tries of a long outage keep to the connection owner's pauses alone.
+  let lastAttemptReady = true;
   const readinessCancellation = new AbortController();
   const readinessSignal = input.signal
     ? AbortSignal.any([input.signal, readinessCancellation.signal])
@@ -254,7 +256,8 @@ function withReacquisition(
             isCancelled: () => closing || released,
           },
           currentProfile,
-          { relayOnlyRecovery, selectedMissingCertificatePeer: active.selectedMissingCertificatePeer },
+          { relayOnlyRecovery, selectedMissingCertificatePeer: active.selectedMissingCertificatePeer,
+            awaitDeclaredOrigin: lastAttemptReady },
         );
         if (closing || released) {
           pendingReleases.add(replacement.release);
@@ -280,7 +283,10 @@ function withReacquisition(
         }
         return homeTransportFailureReadiness(error);
       }
-    })().finally(() => {
+    })().then(readiness => {
+      lastAttemptReady = readiness.status === 'ready';
+      return readiness;
+    }).finally(() => {
       reacquireInFlight = null;
     });
     return await reacquireInFlight;
@@ -352,6 +358,8 @@ async function prepareDaemonHomeIrohTransportOnce(
     selectedMissingCertificatePeer?: SelectedMissingCertificatePeer;
     relayOnlyRecovery?: boolean;
     superviseReadiness?: boolean;
+    /** The first try of an outage: a restarting Home is usually back before an Iroh dial gives up. */
+    awaitDeclaredOrigin?: boolean;
   }> = {},
 ): Promise<ActiveDaemonHomeTransport> {
   assertDaemonHomeCertificateProcessAccess(resolveServerProfileApiUrl(profile));
@@ -507,6 +515,18 @@ async function prepareDaemonHomeIrohTransportOnce(
     // acquisition is needed only when that route is unavailable, as in the
     // shared browser policy; an optional QUIC dial must not serialize startup.
     probeApplicationOrigin: verifyApplicationOrigin,
+    ...(options.awaitDeclaredOrigin ? { waitForApplicationOrigin: async (applicationOrigin, failure, signal) => {
+      // The refusal just read is the first answer, so its announced wait counts before the next one.
+      let answered: ReadinessProbeResult | undefined = homeTransportFailureReadiness(failure);
+      const readiness = await waitForDaemonHomeReadiness(async () => {
+        const first = answered;
+        answered = undefined;
+        if (first) return first;
+        return await verifyApplicationOrigin(applicationOrigin)
+          .then(() => ({ status: 'ready' as const }), homeTransportFailureReadiness);
+      }, input.signal ? AbortSignal.any([input.signal, signal]) : signal);
+      return readiness.status === 'ready' ? 'verified' : 'unavailable';
+    } } : {}),
     acquireIroh: async ({ endpoint }) => {
       const nativeLease = await acquireNativeLease();
       try {
@@ -639,13 +659,15 @@ export async function prepareDaemonHomeIrohTransport(
     // outage, an unreachable declared origin must not strand startup on HTTPS.
     // The existing connection supervisor owns the only retry/backoff lifecycle.
     if (input.runner) {
-      initial = await prepareDaemonHomeIrohTransportOnce(routedInput, input.profile, { initialSelection: true });
+      initial = await prepareDaemonHomeIrohTransportOnce(routedInput, input.profile, { initialSelection: true, awaitDeclaredOrigin: true });
     } else if ((input.profile.homeConnectionDescriptor && resolveDescriptorApplicationOrigin(input.profile.homeConnectionDescriptor))
       || hasConfiguredHomeCertificateForUrl(resolveServerProfileApiUrl(input.profile))) {
       let lastError: unknown;
       const readiness = await waitForDaemonHomeReadiness(async () => {
         try {
-          initial = await prepareDaemonHomeIrohTransportOnce(routedInput, input.profile, { initialSelection: true });
+          initial = await prepareDaemonHomeIrohTransportOnce(routedInput, input.profile, {
+            initialSelection: true, awaitDeclaredOrigin: lastError === undefined,
+          });
           return { status: 'ready' };
         } catch (error) {
           lastError = error;

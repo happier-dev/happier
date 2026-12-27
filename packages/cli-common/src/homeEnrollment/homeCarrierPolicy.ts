@@ -60,6 +60,11 @@ export type HomeCarrierPolicyInput<
   preferredTransport: HomeCarrierPreferredTransport;
   /** A browser may prefer a declared application origin after verifying it. */
   probeApplicationOrigin?: (runtimeOrigin: string) => Promise<void>;
+  /**
+   * Settles once an origin whose first probe failed answers after all. It runs while Iroh is being
+   * acquired: a dial to a restarting Home waits out its own limit long after the origin is back.
+   */
+  waitForApplicationOrigin?: (runtimeOrigin: string, failure: unknown, signal: AbortSignal) => Promise<'verified' | 'unavailable'>;
   acquireIroh(input: Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     endpoint: IrohEndpointDescriptorV1;
@@ -204,6 +209,7 @@ export async function acquireHomeCarrierByPolicy<
     (candidate): candidate is HomeIrohEndpointDescriptorV1 => candidate.kind === 'iroh',
   );
   let applicationOrigin = resolveDescriptorApplicationOrigin(input.descriptor);
+  let unansweredOrigin: Readonly<{ runtimeOrigin: string; failure: unknown }> | undefined;
   if (input.applicationCarrierEligibility === 'standard_only') {
     return applicationOrigin
       ? { kind: 'https', runtimeOrigin: applicationOrigin }
@@ -233,12 +239,27 @@ export async function acquireHomeCarrierByPolicy<
       if (!classification.fallbackAllowed) {
         return { kind: 'fail_closed', error, fallbackAllowed: false, classification };
       }
+      unansweredOrigin = { runtimeOrigin: applicationOrigin, failure: error };
       applicationOrigin = null;
     }
   }
 
+  const originWait = new AbortController();
   try {
-    const acquired = await input.acquireIroh({ descriptor: input.descriptor, endpoint });
+    const acquisition = input.acquireIroh({ descriptor: input.descriptor, endpoint });
+    if (unansweredOrigin && input.waitForApplicationOrigin) {
+      const { runtimeOrigin, failure } = unansweredOrigin;
+      const originAnswered = await Promise.race([
+        acquisition.then(() => false, () => false),
+        input.waitForApplicationOrigin(runtimeOrigin, failure, originWait.signal)
+          .then(outcome => outcome === 'verified' || acquisition.then(() => false, () => false)),
+      ]);
+      if (originAnswered) {
+        void acquisition.then(late => createOwnedHomeCarrierRelease(late.release)()).catch(() => undefined);
+        return { kind: 'https', runtimeOrigin };
+      }
+    }
+    const acquired = await acquisition;
     const release = createOwnedHomeCarrierRelease(acquired.release);
     if (
       acquired.homeServerIdentityId !== input.descriptor.homeServerIdentityId
@@ -270,5 +291,7 @@ export async function acquireHomeCarrierByPolicy<
         : { kind: 'unavailable', error };
     }
     return { kind: 'fail_closed', error, fallbackAllowed: false, classification };
+  } finally {
+    originWait.abort();
   }
 }
