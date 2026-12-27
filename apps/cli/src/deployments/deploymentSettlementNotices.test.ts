@@ -557,13 +557,13 @@ describe('settlement notice admission and arrival cost', () => {
     expect(recoveredBackup && readOwnedNoticeArtifactV1(recoveredBackup, 'account-owner')).toMatchObject({ healthPhase: 'recovered' });
   });
 
-  it('[DN2]: stops failed-deploy history paging and decryption at the first rollback-eligible predecessor', async () => {
+  it.each([true, false])('[DN2]: stops history paging and offers image-only rollback for a failed deploy (different image: %s)', async differentImage => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
     const baseUrl = 'http://dn2-settlement.test';
     const environment = createDeploymentEnvironmentDetailV1();
     const link = environment.targetLinks[0].targetLink;
-    const makeReceipt = (id: string, state: 'failed' | 'succeeded', requestedAtMs: number, shaChar: string) => {
+    const makeReceipt = (id: string, state: 'failed' | 'succeeded', requestedAtMs: number, imageChar: string) => {
       const r = createDeploymentReceiptDetailV1();
       r.deployment.id = id;
       r.deployment.environmentId = environment.environment.id;
@@ -573,13 +573,14 @@ describe('settlement notice admission and arrival cost', () => {
       r.deployment.startedAtMs = requestedAtMs + 1;
       r.deployment.settledAtMs = requestedAtMs + 2;
       r.deployment.contentArtifactId = `art-${id}`;
-      if (r.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
-      r.content.sourceIntent.sha = shaChar.repeat(40);
+      r.content.sourceIntent = { kind: 'stored', document: 'services: {app: {image: "example/app:latest"}}',
+        contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: ['app'] };
+      r.content.images = r.content.images.map(image => ({ ...image, configDigest: `sha256:${imageChar.repeat(64)}` }));
       return r;
     };
     const failed = makeReceipt('dep-failed', 'failed', 2_000, 'a');
     const active = makeReceipt('dep-active', 'succeeded', 1_999, 'b');
-    const firstRollback = makeReceipt('dep-rollback-1', 'succeeded', 1_998, 'c');
+    const firstRollback = makeReceipt('dep-rollback-1', 'succeeded', 1_998, differentImage ? 'c' : 'b');
     const older = Array.from({ length: 17 }, (_, i) => makeReceipt(`dep-old-${i}`, 'succeeded', 1_997 - i, 'd'));
     const allReceipts = [failed, active, firstRollback, ...older];
     const byId = new Map(allReceipts.map(r => [r.deployment.id, r]));
@@ -655,9 +656,11 @@ describe('settlement notice admission and arrival cost', () => {
     expect({ pagesRead, receiptsOpened }).toEqual({ pagesRead: 1, receiptsOpened: 2 });
     const store = createCredentialedAccountArtifactStore(credentials);
     const noticeArtifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
-    expect(noticeArtifact && readOwnedNoticeArtifactV1(noticeArtifact, 'account-owner')).toMatchObject({
-      recoveryChoices: [{ actionId: 'deployments.rollback', input: { deploymentId: firstRollback.deployment.id } }],
-    });
+    const notice = noticeArtifact && readOwnedNoticeArtifactV1(noticeArtifact, 'account-owner');
+    expect(notice).toBeTruthy();
+    expect(notice?.recoveryChoices ?? []).toEqual(differentImage ? [
+      expect.objectContaining({ actionId: 'deployments.rollback', input: expect.objectContaining({ deploymentId: firstRollback.deployment.id }) }),
+    ] : []);
 
     // When there is no active serving deployment, no history pages or decrypts are needed at all.
     pagesRead = 0; receiptsOpened = 0;

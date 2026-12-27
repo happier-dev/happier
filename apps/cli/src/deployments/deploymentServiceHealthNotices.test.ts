@@ -851,8 +851,10 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
                     contentArtifactId: `artifact-${id}`,
                 },
             });
-            if (hasRollback && index > 1 && receipt.content.sourceIntent.kind === 'repository') {
-                receipt.content.sourceIntent.sha = 'b'.repeat(40);
+            receipt.content.sourceIntent = { kind: 'stored', document: 'services: {app: {image: "example/app:latest"}}',
+                contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: ['app'] };
+            if (hasRollback && index > 1) {
+                receipt.content.images = receipt.content.images.map(image => ({ ...image, configDigest: `sha256:${'b'.repeat(64)}` }));
             }
             receipt.content.machineResults = [{
                 ...member,

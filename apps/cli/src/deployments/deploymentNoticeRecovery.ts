@@ -6,7 +6,7 @@ import {
     type DeploymentReceiptDetailV1,
     type DeploymentReceiptHeaderV1,
 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentRevisionLabelV1, isDeploymentBackupInSavedPlaceV1, projectDeploymentReceiptSourceFactsV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
+import { deploymentRevisionLabelV1, isDeploymentBackupInSavedPlaceV1, projectOpenedDeploymentHistoryEntryV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { INBOX_NOTICE_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import type { AccountNoticeRecoveryChoiceV1 } from '@happier-dev/protocol/activity/accountNoticeRecoveryV1';
@@ -94,7 +94,7 @@ export function deploymentNoticeRollbackChoice(environment: DeploymentEnvironmen
     const link = environment.targetLinks.find(value => value.targetLink.id === environment.environment.runtimeTargetLinkId)?.targetLink;
     if (!receipt || !link || !environment.content) return null;
     const { retainedRollbackTarget: target } = projectDeploymentReceiptFactsV1(receipt, { receipt: receipt.deployment,
-        items: history.map(row => ({ ...row.deployment, source: projectDeploymentReceiptSourceFactsV1(row.content).source })),
+        items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, environment.content.name)),
         complete: true, runtime: link, targetLinks: environment.targetLinks.map(value => value.targetLink),
         retainPreviousDeployments: environment.content.retainPreviousDeployments });
     if (!target) return null;
