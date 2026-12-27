@@ -277,7 +277,20 @@ export const PluginAgentRuntimeAcpV2Schema = lazyZodSchema(() => z.strictObject(
   readOnlyPermissionModeConfigOptionId: acpReadOnlyPermissionModeConfigOptionId(),
   /** The Agent publishes its own named runner factory for admitted Cloud Sessions. */
   cloud: z.optional(z.literal(true)),
-}));
+}).check(
+  z.refine(value => value.transport.kind === 'stdio' || value.definition?.permissionModeArgv === undefined, {
+    path: ['definition', 'permissionModeArgv'],
+    message: 'ACP launch arguments require stdio transport.',
+  }),
+  z.refine(value => value.transport.kind === 'stdio' || value.definition?.mcp?.nativeSessionConfig === undefined, {
+    path: ['definition', 'mcp', 'nativeSessionConfig'],
+    message: 'Native session MCP config delivery requires stdio transport.',
+  }),
+  z.refine(value => value.transport.kind === 'stdio' || value.definition?.skills?.sessionDelivery.kind !== 'native_config_skills_dir', {
+    path: ['definition', 'skills', 'sessionDelivery'],
+    message: 'Native skills directory delivery requires stdio transport.',
+  }),
+));
 export type PluginAgentRuntimeAcpV2 = z.infer<typeof PluginAgentRuntimeAcpV2Schema>;
 
 export const PluginAgentRuntimeCustomV2Schema = lazyZodSchema(() => z.strictObject({
