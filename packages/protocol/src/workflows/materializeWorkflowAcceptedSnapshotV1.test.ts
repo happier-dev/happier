@@ -15,6 +15,7 @@ import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
+import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import historicalReviewAndConvergeV1 from './fixtures/historicalReviewAndConvergeV1.json';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from './builtins/planWithAPanel.js';
@@ -919,6 +920,52 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       { facts: { agentTarget }, engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } },
     ]);
   });
+  it.each(['session.spawn_new', 'execution.run.start'] as const)(
+    'freezes the Roles of each known item for %s', async actionId => {
+      const session = actionId === 'session.spawn_new';
+      const roleIds = ['team_builder', 'team_reviewer'];
+      const reference = { kind: 'happier.workflowInput' as const, ref: 'workflowInput:0', label: 'Item' };
+      const token = formatInlineReferenceTokenV1(reference);
+      const item = { kind: 'item', field: 'value' } as const;
+      const literal = (value: import('../json/strictJsonValue.js').JsonValue) => ({ kind: 'literal' as const, value });
+      const contract = freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId)));
+      if (!contract) throw new Error('Expected the Workflow Action contract');
+      const target = session ? {
+        executionTarget: literal({ serverId: 'home', machineId: 'machine' }),
+        agentTarget: literal(agentTarget),
+        directory: literal({ kind: 'path', path: '/project' }),
+      } : {
+        backendTarget: literal(agentTarget), intent: literal('delegate'), retentionPolicy: literal('ephemeral'),
+        runClass: literal('bounded'), ioMode: literal('request_response'),
+      };
+      for (const roleId of [item, { kind: 'text', input: [item],
+        document: { text: `team_${token}`, references: [{ ...reference, token }] } }]) {
+        const accepted = await materialize({
+          definition: { version: 1, defaults: {}, roles: roleIds.map(id => ({
+            roleId: id, name: id, instructions: roleInstructionsFromTextV1(`Instructions for ${id}`),
+            engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
+            runsAs: session ? { kind: 'session' } : { kind: 'background_run', intent: 'delegate' },
+          })), inputs: [{ name: 'roles', valueType: 'json', required: true }], blocks: [{
+            kind: 'loop', id: 'loop',
+            repetition: { kind: 'items', items: { kind: 'input', name: 'roles' }, execution: 'sequential', failurePolicy: 'fail_stop' },
+            body: [{ kind: 'action', id: 'start', actionId, input: { ...target, roleId } }],
+          }] },
+          context: { ...context, inputs: { roles: roleId === item ? roleIds : ['builder', 'reviewer'] } },
+          effects: { resolveTargetAvailability: available, readActionContract: async () => contract },
+        });
+        expect(accepted, accepted.ok ? undefined : JSON.stringify(accepted.error)).toMatchObject({ ok: true });
+        if (!accepted.ok) throw new Error(accepted.error.code);
+        const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(accepted.snapshot);
+        const frozen = snapshot.materializedLeaves.find(leaf => leaf.blockId === 'start')?.inputRoles;
+        expect(frozen).toMatchObject(Object.fromEntries(roleIds.map(id => [id, {
+          roleId: id, instructions: roleInstructionsFromTextV1(`Instructions for ${id}`),
+        }])));
+        const starts = await readWorkflowAcceptedAgentStartLeavesV1(snapshot);
+        expect(starts.map(start => start.roleId)).toEqual(roleIds);
+      }
+    },
+  );
+
   it('checks every known item-loop Action engine against current Agent authority', async () => {
     const result = await materialize({ definition: WorkflowDefinitionV1Schema.parse(historicalReviewAndConvergeV1),
       context: { ...context, actionCaller: policyActionContext.actionCaller,

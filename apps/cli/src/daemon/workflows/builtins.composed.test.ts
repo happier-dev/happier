@@ -105,6 +105,7 @@ import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitA
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 const socket = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socket.io }));
@@ -1262,6 +1263,34 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       { intent: 'task', modelId: 'admitted-model', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: null },
     ]);
     expect(admitted).toHaveLength(2);
+  });
+
+  it('dispatches each loop Run with its frozen Role', async () => {
+    const h = harness();
+    const names = ['builder', 'reviewer'];
+    const reference = { kind: 'happier.workflowInput' as const, ref: 'workflowInput:0', label: 'Item' };
+    const token = formatInlineReferenceTokenV1(reference);
+    const literal = (value: WorkflowJsonValue) => ({ kind: 'literal' as const, value });
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+      roles: names.map(name => ({ roleId: `team_${name}`, name, instructions: roleInstructionsFromTextV1(`Instructions for ${name}`),
+        engine: { agentTargetKey: engine }, runsAs: { kind: 'background_run', intent: 'delegate' } })),
+      blocks: [{ kind: 'loop', id: 'loop',
+        repetition: { kind: 'items', items: literal(names), execution: 'sequential', failurePolicy: 'fail_stop' },
+        body: [{ kind: 'action', id: 'start', actionId: 'execution.run.start', input: {
+          sessionId: literal(null), intent: literal('delegate'), instructions: literal('Work.'),
+          backendTarget: literal(agentTarget), permissionMode: literal('read_only'), retentionPolicy: literal('resumable'),
+          runClass: literal('bounded'), ioMode: literal('request_response'),
+          roleId: { kind: 'text', input: [{ kind: 'item', field: 'value' }],
+            document: { text: `team_${token}`, references: [{ ...reference, token }] } },
+        } }],
+      }],
+    });
+    const snapshot = await accepted(definition);
+    expect(await h.runAccepted(snapshot)).toMatchObject({ state: 'succeeded' });
+    expect(h.launches.map(({ request, options }) => {
+      const roleId = String(request.roleId);
+      return { roleId, instructions: options?.agentStartContext?.roles[roleId]?.instructions };
+    })).toEqual(names.map(name => ({ roleId: `team_${name}`, instructions: roleInstructionsFromTextV1(`Instructions for ${name}`) })));
   });
 
   // An Action can name its Role inside its own input rather than on the step. Admission freezes that

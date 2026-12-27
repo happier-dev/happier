@@ -423,12 +423,14 @@ export async function readWorkflowAcceptedAgentStartLeavesV1(snapshot: Pick<Work
       result.push(...projectActionStart(snapshot, leaf).leaves);
       continue;
     }
+    const inputSchema = leaf.actionContract?.inputSchema;
     for (const item of items) {
       const actionInput = { ...leaf.actionInput };
       for (const [field, binding] of Object.entries(authored.input)) {
         if (!hasUnresolvedValue(actionInput[field])
           || !listWorkflowActionFieldReferencesV1(binding).some((reference) => reference.kind === 'item')) continue;
-        actionInput[field] = bindWorkflowActionFieldV1(binding, context, leaf.blockId, 'run', item);
+        actionInput[field] = bindWorkflowActionFieldV1(binding, context, leaf.blockId, 'run', item,
+          inputSchema !== undefined && binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(inputSchema, field) : undefined);
       }
       result.push(...projectActionStart(snapshot, { ...leaf, actionInput }).leaves);
     }
