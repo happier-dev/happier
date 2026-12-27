@@ -118,7 +118,10 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     const registry = createMachineLiveStreamCaptureRegistry();
     const source = createComputerCaptureSource({ sourceIdentity: { kind: 'machine-person', personId: accountId },
-        target: { kind: 'window', displayId: ':0', pid: 10, windowId: 20 }, ...(useComputer ? { access: 'use' } : {}) });
+        target: { kind: 'window', displayId: ':0', pid: 10, windowId: 20 }, ...(useComputer ? { access: 'use' } : {}),
+        // The native program: a status read asks it for the grants of the desktop.
+        createDriver: async () => ({ checkPermissions: async () => ({ capture: 'granted', input: 'granted' }), close: async () => {} }) as unknown as
+            Awaited<ReturnType<NonNullable<Parameters<typeof createComputerCaptureSource>[0]['createDriver']>>> });
     registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source,
         capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'],
             inputMode: 'shared', sidebands: [], health: { status: 'available' } },
@@ -128,7 +131,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             return { ok: true, session: { stop() {} } };
         } } });
     let provider: ComputerProviderIdV1 = 'cua';
-    const routes = createComputerRoutes({ machineId: SOURCE_MACHINE, registry,
+    const routes = createComputerRoutes({ machineId: SOURCE_MACHINE, registry, executablePath: '/managed/provider',
         resolveProviderSettings: () => ({ defaultProvider: provider, enabledProviders: ['cua', 'agent-desktop'] }) });
     const machineAdmission = { actorAccountId: accountId, custodianAccountId: accountId, role: 'manage' as const,
         machineId: SOURCE_MACHINE, installationId: 'fixture-installation', encryptionMode: 'plain' as const };
@@ -172,7 +175,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             return await transfers.requestPreparedTransfer(PreparedTransferRpcRequestV1Schema.parse(request.payload), { homeId, grantId: transferId, accountId });
         }
         const { actionId, input } = DaemonComputerActionExecuteRequestV1Schema.parse(request.payload);
-        if (actionId === 'computer.control.interrupt' || actionId === 'computer.control.handBack') {
+        if (actionId === 'computer.control.interrupt' || actionId === 'computer.control.handBack' || actionId === 'computer.control.status') {
             const result = await routes.dispatch(actionId, input, { surface: 'ui', authority: 'present_user', machineAdmission });
             return { protocolVersion: 1, result };
         }
@@ -268,6 +271,11 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         await answerOnSource(COMPUTER_CAPTURE_ACTION_ID, (input, { requestId }) => onDaemon(COMPUTER_CAPTURE_ACTION_ID, input, requestId));
         await home.setActionPolicy(serverId, COMPUTER_INPUT_ACTION_ID, 'voice', 'allowed');
         await home.setActionPolicy(serverId, COMPUTER_CAPTURE_ACTION_ID, 'voice', 'ask');
+    }
+    if (useComputer && !captureAsks) {
+        await answerOnSource(COMPUTER_INPUT_ACTION_ID, input => routes.dispatch(COMPUTER_INPUT_ACTION_ID, input,
+            { surface: 'voice', authority: 'account_automation', bypassApprovals: true, machineAdmission }));
+        await home.setActionPolicy(serverId, COMPUTER_INPUT_ACTION_ID, 'voice', 'allowed');
     }
     const received: Record<string, any>[] = []; // The JSON the Session's Machine receives.
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
@@ -377,6 +385,12 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             await feature.controlSharedWork(command);
             return feature.readComputerControlResult(share);
         },
+        /** The person uses the same window in the App on another device. */
+        onOtherDevice: (actionId: 'computer.control.interrupt' | 'computer.control.handBack') =>
+            routes.dispatch(actionId, { machineId: SOURCE_MACHINE }, { surface: 'ui', authority: 'present_user', machineAdmission }),
+        controller: () => source.status().controller,
+        spokenContinue: () => feature.controlSharedWork('continue', { continueOnlyIfHeld: true }),
+        canStop: () => feature.canStopSharedWork(),
         captures: () => captures,
         hearApprovalQuestion: () => ledger.markReadoutBegun(),
         holdStopAnswer() {
@@ -932,6 +946,35 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true, value: { status: 'dispatched', target, provider, sourceId } });
         held.openOtherProvider();
         expect(await held.control('stop')).toMatchObject({ ok: true, value: { status: 'interrupted', target, provider, sourceId } });
+    });
+
+    it('hands the window back on Continue when the person took it on another device, also after a refused step', async () => {
+        await begin({ useComputer: true });
+        // Nobody holds the window, so the word is for the conversation.
+        expect(await held.spokenContinue()).toBe(false);
+
+        expect(await held.onOtherDevice('computer.control.interrupt')).toMatchObject({ status: 'interrupted' });
+        expect(held.controller()).toBe('human');
+        expect(await held.spokenContinue()).toBe(true);
+        expect(held.controller()).toBe('idle');
+
+        await held.control('pause');
+        const refused = await held.call('action_execute', { actionId: COMPUTER_INPUT_ACTION_ID,
+            input: { captureId: 'before-the-hold', operation: { kind: 'type', text: 'sample' } } });
+        expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'stale_capture' });
+        expect(held.controller()).toBe('human');
+        expect(await held.spokenContinue()).toBe(true);
+        expect(held.controller()).toBe('idle');
+    });
+
+    it('still stops the shared window after the person handed it back on another device', async () => {
+        await begin({ useComputer: true });
+        await held.control('pause');
+        await held.onOtherDevice('computer.control.handBack');
+        expect(held.controller()).toBe('idle');
+        expect(held.canStop()).toBe(true);
+        expect(await held.control('stop')).toMatchObject({ ok: true, value: { status: 'interrupted' } });
+        expect(held.controller()).toBe('human');
     });
 
     it.each(['person', 'synthetic'] as const)('accepts a spoken yes for a recording requested in a %s reply', async origin => {

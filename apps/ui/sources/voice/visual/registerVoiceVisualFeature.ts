@@ -723,17 +723,13 @@ export async function registerVoiceVisualFeature(
     };
     // Drawings remain open in the Browser. The call carries each unchanged document with one Voice turn.
     const sentBrowserDrawings = new WeakSet<ImageMarksDocumentV1>();
-    const computerWorkIsHeld = (computer: VoiceVisualComputerBinding) => {
-        const last = mounted.readComputerControlResult(computer);
-        return last?.ok === true && last.value.status === 'interrupted';
-    };
     const mounted: RegisteredVoiceVisualFeature = {
         ...registered,
         canStopSharedWork() {
             if (waitingRequests.read().length) return true;
             const computer = registered.readComputerShare();
             if (computer) {
-                return !computer.signal.aborted && computer.access === 'use' && !computerWorkIsHeld(computer);
+                return !computer.signal.aborted && computer.access === 'use';
             }
             return browserWork.work.canStop();
         },
@@ -744,7 +740,6 @@ export async function registerVoiceVisualFeature(
             const computer = registered.readComputerShare();
             if (computer && !computer.signal.aborted) {
                 if (computer.access !== 'use') return;
-                if (control === 'continue' && options?.continueOnlyIfHeld && !computerWorkIsHeld(computer)) return false;
                 const { accountScope, source: { machineId, target, provider }, sourceId, signal } = computer;
                 const client = createComputerControlClient({
                     serverId: accountScope.serverId, machineId,
@@ -754,6 +749,11 @@ export async function registerVoiceVisualFeature(
                     externalActionTarget: { kind: 'machine', machineId }, signal,
                 }));
                 const identity = { target, provider, sourceId };
+                if (control === 'continue' && options?.continueOnlyIfHeld) {
+                    // The person can take or return the window on another device, so only its Machine knows who holds it.
+                    const status = await client.status(identity);
+                    if (!status.ok || status.value.controller !== 'human') return false;
+                }
                 const outcome = await (control === 'continue' ? client.handBack(identity) : client.interrupt(identity));
                 publishComputerControlResult(computer, outcome);
                 return control === 'continue' ? true : undefined;

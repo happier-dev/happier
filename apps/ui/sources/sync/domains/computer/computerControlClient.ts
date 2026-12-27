@@ -102,7 +102,7 @@ export function createComputerControlClient(scope: ComputerScope, execute: Compu
                 ComputerSelectedTargetResponseV1Schema, { confirmed: true, signal }),
         openSettings: (permission: 'capture' | 'input') => run(
             'computer.permissions.openSettings', { ...machine, permission }, ComputerOpenSettingsResponseV1Schema),
-        status: () => run<ComputerControlStatusResponseV1>('computer.control.status', machine, ComputerControlStatusResponseV1Schema),
+        status: (identity?: SharedComputerIdentity) => run<ComputerControlStatusResponseV1>('computer.control.status', { ...machine, ...identity }, ComputerControlStatusResponseV1Schema),
         interrupt: (identity?: SharedComputerIdentity) => run<ComputerActionResultV1>(
             'computer.control.interrupt', { ...machine, ...identity }, ComputerActionResultV1Schema),
         handBack: (identity?: SharedComputerIdentity) => run<ComputerActionResultV1>(
