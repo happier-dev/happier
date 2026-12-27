@@ -111,9 +111,9 @@ export const managedAcquireApprovalPresentation = {
     { path: 'workspaceAttachment', title: 'Workspace attachment', widget: 'text' },
     { path: 'nativeFacts', title: 'Selected native choices', widget: 'text' },
     { path: 'enrollmentIdentity.role', title: 'Enrollment identity', widget: 'select', options: Object.values({
-      server: { value: 'server', label: 'Runs as a dedicated user on the machine.\nAgents share a Linux user until separate users are enabled in Security.',
+      server: { value: 'server', label: 'Runs as a dedicated user on the machine.\nSetup asks for a separate Linux user for each person\'s agents.',
         labelKey: 'managedMachines.identity.approvalServer' },
-      deployTarget: { value: 'deployTarget', label: 'Runs as a dedicated user on the machine.\nAgents share a Linux user until separate users are enabled in Security.',
+      deployTarget: { value: 'deployTarget', label: 'Runs as a dedicated user on the machine.\nSetup asks for a separate Linux user for each person\'s agents.',
         labelKey: 'managedMachines.identity.approvalDeployTarget' },
       personal: { value: 'personal', label: 'Runs as your existing account on your personal machine. No separate Happier user is set up.',
         labelKey: 'managedMachines.identity.approvalPersonal' },
