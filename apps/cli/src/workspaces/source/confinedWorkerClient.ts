@@ -1144,10 +1144,7 @@ class VirtualConfinedSyncProcess extends EventEmitter {
             this.stderr.push(`Unexpected worker frame: ${header.t}\n`);
             this.finishClose(1, null);
           },
-          reject: (error) => {
-            this.stderr.push(`${error.message}\n`);
-            this.finishClose(1, null);
-          },
+          reject: (error) => this.failDispatch(error),
           cleanup: () => undefined,
         });
 
@@ -1177,8 +1174,7 @@ class VirtualConfinedSyncProcess extends EventEmitter {
           }
         } catch (error) {
           worker.unregisterHandler(id);
-          this.stderr.push(`${error instanceof Error ? error.message : String(error)}\n`);
-          this.finishClose(1, null);
+          this.failDispatch(error);
         }
       },
       (error: unknown) => {
@@ -1187,10 +1183,15 @@ class VirtualConfinedSyncProcess extends EventEmitter {
           this.switchToFallback();
           return;
         }
-        this.stderr.push(`${error instanceof Error ? error.message : String(error)}\n`);
-        this.finishClose(1, null);
+        this.failDispatch(error);
       },
     );
+  }
+
+  private failDispatch(error: unknown): void {
+    if (error instanceof PluginError) this.emit('error', error);
+    else this.stderr.push(`${error instanceof Error ? error.message : String(error)}\n`);
+    this.finishClose(1, null);
   }
 
   private consumeDecisionText(text: string): boolean {

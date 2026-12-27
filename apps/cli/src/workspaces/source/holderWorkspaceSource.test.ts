@@ -360,6 +360,30 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
             await expect(apply()).rejects.toMatchObject({ code: 'conflict_changed', details: { appliedPaths: [], path: file } });
             await expect(readFile(join(guest, file), 'utf8')).resolves.toBe('later guest edit\n');
             await writeFile(join(guest, file), before);
+            const disconnectedChannel = target.openChannel([holderExecutable!, 'workspace', '--root', guest]);
+            const disconnectedHolder = openSessionHolderWorkspaceChannel(disconnectedChannel);
+            const disconnectedSource = createHolderWorkspaceSource({
+                id: 'target:return-disconnected', rootPath: original, guestRootPath: guest,
+                holder: disconnectedHolder, helperPath: helperExecutable!,
+            });
+            try {
+                await expect(runWithScmAccountScope(accountId, () => applyManagedWorkspaceReturn({
+                    ...applyInput,
+                    withManagedTarget: async (selected, apply) => await runManagedWorkspaceReturnTarget({
+                        source: disconnectedSource, rootPath: selected.rootPath, signal: new AbortController().signal,
+                        assertCurrentAuthority: async () => {
+                            const disconnected = new Promise<void>(resolve => disconnectedHolder.once('holderDisconnected', resolve));
+                            disconnectedChannel.destroy();
+                            await disconnected;
+                        },
+                        apply,
+                    }),
+                }))).rejects.toMatchObject({ code: 'workspace_target_unavailable', details: { appliedPaths: [], path: file } });
+                await expect(readFile(join(guest, file), 'utf8')).resolves.toBe(before);
+                await expect(readFile(join(original, file), 'utf8')).resolves.toBe(before);
+            } finally {
+                disconnectedChannel.destroy();
+            }
             await expect(apply()).resolves.toEqual({ appliedPaths: [file], conflicts: [] });
             await expect(readFile(join(original, file), 'utf8')).resolves.toBe(before);
             await expect(source.readFile(join(original, file))).resolves.toEqual(Buffer.from(after));
