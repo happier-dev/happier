@@ -12,7 +12,7 @@ const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeL
   await import('@/sync/domains/scope/activeServerAccountScope');
 const { createSkillsSurfaceItem } = await import('@/dev/testkit/harness/skillsSurfaceHarness');
 const { useStoreUpdates } = await import('./useStoreUpdates');
-const { useStoreUpdatesCount, subscribeStoreUpdatesCount, publishStoreUpdatesCount } = await import('./storeUpdatesSummary');
+const { useStoreUpdatesCount, subscribeStoreUpdatesCount, publishStoreUpdatesCount, usePublishStoreUpdatesCount } = await import('./storeUpdatesSummary');
 
 afterEach(() => {
   standardCleanup();
@@ -36,12 +36,17 @@ it('shares the page count with passive badges, retains equal summaries, and with
   const noPlugins: readonly StorePluginUpdateEntry[] = [];
   let check: RegistryUpdateCheckState = { checking: false, checkedAt: null, failed: false, code: null, results: [] };
   let presented = true;
+  let copies: number | null = null;
   let inventoryReady = true;
   // Fetch and timers are genuine system boundaries. All model, publication,
   // subscription and Account retirement logic runs through its real owner.
   const fetches = vi.spyOn(globalThis, 'fetch');
   vi.useFakeTimers();
-  const page = await renderHook(() => useStoreUpdates(rows, check, scope, presented, inventoryReady, noPlugins));
+  const page = await renderHook(() => {
+    const view = useStoreUpdates(rows, check, inventoryReady, noPlugins);
+    usePublishStoreUpdatesCount(presented, check.checking ? null : view.count, copies);
+    return view;
+  });
   const column = await renderHook(() => useStoreUpdatesCount(scope));
   const phone = await renderHook(() => useStoreUpdatesCount(scope));
   const publications = vi.fn();
@@ -53,8 +58,12 @@ it('shares the page count with passive badges, retains equal summaries, and with
       basis: new Map(rows.map(row => [row.key, JSON.stringify([row.native.provenance, row.native.revision])])) };
     await page.rerender();
     expect(page.getCurrent().count).toBe(1);
-    expect(column.getCurrent()).toBe(1);
-    expect(phone.getCurrent()).toBe(1);
+    expect(column.getCurrent()).toBeNull();
+    expect(phone.getCurrent()).toBeNull();
+    copies = 1;
+    await page.rerender();
+    expect(column.getCurrent()).toBe(2);
+    expect(phone.getCurrent()).toBe(2);
     publications.mockClear();
     check = { ...check, checkedAt: 11 };
     await page.rerender();
@@ -63,6 +72,10 @@ it('shares the page count with passive badges, retains equal summaries, and with
     rows = rows.map(row => ({ ...row, native: { ...row.native, revision: '2:2', upstream: { state: 'current' as const } } }));
     await page.rerender();
     expect(page.getCurrent().count).toBe(0);
+    expect(column.getCurrent()).toBe(1);
+    expect(phone.getCurrent()).toBe(1);
+    copies = 0;
+    await page.rerender();
     expect(column.getCurrent()).toBe(0);
     expect(phone.getCurrent()).toBe(0);
 

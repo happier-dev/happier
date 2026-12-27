@@ -12,7 +12,7 @@ const NO_REFRESH = () => {};
 
 /** Shared acquisition and observation owner for Machine Updates and Store's kind-filtered view. No idle loader. */
 export function useInstalledUpdates(query: StoreInstalledInput, presented: boolean,
-    externalActionTarget?: ActionExecutorContext['externalActionTarget'], publishStoreSummary = false) {
+    externalActionTarget?: ActionExecutorContext['externalActionTarget']) {
     const scope = query.scope;
     const demand = React.useMemo(() => ({ presented }), [presented]);
     const admitted = useInstalledScope(query);
@@ -56,6 +56,6 @@ export function useInstalledUpdates(query: StoreInstalledInput, presented: boole
     }, [ordinary.checkNow, apps.checkNow, hasApps]);
     const pluginUpdates = useStorePluginUpdates({ rows: plugin.rows, check });
     const inventoryReady = [app, mcpServer, skill, agent, browserExtension, plugin, theme].every(family => family.coverage === 'available');
-    const view = useStoreUpdates(rows, check, scope, presented && publishStoreSummary, inventoryReady, pluginUpdates.entries);
+    const view = useStoreUpdates(rows, check, inventoryReady, pluginUpdates.entries);
     return { view, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme };
 }

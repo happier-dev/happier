@@ -32,6 +32,7 @@ import {
 import { StoreUpdateRow, useStoreUpdateRowHost } from './StoreUpdateRow';
 import { StoreCopyUpdateRow } from './StoreCopyUpdateRow';
 import { useStoreCopyUpdates } from './useStoreCopyUpdates';
+import { usePublishStoreUpdatesCount } from './storeUpdatesSummary';
 
 const KIND_TITLE: Readonly<Record<StoreUpdateKind, () => string>> = {
   app: () => t('capabilities.store.kinds.app.title'),
@@ -68,9 +69,11 @@ export function StoreUpdatesScreen(): React.ReactNode {
     [scope, selectedMachine],
   );
   const { view, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme } =
-    useInstalledUpdates(query, presented, externalActionTarget, true);
+    useInstalledUpdates(query, presented, externalActionTarget);
   const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), presented && scope !== null);
   const checking = check.checking || copies.checking;
+  const count = usePublishStoreUpdatesCount(presented, check.checking ? null : view.count,
+    copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null);
   const unchecked = view.unchecked + copies.unchecked;
   const failed = check.failed || copies.unchecked > 0;
   const nothingWaiting = view.sections.length === 0 && copies.entries.length === 0;
@@ -187,7 +190,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
                 <UpdatesEmpty
                   tracked={view.tracked + copies.tracked}
                   awaiting={view.awaiting}
-                  current={view.count === 0 && copies.answered === copies.tracked}
+                  current={count === 0}
                   partial={unresolved.length > 0}
                 />
               </View>

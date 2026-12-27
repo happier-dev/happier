@@ -25,6 +25,16 @@ export function publishStoreUpdatesCount(lifetime: ServerAccountScopeLifetime, c
   for (const listener of [...listeners]) listener();
 }
 
+/** Updates publishes the total only after both parts of the displayed inventory have answered. */
+export function usePublishStoreUpdatesCount(presented: boolean, installed: number | null, copies: number | null): number | null {
+  const count = installed === null || copies === null ? null : installed + copies;
+  const lifetime = captureActiveServerAccountScopeLifetime();
+  React.useLayoutEffect(() => {
+    if (presented && lifetime) publishStoreUpdatesCount(lifetime, count);
+  }, [lifetime, presented, count]);
+  return count;
+}
+
 /** Passive Store-column/phone badge. It never opens inventory or initiates a check. */
 export function useStoreUpdatesCount(scope: ServerAccountScope | null): number | null {
   const read = React.useCallback(() => {
