@@ -8012,7 +8012,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (discussionActionId !== null) {
         if (discussionActionId === 'discussion.second_opinion.start') {
           return executeDiscussionSecondOpinionV1(parsed.data, deps, ctx, executeHostChild, executeSecondOpinionChild,
-            serverId => !!ctx.serverId && isSameHome(serverId, ctx.serverId, ctx));
+            (left, right) => isSameHome(left, right, ctx));
         }
         if (!deps.discussionAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

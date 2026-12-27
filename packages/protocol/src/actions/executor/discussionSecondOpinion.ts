@@ -15,6 +15,7 @@ import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js'
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { invokeHostReviewedChildV1 } from './deploymentRoleChild.js';
 import { SessionTranscriptGetResultSchema } from '../actionSpecs.js';
+import type { ActionHomeEquivalence } from './coreInvocation.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import { WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
@@ -85,10 +86,11 @@ export async function readDiscussionSecondOpinionSourceV1(source: DiscussionSeco
   if (source.kind === 'doc_passage') {
     const result = await execute('doc.read', { ref: source.passage.ref, revision: source.passage.revision }, context);
     if (!result.ok) refuse(result.errorCode);
+    // Doc Read resolves the requested Home alias and returns the bound Home.
     const doc = DocReadResultV1Schema.safeParse(result.result);
     if (!doc.success || typeof doc.data.artifact.body !== 'string'
       || doc.data.ref.artifactId !== source.passage.ref.artifactId
-      || doc.data.ref.serverId !== source.passage.ref.serverId
+      || doc.data.ref.serverId !== context.serverId
       || locateDocPassageV1({ target: source.passage, source: doc.data.artifact.body,
         revision: doc.data.artifact.revision }).state !== 'exact') refuse('discussion_content_unavailable');
     return source.passage.quote;
@@ -130,7 +132,7 @@ function matchesConfirmedPreview(current: DiscussionSecondOpinionPreviewV1, conf
 export async function executeDiscussionSecondOpinionV1(input: unknown, deps: ActionExecutorDeps,
   context: ActionExecutorContext, execute: ExecuteChild,
   executeDraftChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext, draftDigest: string) => Promise<ActionExecuteResult>,
-  isSameHome: (serverId: string) => boolean): Promise<ActionExecuteResult> {
+  sameHome: ActionHomeEquivalence): Promise<ActionExecuteResult> {
   const authored = DiscussionSecondOpinionStartInputV1Schema.parse(input);
   const actualPublisher = context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId
     : context.surface === 'agent' ? context.defaultSessionId : undefined;
@@ -143,9 +145,10 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
   if (multiple && request.intent === 'ask' && (workflowContext.externalActionTarget?.kind !== 'machine'
     || !workflowContext.externalActionTarget.project)) return failure('target_unavailable');
   const sourceServerId = request.source.kind === 'session' ? request.source.message.session.serverId : request.source.passage.ref.serverId;
-  if (!sourceServerId || !isSameHome(sourceServerId) || request.reviewers.some(({ selection }) => !isSameHome(
+  if (!context.serverId || !sourceServerId || !sameHome(sourceServerId, context.serverId) || request.reviewers.some(({ selection }) => !sameHome(
     selection.kind === 'session' ? selection.session.serverId
-      : selection.kind === 'agent' ? selection.placement.executionTarget.serverId : selection.launch.executionTarget.serverId))) return failure('server_target_mismatch');
+      : selection.kind === 'agent' ? selection.placement.executionTarget.serverId : selection.launch.executionTarget.serverId,
+    context.serverId))) return failure('server_target_mismatch');
   if (!deps.discussionAction) return failure('unsupported_action');
   const grantedAccountIds: string[] = [];
   let discussion: DiscussionAddressV1 | undefined;
@@ -212,7 +215,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
       participants: request.participants }), context);
     if (!created.ok) return pending(created);
     const resource = DiscussionCreateResultV1Schema.safeParse(created.result);
-    if (!resource.success || !isSameHome(resource.data.serverId)) return pending('invalid_action_output');
+    if (!resource.success || !sameHome(resource.data.serverId, context.serverId)) return pending('invalid_action_output');
     discussion = { serverId: resource.data.serverId, discussionId: resource.data.discussion.id };
     stage = 'invite';
     if (actualPublisher && !request.reviewers.some(selected => selected.selection.kind === 'session' && selected.selection.session.sessionId === actualPublisher)) {

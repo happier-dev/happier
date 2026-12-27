@@ -28,6 +28,7 @@ import { createWorkflowAccountRunActionOwner } from './executor/workflowRunActio
 import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from './actionCatalog.js';
 import { readCommittedDiscussionMessage } from './executor/docCollaborationActions.js';
+import { readDiscussionSecondOpinionSourceV1 } from './executor/discussionSecondOpinion.js';
 import { areServerProfileIdentifiersEquivalent } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { projectSessionSpawnNewActionResultV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
 
@@ -798,8 +799,8 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.events).not.toContain('read-source');
     expect(f.creates).toEqual([]);
   });
-  it('opens a revision-qualified Doc passage through its real source Action and refuses a fabricated quote', async () => {
-    const ref = { kind: 'doc' as const, artifactId: 'doc', serverId: 'home' };
+  it('opens a revision-qualified Doc passage through an equivalent Home and refuses changed source evidence', async () => {
+    const ref = { kind: 'doc' as const, artifactId: 'doc', serverId: 'portable-home' };
     const revision = { headerVersion: 1, bodyVersion: 2 };
     const source = { kind: 'doc_passage' as const, passage: { ref, revision, range: { start: 9, end: 18 }, quote: 'Read this' } };
     const artifact = ArtifactDocumentV1Schema.parse({ artifactId: 'doc', ownerAccountId: 'alice', access: 'owner',
@@ -807,22 +808,32 @@ describe('Second opinion canonical Action composition', () => {
       publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 });
     const f = fixture();
     const executor = createActionExecutor({
-      discussionAction: async ({ actionId }) => {
+      resolveServerProfileScopeId: id => ['home', 'portable-home'].includes(id) ? 'home' : null,
+      discussionAction: async ({ actionId, input }) => {
         // Doc reads also project current readable passage-thread counts.
         if (actionId === 'discussion.list') return { v: 1, serverId: 'home', discussions: [], nextCursor: null, incomplete: false };
         if (actionId !== 'discussion.second_opinion.start') throw new Error('Preview must not write');
-        return { ok: true, value: { ...f.preview(), source: { kind: 'doc_passage', doc: { ref, revision } } } };
+        const { passage } = (input as { source: typeof source }).source;
+        return { ok: true, value: { ...f.preview(), source: { kind: 'doc_passage', doc: { ref: passage.ref, revision: passage.revision } } } };
       },
       artifactAction: async ({ actionId }) => {
         if (actionId !== 'artifact.get') throw new Error('Preview must not write');
         return { artifact };
       },
     });
+    // Approved publication also reads the passage directly with the admitted Home.
+    await expect(readDiscussionSecondOpinionSourceV1(source, executor.execute, f.context)).resolves.toBe('Read this');
     expect(await executor.execute('discussion.second_opinion.start', { ...request, source }, f.context)).toMatchObject({ ok: true,
       result: { status: 'preview', sourceText: 'Read this' } });
     expect(await executor.execute('discussion.second_opinion.start', { ...request,
       source: { ...source, passage: { ...source.passage, quote: 'Invented!' } } }, f.context)).toMatchObject({ ok: false,
       errorCode: 'discussion_content_unavailable' });
+    expect(await executor.execute('discussion.second_opinion.start', { ...request,
+      source: { ...source, passage: { ...source.passage, revision: { ...revision, bodyVersion: 1 } } } }, f.context))
+      .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+    expect(await executor.execute('discussion.second_opinion.start', { ...request,
+      source: { ...source, passage: { ...source.passage, ref: { ...ref, serverId: 'unrelated-home' } } } }, f.context))
+      .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
   });
   it('exposes one admitted Action with dangerous disclosure defaults on every public surface', () => {
     const parsed = ActionIdSchema.safeParse('discussion.second_opinion.start');
