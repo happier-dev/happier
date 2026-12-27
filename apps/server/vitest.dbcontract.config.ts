@@ -26,6 +26,7 @@ export default defineConfig({
             "sources/app/reviews/readRoutes.sqlite.composed.integration.spec.ts",
             "sources/startServer.s3Availability.integration.spec.ts",
             "sources/app/api/routes/auth/authRoutes.accountSignIns.integration.spec.ts",
+            "sources/app/api/routes/auth/authRoutes.mtlsSignedInMapping.feat.auth.mtls.integration.spec.ts",
             "sources/app/teams/directory/directoryProjectionRepository.sqlCost.sqlite.integration.spec.ts",
             "scripts/**/*.dbcontract.spec.ts",
             "sources/app/api/routes/session/sessionRoutes.sessionTurns.recent.integration.spec.ts",

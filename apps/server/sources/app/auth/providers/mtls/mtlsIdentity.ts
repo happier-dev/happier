@@ -115,14 +115,23 @@ export function readMtlsMappingAdmission(env: NodeJS.ProcessEnv, settings = read
  * resembles somebody else's (their name in another field, a similar email) owns nothing. Two people can share a
  * common name, so such a link must also hold the value the current field reads now.
  */
-async function ownsMtlsLinkUnderAnotherSourceInTx(tx: Tx, profile: MtlsIdentityProfile, settings: AuthMtlsFeatureEnv): Promise<boolean> {
+export async function ownsMtlsLinkUnderAnotherSourceInTx(
+    tx: Tx,
+    profile: MtlsIdentityProfile,
+    settings: AuthMtlsFeatureEnv,
+    excludedAccountId?: string,
+): Promise<boolean> {
     const subjects = HOME_CERTIFICATE_IDENTITY_SOURCES.flatMap(identitySource => {
         const identity = projectMtlsIdentity(profile, { ...settings, identitySource });
         return identity ? [{ identitySource, providerUserId: identity.providerUserId }] : [];
     });
     const current = projectMtlsIdentity(profile, settings)?.providerUserId;
     const links = await tx.accountIdentity.findMany({
-        where: { provider: "mtls", providerUserId: { in: [...new Set(subjects.map(subject => subject.providerUserId))] } },
+        where: {
+            provider: "mtls",
+            providerUserId: { in: [...new Set(subjects.map(subject => subject.providerUserId))] },
+            ...(excludedAccountId !== undefined ? { accountId: { not: excludedAccountId } } : {}),
+        },
         select: { providerUserId: true, profile: true },
     });
     return links.some(link => {

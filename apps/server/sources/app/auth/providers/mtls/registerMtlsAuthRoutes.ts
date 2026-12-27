@@ -18,7 +18,7 @@ import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { acceptsMtlsIdentityBinding, isMtlsForwardedAuthenticationEnabled, readMtlsMappingAdmission, readMtlsRequestEvidence, resolveNewMtlsMappingAdmissionInTx } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { acceptsMtlsIdentityBinding, isMtlsForwardedAuthenticationEnabled, ownsMtlsLinkUnderAnotherSourceInTx, readMtlsMappingAdmission, readMtlsRequestEvidence, resolveNewMtlsMappingAdmissionInTx } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { PresentUserRequiredResponseSchema, requireOwnSignIn } from "@/app/api/utils/requirePresentUser";
 import {
     applySignedInMtlsIdentityInTx,
@@ -853,7 +853,10 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         const settings = readAuthMtlsFeatureEnv(env);
                         const mapping = readMtlsMappingAdmission(env, settings);
                         if (mapping === "changed") throw new MtlsFinalizationAbort("not-eligible");
-                        if (authorization.expectedIdentityId === null
+                        if (await ownsMtlsLinkUnderAnotherSourceInTx(tx, acquired.claim.identity.profile, settings, request.userId)) {
+                            throw new ProviderAlreadyLinkedError();
+                        }
+                        if (mapping === "unrecorded" && authorization.expectedIdentityId === null
                             && await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, acquired.claim.identity.profile, mapping) === "first_link") {
                             await recordFirstMtlsMappingInTx(tx, settings);
                         }
