@@ -6,7 +6,11 @@ import type { TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { changeTeamUsageBudgetsV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 
-import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
+import { captureTeamAuthenticationPolicyFactsInTx, evaluateCapturedTeamAuthenticationPolicy } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
+import {
+    readAccountLoginViabilityFactsAfterProviderRemovalInTx,
+    resolveAvailableAccountAuthenticationMethodIdsForDecisions,
+} from "@/app/auth/methods/effectiveAccountLoginMethods";
 import { captureHomeAuthenticationAvailabilityForWithdrawalInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import type { Tx } from "@/storage/inTx";
@@ -33,6 +37,7 @@ import {
 import { toTeamViewer } from "./viewer";
 import { applyTeamSessionAuthenticationContextEffectsInTx } from "./memberships/sessionAccessEffects";
 import { resolveTeamAdmissionModeApplicabilityInTx } from "./identity/teamAdmissionModeApplicability";
+import { listTeamIdentityConnectionsInTx } from "./identity/teamIdentityConnectionLifecycle";
 import { authorizeTeamGroupDefaultsInTx } from "./groups/groupService";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { managedPlacementsAudienceInTx, type ManagedPlacementAudienceCheck } from "./managedPlacementAudience";
@@ -286,12 +291,13 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     if (input.authenticationPolicy?.mode === "restricted") {
         const env = input.env ?? process.env;
         const homeAvailability = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, { env });
-        const resolved = await resolveTeamAuthenticationPolicyInTx(tx, {
+        const policyFacts = await captureTeamAuthenticationPolicyFactsInTx(tx, {
             env,
             teamId: input.teamId,
             policy: input.authenticationPolicy,
             homeAvailability,
         });
+        const resolved = evaluateCapturedTeamAuthenticationPolicy(policyFacts);
         if (
             resolved.resolution.status !== "restricted"
             || resolved.resolution.choices.some((choice) => choice.availability === "unavailable")
@@ -300,9 +306,30 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         }
         const afterRestart = homeAvailability.loginDecisions?.afterRestart;
         if (afterRestart && !resolveMtlsHomeAdmissionForDecisions(afterRestart).teamProof.available
-            && resolved.resolution.choices.every(({ reference }) =>
+            && resolved.resolution.choices.some(({ reference }) =>
                 reference.kind === "home_method" && reference.methodId === "mtls")) {
-            return { ok: false, error: "team_authentication_policy_unavailable" };
+            const facts = await readAccountLoginViabilityFactsAfterProviderRemovalInTx(tx, {
+                accountId: input.actorAccountId,
+                env,
+                excludedProviderId: null,
+                identityEligibility: "current",
+            });
+            const connections = facts && resolved.resolution.choices.some(({ reference }) => reference.kind === "team_connection")
+                ? await listTeamIdentityConnectionsInTx(tx, { teamId: input.teamId })
+                : [];
+            const usableConnections = facts?.accountActive
+                ? connections.filter(({ providerInstanceId }) => facts.providerIdentities.some(
+                    ({ providerId, blocked }) => providerId === providerInstanceId && !blocked,
+                ))
+                : [];
+            const { resolution } = evaluateCapturedTeamAuthenticationPolicy(policyFacts, {
+                usableHomeMethodIds: facts ? resolveAvailableAccountAuthenticationMethodIdsForDecisions(afterRestart, facts) : [],
+                usableTeamConnectionIds: usableConnections.map(({ id }) => id),
+            });
+            if (resolution.status !== "restricted"
+                || !resolution.choices.some((choice) => choice.availability === "usable")) {
+                return { ok: false, error: "team_authentication_policy_unavailable" };
+            }
         }
         // The editor's current credential must prove one accepted reference,
         // otherwise this mutation could strand every administrator. Having signed

@@ -193,4 +193,51 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         }
     });
 
+    it.each([true, false])("preserves Team access with a pending gateway change (withdrawal first: %s)", async (withdrawalFirst) => {
+        const { owner, restart, withdraw } = await startHomeWithSavedGateway();
+        await db.accountIdentity.create({ data: {
+            accountId: owner.id, provider: "mtls", providerUserId: "owner@example.test", eligibilityStatus: "eligible",
+        } });
+        const team = await db.team.create({ data: { name: "Gateway Team" } });
+        const unrelated = await db.team.create({ data: { name: "Other Team" } });
+        await db.teamMembership.createMany({ data: [team, unrelated].map(({ id }) => ({
+            teamId: id, accountId: owner.id, role: "owner" as const,
+        })) });
+        const restrict = (teamId: string, methodId: "email_password" | "key_challenge") => inTx(tx => setTeamPolicyInTx(tx, {
+            teamId, actorAccountId: owner.id, previousAuthenticationPolicy: null,
+            authenticationPolicy: {
+                v: 1, mode: "restricted",
+                accepted: [
+                    { kind: "home_method", methodId: "mtls" },
+                    { kind: "home_method", methodId },
+                ],
+            },
+            authentication: {
+                authenticationAuthority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }],
+            },
+        }));
+        if (withdrawalFirst) {
+            expect(await withdraw()).toMatchObject({ status: "applied" });
+            expect(await restrict(team.id, "email_password")).toEqual({
+                ok: false, error: "team_authentication_policy_unavailable",
+            });
+            expect(await restrict(team.id, "key_challenge")).toMatchObject({ ok: true });
+        } else {
+            expect(await restrict(team.id, "email_password")).toMatchObject({ ok: true });
+            expect(await withdraw()).toMatchObject({ status: "mtls_mapping_review" });
+        }
+        await restart();
+
+        const edit = (teamId: string, methodId: "mtls" | "key_challenge") => inTx(tx => setTeamPolicyInTx(tx, {
+            teamId, actorAccountId: owner.id, sessionCreationPolicy: "team_default",
+            authentication: {
+                authenticationAuthority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId }],
+            },
+        }));
+        expect(await edit(team.id, withdrawalFirst ? "key_challenge" : "mtls")).toMatchObject({ ok: true });
+        expect(await db.team.findUniqueOrThrow({ where: { id: unrelated.id } })).toEqual(unrelated);
+    });
+
 });
