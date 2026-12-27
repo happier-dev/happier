@@ -56,8 +56,8 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
 import { projectRegistryAppUpdateAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx, updateDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
-import { deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
-import { createDeploymentInTx } from './deploymentService';
+import { deleteDeploymentEnvironmentInTx, unlinkDeploymentTargetInTx } from './deploymentDispositionService';
+import { createDeploymentInTx, requestCancelDeploymentInTx } from './deploymentService';
 import { readEnvironmentSecretLaunchAdmissionInTx } from './environmentSecretLaunchAdmission';
 import { syncEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { createDeploymentDomainInTx } from './deploymentDomainService';
@@ -934,6 +934,94 @@ describe('private installed Environment secret launch transport', () => {
             machineId: f.controller.machineId, target, requestId: withdrawnEnvelope.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(withdrawnEnvelope),
             deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', withdrawnEnvelope.input) })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+    });
+
+    it('admits a fresh managed database write after unlinking its runtime and a sibling database', async () => {
+        const f = await admittedTeamDelivery('plain', false, undefined, 'host', undefined, undefined, true);
+        const { environmentId, machineId, installationId } = f.payload;
+        const receipt = await db.deployment.findUniqueOrThrow({ where: { id: f.receipt.deploymentId } });
+        const stopped = await inTx(tx => requestCancelDeploymentInTx(tx, f.owner.id, { serverId, environmentId,
+            deploymentId: receipt.id, expectedReceiptRevision: receipt.revision }));
+        expect(stopped).toMatchObject({ ok: true, state: 'cancelled' });
+        const runtime = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.payload.targetLinkId } });
+        const environment = await db.deploymentEnvironment.update({ where: { id: environmentId },
+            data: { dataEditorMode: 'managers', buildMachineId: null } });
+        const contribution = { pluginId: 'acme.daemon-runtime', localId: 'database' };
+        const linkDatabase = async (expectedRevision: number, placed: boolean) => {
+            const content = await f.artifact('deployment-target-link.v1');
+            const linked = await inTx(tx => linkDeploymentTargetInTx(tx, f.owner.id, { serverId, environmentId,
+                expectedRevision, role: 'data', source: { kind: 'plugin', contribution }, targetKind: 'neon',
+                ...(placed ? { machineId, installationId } : {}), machines: [], requestKey: crypto.randomUUID(), ...content }));
+            if (!linked.ok) throw new Error(JSON.stringify(linked));
+            const credential = await f.createCredential();
+            return { linked, grant: { ...f.grant, resourceId: credential.resourceId, resourceRevision: credential.resourceRevision } };
+        };
+        const survivor = await linkDatabase(environment.revision, false);
+        const sibling = await linkDatabase(survivor.linked.revision, true);
+        const secret = (grant: typeof f.grant) => ({ kind: 'secret' as const,
+            ref: formatSharedSavedSecretRefV1(grant.resourceId), resourceRevision: grant.resourceRevision });
+        const definition = DeploymentEnvironmentContentV1Schema.parse({ ...f.content, bindings: [
+            { purpose: 'variable', name: 'TOKEN', phase: 'runtime', grantRef: crypto.randomUUID(), source: secret(f.grant) },
+            ...[survivor, sibling].map(({ linked, grant }) => ({ purpose: 'dataRole', targetLinkId: linked.targetLinkId,
+                role: 'write', source: secret(grant) })),
+        ] });
+        const content = await f.artifact('deployment-environment.v1', definition);
+        const bound = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, f.owner.id, { serverId, environmentId,
+            expectedRevision: sibling.linked.revision, ...content, grants: [f.grant, survivor.grant, sibling.grant],
+            referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(definition.bindings) }));
+        if (!bound.ok) throw new Error(JSON.stringify(bound));
+        const target = { kind: 'machine' as const, machineId };
+        const action = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+        if (!action) throw new Error('Expected the canonical database Action identity');
+        const targetLinkId = survivor.linked.targetLinkId;
+        const databaseTarget = { kind: 'managed_deployment' as const, environment: { serverId,
+            projectSourceId: environment.projectSourceId, environmentId }, targetLinkId,
+            contribution: { pluginId: contribution.pluginId, contributionId: contribution.localId },
+            platformProjectId: 'project', branchId: 'branch', database: 'managed' };
+        const input = { action, input: { operation: 'statement.run', mode: 'write', target: databaseTarget,
+            executionMode: 'transaction', statements: [{ sql: 'UPDATE selected SET value = 1', parameters: [] }] } };
+        const url = `/v1/deployments/environments/${environmentId}/secret-launch-admission`;
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const launchWrite = async (expectedRevision: number) => {
+                const requestId = crypto.randomUUID();
+                const authorization = await auth.mintExternalActionExecutionAuthorization({ accountId: f.owner.id,
+                    serverIdentityId: serverId, authentication: { kind: 'account', tokenEpoch: f.owner.tokenEpoch },
+                    actionId: 'action.invoke', machineId, target, requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+                    deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', input) });
+                const body = { serverId, environmentId, targetLinkId, machineId, installationId,
+                    materialization: { kind: 'dataRole' as const, expectedRevision, targetLinkId, role: 'write' as const } };
+                const payload = { ...body, proof: signMachineInstallationProof({ payload: { version: 1, accountId: f.owner.id,
+                    machineId, installationId, deploymentSecretLaunch: {
+                        requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body),
+                    } }, privateKey: f.keys.secretKey }) };
+                const response = await app.inject({ method: 'POST', url, payload, headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'action.invoke',
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: 'action.invoke', target, installationId, requestId, method: 'POST', path: url,
+                        body: payload, privateKey: f.keys.secretKey }),
+                } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const unlink = (expectedRevision: number, link: { id: string; revision: number }) =>
+                inTx(tx => unlinkDeploymentTargetInTx(tx, f.owner.id, { serverId, environmentId, expectedRevision,
+                    targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
+                    detachKeepRunning: true, requestKey: crypto.randomUUID() }));
+            expect(await launchWrite(bound.revision)).toMatchObject({
+                ok: true, grants: expect.arrayContaining([f.grant, survivor.grant, sibling.grant]),
+            });
+            const detached = await unlink(bound.revision, runtime);
+            if (!detached.ok) throw new Error(JSON.stringify(detached));
+            const afterRuntime = await launchWrite(detached.revision);
+            expect(afterRuntime.grants).toEqual(expect.arrayContaining([survivor.grant, sibling.grant]));
+            expect(afterRuntime.grants).toHaveLength(2);
+            const unlinked = await unlink(detached.revision, { id: sibling.linked.targetLinkId, revision: sibling.linked.targetLinkRevision });
+            if (!unlinked.ok) throw new Error(JSON.stringify(unlinked));
+            expect(await launchWrite(unlinked.revision)).toEqual({ ok: true, grants: [survivor.grant] });
+        }, { authentication: 'real' });
     });
 
     it.skipIf(!nativePostgresqlAvailable)('composes semantic Neon statements through a real Home socket, installed P42 identity and database role', async () => {

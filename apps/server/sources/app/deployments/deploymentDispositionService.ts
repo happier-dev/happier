@@ -22,12 +22,14 @@ import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deplo
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
-import { withdrawEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
+import { machineSecretGrantStorageKey, withdrawEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects';
 import { readLatestDeploymentTeardownInTx, readLatestDeploymentTeardownsInTx,
     readDeploymentTeardownInstallationsInTx, hasCurrentDeploymentTeardownProofInTx, matchesDeploymentTeardownProof } from './deploymentTeardownProof';
 import { loadDeploymentTargetRowsInTx, projectDeploymentTargetHeader, readDeploymentTargetLinkState } from './deploymentTargetLinkService';
-import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { captureDeploymentBindingSavedSecretRevisionsV1, isManagedDeploymentDataRoleBindingV1,
+    readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { readPlainDeploymentEnvironmentContentInTx } from './deploymentStoredContent';
 import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { deleteProjectSourceInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
@@ -234,6 +236,41 @@ function installations(links: readonly Link[]) {
         ...(link.machineId && link.installationId ? [{ machineId: link.machineId, installationId: link.installationId }] : [])]);
 }
 
+async function readRetainedManagedDataGrantKeysInTx(tx: Tx, actorAccountId: string, loaded: AdmittedDeploymentEnvironment,
+    survivingLinks: readonly Link[], admittedInstallations: ReadonlyMap<string, string | null>) {
+    const { row, admission } = loaded;
+    const keys = new Set<string>();
+    const controllerId = row.controllerMachineId;
+    const dataLinkIds = new Set(survivingLinks.filter(link => link.role === 'data' && link.sourceKind === 'plugin')
+        .map(link => link.id));
+    if (!controllerId || !dataLinkIds.size) return keys;
+
+    let captures = readDeploymentBindingSavedSecretRevisionsV1(row.referencedSavedSecretRevisions) ?? [];
+    if (captures.some(capture => !capture.requiredBindings || capture.requiredBindings.some(binding =>
+        binding.purpose === 'dataRole' && binding.targetLinkId === undefined))) {
+        const opened = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, admission.owner, row);
+        if (opened.ok && opened.content) {
+            captures = captureDeploymentBindingSavedSecretRevisionsV1(opened.content.bindings.filter(binding =>
+                isManagedDeploymentDataRoleBindingV1(binding) && dataLinkIds.has(binding.targetLinkId)
+                || binding.purpose === 'backupDestination' && binding.managedTargetLinkId !== undefined
+                    && dataLinkIds.has(binding.managedTargetLinkId)));
+        }
+    }
+    // Opaque role captures can omit the Link id. In that case the surviving managed
+    // data relation and the exact controller/resource/revision identify the retained seal.
+    const retained = captures.filter(capture => capture.requiredBindings?.some(binding =>
+        binding.purpose === 'dataRole' && (binding.targetLinkId === undefined || dataLinkIds.has(binding.targetLinkId))
+        || binding.purpose === 'backupDestination' && binding.managedTargetLinkId !== undefined
+            && dataLinkIds.has(binding.managedTargetLinkId)));
+    if (!retained.length) return keys;
+    const installationId = admittedInstallations.has(controllerId) ? admittedInstallations.get(controllerId)
+        : (await tx.machine.findUnique({ where: { id: controllerId }, select: { installationId: true } }))?.installationId;
+    if (!installationId) return keys;
+    for (const capture of retained) keys.add(machineSecretGrantStorageKey({ v: 1, kind: 'secret', environmentId: row.id,
+        machineId: controllerId, installationId, resourceId: capture.resourceId, resourceRevision: capture.revision }));
+    return keys;
+}
+
 async function admitDispositionInTx(tx: Tx, actorAccountId: string, input: DispositionInput,
     authentication: DeploymentAuthentication,
 ) {
@@ -324,8 +361,6 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         homeId: input.serverId, owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id,
         environmentId: loaded.row.id }, [link]) : [];
     const selected = loaded.row.runtimeTargetLinkId === link.id;
-    // P42 grants serve only the selected runtime and builder. Data/retiring
-    // associations cannot retain delivery authority after runtime removal.
     const remaining = !selected && loaded.row.runtimeTargetLinkId
         ? activeLinks.find(row => row.id === loaded.row.runtimeTargetLinkId) ?? null : null;
     const retained = installations(remaining ? [remaining] : []);
@@ -333,6 +368,11 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         const builderInstallationId = admittedMachines.installations.get(loaded.row.buildMachineId);
         if (builderInstallationId) retained.push({ machineId: loaded.row.buildMachineId, installationId: builderInstallationId });
     }
+    const withdrawnInstallations = selected ? undefined : installations([link]);
+    const retainedSubjectKeys = !withdrawnInstallations || withdrawnInstallations.length
+        ? await readRetainedManagedDataGrantKeysInTx(tx, actorAccountId, loaded,
+            activeLinks.filter(row => row.id !== link.id), admittedMachines.installations)
+        : undefined;
     const sourceAudience = selected ? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]) : undefined;
     const telemetryAudiences = selected && loaded.row.telemetryMachineId && loaded.row.telemetryPendingTokenHash !== null
         ? await readDeploymentTelemetryMachineAudiencesInTx(tx, [loaded.row.telemetryMachineId]) : undefined;
@@ -345,7 +385,7 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         });
     }
     await withdrawEnvironmentSecretGrantsInTx(tx, { environmentId: loaded.row.id,
-        ...(!selected ? { withdrawnInstallations: installations([link]), retainedInstallations: retained } : {}) });
+        withdrawnInstallations, retainedInstallations: retained, retainedSubjectKeys });
     const changed = await tx.deploymentTargetLink.updateMany({ where: { id: link.id, revision: link.revision },
         data: targetDisposition(now, disposition) });
     if (changed.count !== 1) throw new Error('Locked deployment link changed during disposition');

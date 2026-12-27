@@ -361,17 +361,19 @@ export async function withdrawEnvironmentSecretGrantsInTx(tx: Tx, input: Readonl
     environmentId: string;
     withdrawnInstallations?: readonly Readonly<{ machineId: string; installationId: string }>[];
     retainedInstallations?: readonly Readonly<{ machineId: string; installationId: string }>[];
+    retainedSubjectKeys?: ReadonlySet<string>;
 }>): Promise<void> {
-    if (!input.withdrawnInstallations) {
+    if (!input.withdrawnInstallations && !input.retainedSubjectKeys?.size) {
         await tx.machineSecretGrant.deleteMany({ where: { environmentId: input.environmentId } });
         return;
     }
     const identity = (member: Readonly<{ machineId: string; installationId: string }>) => JSON.stringify([member.machineId, member.installationId]);
-    const removed = new Set(input.withdrawnInstallations.map(identity));
+    const removed = input.withdrawnInstallations && new Set(input.withdrawnInstallations.map(identity));
     const retained = new Set((input.retainedInstallations ?? []).map(identity));
     const rows = await tx.machineSecretGrant.findMany({ where: { environmentId: input.environmentId },
         select: { subjectKey: true, machineId: true, installationId: true } });
-    const keys = rows.filter(row => removed.has(identity(row)) && !retained.has(identity(row))).map(row => row.subjectKey);
+    const keys = rows.filter(row => !input.retainedSubjectKeys?.has(row.subjectKey)
+        && (!removed || removed.has(identity(row))) && !retained.has(identity(row))).map(row => row.subjectKey);
     for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
         await tx.machineSecretGrant.deleteMany({ where: { subjectKey: { in: [...chunk] } } });
     }
