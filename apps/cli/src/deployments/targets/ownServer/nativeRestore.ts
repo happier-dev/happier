@@ -649,7 +649,7 @@ export async function runOwnServerNativePreMigrationBackup(input: OwnServerNativ
             } },
         });
         return { receipt, backup };
-    }, 'backup');
+    }, 'backup', capture.backup.restoreTargets);
 }
 
 export type OwnServerNativeRestoreByIdCapture = Omit<OwnServerNativeRestorePrepareCapture, 'source' | 'sourceFormat'> & Readonly<{

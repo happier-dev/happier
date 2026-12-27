@@ -860,7 +860,9 @@ one you intend to use.
 1. Open **Restore a backup** and select an available restore point. A snapshot
    marked as unavailable cannot be restored from this screen.
 2. Choose **Check backup**. Happier checks the selected backup and saves the
-   current data as a safety backup when there is data to save.
+   current data as a safety backup when there is data to save. The safety backup
+   goes where the Environment's backups go now, even when the selected backup is
+   in an older place. Without a backup destination, Happier doesn't replace the data.
 3. Read the database and safety-backup details, then choose **Replace data**
    only when ready. This is the confirmation that permits data replacement.
 4. Wait for the safety, stop, restore, start, and health steps to settle. Confirm

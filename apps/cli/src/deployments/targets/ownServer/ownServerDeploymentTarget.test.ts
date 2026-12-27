@@ -381,7 +381,7 @@ describe('own-server target at the Action host boundary', () => {
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_direct_rotated_network_refused', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'candidate_start_first_network_refused', 'candidate_start_first_rotated', 'candidate_start_first_rotated_network_refused'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
-        ...(['candidate_start_first_restore_before_value', 'candidate_start_first_restore_other_environment', 'candidate_backup_configured_before_value', 'candidate_backup_configured_stopped_copy'] as const)
+        ...(['candidate_start_first_restore_before_value', 'candidate_start_first_restore_other_environment', 'candidate_backup_configured_before_value', 'candidate_backup_configured_mongo_first', 'candidate_backup_configured_stopped_copy'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         { scenario: 'candidate_start_first_fresh_stateful' as const, sourceKind: 'repository' as const },
         { scenario: 'candidate_start_first_review_stateful' as const, sourceKind: 'repository' as const },
@@ -1768,8 +1768,10 @@ describe('own-server target at the Action host boundary', () => {
                 environment.content = DeploymentEnvironmentContentV1Schema.parse({ ...environment.content,
                     template: { templateRef: { sourceId: 'apps', itemId: 'app', version: '1',
                         ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, services: ['app'],
-                        definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, data: {
-                        engine: 'postgres', service: 'app', logicalBackup: { adapter: 'postgres-v1', database: 'DB_NAME' } } },
+                        definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, data: [
+                        ...(scenario === 'candidate_backup_configured_mongo_first' ? [{ engine: 'mongo' as const, service: 'documents',
+                            logicalBackup: { adapter: 'mongo-v1' as const, database: 'MONGO_NAME' } }] : []),
+                        { engine: 'postgres', service: 'app', logicalBackup: { adapter: 'postgres-v1', database: 'DB_NAME' } }] },
                     backup: { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: retainedBackupTransport ?? 's3' },
                         occurrenceId: requireBackupDestinationOccurrenceId(mounted.registry),
                         config: retainedBackupTransport === 'local' ? { path: join(root, 'retained-backup') }
@@ -1777,7 +1779,9 @@ describe('own-server target at the Action host boundary', () => {
                                 hostKey: 'receiver ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h' }
                             : { endpoint: 'https://fixture.invalid', bucket: 'backup', prefix: '' },
                         credentialBindings: roles.map(role => ({ purpose: 'backupDestination', configKey: 'destination', role })),
-                        sources: [{ kind: 'dump', sourceId: 'database', service: 'app', consistency: 'logical' },
+                        sources: [...(scenario === 'candidate_backup_configured_mongo_first'
+                            ? [{ kind: 'dump', sourceId: 'documents', service: 'documents', consistency: 'logical' }] : []),
+                            { kind: 'dump', sourceId: 'database', service: 'app', consistency: 'logical' },
                             // Its copy stops and starts the service, and each of those writes the receipt.
                             ...(scenario === 'candidate_backup_configured_stopped_copy' ? [{ kind: 'volume', sourceId: 'files', service: 'app',
                                 volume: 'shared', consistency: 'stopDuringCopy' }] : [])],
@@ -2607,6 +2611,30 @@ describe('own-server target at the Action host boundary', () => {
                         context: { ...context, operationAcceptance: { operationId: 'legacy-vault-prepare-with-safety', accept() {} } } }))
                         .rejects.toMatchObject({ code: 'vault_quota_exceeded' });
                     expect(credentialRequests).toEqual([0, 0, 0, 1]);
+
+                    // The recorded backup stays readable in the full Vault. The safety copy goes where backups go now,
+                    // and holds the replaced database although backups there only save a volume.
+                    const { repository, sourceFormat } = prepared.prepared;
+                    const recorded = { manifest: backup.manifest, capture: { source: backup.manifest, sourceFormat: 'postgresCustom' as const,
+                        target: capture.target, configuration: prepared.configuration, repository } };
+                    expect(sourceFormat).toBe('postgresCustom');
+                    credentialRequests.length = 0;
+                    environment.content.backup = { ...capture.configuration, sources: [{ kind: 'volume', sourceId: 'files', service: 'app',
+                        volume: 'shared', consistency: 'stopDuringCopy' }] };
+                    const separate = await target.restore({ input, backup: recorded,
+                        context: { ...context, operationAcceptance: { operationId: 'recorded-vault-prepare', accept() {} } } });
+                    expect(separate).toMatchObject({ kind: 'prepared', configuration: prepared.configuration, prepared: { repository,
+                        steps: [{ id: 'safety', status: 'completed' }],
+                        safetyBackup: { restoreCaptures: [{ configuration: { ...capture.configuration,
+                                sources: [expect.objectContaining({ kind: 'dump', service: 'app' })] },
+                            repository: { repository: `${capture.repository.repository}/${environment.environment.id}` },
+                            target: { service: 'app', adapter: 'postgres-v1', database } }] } } });
+                    expect(credentialRequests).toEqual([0]);
+
+                    environment.content.backup = undefined;
+                    await expect(target.restore({ input, backup: recorded,
+                        context: { ...context, operationAcceptance: { operationId: 'recorded-vault-no-destination', accept() {} } } }))
+                        .rejects.toMatchObject({ code: 'backup_required' });
                     return;
                 }
                 const originalRequest = request;
@@ -4057,6 +4085,9 @@ describe('own-server target at the Action host boundary', () => {
                     recoveryCapture = structuredClone(serving);
                     recoveryCapture.deployment = { ...recoveryCapture.deployment, id: 'failed-migration', state: 'failed' };
                     recoveryCapture.content.ownServer!.preMigrationBackup = structuredClone(capture);
+                    // The way back holds one database, also when the backups save another one before it.
+                    if (mode === 'recorded') recoveryCapture.content.ownServer!.preMigrationBackup!.configuration.sources.unshift({
+                        kind: 'dump', sourceId: 'documents', service: 'documents', consistency: 'logical' });
                     if (mode === 'otherEnvironment') recoveryCapture.deployment.environmentId = 'other-environment';
                     if (mode === 'foreignSnapshot') recoveryCapture.content.ownServer!.preMigrationBackup!.source.snapshot.tags = ['happier', 'env:foreign'];
                     if (mode === 'noBackup') delete recoveryCapture.content.ownServer!.preMigrationBackup;
@@ -4073,6 +4104,8 @@ describe('own-server target at the Action host boundary', () => {
                     if (mode === 'nativeFailure' || mode === 'recorded') {
                         const nativeState = JSON.parse(await readFile(boundary.stateFile, 'utf8'));
                         await writeFile(boundary.stateFile, JSON.stringify({ ...nativeState,
+                            // Data already stands there, so the way back saves it first.
+                            ...(mode === 'recorded' ? { names: [database] } : {}),
                             mode: mode === 'nativeFailure' ? 'failure' : 'success' }));
                     }
                     const before = (await docker.readInvocations()).filter(call => call.args.includes('up')).length;
@@ -4513,6 +4546,8 @@ describe('own-server target at the Action host boundary', () => {
                             : { kind: 'unknown' as const, code: 'provider_outcome_unknown' };
                     } },
                     readPreparation: (operationId, context) => operations.readRestorePreparation({ operationId, context }) });
+                // The safety copy goes where this Environment's backups go now.
+                environment.content.backup = capture.configuration;
                 const storage = createCliDeploymentActionDeps({ serverHttpBaseUrl, admitAccount: async () => null,
                     resolveRequestHeaders: async () => ({ Authorization: `Bearer ${token}` }),
                     async dispatchReceipt() { throw new Error('Standalone restore must not allocate a deployment receipt'); } });

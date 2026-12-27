@@ -72,9 +72,8 @@ import { ownServerMysqlRestoreIdentity } from './nativeMysqlRestore';
 import { OwnServerRestorePreparationForHostSchema } from './restorePreparation';
 import { isFirstPartyNativeMysqlImage } from '@/daemon/local/services/launch/nativeMysqlImage';
 import { createOwnServerExpectedDownPublisher, createOwnServerExpectedStops } from './expectedDown';
-import { createOwnServerDatabaseUsernameReaderForHost, hasOwnServerBackupDataOperands, isOwnServerBackupRunOperands,
-    isOwnServerPreMigrationBackupOperands, resolveOwnServerDatabaseRestoreTargetForHost,
-    resolveOwnServerPreMigrationBackupReview } from './backupDestination';
+import { createOwnServerDatabaseUsernameReaderForHost, hasOwnServerBackupDataOperands, resolveOwnServerDatabaseRestoreTargetForHost,
+    resolveOwnServerPreMigrationBackupReview, selectRestoreSafetyBackupForHost } from './backupDestination';
 export { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
 import { executeOwnServerRollout, recordOwnServerCandidateCleanup, projectOwnServerCandidateCleanupFailure, OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID } from './ownServerRollout';
 import type { OwnServerDeploymentRequest, OwnServerDeploymentReviewRequest, OwnServerDeploymentRuntimeRequest, OwnServerDeploymentResult, OwnServerDeploymentReview,
@@ -1069,26 +1068,16 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         beforeActivation: recordActivation }, { prepare: retained.prepared,
                         source, sourceFormat: retained.prepared.sourceFormat, destination }));
                 }
-                const safety = destination.hasMeaningfulData ? destination.adapter !== 'postgres-v1'
-                    ? await runtime.prepareBackupRunOperands?.() : await runtime.preparePreMigrationBackupOperands?.() : undefined;
-                try {
-                    if (destination.hasMeaningfulData && !safety) refuse('backup_required');
-                    if (safety && destination.adapter === 'postgres-v1' && (!isOwnServerPreMigrationBackupOperands(safety)
-                        || safety.destination.service !== destination.service || safety.destination.database !== destination.database
-                        || safety.destination.environmentId !== destination.environmentId)) refuse('stale_input');
-                    const prepared = await prepareOwnServerNativeRestore(await createUploadInput(upload, destination), { operationId, source, removeEarlierCopies: true,
-                        destination, ...(safety ? { safetyBackup: { environmentId: destination.environmentId,
-                            configuration: safety.configuration, ...(hasOwnServerBackupDataOperands(safety) ? { data: safety.data, restoreTargets: isOwnServerBackupRunOperands(safety) ? safety.destinations : [safety.destination] } : {}) } } : {}) }, safety ? await createBackupInput(safety) : undefined);
-                    if (prepared.source.kind !== 'upload' || prepared.repository) refuse('outcome_unknown');
-                    await reviewSnapshot(prepared.destination);
-                    // Native preparation retains the selected destination adapter.
-                    return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared) as NonMysqlRestorePreparation,
-                        source: prepared.source, sourceFormat: prepared.sourceFormat } };
-                } finally {
-                    if (safety && hasOwnServerBackupDataOperands(safety)) {
-                        await settleCleanup('Upload restore safety backup dispose', () => safety.dispose());
-                    }
-                }
+                const safety = destination.hasMeaningfulData
+                    ? await runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' }) : undefined;
+                if (destination.hasMeaningfulData && !safety) refuse('backup_required');
+                const prepared = await prepareOwnServerNativeRestore(await createUploadInput(upload, destination), { operationId, source, removeEarlierCopies: true,
+                    destination, ...(safety ? { safetyBackup: selectRestoreSafetyBackupForHost(safety.configuration, destination) } : {}) }, safety ? await createBackupInput(safety) : undefined);
+                if (prepared.source.kind !== 'upload' || prepared.repository) refuse('outcome_unknown');
+                await reviewSnapshot(prepared.destination);
+                // Native preparation retains the selected destination adapter.
+                return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared) as NonMysqlRestorePreparation,
+                    source: prepared.source, sourceFormat: prepared.sourceFormat } };
             }
             if (!repositorySource) refuse('unsupported_action');
             const wantsFreshMysql = input.mode === 'prepare' ? input.destination?.kind === 'freshDatabase'
@@ -1137,8 +1126,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // bytes are still verified against the original manifest before safety.
             const operands = input.mode === 'prepare' && request.backup && !backup
                 ? await runtime.preparePreMigrationBackupOperands?.({ vaultOperation: 'read' }) : undefined;
-            let safetyOperands: Awaited<ReturnType<NonNullable<typeof runtime.prepareBackupRunOperands>>>
-                | Awaited<ReturnType<NonNullable<typeof runtime.preparePreMigrationBackupOperands>>> | undefined;
+            let safetyOperands: Awaited<ReturnType<NonNullable<typeof runtime.prepareBackupRepositoryOperands>>> | undefined;
             try {
                 const target = input.mode === 'prepare' ? copy
                     ? input.destination?.kind === 'database' ? resolveOwnServerDatabaseRestoreTargetForHost(snapshot.environment.content.template?.data, input.destination)
@@ -1172,27 +1160,14 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 : { receipt: captureReceipt! }) });
                     if (resolved.kind === 'refused') refuse(resolved.code);
                     const capture = resolved.capture;
-                    const separateSafetyAccess = Boolean(copy || access?.readOnly || destination.adapter !== 'postgres-v1');
-                    if (destination.hasMeaningfulData && separateSafetyAccess) {
-                        safetyOperands = destination.adapter !== 'postgres-v1' ? await runtime.prepareBackupRunOperands?.()
-                            : await runtime.preparePreMigrationBackupOperands?.();
+                    // The recorded repository is only read. The safety copy goes where this Environment's backups go now.
+                    if (destination.hasMeaningfulData) {
+                        safetyOperands = await runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' });
                         if (!safetyOperands) refuse('backup_required');
-                        const safetyDestination = isOwnServerPreMigrationBackupOperands(safetyOperands) ? safetyOperands.destination : undefined;
-                        if (destination.adapter === 'postgres-v1' && (!safetyDestination || safetyDestination.environmentId !== destination.environmentId
-                            || safetyDestination.service !== destination.service
-                            || safetyDestination.database !== destination.database)) refuse('stale_input');
                     }
                     const prepared = await prepareOwnServerNativeRestore(operands ? await createBackupInput(operands) : await createInput(capture),
                         { ...capture, operationId, ...(request.backup?.fromRestore ? {} : { removeEarlierCopies: true as const }),
-                            // Required safety backups use the destination's write custody
-                            // when source access is read-only or belongs to another Environment.
-                            ...(separateSafetyAccess ? safetyOperands ? { safetyBackup: { environmentId: destination.environmentId,
-                                configuration: safetyOperands.configuration, ...(hasOwnServerBackupDataOperands(safetyOperands) ? { data: safetyOperands.data, restoreTargets: isOwnServerBackupRunOperands(safetyOperands) ? safetyOperands.destinations : [safetyOperands.destination] } : {}) } } : {}
-                                : { safetyBackup: { environmentId: destination.environmentId, configuration: capture.configuration,
-                                data: [{ engine: 'postgres' as const, service: destination.service, logicalBackup: { adapter: 'postgres-v1' as const } }],
-                                // The way back records its own database, so later settings can't redirect it.
-                                ...(destination.adapter === 'postgres-v1' ? { restoreTargets: [{ service: destination.service,
-                                    adapter: destination.adapter, database: destination.database }] } : {}) } }) },
+                            ...(safetyOperands ? { safetyBackup: selectRestoreSafetyBackupForHost(safetyOperands.configuration, destination) } : {}) },
                         safetyOperands ? await createBackupInput(safetyOperands) : undefined);
                     await reviewSnapshot(prepared.destination);
                     return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared) as NonMysqlRestorePreparation, source: capture.source,
@@ -1209,10 +1184,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     beforeActivation: recordActivation }, { prepare: prepared, source: prepared.source,
                     sourceFormat: prepared.sourceFormat, destination }));
             } finally {
-                if (safetyOperands && hasOwnServerBackupDataOperands(safetyOperands) && 'dispose' in safetyOperands) {
-                    const toDispose = safetyOperands;
-                    await settleCleanup('Restore safety backup operands dispose', () => toDispose.dispose());
-                }
                 if (operands) {
                     await settleCleanup('Restore backup operands dispose', () => operands.dispose());
                 }
@@ -1808,8 +1779,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     await prepared.stageOutput?.beginStep({ stepId: restoreStepId });
                                     return executeOwnServerNativeRestore(createInput, { receipt: captureReceipt,
                                         operationId: receipt.deployment.actionOperationId, restoreBackupId, destination,
-                                        safetyBackup: { environmentId: destination.environmentId, configuration: backup.configuration,
-                                            data: [{ engine: 'postgres', service: destination.service, logicalBackup: { adapter: 'postgres-v1' } }] } });
+                                        safetyBackup: selectRestoreSafetyBackupForHost(backup.configuration, destination) });
                                 });
                                 const integrityWarning = restored.verified ? undefined
                                     : 'Data restored; integrity check unavailable because amcheck is not installed. Ask a database administrator to install amcheck and run pg_amcheck.';
@@ -1867,7 +1837,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     runtimeImage: await retainedProject.prepareResticRuntime({ render: incumbentRender, context }),
                                     onStopPending() { prepared.stageOutput?.appendRedacted('stderr', Buffer.from('Native backup stop is pending\n')); } },
                                     capture: { get receipt() { return receipt; }, destination: operands.destination, context: request.context,
-                                        backup: { environmentId: receipt.deployment.environmentId, configuration: operands.configuration, data: operands.data },
+                                        backup: { environmentId: receipt.deployment.environmentId, configuration: operands.configuration, data: operands.data,
+                                            restoreTargets: operands.destinations },
                                         async writeTransition(capture: OwnServerReceiptContentTransition) {
                                             const written = await host.writeTransition(capture);
                                             if (written.ok) receipt = { ...receipt, content: capture.content,

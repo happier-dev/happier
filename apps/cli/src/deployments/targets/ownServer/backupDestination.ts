@@ -8,8 +8,8 @@ import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureErr
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { environmentSecretBindingIdentityV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentBackupRunInputV1, DeploymentRestoreDatabaseDestinationV1 } from '@happier-dev/deployments';
-import { readSQLiteRuntimeAvailabilityV1 } from '@happier-dev/deployments';
+import type { DeploymentBackupRunInputV1, DeploymentRestoreDatabaseDestinationV1, DeploymentRestoreDestinationV1 } from '@happier-dev/deployments';
+import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, readSQLiteRuntimeAvailabilityV1 } from '@happier-dev/deployments';
 import { readStoragePathCapacity } from '@/storage/pathCapacity';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createDeploymentBackupEnvironmentForHost, prepareDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
@@ -143,9 +143,7 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     return { ...opened.data, ...(backupVaultCredentials ? { backupVaultCredentials } : {}) };
 }
 
-export type OwnServerPreMigrationBackupOperandsForHost = Awaited<ReturnType<typeof prepareDeploymentBackupEnvironmentForHost>> & Readonly<{
-    configuration: DeploymentBackupConfigurationV1;
-    data: NonNullable<DeploymentBackupRunInputV1['data']>;
+export type OwnServerPreMigrationBackupOperandsForHost = OwnServerBackupRunOperandsForHost & Readonly<{
     destination: Pick<DeploymentRestoreDatabaseDestinationV1, 'environmentId' | 'service' | 'adapter' | 'database'>;
 }>;
 
@@ -156,14 +154,28 @@ export function hasOwnServerBackupDataOperands(operands: OwnServerBackupOperands
     operands is OwnServerBackupRunOperandsForHost | OwnServerPreMigrationBackupOperandsForHost {
     return 'data' in operands;
 }
-/** A configured backup run's operands, with each logical source's restore destination. */
-export function isOwnServerBackupRunOperands(operands: OwnServerBackupOperandsForHost): operands is OwnServerBackupRunOperandsForHost {
-    return 'destinations' in operands;
-}
-/** A pre-migration safety backup's operands, bound to the one database it protects. */
-export function isOwnServerPreMigrationBackupOperands(operands: OwnServerBackupOperandsForHost):
-    operands is OwnServerPreMigrationBackupOperandsForHost {
-    return 'destination' in operands;
+/** The safety copy a restore takes: exactly the data that is replaced, whatever the backup setup saves otherwise.
+ * So a setup changed since the backup, or another service's trouble, can't redirect or stop it. */
+export function selectRestoreSafetyBackupForHost(configuration: DeploymentBackupConfigurationV1,
+    destination: Exclude<DeploymentRestoreDestinationV1, { adapter: 'managed-postgres-v1' }>):
+    Required<Pick<DeploymentBackupRunInputV1, 'environmentId' | 'configuration' | 'data' | 'restoreTargets'>> {
+    const { environmentId, service } = destination;
+    const saves = (source: DeploymentBackupConfigurationV1['sources'][number], volume?: string) => source.service === service
+        && (volume === undefined ? source.kind === 'dump' : source.kind === 'volume' && source.volume === volume);
+    if (destination.adapter === 'volume-v1') {
+        const { adapter, volume } = destination;
+        return { environmentId, configuration: { ...configuration, sources: [configuration.sources.find(source => saves(source, volume))
+            ?? { kind: 'volume', sourceId: createDeploymentVolumeBackupSourceIdV1(service, volume), service, volume, consistency: 'stopDuringCopy' }] },
+            data: [], restoreTargets: [{ service, adapter, volume }] };
+    }
+    const target = destination.adapter === 'sqlite-v1' ? { service, adapter: destination.adapter, path: destination.path }
+        : { service, adapter: destination.adapter, database: destination.database };
+    return { environmentId, configuration: { ...configuration, sources: [configuration.sources.find(source => saves(source))
+        ?? createDeploymentDumpBackupSourceV1(service)] },
+        data: [{ service, engine: destination.adapter === 'sqlite-v1' ? 'sqlite' : destination.adapter === 'mongo-v1' ? 'mongo'
+            : destination.adapter === 'mysql-v1' ? destination.family : 'postgres',
+            logicalBackup: 'path' in target ? { adapter: target.adapter, path: target.path } : { adapter: target.adapter } }],
+        restoreTargets: [target] };
 }
 
 type BackupDestinationPreparation = Readonly<{
@@ -418,6 +430,13 @@ export async function prepareOwnServerBackupRunOperandsForHost(input: BackupDest
     }]) };
 }
 
+/** The one database a failed migration can be undone in: the first PostgreSQL one the backup setup names. */
+function selectPreMigrationBackupSource(configuration: DeploymentBackupConfigurationV1,
+    data: NonNullable<DeploymentEnvironmentContentV1['template']>['data']) {
+    return configuration.sources.find(source => source.kind === 'dump'
+        && data?.find(row => row.service === source.service)?.logicalBackup?.adapter === 'postgres-v1');
+}
+
 /** Canonical P45 pre-migration backup owner & support check using non-secret Environment metadata only.
  * Never opens the destination, reads vault credentials, or widens protected binding access. */
 export function resolveOwnServerPreMigrationBackupReview(input: Readonly<{
@@ -433,7 +452,7 @@ export function resolveOwnServerPreMigrationBackupReview(input: Readonly<{
         if (!configuration) return { ok: false as const, reason: 'no_backup_configuration' as const };
         if ('notNeeded' in configuration) return { ok: false as const, reason: 'backup_not_needed' as const };
         if (configuration.ownership.environmentId !== input.environmentId) return { ok: false as const, reason: 'unsupported_data_owner' as const };
-        const source = configuration.sources.find(entry => entry.kind === 'dump');
+        const source = selectPreMigrationBackupSource(configuration, input.data);
         if (!source) return { ok: false as const, reason: 'unsupported_data_owner' as const };
         const data = input.data?.find(row => row.service === source.service);
         if (data?.logicalBackup?.adapter !== 'postgres-v1'
@@ -465,8 +484,9 @@ export async function prepareOwnServerPreMigrationBackupOperandsForHost(input: B
     const prepared = await prepareOwnServerBackupRunOperandsForHost(input);
     try {
         if (!('destinations' in prepared)) return refuse('unsupported_action');
-        const source = prepared.configuration.sources.find(source => source.kind === 'dump');
-        const destination = prepared.destinations.find(target => target.service === source?.service);
+        const source = selectPreMigrationBackupSource(prepared.configuration, input.data);
+        if (!source) return refuse('unsupported_action');
+        const destination = prepared.destinations.find(target => target.service === source.service);
         if (!destination) throw new PluginError({ code: 'secret_missing', message: 'The configured database binding is unavailable' });
         if (destination.adapter !== 'postgres-v1') return refuse('unsupported_action');
         return { ...prepared, destination };

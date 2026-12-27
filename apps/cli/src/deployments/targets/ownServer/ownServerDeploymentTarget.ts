@@ -52,6 +52,7 @@ export type OwnServerDeploymentReview = Readonly<{
     inputBasis: OwnServerDeploymentInputBasisV1;
     reviewedEffect: JsonValue;
     runtimePlatform: string;
+    defaultUiConfirmation?: false;
 }>;
 /** Host-only child references. The receiving transport derives authority from
  * the existing parent operation and opens all content at its canonical reader. */
@@ -210,7 +211,7 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
         /** Lazy use of this acquisition's captured destination and P42 bindings. */
         preparePreMigrationBackupOperands?(options?: Readonly<{ vaultOperation?: 'read' }>):
             Promise<import('./backupDestination').OwnServerPreMigrationBackupOperandsForHost>;
-        prepareBackupRepositoryOperands?(options?: Readonly<{ vaultOperation?: 'read' | 'prune' }>): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost>;
+        prepareBackupRepositoryOperands?(options?: Readonly<{ vaultOperation?: 'read' | 'backup' | 'prune' }>): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost>;
         prepareBackupRunOperands?(): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost
             | import('./backupDestination').OwnServerBackupRunOperandsForHost>;
         /** Explicit Source/workspace physical custody witness with the local installed-runtime guard. */

@@ -108,6 +108,8 @@ export type ManagedPostgresBackupPortForHost = Readonly<{
         operationKind: string;
         vaultOperation: 'read' | 'backup' | 'prune';
         repository?: Pick<ResticAccessV1, 'repository' | 's3'>;
+        /** Opened inside another repository session of the same operation, which already holds the project. */
+        nested?: true;
         context: ActionExecutorContext;
         signal: AbortSignal;
     }>, effect: (session: ManagedPostgresBackupRepositorySession) => Promise<T>): Promise<T>;
@@ -498,17 +500,20 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
         if (!retained || !('configuration' in retained)
             || retained.prepared.destination.adapter !== 'managed-postgres-v1') refuse('stale_input');
         const destination = retained.prepared.destination;
+        const repositoryInput = { environment, targetLinkId: actionInput.targetLinkId, operationId,
+            operationKind: 'deployments.backups.restore', context, signal };
+        // The recorded repository is only read. The safety copy goes where this Environment's backups go now.
         const confirm = () => port.withRepository({
-            environment,
-            targetLinkId: actionInput.targetLinkId,
+            ...repositoryInput,
             configuration: sourceConfiguration,
-            operationId,
-            operationKind: 'deployments.backups.restore',
-            vaultOperation: 'backup',
+            vaultOperation: 'read',
             repository: retained.prepared.repository,
-            context,
-            signal,
-        }, async session => confirmDeploymentRestoreV1({
+        }, session => port.withRepository({
+            ...repositoryInput,
+            configuration: destinationConfiguration,
+            vaultOperation: 'backup',
+            nested: true,
+        }, async safetySession => confirmDeploymentRestoreV1({
             prepare: retained.prepared,
             source: retained.prepared.source,
             sourceFormat: retained.prepared.sourceFormat,
@@ -518,15 +523,15 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
             runProtectedStage: effect => effect(),
             safetyBackup: {
                 environmentId: destination.environmentId,
-                configuration: sourceConfiguration,
+                configuration: destinationConfiguration,
                 data: [{ engine: 'postgres', service: actionInput.targetLinkId, logicalBackup: { adapter: 'postgres-v1' } }],
                 restoreTargets: [{ service: actionInput.targetLinkId, adapter: 'postgres-v1', database: pg.database }],
-                access: session.access,
-                signal: session.signal,
+                access: safetySession.access,
+                signal: safetySession.signal,
                 async execute(resticRequest, source) {
-                    if (!source) return session.executeRestic(resticRequest);
+                    if (!source) return safetySession.executeRestic(resticRequest);
                     if (source.kind !== 'dump' || source.service !== actionInput.targetLinkId) refuse('unsupported_action');
-                    return captureManagedPostgresArchive(session, connection, pg, resticRequest);
+                    return captureManagedPostgresArchive(safetySession, connection, pg, resticRequest);
                 },
             },
             execute: async (req: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> => {
@@ -553,7 +558,7 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
                 }
                 return refuse('unsupported_action');
             },
-        }));
+        })));
         return await input.settleConfirm({ operationId, configRevision: sourceConfiguration.configRevision }, confirm);
     } finally {
         await settleDeploymentCleanup('managed_postgres_ca_cleanup', () => pg.dispose(), 'deployment.restore.cleanup');
@@ -662,7 +667,7 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                 await settleDeploymentCleanup('managed_postgres_endpoint_registry_lease', () => lease?.release(), 'deployment.backup.cleanup');
             }
         },
-        async withRepository({ environment, targetLinkId, configuration, operationId, operationKind, vaultOperation, repository, context, signal }, effect) {
+        async withRepository({ environment, targetLinkId, configuration, operationId, operationKind, vaultOperation, repository, nested, context, signal }, effect) {
             const installation = readInstallationIdentityIfExistsSync();
             if (!installation || installation.installationId !== host.installationId || !host.acquirePluginRuntimeRegistryLease) refuse('unsupported_action');
             let lease: Awaited<ReturnType<NonNullable<typeof host.acquirePluginRuntimeRegistryLease>>> | undefined;
@@ -719,6 +724,7 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                     environmentInstanceId: identity.environmentInstanceId,
                     projectName: identity.projectName,
                     operation: { operationId, kind: operationKind, signal },
+                    ...(nested ? { keys: [] } : {}),
                     runtime: { exec: resolvedNative.exec, nativeIo: resolvedNative.nativeIo, settleNative: resolvedNative.settleNative },
                     prepareDestination: async nativeSignal => {
                         const operands = await prepareOwnServerBackupRepositoryOperandsForHost({

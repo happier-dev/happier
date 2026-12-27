@@ -179,7 +179,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
         })).rejects.toMatchObject({ code: 'database_connection_unavailable' });
     });
 
-    it.each(['entire database', 'project scope'] as const)('backs up, verifies, and restores %s using stdin for the password', async scope => {
+    it.each(['entire database', 'project scope', 'a newer destination'] as const)('backs up, verifies, and restores %s using stdin for the password', async scope => {
         await withTempDir('managed-pg-backup-', async root => {
             const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -212,6 +212,9 @@ describe('managed PostgreSQL portable backup & restore', () => {
             let accessNotRestored: readonly string[] = [];
             let databaseReachable = true;
             const storedDumps = new Map<string, Buffer>();
+            const repositoryOf = new Map<string, string>();
+            // The recorded repository takes no new backup any more, like a Vault that lapsed or is full.
+            let recordedIsReadOnly = false;
             const pgCalls: Array<{ tool: 'pg_dump' | 'pg_restore'; argv: readonly string[]; env: Readonly<Record<string, string>>; passLine: string }> = [];
 
             const operations: Array<{ snapshot: ActionOperationSnapshotV1; input: Record<string, unknown> }> = [];
@@ -240,10 +243,14 @@ describe('managed PostgreSQL portable backup & restore', () => {
                             ...(includeBackupScope ? archiveScope : {}),
                         };
                     },
-                    async withRepository({ configuration }, effect) {
+                    async withRepository({ configuration, vaultOperation, repository: recorded }, effect) {
+                        const repository = recorded?.repository ?? `s3:https://s3.test/${String(configuration.config.bucket)}`;
+                        if (recordedIsReadOnly && vaultOperation === 'backup' && repository.endsWith('/test-backups')) {
+                            throw Object.assign(new Error('vault_quota_exceeded'), { code: 'vault_quota_exceeded' });
+                        }
                         return effect({
                             access: {
-                                repository: 's3:https://s3.test/test-backups',
+                                repository,
                                 passwordFilePath: '/run/happier/backup/password',
                                 credentialFiles: [],
                                 environmentVariableNames: [],
@@ -264,7 +271,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
                                 if (argv.includes('snapshots')) {
                                     return {
                                         kind: 'completed', exitCode: 0, stdoutTruncated: false,
-                                        stdout: JSON.stringify([...storedDumps.keys()].filter((id, _index, ids) => !ids.some(each => argv.includes(each)) || argv.includes(id)).map(id => ({
+                                        stdout: JSON.stringify([...storedDumps.keys()].filter(id => repositoryOf.get(id) === repository).filter((id, _index, ids) => !ids.some(each => argv.includes(each)) || argv.includes(id)).map(id => ({
                                             id, tree: trees.get(id), hostname: `happier-env-${environment.environment.id}`,
                                             time: '2026-12-12T20:00:00Z',
                                             paths: [`/${targetLinkId}.dump`],
@@ -284,12 +291,14 @@ describe('managed PostgreSQL portable backup & restore', () => {
                             async executePgDumpToRestic({ argv, env, pgPassLine, resticRequest }) {
                                 pgCalls.push({ tool: 'pg_dump', argv, env, passLine: Buffer.from(pgPassLine).toString() });
                                 expect(resticRequest.argv).toContain('backup');
+                                expect(vaultOperation).toBe('backup');
                                 if (refuseSafetyDump) return {
                                     kind: 'completed', exitCode: 0, stdout: '', stdoutTruncated: false,
                                     producer: { exitCode: 1, checksumSha256: dumpChecksum },
                                 };
                                 const snapshotId = [...trees.keys()].find(id => !storedDumps.has(id))!;
                                 storedDumps.set(snapshotId, databasePayload);
+                                repositoryOf.set(snapshotId, repository);
                                 return {
                                     kind: 'completed', exitCode: 0, stdoutTruncated: false,
                                     stdout: JSON.stringify({
@@ -409,6 +418,11 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 history: { entries: [{ operationId: 'op-backup-1',
                 ...(postgresScope ? { excludedPostgresSchemas: postgresScope.excludedSchemas } : {}),
             }] } });
+
+            if (scope === 'a newer destination') {
+                recordedIsReadOnly = true;
+                environment.content.backup = { ...backupConfig(environment.environment.id, targetLinkId), config: { bucket: 'newer-backups' } };
+            }
 
             // 2. Prepare restore on managed PostgreSQL link
             const prepareInput = {
@@ -547,6 +561,13 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 return result;
             };
             settle('op-confirm-1', { ...confirmInput, prepareOperationId: 'op-prepare-2' }, confirmed);
+            if (scope === 'a newer destination') {
+                expect(repositoryOf.get(safetySnapshotId)).toBe('s3:https://s3.test/newer-backups');
+                expect(await offered()).toEqual({ [safetySnapshotId]: 'op-confirm-1' });
+                expect(await restoreCopy('op-confirm-1', 'back')).toMatchObject({ kind: 'restored' });
+                expect(databasePayload).toEqual(latePayload);
+                return;
+            }
             expect(await offered()).toEqual({ [SNAPSHOT_ID]: 'op-backup-1', [safetySnapshotId]: 'op-confirm-1' });
 
             failPgRestore = true;

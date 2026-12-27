@@ -245,6 +245,16 @@ describe('own-server deployment review reference changes', () => {
         expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview(unsupported.base)))
             .toHaveProperty('preMigrationBackup', { status: 'unavailable', reason: 'unsupported_data_owner' });
 
+        // Another database listed first doesn't hide the PostgreSQL one behind it.
+        const documentsFirst = makeCase();
+        const documentsBackup = documentsFirst.environment.content.backup;
+        if (!documentsBackup || 'notNeeded' in documentsBackup) throw new Error('Expected configured backups');
+        documentsBackup.sources.unshift({ kind: 'dump', sourceId: 'documents', service: 'documents', consistency: 'logical' });
+        documentsFirst.environment.content.template!.data!.unshift({ engine: 'mongo', service: 'documents',
+            logicalBackup: { adapter: 'mongo-v1', database: 'MONGO_NAME' } });
+        expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview(documentsFirst.base)))
+            .toHaveProperty('preMigrationBackup', { status: 'available', service: 'db', adapter: 'postgres-v1' });
+
         // Missing required binding: unavailable.
         const missingBinding = makeCase();
         missingBinding.inputBasis = { ...missingBinding.inputBasis, bindings: [] };

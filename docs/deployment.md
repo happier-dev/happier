@@ -5244,6 +5244,12 @@ be present. When some login access differs from before the restore, it returns
 `recoveryRequired` with `restore_snapshot_incomplete` and names the differences
 in `accessNotRestored`.
 
+A restore only reads the repository its backup was recorded in. The safety backup
+goes to the Environment's present backup destination and holds exactly the data that
+is replaced, whichever sources the backup setup lists; without a present destination a
+restore over existing data is refused with `backup_required`. The backup before a migration saves every
+configured database, and its automatic way back is the first PostgreSQL one.
+
 A preparation's safety backup is itself a restore point: Inventory and Restore
 read it from the retained preparation, with that preparation's operation as its
 `backupOperationId`. It is never the last successful backup and never counts
