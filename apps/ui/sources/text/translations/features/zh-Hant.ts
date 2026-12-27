@@ -5232,6 +5232,7 @@ const browserPresenceTranslations = { 'zh-Hant': {
         closedUnanswered: '分頁已關閉。其所在機器沒有回應，頁面可能仍在那裡開啟。',
         checkAgain: '再次檢查',
         pausedUntilHandBack: ({ agent }) => `在你交還控制之前，${agent} 會暫停`,
+        handBackFailed: '未能交還控制',
         handBack: '交還',
         stream: {
             connectingTitle: ({ agent }) => `正在連線到 ${agent} 的瀏覽器`,

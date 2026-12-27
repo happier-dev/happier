@@ -185,6 +185,19 @@ describe('BrowserShellPresence daemon takeover', () => {
         expect(screen.findHostByTestId('p-hand-back')).toBeTruthy();
     });
 
+    it('says that a hand back did not work, and hands back when the person tries again', async () => {
+        rpc.mockReset();
+        const answer = (result: object) => ({ protocolVersion: 1, result: { v: 1, commandId: 'back', adapterKind: 'chromiumSidecar', ...result } });
+        rpc.mockResolvedValueOnce(answer({ status: 'failed', error: { code: 'adapter_unavailable', message: 'Browser input is still settling.' } }));
+        const screen = await renderScreen(<Surface currentView={view('human', 5)} />);
+        await screen.pressByTestIdAsync('p-hand-back');
+        expect(screen.getTextContent().split('browserPresence.handBackFailed')).toHaveLength(2);
+        rpc.mockResolvedValue(answer({ status: 'dispatched', events: [] }));
+        await screen.pressByTestIdAsync('p-hand-back');
+        expect(rpc).toHaveBeenCalledTimes(2);
+        expect(screen.getTextContent()).not.toContain('browserPresence.handBackFailed');
+    });
+
     it('does not take control or hand back when the existing Action policy refuses UI admission', async () => {
         rpc.mockReset();
         const screen = await renderScreen(<Surface currentView={view('agent', 4)} enabled={false} />);

@@ -5347,6 +5347,7 @@ const browserPresenceTranslations = { fr: {
         closedUnanswered: 'Onglet fermé. Sa machine n’a pas répondu, la page y est peut-être encore ouverte.',
         checkAgain: 'Vérifier à nouveau',
         pausedUntilHandBack: ({ agent }) => `${agent} est en pause jusqu’à ce que tu rendes la main`,
+        handBackFailed: 'Impossible de rendre la main',
         handBack: 'Rendre la main',
         stream: {
             connectingTitle: ({ agent }) => `Connexion au navigateur de ${agent}`,

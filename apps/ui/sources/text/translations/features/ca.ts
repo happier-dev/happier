@@ -5312,6 +5312,7 @@ const browserPresenceTranslations = { ca: {
         closedUnanswered: 'S’ha tancat la pestanya. La seva màquina no ha respost, així que la pàgina encara hi pot estar oberta.',
         checkAgain: 'Torna-ho a comprovar',
         pausedUntilHandBack: ({ agent }) => `${agent} està en pausa fins que li tornis el control`,
+        handBackFailed: 'No s’ha pogut tornar el control',
         handBack: 'Torna el control',
         stream: {
             connectingTitle: ({ agent }) => `Connectant amb el navegador de ${agent}`,

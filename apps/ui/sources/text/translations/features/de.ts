@@ -5324,6 +5324,7 @@ const browserPresenceTranslations = { de: {
         closedUnanswered: 'Tab geschlossen. Der zugehörige Rechner hat nicht geantwortet, die Seite ist dort möglicherweise noch geöffnet.',
         checkAgain: 'Erneut prüfen',
         pausedUntilHandBack: ({ agent }) => `${agent} pausiert, bis du zurückgibst`,
+        handBackFailed: 'Zurückgeben hat nicht geklappt',
         handBack: 'Zurückgeben',
         stream: {
             connectingTitle: ({ agent }) => `Verbindung zum Browser von ${agent}`,

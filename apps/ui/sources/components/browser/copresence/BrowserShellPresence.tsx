@@ -183,8 +183,22 @@ export function BrowserShellPresence(props: Readonly<{
         const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
         return { status: dispatched.success && dispatched.data.status === 'dispatched' ? 'accepted' : 'failed' };
     }, [nowMs, props.onCommand, view.viewId, viewKey]);
+    // A refused hand back leaves the person in control, so its reason stands until they try again or control moves.
+    const [handBackFailure, setHandBackFailure] = React.useState<Readonly<{ reason: string | null }> | null>(null);
+    const personControls = presence.kind === 'human';
+    React.useEffect(() => { if (!personControls) setHandBackFailure(null); }, [personControls]);
     const handBack = React.useCallback(() => {
-        void props.onCommand?.({ kind: 'handBack', commandId: `hand-back:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
+        setHandBackFailure(null);
+        void (async () => {
+            const result = await props.onCommand?.({ kind: 'handBack', commandId: `hand-back:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
+            if (result?.ok) {
+                const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
+                if (dispatched.success && dispatched.data.status === 'dispatched') return;
+            }
+            const title = t('browserPresence.handBackFailed');
+            const reason = !result || result.ok ? title : presentActionExecutionFailure(result, title, { closedCodesOnly: true }).reason;
+            setHandBackFailure({ reason: reason === title ? null : reason });
+        })();
     }, [nowMs, props.onCommand, view.viewId, viewKey]);
     const canControl = Boolean(props.onCommand) && (daemonOwned || controlService !== null);
     const checkAgain = React.useCallback(async () => {
@@ -203,10 +217,12 @@ export function BrowserShellPresence(props: Readonly<{
     const otherViewerControls = presence.kind === 'human' && props.viewerControlling === false;
     const controls = React.useMemo(() => ({
         ...(otherViewerControls ? { humanTitle: t('browserPresence.interaction.otherViewerTitle'),
-            humanDetail: t('browserPresence.interaction.otherViewerDetail') } : {}),
+            humanDetail: t('browserPresence.interaction.otherViewerDetail') }
+            : handBackFailure ? { humanTitle: t('browserPresence.handBackFailed'),
+                ...(handBackFailure.reason ? { humanDetail: handBackFailure.reason } : {}) } : {}),
         onTakeControl: canControl ? takeControl : undefined,
         onHandBack: canControl && !otherViewerControls ? handBack : undefined,
-    }), [canControl, handBack, otherViewerControls, takeControl]);
+    }), [canControl, handBack, handBackFailure, otherViewerControls, takeControl]);
 
     // The Session viewer draws who acts below the picture and moves by the picture while it is only
     // watched; this leaf stays the one owner of the takeover it hands over.

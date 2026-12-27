@@ -5211,6 +5211,7 @@ const browserPresenceTranslations = { 'zh-Hans': {
         closedUnanswered: '标签页已关闭。其所在机器没有响应，页面可能仍在那里打开。',
         checkAgain: '再次检查',
         pausedUntilHandBack: ({ agent }) => `在你交还控制之前，${agent} 会暂停`,
+        handBackFailed: '未能交还控制',
         handBack: '交还',
         stream: {
             connectingTitle: ({ agent }) => `正在连接 ${agent} 的浏览器`,

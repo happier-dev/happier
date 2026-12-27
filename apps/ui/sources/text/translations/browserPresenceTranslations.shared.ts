@@ -43,6 +43,7 @@ export type BrowserPresenceTranslations = Readonly<{
     closedUnanswered: string;
     checkAgain: string;
     pausedUntilHandBack: (params: AgentParams) => string;
+    handBackFailed: string;
     /** A takeover interrupted an agent action whose effect could not be confirmed. */
     lastActionMayHaveLanded: string;
     handBack: string;
@@ -196,6 +197,7 @@ export const browserPresenceTranslationsEnglish = { en: {
         closedUnanswered: 'Tab closed. Its machine didn’t answer, so the page may still be open there.',
         checkAgain: 'Check again',
         pausedUntilHandBack: ({ agent }) => `${agent} is paused until you hand back`,
+        handBackFailed: 'Couldn’t hand back',
         handBack: 'Hand back',
         stream: {
             connectingTitle: ({ agent }) => `Connecting to ${agent}’s browser`,

@@ -5336,6 +5336,7 @@ const browserPresenceTranslations = { pl: {
         closedUnanswered: 'Karta zamknięta. Jej maszyna nie odpowiedziała, więc strona może być tam nadal otwarta.',
         checkAgain: 'Sprawdź ponownie',
         pausedUntilHandBack: ({ agent }) => `${agent} czeka, aż oddasz sterowanie`,
+        handBackFailed: 'Nie udało się oddać sterowania',
         handBack: 'Oddaj',
         stream: {
             connectingTitle: ({ agent }) => `Łączenie z przeglądarką: ${agent}`,

@@ -5320,6 +5320,7 @@ const browserPresenceTranslations = { it: {
         closedUnanswered: 'Scheda chiusa. La sua macchina non ha risposto, quindi la pagina potrebbe essere ancora aperta lì.',
         checkAgain: 'Controlla di nuovo',
         pausedUntilHandBack: ({ agent }) => `${agent} è in pausa finché non restituisci il controllo`,
+        handBackFailed: 'Impossibile restituire il controllo',
         handBack: 'Restituisci',
         stream: {
             connectingTitle: ({ agent }) => `Connessione al browser di ${agent}`,

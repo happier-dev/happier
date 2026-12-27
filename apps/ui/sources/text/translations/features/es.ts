@@ -5207,6 +5207,7 @@ const browserPresenceTranslations = { es: {
         closedUnanswered: 'Pestaña cerrada. Su máquina no respondió, así que la página puede seguir abierta allí.',
         checkAgain: 'Volver a comprobar',
         pausedUntilHandBack: ({ agent }) => `${agent} está en pausa hasta que le devuelvas el control`,
+        handBackFailed: 'No se pudo devolver el control',
         handBack: 'Devolver',
         stream: {
             connectingTitle: ({ agent }) => `Conectando con el navegador de ${agent}`,

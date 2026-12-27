@@ -5306,6 +5306,7 @@ const browserPresenceTranslations = { pt: {
         closedUnanswered: 'Aba fechada. A máquina dela não respondeu, então a página ainda pode estar aberta lá.',
         checkAgain: 'Verificar de novo',
         pausedUntilHandBack: ({ agent }) => `${agent} fica em pausa até você devolver o controle`,
+        handBackFailed: 'Não foi possível devolver o controle',
         handBack: 'Devolver',
         stream: {
             connectingTitle: ({ agent }) => `Conectando ao navegador de ${agent}`,

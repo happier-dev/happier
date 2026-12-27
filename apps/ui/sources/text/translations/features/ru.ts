@@ -5346,6 +5346,7 @@ const browserPresenceTranslations = { ru: {
         closedUnanswered: 'Вкладка закрыта. Её машина не ответила, поэтому страница там может быть всё ещё открыта.',
         checkAgain: 'Проверить снова',
         pausedUntilHandBack: ({ agent }) => `${agent} ждёт, пока вы вернёте управление`,
+        handBackFailed: 'Не удалось вернуть управление',
         handBack: 'Вернуть',
         stream: {
             connectingTitle: ({ agent }) => `Подключение к браузеру ${agent}`,

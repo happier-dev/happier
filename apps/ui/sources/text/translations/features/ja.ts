@@ -5271,6 +5271,7 @@ const browserPresenceTranslations = { ja: {
         closedUnanswered: 'タブを閉じました。マシンから応答がなかったため、ページはまだそこで開いている可能性があります。',
         checkAgain: 'もう一度確認',
         pausedUntilHandBack: ({ agent }) => `操作を戻すまで ${agent} は一時停止します`,
+        handBackFailed: '操作を戻せませんでした',
         handBack: '操作を戻す',
         stream: {
             connectingTitle: ({ agent }) => `${agent} のブラウザに接続しています`,
