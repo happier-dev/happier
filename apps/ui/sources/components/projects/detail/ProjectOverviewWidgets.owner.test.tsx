@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema } from '@happier-dev/protocol/widgets';
-import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
+import { FriendsResponseSchema, UserProfileSchema, type UserProfile } from '@happier-dev/protocol/social/friends';
 
 import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -26,8 +26,11 @@ let ownerRead: Promise<void> | null = null;
 /** The Home's admitted access for the viewer: read-only by default, edit for a dashboard shared to edit. */
 let viewerAccess: 'view' | 'edit' | 'admin' | 'owner' = 'view';
 const ownerRequests: string[] = [];
+/** The Home's list of the viewer's friends. It is complete: a person it leaves out is no friend. */
+let friends: UserProfile[] = [];
 const runtime = installSessionPaneRuntimeTestHarness({ request: async (url, init) => {
     const path = new URL(String(url)).pathname;
+    if (path === '/v1/friends') return Response.json(FriendsResponseSchema.parse({ friends }));
     // People reads go through the batch owner (POST /v1/user/profiles), never a per-person GET.
     if (path === '/v1/user/profiles' && init?.method === 'POST') {
         const { ids } = JSON.parse(String(init.body)) as { ids: string[] };
@@ -51,10 +54,11 @@ const { ProjectDashboardIdentityLine } = await import('../overview/ProjectDashbo
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { useProjectDashboardOwner } = await import('../overview/useProjectDashboardOwner');
 const { createArtifactWithHeaderViaApi } = await import('@/sync/engine/artifacts/syncArtifacts');
-beforeEach(() => { artifacts.clear(); ownerRead = null; viewerAccess = 'view'; ownerRequests.length = 0; storage.setState({ users: {}, friends: {} }); });
+beforeEach(() => { artifacts.clear(); ownerRead = null; viewerAccess = 'view'; ownerRequests.length = 0; friends = []; storage.setState({ users: {}, friends: {} }); });
 
 it('keeps cached owner identity stable across unrelated people updates and never reads another Home’s cache', async () => {
-    storage.getState().applyFriends([owner]);
+    friends = [{ ...owner, status: 'friend' }];
+    storage.getState().applyFriends(friends);
     const hook = await renderHook(() => useProjectDashboardOwner(runtime.serverId, ownerAccountId));
     try {
         expect(hook.getCurrent()).toMatchObject({ accountId: ownerAccountId, displayName: 'Dashboard author' });
