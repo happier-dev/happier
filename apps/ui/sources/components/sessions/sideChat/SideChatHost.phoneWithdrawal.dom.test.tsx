@@ -80,7 +80,7 @@ import { ReportComposerBottomSheetHeightContext } from '@/components/sessions/ke
 function PaneFixture({ sessionId }: { sessionId: string }) {
     const reportHeight = React.useContext(ReportComposerBottomSheetHeightContext);
     return <div data-testid={`pane-${sessionId}`}>
-        <button data-testid="picker-open" onClick={() => reportHeight?.(422)}>Open picker</button>
+        <button data-testid="picker-open" onClick={() => reportHeight?.(300)}>Open picker</button>
         <button data-testid="picker-close" onClick={() => reportHeight?.(0)}>Close picker</button>
     </div>;
 }
@@ -124,10 +124,17 @@ describe('SideChatHost phone switcher withdrawal (F-R2)', () => {
 
             const sheet = container.querySelector<HTMLElement>('[data-testid="side-chat-sheet"]')!;
             const restingBottom = getComputedStyle(sheet).bottom;
+            const restingHeight = getComputedStyle(sheet).height;
+            const grips = () => sheet.querySelectorAll('[data-testid="side-chat-sheet-grabber"]').length;
+            expect(grips()).toBe(1);
             await act(async () => sheet.querySelector<HTMLButtonElement>('[data-testid="picker-open"]')!.click());
-            expect(getComputedStyle(sheet).bottom).toBe('422px');
+            expect(getComputedStyle(sheet).bottom).toBe('300px');
+            // L484: the chat keeps its height above the picker, and only the picker's own sheet has a grip.
+            expect(getComputedStyle(sheet).height).toBe(restingHeight);
+            expect(grips()).toBe(0);
             await act(async () => sheet.querySelector<HTMLButtonElement>('[data-testid="picker-close"]')!.click());
             expect(getComputedStyle(sheet).bottom).toBe(restingBottom);
+            expect(grips()).toBe(1);
 
             // Open the phone switcher: sheet stays mounted (detent/draft retained) but withdraws visibility & focus.
             await act(async () => {

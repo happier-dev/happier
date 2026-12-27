@@ -1254,17 +1254,19 @@ const SideChatPhoneFrame = React.memo(function SideChatPhoneFrame(props: React.P
         else setLarge(change === 'large');
     }, [onMinimize]);
     const geometry = useAnimatedStyle(() => {
-        const bottomObstruction = Math.max(keyboardHeightLive.value, composerBottomSheetHeight);
+        const keyboardHeight = keyboardHeightLive.value;
+        const bottomObstruction = Math.max(keyboardHeight, composerBottomSheetHeight);
         const bottom = bottomObstruction > 0 ? bottomObstruction : Math.max(safeAreaBottom, bottomChrome);
-        return { bottom, height: Math.min(height * (large || bottomObstruction > 0 ? SHEET_LARGE : SHEET_MEDIUM),
+        return { bottom, height: Math.min(height * (large || keyboardHeight > 0 ? SHEET_LARGE : SHEET_MEDIUM),
             Math.max(0, height + safeAreaBottom - bottom)) };
     }, [bottomChrome, composerBottomSheetHeight, height, keyboardHeightLive, large, safeAreaBottom]);
     return <NativeBackLayerBoundary active={!props.withdrawn} onRequestClose={large ? () => changeDetent('medium') : props.onBack} forwardInputBack>
         <Animated.View style={[styles.sheet, geometry, props.withdrawn ? styles.withdrawn : null]} testID="side-chat-sheet">
             {/* Nondimming (OF-5): the page above stays visible and live while the sheet is up. */}
             <SideChatWindowSurface shape="sheet" focused>
-                <SideChatSheetGrabber large={large}
-                    sheetHeightPx={height * (large ? SHEET_LARGE : SHEET_MEDIUM)} onChange={changeDetent} />
+                {/* The composer's own sheet (emoji) stands under the chat with its grip: one grip at a time. */}
+                {composerBottomSheetHeight > 0 ? null : <SideChatSheetGrabber large={large}
+                    sheetHeightPx={height * (large ? SHEET_LARGE : SHEET_MEDIUM)} onChange={changeDetent} />}
                 {props.children}
             </SideChatWindowSurface>
         </Animated.View>
