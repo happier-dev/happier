@@ -58,6 +58,7 @@
  * `apps/cli/AGENTS.md` ("Generated bundled-plugin artifacts") owns this rule;
  * this note points at it rather than restating a second copy.
  */
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readIndexedBundledDeclarationManifest } from '../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import '../../../../packages/cli-common/registerSourceRuntime.mjs';
 import { createHash } from 'node:crypto';
@@ -165,7 +166,7 @@ import { renderRetainedUiBundledPluginEntriesTs } from './bundledPlugins/retaine
 import { renderBundledBrandAssetsTs } from './bundledPlugins/brandAssets.ts';
 import {
   renderBundledVoiceEntriesTs,
-  renderRetainedBundledVoiceEntriesTs,
+  readPublishedBundledVoicePresentations,
   renderBundledVoiceSelectionOptionsTs,
   renderBundledVoiceRuntimeEntriesTs,
 } from './bundledPlugins/voice.ts';
@@ -3860,9 +3861,23 @@ export async function publishBundledPluginSemanticProjection(
         ? resolveSelectedBundledPluginPackageNames(bundledPluginPackageNames, options.workspaceNames)
         : undefined,
   );
+  const { uiOutPath, uiVoiceEntriesOutPath } = resolveGeneratorHostProjectionOutPaths(options.rootDir);
+  const retainedVoice = !options.targetOwnedOnly && existsSync(uiVoiceEntriesOutPath)
+    ? readPublishedBundledVoicePresentations(readFileSync(uiVoiceEntriesOutPath, 'utf8'), uiVoiceEntriesOutPath)
+    : undefined;
+  // Full publication admits new UI providers together with their presentation.
+  // Scoped and aggregate writes can refresh the already-published providers.
+  const voicePackages = options.targetOwnedOnly ? [] : pluginPackages.map(entry => {
+    if (!isBundledFirstPartyVoicePackageId(entry.pluginPackageId)) return entry;
+    const { contributes } = entry.manifest;
+    const voiceProviders = contributes.voiceProviders.filter(provider => retainedVoice?.providerIds.has(
+      buildQualifiedPluginContributionKey({ pluginId: entry.pluginId, localId: provider.id }),
+    ));
+    return { ...entry, manifest: { ...entry.manifest, contributes: { ...contributes, voiceProviders } } };
+  });
   const voiceProjection = options.targetOwnedOnly ? { sources: [] } : await collectBundledFirstPartyVoiceProjectionSources(
     options.rootDir,
-    pluginPackages.filter((entry) => !runtimeFailures.some((failure) => failure.packageName === entry.packageName)),
+    voicePackages.filter((entry) => !runtimeFailures.some((failure) => failure.packageName === entry.packageName)),
     false,
     new Set(),
     selectedPackageNames,
@@ -3870,7 +3885,6 @@ export async function publishBundledPluginSemanticProjection(
   const voiceRuntimeOutputs = options.targetOwnedOnly ? [] : renderBundledVoiceRuntimeProjectionOutputs(
     options.rootDir, voiceProjection.sources, runtimeFailures, options.mode,
   );
-  const { uiOutPath, uiVoiceEntriesOutPath } = resolveGeneratorHostProjectionOutPaths(options.rootDir);
   const uiTranslationOutputs = options.targetOwnedOnly ? [] : renderBundledPluginTranslationOutputs(pluginPackages, options.rootDir);
   const uiDeclarationOutputs = [];
   if (!options.targetOwnedOnly && existsSync(uiOutPath)) {
@@ -3878,14 +3892,14 @@ export async function publishBundledPluginSemanticProjection(
       readFileSync(uiOutPath, 'utf8'), pluginPackages, uiOutPath,
     ) });
   }
-  if (!options.targetOwnedOnly && existsSync(uiVoiceEntriesOutPath)) {
+  if (retainedVoice) {
     // Runtime failures do not withdraw admitted semantic membership. Presentation
     // leaves and Protocol selection options remain the last published facts.
-    const voiceDeclarations = pluginPackages.flatMap(entry => isBundledFirstPartyVoicePackageId(entry.pluginPackageId)
+    const voiceDeclarations = voicePackages.flatMap(entry => isBundledFirstPartyVoicePackageId(entry.pluginPackageId)
       ? [{ manifest: entry.manifest, pluginPackageId: entry.pluginPackageId, presentations: [] }]
       : []);
-    uiDeclarationOutputs.push({ outPath: uiVoiceEntriesOutPath, out: renderRetainedBundledVoiceEntriesTs(
-      readFileSync(uiVoiceEntriesOutPath, 'utf8'), voiceDeclarations, uiVoiceEntriesOutPath,
+    uiDeclarationOutputs.push({ outPath: uiVoiceEntriesOutPath, out: renderBundledVoiceEntriesTs(
+      voiceDeclarations, retainedVoice.statement,
     ) });
   }
 
