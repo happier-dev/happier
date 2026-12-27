@@ -829,7 +829,9 @@ Machine refuses a check, the host keeps completed Account theme observations
 in the Action failure’s `details.partialUpdateCheck` and reports the Machine’s
 original error code.
 A selected Project filters the Updates list through the same inventory adapters
-as Store Installed. The badge counts across Projects.
+as Store Installed. Browser extension inventory and copied document checks run in
+the all-Projects view. The badge includes copies and keeps its last settled count
+while a Project is selected.
 The Store's passive column/phone count projects the same held Updates review
 entries only after a complete check and complete inventory coverage. Before a
 check or after an unchecked/failed result, the count is unknown. Its transient

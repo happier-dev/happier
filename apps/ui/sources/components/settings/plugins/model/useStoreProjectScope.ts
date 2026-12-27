@@ -12,9 +12,13 @@ import { readStoreProjectRoute, storeProjectRouteParams } from './pluginsSurface
 /** Admission is over the current Account's held census, never a fetch or a remembered selection. */
 export function resolveStoreProjectRef(project: QualifiedProjectKeyV1 | null, rows: ProjectAccountRowsSnapshot | null,
     scope: ServerAccountScope | null) {
-    if (!project || !scope || !areServerAccountScopesEqual(rows?.scope, scope)
-        || !areServerProfileIdentifiersEquivalent(project.serverId, scope.serverId)) return null;
-    return readProjectAccountWorkspaceRefs({ projectAccountRows: rows })?.find(candidate =>
+    if (!project || !scope || !areServerProfileIdentifiersEquivalent(project.serverId, scope.serverId)) return null;
+    if (!rows) return undefined;
+    if (!areServerAccountScopesEqual(rows.scope, scope)) return null;
+    const refs = readProjectAccountWorkspaceRefs({ projectAccountRows: rows });
+    // A cold route is still resolving until the Account's census answers.
+    if (!refs && (rows.status === 'idle' || rows.status === 'loading')) return undefined;
+    return refs?.find(candidate =>
         areServerProfileIdentifiersEquivalent(candidate.serverId, project.serverId)
         && projectWorkspaceRefV1(candidate).projectKey === project.projectKey) ?? null;
 }
@@ -22,7 +26,7 @@ export function resolveStoreProjectRef(project: QualifiedProjectKeyV1 | null, ro
 export function useAdmittedStoreProject(project: QualifiedProjectKeyV1 | null) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const ref = useProjectAccountRows(rows => resolveStoreProjectRef(project, rows, lifetime?.isCurrent() ? lifetime.scope : null), project !== null);
-    return React.useMemo(() => ({ project: ref ? projectWorkspaceRefV1(ref) : null, workspaceRef: ref }), [ref]);
+    return React.useMemo(() => ({ project: ref ? projectWorkspaceRefV1(ref) : null, workspaceRef: ref ?? null, projectPending: ref === undefined }), [ref]);
 }
 
 /** Route-owned scope. Every reader uses the same decoder and current Account admission. */

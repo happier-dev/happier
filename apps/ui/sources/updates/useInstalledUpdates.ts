@@ -9,14 +9,16 @@ import { useStoreUpdates } from '@/components/store/updates/useStoreUpdates';
 import { useRegistryUpdateCheck, type RegistryUpdateCheckState } from '@/registries/useRegistryUpdateCheck';
 
 const NO_REFRESH = () => {};
+const UNPRESENTED = { presented: false } as const;
 
-function useUpdateInventory(query: StoreInstalledInput, presented: boolean, admitted: ReturnType<typeof useInstalledScope>) {
+function useUpdateInventory(query: StoreInstalledInput, presented: boolean, admitted: ReturnType<typeof useInstalledScope>,
+    includeBrowserExtensions = true) {
     const demand = React.useMemo(() => ({ presented }), [presented]);
     const app = storeKinds.app.useInstalled(query, demand, admitted);
     const mcpServer = storeKinds.mcpServer.useInstalled(query, demand, admitted);
     const skill = storeKinds.skill.useInstalled(query, demand, admitted);
     const agent = storeKinds.agent.useInstalled(query, demand, admitted);
-    const browserExtension = storeKinds.browserExtension.useInstalled(query, demand, admitted);
+    const browserExtension = storeKinds.browserExtension.useInstalled(query, includeBrowserExtensions ? demand : UNPRESENTED, admitted);
     const plugin = storeKinds.plugin.useInstalled(query, demand, admitted);
     const theme = storeKinds.theme.useInstalled(query, demand, admitted);
     const rows = React.useMemo(() => [...app.rows, ...mcpServer.rows, ...agent.rows, ...skill.rows, ...browserExtension.rows, ...plugin.rows, ...theme.rows],
@@ -88,7 +90,7 @@ export function useStoreInstalledUpdates(query: StoreInstalledInput, presented: 
     const admitted = useInstalledScope(query);
     const unfilteredQuery = React.useMemo(() => ({ scope: query.scope, machine: query.machine, projectKey: null }), [query.scope, query.machine]);
     const hasProject = query.projectKey !== null;
-    const unfiltered = useUpdateInventory(unfilteredQuery, presented, admitted);
+    const unfiltered = useUpdateInventory(unfilteredQuery, presented, admitted, !hasProject);
     const scoped = useUpdateInventory(query, presented && hasProject, admitted);
     const checks = useUpdateChecks(query.scope, presented, externalActionTarget, unfiltered, hasProject ? scoped : undefined);
     const allUpdates = useInventoryUpdateView(unfiltered, checks.check);

@@ -37,7 +37,7 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
     }) : NO_COPIES, [artifacts]);
 
     const [state, setState] = React.useState(() => ({ scopeKey, ...NOT_CHECKED }));
-    const { checking, checked } = state.scopeKey === scopeKey ? state : NOT_CHECKED;
+    const { checking, checked } = presented && state.scopeKey === scopeKey ? state : NOT_CHECKED;
     const { execute, isCurrent } = execution;
     const checkNow = React.useCallback(async () => {
         if (!copies.length) return;

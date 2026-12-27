@@ -62,10 +62,11 @@ export function StoreUpdatesScreen(): React.ReactNode {
   const scope = useAccountSettingsScope();
   const focused = useOptionalScreenIsFocused() !== false;
   const layoutPresented = useLayoutPresentationActive();
-  const presented = focused && layoutPresented;
+  const { project, projectPending } = useStoreProjectScope();
+  const presented = focused && layoutPresented && !projectPending;
   // The execution Machine can carry an Account-wide check. Only an explicit Machine scopes the inventory.
   const selectedMachine = useStoreMachineScope(false);
-  const projectKey = useStoreProjectScope().project?.projectKey ?? null;
+  const projectKey = project?.projectKey ?? null;
   const externalActionTarget = useStoreActionTarget(undefined, false, scope ?? undefined);
   const query = React.useMemo<StoreInstalledInput>(
     () => ({ scope, machine: selectedMachine ? { serverIdentityId: selectedMachine.serverId, machineId: selectedMachine.machineId } : null, projectKey }),
@@ -73,10 +74,12 @@ export function StoreUpdatesScreen(): React.ReactNode {
   );
   const { view, globalCount, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme } =
     useStoreInstalledUpdates(query, presented, externalActionTarget);
-  const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), presented && scope !== null);
+  const homePresented = presented && projectKey === null;
+  const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), homePresented && scope !== null);
   const checking = check.checking || copies.checking;
-  const copyCount = copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null;
-  usePublishStoreUpdatesCount(presented, check.checking ? null : globalCount, copyCount);
+  const copyCount = projectKey !== null ? 0
+    : copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null;
+  usePublishStoreUpdatesCount(homePresented, check.checking ? null : globalCount, copyCount);
   const unchecked = view.unchecked + copies.unchecked;
   const failed = check.failed || unchecked > 0;
   const nothingWaiting = view.sections.length === 0 && copies.entries.length === 0;
@@ -132,7 +135,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
                 }
                 icon="arrow-clockwise"
                 loading={checking}
-                disabled={checking || !execution.ready}
+                disabled={projectPending || checking || !execution.ready}
                 onPress={checkAll}
               />
             ) : null}</>
