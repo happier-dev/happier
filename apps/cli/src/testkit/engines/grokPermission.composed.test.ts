@@ -86,3 +86,18 @@ it('delivers the next Grok Session input after cancellation evidence, with the o
     expect(session.shown()).toContain('The requested review is ready.');
   } finally { await session.dispose(); }
 }));
+
+it('reports the refused tool when a detached Grok Run ends on automatic denial', () => withGrokEngine(async engine => {
+  const run = await startRun(engine, 'Inspect recent changes', { bounded: true, permissionMode: 'read_only' });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.say('I’ll inspect the changes.');
+    expect(await askToRunShell(engine)).toMatchObject({ outcome: denied });
+    // Older Grok behavior can end the turn even after the host declines the command.
+    await engine.vendor.replay!([permissionRejected]);
+    expect(await run.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining('This Run is read-only') });
+    expect(await run.readRunResponse()).toMatchObject({ run: { inputTurns: { last: { error: {
+      code: 'execution_run_tool_refused', refusedTool: { name: 'bash', readOnly: true },
+    } } } } });
+  } finally { await run.dispose(); }
+}));
