@@ -57,7 +57,7 @@ const relayFeatures = FeaturesResponseSchema.parse({ ...features,
 const transcribeReply = vi.fn<(request: DaemonVoiceSpeechTranscribeRequest) => Promise<string>>();
 let synthesisSignal: AbortSignal | undefined;
 let uploadedBytes: Uint8Array;
-let savedSecretResources: ReadonlyArray<Readonly<{ entry: object }>> = [];
+let savedSecretResources: ReadonlyArray<Readonly<{ entry: object } & Record<string, unknown>>> = [];
 const wav = { bytes: new Uint8Array([1, 2]), mimeType: 'audio/wav' as const };
 
 beforeEach(async ({ task }) => {

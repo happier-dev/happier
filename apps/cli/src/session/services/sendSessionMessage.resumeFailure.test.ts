@@ -234,7 +234,7 @@ describe('a message send after Stop', () => {
       if (url.endsWith(`/v1/actions/${actionId}/execution-authorization/verify`)) return { status: 200, data: { ok: true } };
       return post?.(url, body);
     });
-    const result = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization, surface: 'api',
+    const result = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
       principal: { accountId, authority: 'present_user', authentication }, currentMachineId: machineId,
       currentAccountId: custodianAccountId, currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
       currentInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,

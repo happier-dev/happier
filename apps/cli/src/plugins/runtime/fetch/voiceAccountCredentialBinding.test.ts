@@ -1376,7 +1376,7 @@ describe('Voice account Plugin fetch credential binding', () => {
             } },
         } };
         vi.mocked(axios.get).mockImplementation(async (_url, config) => ({ status: 200, data: {
-            resources: config?.params?.resourceIds?.includes('linked-source-token') ? token.materials.resources : [linked],
+            resources: String(config?.params && 'resourceIds' in config.params ? config.params.resourceIds : '').includes('linked-source-token') ? token.materials.resources : [linked],
         } }));
         const adapter = vi.fn(async (request: TestFetchRequest) => response(request, { voices: [] }));
         const service = createCatalogService(adapter, undefined, undefined, undefined,

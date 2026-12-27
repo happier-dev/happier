@@ -159,7 +159,7 @@ describe('Voice execution-run resume launch custody', () => {
                             accountSettings: options.accountSettings ? AccountSettingsSchema.parse(options.accountSettings) : options.accountSettings,
                             cwd: options.start?.cwd ?? '/repo', runId: run.runId, scope: 'session_owned',
                         },
-                        sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+                        sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'] },
                         createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
                     });
                 },
