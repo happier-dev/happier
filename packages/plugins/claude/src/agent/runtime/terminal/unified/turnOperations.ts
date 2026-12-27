@@ -1887,6 +1887,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       state.turnInFlight = true;
       settlePromptDeliveryTerminal(input);
     },
+    onPendingDeliveryDelayed: () => {
+      void publishSessionEvent({
+        type: 'message',
+        message: "Happier is still waiting for Claude's terminal to finish handling a message. Pending delivery may be delayed. Check the terminal before retrying.",
+      }).catch(() => undefined);
+    },
     onPromptTerminallyRejectedBeforeProvider: async (input, _result, rejection) => {
       try {
         onPromptTerminallyRejectedBeforeProviderHandler?.(buildPromptDeliveryIdentity(input, {
@@ -3385,7 +3391,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       // Slash-prefixed composer content is deliberately excluded from `userDraftPresent`; route
       // every non-empty draft through the exact owner classifier so owned control/resume residue
       // is reachable while foreign slash commands still fail closed with zero keypresses.
-      if ((screen.composerContent?.length ?? 0) > 0 && hasPromptDeliveryDemand()) {
+      if ((screen.composerContent?.length ?? 0) > 0 && hasPromptDeliveryDemand() && !arbiter.hasPromptWriteInFlight()) {
         const clearedScreen = await maybeClearOwnLeftoverDraft(handle, screen);
         if (clearedScreen) {
           screen = clearedScreen;

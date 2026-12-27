@@ -45,6 +45,49 @@ function injected(overrides: Partial<Extract<TerminalInputInjectionResult, { sta
 }
 
 describe('createClaudeUnifiedInputArbiter', () => {
+  it.each(['verifying the terminal write', 'awaiting provider evidence'])(
+    'surfaces a held Pending row while %s and still accepts late evidence',
+    async (phase) => {
+      vi.useFakeTimers();
+      const input = promptInput('delayed', { localIds: ['held-row'] });
+      const deliveryDelayed = vi.fn();
+      const accepted = vi.fn();
+      let finishWrite!: () => void;
+      const write = new Promise<void>((resolve) => { finishWrite = resolve; });
+      const injectPrompt = vi.fn(async () => {
+        await write;
+        return injected();
+      });
+      const arbiter = createClaudeUnifiedInputArbiter({
+        injectPrompt,
+        onPendingDeliveryDelayed: deliveryDelayed,
+        onPromptAccepted: accepted,
+      });
+      try {
+        if (phase === 'awaiting provider evidence') finishWrite();
+        arbiter.observeReadiness(readiness());
+        arbiter.enqueue(input);
+        const drain = arbiter.drain();
+        if (phase === 'awaiting provider evidence') await drain;
+        await vi.advanceTimersByTimeAsync(119_999);
+        expect(deliveryDelayed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(120_001);
+        expect(deliveryDelayed).toHaveBeenCalledExactlyOnceWith(input);
+        expect(injectPrompt).toHaveBeenCalledTimes(1);
+        expect(accepted).not.toHaveBeenCalled();
+
+        finishWrite();
+        await drain;
+        await expect(arbiter.confirmProviderAcceptance({ promptText: input.text })).resolves.toBe(true);
+        expect(accepted).toHaveBeenCalledTimes(1);
+      } finally {
+        finishWrite();
+        arbiter.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('delivers after repeated recoverable no-write failures without inventing a terminal failure', async () => {
     vi.useFakeTimers();
     const input = promptInput('recoverable-write', { localIds: ['recoverable-row'] });
@@ -203,6 +246,52 @@ describe('createClaudeUnifiedInputArbiter', () => {
     await expect(arbiter.confirmProviderAcceptance({ promptText: first.text })).resolves.toBe(false);
     await expect(arbiter.confirmProviderAcceptance({ promptText: next.text })).resolves.toBe(true);
     arbiter.dispose();
+  });
+
+  it('surfaces a dismissed unread paste and requires fresh readiness before the next write', async () => {
+    vi.useFakeTimers();
+    const deliveryDelayed = vi.fn();
+    let finishWrite!: (result: TerminalInputInjectionResult) => void;
+    const first = promptInput('dismissed-paste', { localIds: ['dismissed-row'] });
+    const next = promptInput('next-paste', { localIds: ['next-row'] });
+    const writes: TerminalPromptInput[] = [];
+    const arbiter = createClaudeUnifiedInputArbiter({
+      onPendingDeliveryDelayed: deliveryDelayed,
+      injectPrompt: async (input) => {
+        writes.push(input);
+        return input === first
+          ? await new Promise<TerminalInputInjectionResult>((resolve) => { finishWrite = resolve; })
+          : injected();
+      },
+    });
+    try {
+      arbiter.observeReadiness(readiness());
+      arbiter.enqueue(first);
+      const draining = arbiter.drain();
+      expect(writes).toEqual([first]);
+      expect(arbiter.retirePendingInputs(['dismissed-row'])).toEqual([first]);
+      arbiter.enqueue(next);
+      // The screen can still look empty before the suspended process reads the first paste.
+      arbiter.observeReadiness(readiness());
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(deliveryDelayed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(120_001);
+      expect(deliveryDelayed).toHaveBeenCalledExactlyOnceWith(first);
+      expect(writes).toEqual([first]);
+      finishWrite({
+        status: 'failed', reason: 'verification_failed', phase: 'after_write_before_enter',
+        recoverable: true, duplicateRisk: 'possible', observedAt: 1_100,
+      });
+      await draining;
+      expect(writes).toEqual([first]);
+      expect(arbiter.snapshot().headInputState).toBe('waiting_for_readiness');
+
+      arbiter.observeReadiness(readiness({ observedAt: 1_200 }));
+      await arbiter.drain();
+      expect(writes).toEqual([first, next]);
+    } finally {
+      arbiter.dispose();
+    }
   });
 
   it('settles a turn-neutral goal control at terminal injection and admits the following prompt', async () => {

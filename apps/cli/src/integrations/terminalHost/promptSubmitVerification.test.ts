@@ -92,24 +92,64 @@ describe('runTerminalPromptSubmission', () => {
     expect(elapsedMs).toBe(100);
   });
 
-  it.each(['accepted', 'retired'] as const)('stops waiting when canonical delivery is %s before staging is observed', async state => {
-    let deliveryState: 'accepted' | 'retired' | null = null;
-    let enterCount = 0;
-    const result = await runTerminalPromptSubmission({
+  it('honors canonical acceptance without waiting for a redraw or sending Enter', async () => {
+    let accepted = false;
+    const submitEnter = vi.fn();
+    await expect(runTerminalPromptSubmission({
       promptText: 'loaded prompt',
       signal: new AbortController().signal,
-      resolveDeliveryState: () => deliveryState,
+      resolveDeliveryState: () => accepted ? 'accepted' : null,
       remainingTimeoutMs: () => 0,
-      verifyStagedBeforeSubmit: async () => { deliveryState = state; return false; },
-      submitEnter: async () => { enterCount += 1; return 'success'; },
-    });
-    expect(result).toMatchObject(state === 'accepted'
-      ? { success: true }
-      : { success: false, phase: 'after_write_before_enter', submitMayHaveReachedPane: false });
-    expect(enterCount).toBe(0);
+      verifyStagedBeforeSubmit: async () => { accepted = true; return false; },
+      submitEnter,
+    })).resolves.toEqual({ success: true });
+    expect(submitEnter).not.toHaveBeenCalled();
   });
 
-    it('honors canonical acceptance arriving during a failed staging capture without Enter', async () => {
+  it.each(['retired', 'archived'] as const)('keeps a dismissed %s paste isolated until Claude reads it, without submitting it', async (state) => {
+    let retired = false;
+    let observations = 0;
+    const submitEnter = vi.fn();
+    await expect(runTerminalPromptSubmission({
+      promptText: 'dismissed prompt',
+      signal: new AbortController().signal,
+      resolveDeliveryState: () => retired ? state : null,
+      remainingTimeoutMs: () => 0,
+      verifyStagedBeforeSubmit: async () => {
+        observations += 1;
+        return observations === 3;
+      },
+      wait: async () => { retired = true; },
+      submitEnter,
+    })).resolves.toMatchObject({
+      success: false,
+      phase: 'after_write_before_enter',
+      submitMayHaveReachedPane: false,
+    });
+    expect(observations).toBe(3);
+    expect(submitEnter).not.toHaveBeenCalled();
+  });
+
+  it('keeps observing a prompt archived after Enter for late provider confirmation', async () => {
+    let deliveryState: 'archived' | 'accepted' | null = null;
+    let waits = 0;
+    const submitEnter = vi.fn(async () => {
+      deliveryState = 'archived';
+      return 'success' as const;
+    });
+    await expect(runTerminalPromptSubmission({
+      promptText: 'already submitted',
+      signal: new AbortController().signal,
+      resolveDeliveryState: () => deliveryState,
+      verifyStagedBeforeSubmit: async () => true,
+      verifyAfterSubmit: async () => true,
+      wait: async () => { if (++waits === 2) deliveryState = 'accepted'; },
+      submitEnter,
+    })).resolves.toEqual({ success: true });
+    expect(submitEnter).toHaveBeenCalledOnce();
+  });
+
+  it('honors canonical acceptance arriving during a failed staging capture without Enter', async () => {
     let accepted = false;
     let enterCount = 0;
     const result = await runTerminalPromptSubmission({

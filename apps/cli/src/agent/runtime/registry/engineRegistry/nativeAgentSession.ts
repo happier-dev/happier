@@ -511,8 +511,14 @@ function createNativeAgentTerminalHostScope(params: Readonly<{
         async injectUserPrompt(handle, input) {
             assertScopeAvailable();
             assertOwnedHandle(handle);
+            const localId = input.origin.localIds?.length === 1 ? input.origin.localIds[0] : undefined;
             return await params.owner.injectUserPrompt(handle, {
-                ...input, signal: combineSessionOperationSignal(params.signal, input.signal),
+                ...input,
+                signal: combineSessionOperationSignal(params.signal, input.signal),
+                ...(localId ? {
+                    resolveDeliveryState: () => input.resolveDeliveryState?.()
+                        ?? (params.session.hasArchivedPendingProviderInput(localId) ? 'archived' : null),
+                } : {}),
             });
         },
         async interruptTurn(handle) {

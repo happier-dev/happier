@@ -5526,6 +5526,7 @@ describe('native Agent session host adapter', () => {
     it('projects the canonical terminal host only into an eligible session scope and fences its lifecycle', async () => {
         const handles: TerminalHostHandle[] = [];
         const injectionSignals: AbortSignal[] = [];
+        let archivedPendingInput: string | null = null;
         const disposeHost = vi.fn(async (_input: Readonly<{ intent: unknown }>) => undefined);
         const controlPort: TerminalControlPort = {
             hostKind: 'tmux',
@@ -5560,6 +5561,10 @@ describe('native Agent session host adapter', () => {
             injectUserPrompt: vi.fn(async (handle, input): Promise<TerminalInputInjectionResult> => {
                 if (!input.signal) throw new Error('Terminal input must carry the session lifetime');
                 injectionSignals.push(input.signal);
+                // The host owns archive state and the terminal reads it at the time of submission.
+                expect(input.resolveDeliveryState?.()).toBeNull();
+                archivedPendingInput = 'pending-terminal-row';
+                expect(input.resolveDeliveryState?.()).toBe('archived');
                 return {
                     status: 'injected',
                     injectedAt: 2,
@@ -5604,7 +5609,7 @@ describe('native Agent session host adapter', () => {
                     await expect(projectedTerminalHost.injectUserPrompt(explicitHandle, {
                         text: 'hello',
                         multiline: false,
-                        origin: { kind: 'ui_pending', nonce: 'native-terminal-1' },
+                        origin: { kind: 'ui_pending', nonce: 'native-terminal-1', localIds: ['pending-terminal-row'] },
                         scheduling: {},
                     })).resolves.toMatchObject({ status: 'injected' });
                     await expect(projectedTerminalHost.captureInputState(explicitHandle)).resolves.toMatchObject({
@@ -5640,7 +5645,10 @@ describe('native Agent session host adapter', () => {
         };
         const agentId = 'acme-native-terminal-agent';
         const contributions = createExternalContributionFixtures(agentId);
-        const session = createNativeSessionClientTestPort('native-terminal-session');
+        const session = {
+            ...createNativeSessionClientTestPort('native-terminal-session'),
+            hasArchivedPendingProviderInput: (localId: string) => localId === archivedPendingInput,
+        };
         const reportSessionMetadataToDaemon = vi.fn(async () => undefined);
         const planWithTerminalMetadataPublication = await createNativeAgentRuntimeSessionPlan({
             runtime,

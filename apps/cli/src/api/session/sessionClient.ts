@@ -6721,6 +6721,10 @@ export class ApiSessionClient extends EventEmitter {
             && this.materializationRuntime.hasPendingQueueMaterializedLocalId(normalizedLocalId);
     }
 
+    hasArchivedPendingProviderInput(localId: string): boolean {
+        return this.nonBlockingArchivedPendingDeliveryLocalIds.has(localId);
+    }
+
     /** Synchronous host effect boundary, including every original represented by a dispatch. */
     markPendingProviderInputDispatched(localIds: readonly string[]): void {
         if (this.providerInputClosing || this.closed) {

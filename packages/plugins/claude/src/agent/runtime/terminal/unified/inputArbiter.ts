@@ -85,6 +85,7 @@ export type ClaudeUnifiedInputArbiter = Readonly<{
   observeReadiness(readiness: TerminalInputReadinessV1): void;
   observeCompaction(event: Readonly<{ phase: 'started' | 'completed' }>): void;
   drain(): Promise<void>;
+  hasPromptWriteInFlight(): boolean;
   retirePendingInputs(localIds: readonly string[]): readonly TerminalPromptInput[];
   confirmProviderAcceptance(evidence?: ClaudeUnifiedProviderAcceptanceEvidence): Promise<boolean>;
   hasPendingProviderPrompt(promptText: string): boolean;
@@ -120,6 +121,7 @@ export type ClaudeUnifiedInputArbiterOptions = Readonly<{
     input: TerminalPromptInput,
     acceptance: ClaudeUnifiedPromptAcceptance,
   ) => void | Promise<void>;
+  onPendingDeliveryDelayed?: (input: TerminalPromptInput) => void;
   onPromptTerminallyRejectedBeforeProvider?: (
     input: TerminalPromptInput,
     result: Extract<TerminalInputInjectionResult, { status: 'failed' }>,
@@ -146,6 +148,7 @@ type PendingProviderAcceptance = Readonly<{
   acceptance: ClaudeUnifiedPromptAcceptance;
 }>;
 
+const PENDING_DELIVERY_NOTICE_MS = 120_000;
 const DEFAULT_INJECTION_RETRY_BASE_DELAY_MS = 250;
 
 function isDeferredReadiness(status: TerminalInputReadinessV1['status']): boolean {
@@ -244,6 +247,7 @@ export function createClaudeUnifiedInputArbiter(
   let lastFailureReason: string | null = null;
   let compactionActive = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingDeliveryNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   let drainInFlight: Promise<void> | null = null;
   let pendingProviderAcceptance: PendingProviderAcceptance | null = null;
   let injectingProviderAcceptance: PendingProviderAcceptance | null = null;
@@ -456,7 +460,8 @@ export function createClaudeUnifiedInputArbiter(
   }
 
   function readProviderAcceptanceHolders(): readonly PendingProviderAcceptance[] {
-    const activeWrite = pendingProviderAcceptance ?? injectingProviderAcceptance;
+    const activeWrite = pendingProviderAcceptance
+      ?? (injectingProviderAcceptance?.input === queue[0] ? injectingProviderAcceptance : null);
     return [
       ...terminalCustodyAcceptances,
       ...submittedSteerAcceptances,
@@ -741,7 +746,6 @@ export function createClaudeUnifiedInputArbiter(
       const index = queue.indexOf(input);
       if (index >= 0) queue.splice(index, 1);
       if (pendingProviderAcceptance?.input === input) pendingProviderAcceptance = null;
-      if (injectingProviderAcceptance?.input === input) injectingProviderAcceptance = null;
       if (retainedHeadDeliveryBlocker?.input === input) retainedHeadDeliveryBlocker = null;
       removeTerminalCustodyAcceptance(input);
       removeSubmittedSteerAcceptance(input);
@@ -835,6 +839,17 @@ export function createClaudeUnifiedInputArbiter(
       const injectionAcceptance = { input, acceptance };
       headInputState = 'injecting';
       injectingProviderAcceptance = injectionAcceptance;
+      clearTimeout(pendingDeliveryNoticeTimer);
+      if (options.onPendingDeliveryDelayed && hasCanonicalPendingOwner(input) && acceptance.acceptedAs === 'new_turn') {
+        // The terminal write itself may be waiting for a redraw. A notice must never
+        // convert that wait into permission to submit or replay uncertain input.
+        pendingDeliveryNoticeTimer = setTimeout(() => {
+          if (providerAcceptanceObservedDuringInjection?.input === input) return;
+          if (injectingProviderAcceptance !== injectionAcceptance && pendingProviderAcceptance !== injectionAcceptance) return;
+          options.onPendingDeliveryDelayed?.(input);
+        }, PENDING_DELIVERY_NOTICE_MS);
+        pendingDeliveryNoticeTimer.unref?.();
+      }
       let result: TerminalInputInjectionResult;
       try {
         result = await options.injectPrompt(input, {
@@ -855,6 +870,9 @@ export function createClaudeUnifiedInputArbiter(
       // Native acceptance or host retirement can arrive while the terminal write is in flight.
       // Neither leaves terminal custody to recreate from the write result.
       if (!queue.includes(input)) {
+        // An empty capture from before a dismissed paste appeared cannot authorize the next
+        // write. Let the existing readiness path clear any now-visible own draft first.
+        if (result.status === 'failed' && result.phase === 'after_write_before_enter') readiness = null;
         clearInjectionAcceptanceForInput(input);
         continue;
       }
@@ -919,6 +937,8 @@ export function createClaudeUnifiedInputArbiter(
       }
       if (action.kind === 'handoff_ambiguous_failure') {
         queue.shift();
+        // A failed paste can now be visible even if the earlier readiness capture was empty.
+        if (queue.length > 0 && result.phase === 'after_write_before_enter') readiness = null;
         lastDeferredReason = null;
         headInputState = queue.length > 0 ? 'queued' : null;
         if (!turnNeutralControlInputs.has(input)) {
@@ -1031,6 +1051,7 @@ export function createClaudeUnifiedInputArbiter(
       }
     },
     drain,
+    hasPromptWriteInFlight: () => injectingProviderAcceptance !== null,
     retirePendingInputs,
     async confirmProviderAcceptance(evidence) {
       try {
@@ -1071,6 +1092,7 @@ export function createClaudeUnifiedInputArbiter(
     dispose() {
       if (disposed) return;
       disposed = true;
+      clearTimeout(pendingDeliveryNoticeTimer);
       publishPendingInputInterruptAndRunLocalId();
       clearRetryTimer();
       const retainedInput = retainedHeadDeliveryBlocker?.input ?? null;

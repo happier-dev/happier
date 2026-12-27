@@ -7696,15 +7696,15 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       }
     });
 
-    it('clears an OWN exact-match leftover draft on a non-generating screen and injects the queued prompt', async () => {
+    it('clears a canonically equivalent leftover draft on an idle screen and injects the queued prompt', async () => {
       const { terminalHost, runtime, envelope } = createDraftRuntime();
       const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
         observeTerminalLifecycle(observation: unknown): Promise<void>;
       }>;
       try {
-        await runtime.sendTurnPrompt('first prompt');
+        await runtime.sendTurnPrompt('Cafe\u0301 re\u0301sume\u0301');
         await nativeRuntime.observeTerminalLifecycle({
-          agentId: 'claude', type: 'prompt_submitted', promptText: 'first prompt', observedAtMs: 123, source: 'hook',
+          agentId: 'claude', type: 'prompt_submitted', promptText: 'Café résumé', observedAtMs: 123, source: 'hook',
         });
         await nativeRuntime.observeTerminalLifecycle({ agentId: 'claude', type: 'completion_candidate' });
         await runtime.waitForTurnCompletion();
@@ -7716,7 +7716,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         });
         terminalHost.service.captureInputState = vi.fn(async () => ({
           stable: true,
-          currentInput: cleared ? 'What would you like to work on?\n│ > │' : '│ > first prompt │',
+          currentInput: cleared ? 'What would you like to work on?\n│ > │' : '│ > Café résumé │',
           observedAt: 300,
         }));
 
