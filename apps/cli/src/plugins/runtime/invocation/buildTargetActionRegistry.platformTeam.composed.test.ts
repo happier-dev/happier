@@ -15,7 +15,7 @@ import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('Team platform Home operation binding', () => {
-    it.each(['recipient', 'ungranted-source-owner'] as const)('binds signed Home material to the accepted deploy receipt (%s)', async actor => {
+    it.each(['recipient', 'colleague-of-departed-author', 'ungranted-source-owner'] as const)('binds signed Home material to the accepted deploy receipt (%s)', async actor => {
         const { createLightSqliteHarness, createAccountTokenForTests } = await import('../../../../../../apps/server/sources/testkit/lightSqliteHarness');
         const { createAuthenticatedTestApp } = await import('../../../../../../apps/server/sources/app/api/testkit/sqliteFastify');
         const { registerTeamCredentialResourceRoutes } = await import('../../../../../../apps/server/sources/app/teams/credentials/registerTeamCredentialResourceRoutes');
@@ -86,7 +86,10 @@ describe('Team platform Home operation binding', () => {
             registerAccountEncryptionRoutes(app);
             registerPluginAvailabilityRoutes(app);
             registerExternalActionRoutes(app);
-            const actorAccountId = actor === 'recipient' ? recipient.id : custodian.id;
+            const actorAccountId = actor === 'ungranted-source-owner' ? custodian.id : recipient.id;
+            // The link's author is no longer in the Team; the Team credential still serves a member with a grant.
+            const linkAuthorAccountId = actor === 'colleague-of-departed-author'
+                ? (await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } })).id : actorAccountId;
             const token = await createAccountTokenForTests(actorAccountId, { kind: 'account', authority: 'present_user' });
             const homeIdentity = await getOrCreateServerIdentityId(process.env);
             const identityPair = nacl.sign.keyPair();
@@ -111,7 +114,7 @@ describe('Team platform Home operation binding', () => {
             environment.environment.owner = { kind: 'account', accountId: actorAccountId };
             selected.targetLink.source = { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } };
             selected.targetLink.targetKind = 'vercel';
-            selected.targetLink.createdByAccountId = actorAccountId;
+            selected.targetLink.createdByAccountId = linkAuthorAccountId;
             selected.targetLink.machineId = 'controller';
             selected.targetLink.installationId = 'installation-controller';
             const preparedNative = { projectName: 'team-app', gitSource: { type: 'github', repoId: '42' } };
@@ -152,7 +155,7 @@ describe('Team platform Home operation binding', () => {
                 environmentId: environment.environment.id, revision: selected.targetLink.revision,
                 role: 'runtime', sourceKind: 'plugin', pluginId, contributionLocalId: 'runtime', targetKind: 'vercel',
                 state: selected.targetLink.state, machineId: 'controller', installationId: 'installation-controller',
-                createdByAccountId: actorAccountId, contentArtifactId: selected.targetLink.contentArtifactId,
+                createdByAccountId: linkAuthorAccountId, contentArtifactId: selected.targetLink.contentArtifactId,
                 contentHeaderVersion: selected.targetLink.contentHeaderVersion, contentBodyVersion: selected.targetLink.contentBodyVersion } });
             await db.deploymentEnvironment.update({ where: { id: environment.environment.id },
                 data: { runtimeTargetLinkId: selected.targetLink.id } });
@@ -199,7 +202,7 @@ describe('Team platform Home operation binding', () => {
             const allowed = await open(receipt.actionOperationId);
             expect(allowed.statusCode).toBe(200);
             const material = TeamCredentialDirectMaterialMineResponseV1Schema.parse(allowed.json());
-            expect(material.status).toBe(actor === 'recipient' ? 'ready' : 'unavailable');
+            expect(material.status).toBe(actor === 'ungranted-source-owner' ? 'unavailable' : 'ready');
             if (material.status === 'unavailable') expect(material.reason).toBe('access_removed');
             const bare = await open(receipt.actionOperationId, { bearer: true });
             expect(bare.statusCode).toBe(200);
@@ -214,7 +217,7 @@ describe('Team platform Home operation binding', () => {
             const foreign = await db.deployment.create({ data: { environmentId: stored.environmentId,
                 targetLinkId: stored.targetLinkId, operation: stored.operation, state: 'queued',
                 requestKey: 'foreign-operation-request', actionOperationId: foreignOperationId,
-                requestedByAccountId: actor === 'recipient' ? custodian.id : recipient.id,
+                requestedByAccountId: actorAccountId === recipient.id ? custodian.id : recipient.id,
                 acceptedRequestEnvelopeDigest: stored.acceptedRequestEnvelopeDigest,
                 ...deploymentAcceptedExecutionColumns(accepted), contentArtifactId: stored.contentArtifactId,
                 contentHeaderVersion: stored.contentHeaderVersion, contentBodyVersion: stored.contentBodyVersion } });

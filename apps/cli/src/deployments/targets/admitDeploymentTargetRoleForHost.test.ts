@@ -921,6 +921,32 @@ describe('deployment role host admission', () => {
             .resolves.toMatchObject({ input: { credentialPrincipal: fixture.input.credentialPrincipal } });
     });
 
+    it.each(['direct', 'brokered'] as const)('lets a colleague use a link its author made with a %s Team credential, never one with a personal credential', async deliveryMode => {
+        for (const role of ['deploy', 'teardown'] as const) {
+            const fixture = createDeploymentTargetRoleAdmissionFixture(role);
+            if (role === 'teardown') fixture.state.receipt.deployment.operation = 'teardown';
+            const selected = fixture.state.environment.targetLinks[0]!;
+            fixture.state.environment.environment.owner = { kind: 'team', teamId: 'shared-team' };
+            selected.targetLink.createdByAccountId = 'departed-colleague';
+            const resource = { source: 'team_resource' as const, resourceId: 'team-credential' };
+            const selection = deliveryMode === 'direct'
+                ? { ...resource, deliveryMode, disclosedMember: fixture.input.credentialRef } : { ...resource, deliveryMode };
+            const credentialPrincipal = { kind: 'team' as const, teamId: 'shared-team', purpose: fixture.input.credentialPrincipal.purpose, selection };
+            const credentialRef = selection.deliveryMode === 'direct' ? fixture.input.credentialRef : { teamId: 'shared-team', selection };
+            const request = { ...fixture.request, input: { ...fixture.input, credentialRef, credentialPrincipal } };
+            // A Team credential in the request does not open a link that was made with a personal one.
+            await expect(admitDeploymentTargetRoleForHost(request, fixture.host))
+                .rejects.toMatchObject({ code: 'deployment_access_denied' });
+            Object.assign(selected.content!, { credentialPrincipal });
+            Object.assign(fixture.state.receipt.content.platform!, { credentialPrincipal });
+            await expect(admitDeploymentTargetRoleForHost(request, fixture.host))
+                .resolves.toMatchObject({ role, input: { credentialPrincipal } });
+            fixture.state.environment.environment.capabilities.read = false;
+            await expect(admitDeploymentTargetRoleForHost(request, fixture.host))
+                .rejects.toMatchObject({ code: 'deployment_access_denied' });
+        }
+    });
+
     it.each([
         ['link', 'repository'], ['receipt', 'repository'], ['link', 'trigger'], ['receipt', 'trigger'],
         ['link', 'previewId'], ['receipt', 'previewId'], ['link', 'gitBranch'], ['receipt', 'gitBranch'],

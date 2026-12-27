@@ -114,7 +114,10 @@ export function readCurrentDeploymentTargetLinkForHost(detail: DeploymentTargetR
     if (!detachedProjectCleanup && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined)) {
         return refuse('target_mismatch', 'deployment.target.admission.link_identity');
     }
-    if (!options.retainedWorkflow && link.createdByAccountId !== host.credentialOwnerAccountId) {
+    // A personal credential stays with the person who linked it. A Team credential belongs to the Team: the Home
+    // decides at each opening whether this person may use it, also after the author has left.
+    if (!options.retainedWorkflow && selected.content.credentialPrincipal?.kind !== 'team'
+        && link.createdByAccountId !== host.credentialOwnerAccountId) {
         return refuse('deployment_access_denied', 'deployment.target.admission.link_author');
     }
     return { targetLink: { ...link, source: link.source }, content: selected.content };
