@@ -4,7 +4,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readAccountNotificationPreference } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestEstimateResultV1Schema, ReportsBoardDigestResultV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestEstimateResultV1Schema, ReportsBoardDigestResultV1Schema, type ReportsBoardDigestResultV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
@@ -29,6 +30,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
 import { addWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -235,21 +237,26 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
 
     const sendTest = React.useCallback(async () => {
         if (!testInput) return;
+        const withMissedRecipients = (message: string, notReached: ReportsBoardDigestResultV1['notReached']) => {
+            const options = channels.result?.kind === 'ready' ? channels.result.options : [];
+            const missed = [...new Set(notReached?.map(entry => entry.channelId))].map(channelId => {
+                const label = options.find(option => option.value === channelId)?.label ?? channelId;
+                const recipient = chosen.channels.find(entry => entry.channelId === channelId);
+                return formatNotificationSendTo(label, recipient?.destination);
+            });
+            return missed.length ? joinHappierFacts(message, t('workflows.run.notReached'), missed.join(', ')) : message;
+        };
         setPending('test');
         try {
             const result = await callWorkflowAction({ actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: testInput,
                 parseResult: value => ReportsBoardDigestResultV1Schema.parse(value) });
             const message = t(result.deliveredChannels === 0 ? 'boards.digest.testFailed'
                 : result.unavailableWidgets ? 'boards.digest.testSentIncomplete' : 'boards.digest.testSent');
-            const options = channels.result?.kind === 'ready' ? channels.result.options : [];
-            const missed = [...new Set(result.notReached?.map(entry => entry.channelId))].map(channelId => {
-                const label = options.find(option => option.value === channelId)?.label ?? channelId;
-                const recipient = chosen.channels.find(entry => entry.channelId === channelId);
-                return formatNotificationSendTo(label, recipient?.destination);
-            });
-            setStatus(missed.length ? joinHappierFacts(message, t('workflows.run.notReached'), missed.join(', ')) : message);
+            setStatus(withMissedRecipients(message, result.notReached));
         } catch (error) {
-            setStatus(error instanceof Error ? error.message : t('boards.digest.testFailed'));
+            // A test that reached nobody is refused with the same delivery facts a partly delivered one returns.
+            const delivery = error instanceof WorkflowActionError ? NotificationsNotifyMeResultV1Schema.safeParse(error.rawDetails) : null;
+            setStatus(withMissedRecipients(error instanceof Error ? error.message : t('boards.digest.testFailed'), delivery?.data?.notReached));
         } finally {
             setPending(null);
         }

@@ -3839,6 +3839,23 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.unmount();
     });
 
+    it('names the refused recipient when a test reached nobody', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const refusal = 'No notification destination confirmed delivery.';
+        // The receiving Machine's refusal is the boundary, with the delivery facts the notification owner attaches.
+        await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId, actionId: 'reports.board.digest', tokenEpoch: 0,
+            execute: () => ({ refused: true }),
+            failure: () => ({ errorCode: 'notification_delivery_unavailable', error: refusal,
+                details: { attemptedChannels: 1, deliveredChannels: 0, notReached: [{ channelId: 'mail-backup', reason: 'transport_failed' }] } }) });
+        const screen = await openSheet(widgets);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
+        await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+        await screen.pressByTestIdAsync('board-digest.test');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(refusal));
+        expect(screen.getTextContent()).toContain('mail-backup');
+        await screen.unmount();
+    });
+
     it('says that a sent test is missing a chosen widget that could not be read', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId, actionId: 'reports.board.digest', tokenEpoch: 0,
