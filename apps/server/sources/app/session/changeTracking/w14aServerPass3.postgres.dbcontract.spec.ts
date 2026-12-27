@@ -12,6 +12,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { projectAccountFollowRuleReceiverCounts, readAccountFollowRuleProjectionRowsInTx } from '@/app/session/follow/accountFollowRuleService';
 import { fetchSessionOrganizationSnapshot } from '@/app/session/organization/organizationQueries';
+import { reorderSessionOrganization } from '@/app/session/organization/organizationOrdering';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import {
     getLatestSessionSystemRecord,
@@ -479,7 +480,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('W
     it('Pass 6 Cut #2: fetchSessionOrganizationSnapshot collapses all account + Session-joined reads into 0 interactive TX and 1 MVCC CTE statement on PG17', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const otherOwner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const teamMember = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const ownedActive = await db.session.create({
             data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
         });
@@ -502,10 +502,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('W
             },
         });
         const team = await db.team.create({ data: { name: `w14a-p6-org-${randomUUID()}` } });
-        await db.teamMembership.create({
-            data: { teamId: team.id, accountId: teamMember.id, role: 'member', status: 'active' },
-        });
-
         await db.sessionOrganizationCheckpoint.create({ data: { accountId: owner.id, version: 12 } });
         const folder = await db.sessionOrganizationFolder.create({
             data: { accountId: owner.id, folderKey: 'work', folderHash: 'hash-work' },
@@ -552,8 +548,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('W
             ],
         });
 
-        try {
-            const fullMeasured = await captureSqlTelemetry(() => fetchSessionOrganizationSnapshot({
+        let shortcut: { query: string; args: unknown[] } | undefined;
+        const read = () => {
+            shortcut = undefined;
+            return captureSqlTelemetry(() => fetchSessionOrganizationSnapshot({
                 accountId: owner.id,
                 request: SessionOrganizationSnapshotRequestSchema.parse({
                     includeAllFolderAssignments: true,
@@ -563,6 +561,30 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('W
                 }),
                 authentication,
             }));
+        };
+        const rawQuery = db.$queryRawUnsafe;
+        db.$queryRawUnsafe = new Proxy(rawQuery, {
+            apply(target, receiver, args: [string, ...unknown[]]) {
+                const [query, ...values] = args;
+                shortcut ??= { query, args: values };
+                return Reflect.apply(target, receiver, args);
+            },
+        });
+        type ExplainPlan = { 'Node Type': string; 'Actual Loops': number; Plans?: ExplainPlan[] };
+        const executedAggregates = (plan: ExplainPlan): number =>
+            (plan['Node Type'] === 'Aggregate' ? plan['Actual Loops'] : 0)
+            + (plan.Plans ?? []).reduce((total, child) => total + executedAggregates(child), 0);
+        const measureShortcutAggregates = async () => {
+            if (!shortcut) throw new Error('Expected the organization snapshot shortcut to issue SQL');
+            const statement = shortcut;
+            const explain = await rawQuery<Array<{ 'QUERY PLAN': Array<{ Plan: ExplainPlan }> }>>(
+                `EXPLAIN (ANALYZE, FORMAT JSON) ${statement.query}`, ...statement.args,
+            );
+            return executedAggregates(explain[0]!['QUERY PLAN'][0]!.Plan);
+        };
+
+        try {
+            const fullMeasured = await read();
 
             expect(fullMeasured.summary?.txCount).toBe(0);
             expect(fullMeasured.summary?.ormCount).toBe(1);
@@ -586,15 +608,35 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('W
             expect(snap.sessionAppearances).toHaveLength(1);
             expect(snap.sessionAppearances![0]!.sessionId).toBe(ownedActive.id);
 
-            // Team member falls back cleanly to captureReadSnapshot.
-            const teamMeasured = await captureSqlTelemetry(() => fetchSessionOrganizationSnapshot({
-                accountId: teamMember.id,
-                request: SessionOrganizationSnapshotRequestSchema.parse({}),
-                authentication,
-            }));
-            expect(teamMeasured.result.version).toBe(0);
+            expect(await measureShortcutAggregates()).toBeGreaterThan(0);
+
+            await db.teamMembership.create({
+                data: { teamId: team.id, accountId: owner.id, role: 'member', status: 'active' },
+            });
+            const teamMeasured = await read();
+            const teamAggregates = await measureShortcutAggregates();
+            expect(teamMeasured.result).toEqual(snap);
             expect(teamMeasured.summary?.txCount).toBe(1);
+            await db.teamMembership.deleteMany({ where: { teamId: team.id } });
+
+            const order = { itemKind: 'workspace', itemKey: 'server_1:/private/project', sortKey: 'a0' } as const;
+            const saved = await reorderSessionOrganization({
+                accountId: owner.id,
+                request: { scopeKind: 'workspace', scopeKey: 'server_1', entries: [order] },
+                authentication,
+            });
+            expect(saved).toMatchObject({ orderEntries: [{ scopeKind: 'workspace', scopeKey: 'server_1', ...order }] });
+            const ordered = await read();
+            const orderAggregates = await measureShortcutAggregates();
+            expect(ordered.result).toEqual({
+                ...snap, version: snap.version + 1,
+                orderEntries: [{ scopeKind: 'workspace', scopeKey: 'server_1', ...order }],
+            });
+            expect(ordered.summary?.txCount).toBe(1);
+            expect({ teamAggregates, orderAggregates }).toEqual({ teamAggregates: 0, orderAggregates: 0 });
         } finally {
+            db.$queryRawUnsafe = rawQuery;
+            await db.sessionOrganizationOrderEntry.deleteMany({ where: { accountId: owner.id } });
             await db.sessionAppearance.deleteMany({ where: { accountId: owner.id } });
             await db.sessionAttentionStanding.deleteMany({ where: { accountId: owner.id } });
             await db.sessionTagAssignment.deleteMany({ where: { accountId: owner.id } });
@@ -608,7 +650,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('W
             await db.teamMembership.deleteMany({ where: { teamId: team.id } });
             await db.team.delete({ where: { id: team.id } });
             await db.session.deleteMany({ where: { id: { in: [ownedActive.id, ownedArchived.id, sharedActive.id, unsharedOther.id] } } });
-            await db.account.deleteMany({ where: { id: { in: [owner.id, otherOwner.id, teamMember.id] } } });
+            await db.account.deleteMany({ where: { id: { in: [owner.id, otherOwner.id] } } });
         }
     });
 
