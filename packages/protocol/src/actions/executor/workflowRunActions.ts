@@ -1701,7 +1701,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       replayDiscussion ? { kind: 'discussion', discussion: replayDiscussion.discussion, addressingMessageId: replayDiscussion.messageId } : undefined)) {
       throw workflowError('invalid_input');
     }
-    const originSessionId = sourceContext ? sourceContext.origin?.originSessionId
+    const originSessionId = previous ? previousOrigin?.originSessionId
       : requestedDiscussion ? undefined : args.context.defaultSessionId ?? undefined;
     // An event or a schedule started this Run without a Session, so a Session's Agent can repeat it like anybody else.
     if (originSessionId && replaySource && !replayDiscussion && args.context.defaultSessionId && args.context.defaultSessionId !== originSessionId) throw workflowError('invalid_input');

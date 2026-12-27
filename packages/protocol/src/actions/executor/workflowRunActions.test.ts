@@ -7517,7 +7517,7 @@ definition:
     expect(excluded.usage).toBeUndefined();
   });
 
-  it('admits a completed parallel sibling as a replay prerequisite and omits downstream work', async () => {
+  it('replays an edited step in its source Session while retaining a completed parallel sibling', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const snapshot = acceptedSnapshotResult.snapshot;
     const leaf = (id: string, text = id) => ({
@@ -7537,16 +7537,27 @@ definition:
     };
     const draft = normalize([parallel, leaf('publish')]);
     const revised = normalize([{ ...parallel, branches: [
-      { id: 'notes', blocks: [leaf('write-notes', 'Release notes with exclusions')] }, parallel.branches[1],
+      { id: 'notes', blocks: [{ ...leaf('write-notes', 'Release notes with exclusions'),
+        execution: { conversation: { kind: 'origin_session' } } }] }, parallel.branches[1],
     ] }, leaf('publish')]);
+    const sourceSessionId = 'source-session';
     const source = runSnapshot();
     source.run = { ...source.run, state: 'failed', sourceArtifactId: 'def-1' };
-    source.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
-      acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
-        ...snapshot, source: { kind: 'inline', sourceArtifactId: 'def-1' }, definition: draft, authoredDefinition: draft,
-      }),
-    }));
+    const setSourceOrigin = async (originSessionId?: string) => {
+      const original = await materializeWorkflowAcceptedSnapshotV1({
+        definition: draft, admission: { kind: 'user' },
+        context: { source: { kind: 'inline', sourceArtifactId: 'def-1' }, inputs: {},
+          machineId: 'machine-a', workspaceTarget: snapshot.workspaceTarget, executionTarget: { kind: 'session' },
+          origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}) }, authorization: { principal: { kind: 'host' } } },
+        effects: { resolveTargetAvailability: async () => true },
+      });
+      if (!original.ok) throw new Error(JSON.stringify(original.error));
+      source.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        acceptedSnapshot: original.snapshot,
+      }));
+    };
+    await setSourceOrigin(sourceSessionId);
     const root = storedRootInvocation(source);
     type Progress = ReturnType<typeof WorkflowProgressEnvelopeV1Schema.parse>;
     const rows = new Map([[root.index.id, root]]);
@@ -7592,6 +7603,8 @@ definition:
     let indexPages = 0;
     let progressPages = 0;
     let pointReads = 0;
+    let mayOpenSourceSession = true;
+    let admittedStepSessionIds: readonly string[] | undefined;
     let written: Readonly<Record<string, unknown>> | undefined;
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async operation => {
@@ -7623,17 +7636,33 @@ definition:
         throw new Error('unexpected_storage_operation');
       } }),
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: snapshot.workspaceTarget }),
-      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async (leaf, { sessionIds }) => {
+          if (leaf.blockId === 'write-notes') admittedStepSessionIds = sessionIds;
+          return !sessionIds.includes(sourceSessionId) || mayOpenSourceSession
+            ? true : { code: 'target_unavailable', reason: 'session_unavailable' };
+        },
+      } }),
     });
     const input = WorkflowRunStartRequestV1Schema.parse({
       runId: destinationRunId,
       source: { kind: 'inline', sourceArtifactId: 'def-1', definition: revised,
         replay: { intent: 'from_occurrence', runId, sourceAttemptId: 'notes-attempt', fromOccurrencePath } },
     });
-    await expect(owner.execute({ actionId: 'workflow.run.start', input, context: {
-      surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+    const execute = (defaultSessionId?: string) => owner.execute({ actionId: 'workflow.run.start', input, context: {
+      surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', defaultSessionId,
       externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
-    } })).resolves.toMatchObject({ admission: 'created' });
+    } });
+    mayOpenSourceSession = false;
+    await expect(execute('other-session')).rejects.toMatchObject({
+      code: 'target_unavailable', details: { reason: 'session_unavailable' },
+    });
+    expect(written).toBeUndefined();
+
+    mayOpenSourceSession = true;
+    openedIds.length = indexPages = progressPages = pointReads = 0;
+    await expect(execute()).resolves.toMatchObject({ admission: 'created' });
+    expect(admittedStepSessionIds).toEqual([sourceSessionId]);
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: destinationRunId },
       envelope: parseWorkflowStoredContentEnvelopeV1(String(written?.acceptedEnvelope)),
@@ -7641,11 +7670,21 @@ definition:
     if (opened.kind !== 'available' || !('executionSeed' in opened.content) || !opened.content.executionSeed?.source) {
       throw new Error('destination_seed_unavailable');
     }
+    expect(opened.content.origin?.originSessionId).toBe(sourceSessionId);
+    expect(opened.content.materializedLeaves.find(leaf => leaf.blockId === 'write-notes')).toMatchObject({
+      selection: { conversation: { kind: 'origin_session' } },
+    });
     const facts = opened.content.executionSeed.source.facts;
     expect(facts.find(fact => fact.index.id === 'ci')).toMatchObject({ index: { lifecycle: 'completed' } });
     expect(facts.find(fact => fact.index.id === 'ci-attempt')).toMatchObject({ progress: { result: 'CI passed' } });
     expect(openedIds).not.toContain('publish-attempt');
     expect({ indexPages, progressPages, pointReads }).toEqual({ indexPages: 1, progressPages: 1, pointReads: 0 });
+
+    // An originless Run cannot turn the new caller's ambient Session into its origin.
+    await setSourceOrigin();
+    written = undefined;
+    await expect(execute('other-session')).rejects.toMatchObject({ code: 'invalid_input' });
+    expect(written).toBeUndefined();
   });
 
   it.each(['inline', 'saved_changed', 'saved_unchanged', 'saved_stale_revision'] as const)(
