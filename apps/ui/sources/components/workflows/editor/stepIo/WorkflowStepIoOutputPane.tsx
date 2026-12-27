@@ -213,10 +213,10 @@ export function WorkflowStepIoOutputPane(
   // A reason the Run already knows in words reads as those words.
   const knownReason = run.state === 'ready' && run.reason?.code
     ? describeKnownWorkflowRunFailure(run.reason.code, run.reason.message)?.message ?? null : null;
-  // An occurrence that ended other than by finishing (stopped, skipped, superseded) is said through its lifecycle, and
-  // so is a failure without words of its own. A recorded code is a technical fact: the Run page's details keep it.
+  // An occurrence that ended other than by finishing (failed, stopped, skipped, superseded) is said through its
+  // lifecycle, above any reason. A recorded code is a technical fact: the Run page's details keep it.
   const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined && run.lifecycle !== 'completed'
-    && (run.lifecycle !== 'failed' || (knownReason === null && !run.reason?.message)) ? run.lifecycle : null;
+    ? run.lifecycle : null;
   const pinned = findWorkflowPinnedOutput(props.pins, props.occurrencePath);
   const [reportOpen, setReportOpen] = React.useState(false);
   const shownValue: JsonValue | undefined =

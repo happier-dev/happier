@@ -183,7 +183,8 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     }
   });
 
-  it('says a failed step\'s message once, without its recorded code, alongside metrics', async () => {
+  it('says that a step failed and its message once, without its recorded code, alongside metrics', async () => {
+    const { describeWorkflowInvocationLifecycle } = await import('../../presentation/workflowLifecyclePresentation');
     mockFactRef.current = {
       id: 'inv-fail',
       contentRevision: 2,
@@ -226,6 +227,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(diagnostics).not.toBeNull();
     const text = screen.getTextContent();
     expect(text).not.toContain('tool_denied');
+    expect(text).toContain(describeWorkflowInvocationLifecycle('failed', { blockKind: 'step' }).label);
     expect(text.split('Action requires explicit approval').length - 1).toBe(1);
     expect(text).not.toContain('workflows.run.stepIo.noOutput');
     expect(screen.findByTestId('test-output-metrics')).not.toBeNull();
