@@ -2,12 +2,15 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -33,6 +36,67 @@ await loadSyncSingletonForTests();
 afterEach(async () => { await standardCleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
 describe('managed Machine deletion reminder Account preference', () => {
+    it('schedules and withdraws a sealed computer reminder using the enrolled computer name', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const previous = storage.getState();
+        const now = Date.now();
+        vi.spyOn(Date, 'now').mockReturnValue(now);
+        const day = 24 * 60 * 60 * 1_000;
+        const deadline = now + 3 * day;
+        const homeId = 'srv_sealed_reminder';
+        const enrolled = createMachineFixture({ id: 'guest' });
+        const name = 'Enrolled build box';
+        let machine = ManagedMachineV1Schema.parse({ id: 'sealed', homeId, custodianAccountId: 'owner',
+            preset: { id: 'sealed-preset', revision: 1, contentEncryptionMode: 'e2ee' }, enrolledMachineId: enrolled.id,
+            allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            hostedLifecycle: { state: 'stopped', stoppedAt: now, deleteAt: deadline },
+        });
+        const presetContent = { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40)) }, recipientEnvelope: null };
+        const homes = await serveActionHomes({ homes: [{ key: 'sealed', serverUrl: 'https://sealed-reminder.test', serverIdentityId: homeId,
+            accountId: 'owner', currentAccount: true, settings: { managedMachineDeletionReminderLeadTimeMs: 4 * day },
+        }], route: request => {
+            if (request.path !== '/v1/machines/managed/actions/list') return undefined;
+            const archivedOnly = request.body && typeof request.body === 'object' && 'archived' in request.body && request.body.archived === true;
+            return Response.json({ machines: archivedOnly ? [] : [{ machine, presetContent }] });
+        } });
+        const serverId = homes.homes.sealed!.id;
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+            { ...enrolled, metadata: { ...enrolled.metadata!, displayName: name } },
+        ]);
+        onTestFinished(async () => {
+            await homes.dispose();
+            storage.setState({ settings: previous.settings, settingsScope: previous.settingsScope,
+                profileScope: previous.profileScope, machineListByServerId: previous.machineListByServerId,
+                machineListStatusByServerId: previous.machineListStatusByServerId });
+        });
+        const { useManagedMachineDeletionAttention } = await import('@/activity/source/useManagedMachineDeletionSource');
+        const { ManagedMachineDeletionNotificationRuntime } = await import('./ManagedMachineDeletionNotificationRuntime');
+        let attention: ReturnType<typeof useManagedMachineDeletionAttention> = [];
+        function Attention() { attention = useManagedMachineDeletionAttention(serverId); return null; }
+        const screen = await renderScreen(<><Attention /><ManagedMachineDeletionNotificationRuntime serverIds={[serverId]} /></>);
+        onTestFinished(() => screen.unmount());
+        const identifier = `managed-machine-deletion:${JSON.stringify([serverId, 'owner', machine.id])}`;
+        await vi.waitFor(() => {
+            expect(attention).toEqual([expect.objectContaining({ name, reminder: expect.objectContaining({
+                due: true, notice: expect.objectContaining({ at: deadline }),
+            }) })]);
+            expect(native.scheduleNotificationAsync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                identifier, content: expect.objectContaining({ title: name }), trigger: null,
+            }));
+        });
+        const cancellations = native.cancelScheduledNotificationAsync.mock.calls.length;
+        machine = ManagedMachineV1Schema.parse({ ...machine, desired: 'start', intentRevision: 2,
+            hostedLifecycle: { state: 'running', deleteAt: null },
+        });
+        await act(async () => publishHomeAccountChange(serverId));
+        await vi.waitFor(() => {
+            expect(attention).toEqual([]);
+            expect(native.cancelScheduledNotificationAsync.mock.calls.slice(cancellations)).toEqual([[identifier]]);
+        });
+        expect(native.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    });
+
     it('updates Inbox attention and the same OS schedule while unrelated settings do no work', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const previous = storage.getState();
