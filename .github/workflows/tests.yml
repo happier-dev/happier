@@ -688,6 +688,8 @@ jobs:
       - name: Exclude the optional source package from this checkout
         run: mv packages/voice-visual "$RUNNER_TEMP/voice-visual"
       - uses: ./.github/actions/install-pnpm-dependencies
+        env:
+          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
         with:
           args: --frozen-lockfile
       - name: Generate the App files the bundle imports
@@ -1982,7 +1984,7 @@ jobs:
 
       - name: Run protocol unit tests
         id: protocol-tests
-        if: matrix.part == 1
+        if: matrix.part == 1 && inputs.select_jobs_explicitly && !inputs.run_shared_packages
         continue-on-error: true
         run: pnpm --filter @happier-dev/protocol run test
 
@@ -1991,11 +1993,11 @@ jobs:
 
       - name: Run UI Node script tests
         id: ui-script-tests
-        if: matrix.part == 1
+        if: matrix.part <= 2
         continue-on-error: true
         run: |
           node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/prepareUiBrowserBundles.mjs --test-assets
-          node apps/ui/scripts/runNodeScriptTests.mjs
+          node apps/ui/scripts/runNodeScriptTests.mjs --test-shard="${HAPPIER_UI_VITEST_PART}/2"
 
       - name: Run unit tests
         id: unit-tests
@@ -2005,12 +2007,13 @@ jobs:
       - name: Require all UI unit test lanes
         if: always()
         env:
-          UI_UNIT_PART: ${{ matrix.part }}
           PROTOCOL_TESTS_OUTCOME: ${{ steps.protocol-tests.outcome }}
           UI_SCRIPT_TESTS_OUTCOME: ${{ steps.ui-script-tests.outcome }}
           UNIT_TESTS_OUTCOME: ${{ steps.unit-tests.outcome }}
         run: |
-          if { [ "$UI_UNIT_PART" = "1" ] && { [ "$PROTOCOL_TESTS_OUTCOME" != "success" ] || [ "$UI_SCRIPT_TESTS_OUTCOME" != "success" ]; }; } || [ "$UNIT_TESTS_OUTCOME" != "success" ]; then
+          if { [ "$PROTOCOL_TESTS_OUTCOME" != "success" ] && [ "$PROTOCOL_TESTS_OUTCOME" != "skipped" ]; } ||
+             { [ "$UI_SCRIPT_TESTS_OUTCOME" != "success" ] && [ "$UI_SCRIPT_TESTS_OUTCOME" != "skipped" ]; } ||
+             [ "$UNIT_TESTS_OUTCOME" != "success" ]; then
             echo "One or more UI unit test lanes failed: protocol=$PROTOCOL_TESTS_OUTCOME scripts=$UI_SCRIPT_TESTS_OUTCOME unit=$UNIT_TESTS_OUTCOME" >&2
             exit 1
           fi
@@ -2045,6 +2048,18 @@ jobs:
 
       - name: Prepare Chromium for the real layout tests
         uses: ./.github/actions/install-ci-chromium
+
+      - name: Setup process-custody Go toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.5.0
+        with:
+          go-version-file: apps/cli/native/processcustody/go.mod
+          cache-dependency-path: apps/cli/native/processcustody/go.sum
+
+      - name: Build the native programs the unit tests start
+        # The OAuth socket journey launches a real host Session.
+        run: >-
+          node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module
+          -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
 
       - name: Run integration tests
         run: |

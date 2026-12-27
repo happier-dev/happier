@@ -16,7 +16,7 @@ const exclude = [
 
 const files = globSync(patterns, { cwd: repoRoot, exclude }).sort();
 // The unbounded Node run exhausted memory when the UI build fixtures overlapped.
-const run = spawnSync(process.execPath, ['--test', '--test-concurrency=2', ...files], {
+const run = spawnSync(process.execPath, ['--test', '--test-concurrency=2', ...process.argv.slice(2), ...files], {
   cwd: repoRoot,
   stdio: 'inherit',
 });

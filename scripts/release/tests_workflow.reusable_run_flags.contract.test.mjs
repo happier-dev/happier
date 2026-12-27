@@ -331,3 +331,21 @@ test('direct source CI selects the exact release-contracts proof for alpha', asy
     assert.ok(workflow.jobs.gate.needs.includes(id), id);
   }
 });
+
+
+test('UI unit jobs cover Protocol once and divide App script tests between two parts', async () => {
+  const { jobs } = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
+  const unit = jobs['ui-unit'];
+  const protocol = unit.steps.find(step => step.id === 'protocol-tests');
+  const scripts = unit.steps.find(step => step.id === 'ui-script-tests');
+  for (const part of unit.strategy.matrix.part) {
+    for (const selectJobs of [false, true]) {
+      for (const sharedPackages of [false, true]) {
+        const inputs = { select_jobs_explicitly: selectJobs, run_shared_packages: sharedPackages };
+        assert.equal(evaluate(protocol.if, inputs, {}, {}, {}, {}, { part }), part === 1 && selectJobs && !sharedPackages);
+      }
+    }
+    assert.equal(evaluate(scripts.if, {}, {}, {}, {}, {}, { part }), part <= 2);
+  }
+  assert.match(scripts.run, /--test-shard="\$\{HAPPIER_UI_VITEST_PART\}\/2"/u);
+});
