@@ -74,15 +74,14 @@ import { systemTasksCapability } from '@/capabilities/registry/toolSystemTasks';
 import { runRemoteCliUpdateTask } from '@happier-dev/protocol/system/tasks/spec';
 import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
 import { maybeRefreshCliUpdateCacheInBackground } from '@/cli/runtime/update/autoUpdateNotice';
-import { createSessionMemoryCeiling, type SessionMemoryCeilingReadTarget } from './platform/linux/sessionMemoryCeiling';
-import { waitForChangeOrDeadline } from './lifecycle/waitForChangeOrDeadline';
+import { createSessionMemoryCeiling } from './platform/linux/sessionMemoryCeiling';
+import { createReadSessionMemoryCeilingTargets } from './platform/linux/readSessionMemoryCeilingTargets';
 import { processRef } from './processes/view/processRef';
 import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { createReadGuardFacts } from './guard/readGuardFacts';
 import { createLinuxPssReader } from '@/processes/census/linux';
 import { readLinuxProcFile } from '@/processes/census/linuxProcfs';
-import { readGuardSessionTitle } from './guard/readGuardSessionTitle';
 import { readCurrentSessionEligibility } from './guard/sessionEligibility';
 import { browserClose } from './guard/actuators/browserClose';
 import { serviceStop } from './guard/actuators/serviceStop';
@@ -3541,60 +3540,29 @@ export async function startDaemon(
           onSessionStopRecorded: recordGuardSessionReplacement,
           hasSessionOverrides: () => [...trackedSessionsByKey.values()].some(tracked =>
             typeof readSessionMemoryCeilingOverride(tracked.happySessionMetadataFromLocalWebhook) === 'number'),
-          readSessions: async callerSignal => {
-            const signal = callerSignal ?? homeTransportCancellation.signal;
-            const targets: SessionMemoryCeilingReadTarget[] = [];
-            await waitForChangeOrDeadline({ signal, waitForChange: async () => {
-              signal.throwIfAborted();
-              const trackedPids = [...new Set([...trackedSessionsByKey.values()].flatMap(item =>
-                [item.pid, item.sessionRunnerPid].filter((pid): pid is number => typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0),
-              ))];
-              if (trackedPids.length === 0) return;
-              const ownership = await processOwnershipRuntime.readOwners({
-                freshness: 'fresh',
-                pids: trackedPids,
-                fields: ['cgroup', 'ownershipEnvironment'],
-              });
-              signal.throwIfAborted();
-              if (ownership.status !== 'ok') throw new Error('guard_ceiling_ownership_unavailable');
-              for (const root of ownership.roots) {
-                if (!root.live || root.owner.kind !== 'session' || !root.requesterWorkAttributionV1) continue;
-                const ownerSessionId = root.owner.sessionId;
-                const tracked = [...trackedSessionsByKey.values()].find(item => item.happySessionId === ownerSessionId
-                  && (item.sessionRunnerPid ?? item.pid) === root.pid);
-                // A scoped Session left no sign-in here to open its metadata with.
-                if (!tracked || tracked.scopedSessionRequester) continue;
-                // Read-only metadata scan on every plan pass: borrow the held Account observation. Each root's
-                // read carries its own (possibly requester) credentials, so its lazy history lease is that read's.
-                const target = await withGuardAccess(tracked, guardAccess => withTrackedSessionRpc({ ...guardAccess, usage: 'read' }, async (_callRpc, access) => {
-                  const metadata = await withCliReadRecoveryHistory({ credentials: access.credentials,
-                    admittedCurrentness: access.accountEncryptionCurrentness, serverBaseUrl: access.serverHttpBaseUrl, signal }, async history => {
+          readSessions: createReadSessionMemoryCeilingTargets({
+            signal: homeTransportCancellation.signal, ownership: processOwnershipRuntime,
+            trackedSessions: () => trackedSessionsByKey.values(),
+            isTrackedCurrent: tracked => isCurrentTrackedSession(trackedSessionsByKey, tracked),
+            readMetadata: (tracked, signal) => withGuardAccess(tracked, guardAccess =>
+              withTrackedSessionRpc({ ...guardAccess, usage: 'read' }, async (_callRpc, access) =>
+                withCliReadRecoveryHistory({ credentials: access.credentials,
+                  admittedCurrentness: access.accountEncryptionCurrentness, serverBaseUrl: access.serverHttpBaseUrl, signal }, async history => {
                     const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: access.credentials,
                       accountEncryptionMode: access.accountEncryptionMode, rows: [access.rawSession], history });
                     return tryDecryptSessionOwnerMetadataView({ credentials: access.credentials,
                       accountEncryptionMode: access.accountEncryptionMode, rawSession: access.rawSession,
                       ...(predecessorHistory ? { predecessorHistory } : {}) });
-                  });
-                  if (!metadata) return null;
-                  return { tracked, root, label: readGuardSessionTitle(metadata),
-                    attribution: root.requesterWorkAttributionV1!, metadata };
-                }), signal).catch((cause: unknown): SessionMemoryCeilingReadTarget => ({ tracked, root,
-                  failure: { code: 'guard_ceiling_session_metadata_unavailable', cause } }));
-                signal.throwIfAborted();
-                if (!target && isCurrentTrackedSession(trackedSessionsByKey, tracked))
-                  targets.push({ tracked, root, failure: { code: 'guard_ceiling_session_metadata_unavailable' } });
-                if (target) targets.push(target);
-              }
-            } });
-            signal.throwIfAborted();
-            return targets;
-          },
+                  })), signal),
+          }),
           readEligibility: readGuardEligibility,
           stopSession: (id, tracked) => stopGuardSessionRunner(id, tracked, homeTransportCancellation.signal),
           notice: sendGuardSessionNotice,
           clearNotice: tracked => sendGuardSessionNotice(tracked, { kind: 'clear' }, homeTransportCancellation.signal),
           notify: async ({ kind, sessionId, memory }) => {
             const tracked = [...trackedSessionsByKey.values()].find(item => item.happySessionId === sessionId);
+            // Scoped runners have no ceiling-notification transport. Their events still reach their Activity.
+            if (tracked?.scopedSessionRequester) return;
             if (!tracked || !await sendGuardSessionNotice(tracked, { kind: 'notify_ceiling', notice: kind, ...(memory ? { memory } : {}) }, homeTransportCancellation.signal))
               throw new Error('guard_notification_session_unavailable');
           },

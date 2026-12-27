@@ -16,6 +16,7 @@ import { listHappierProcessRoots } from '../../processes/roots/listHappierProces
 import { buildCgroupProcessLaunchSpec } from './linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from './systemdUserResourceGovernor';
 import { createSessionMemoryCeiling, type SessionMemoryCeilingTarget, type SessionMemoryCeilingReadTarget } from './sessionMemoryCeiling';
+import { createReadSessionMemoryCeilingTargets } from './readSessionMemoryCeilingTargets';
 import { createProcessOwnershipRuntime } from '../../processes/ownership/processOwnershipRuntime';
 import { buildActivityNotificationContent } from '@/notifications/activity/buildActivityNotificationContent';
 import { GuardAttentionNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
@@ -54,6 +55,7 @@ async function fixture() {
     containment: { kind: 'linux_unit', prefix: `/user.slice/happier-jobs.slice/${unit}` } },
     label: 'Session', metadata: {}, attribution: { kind: 'unknown' } };
   let targets: readonly SessionMemoryCeilingReadTarget[] | undefined;
+  let readComposedTargets: ReturnType<typeof createReadSessionMemoryCeilingTargets> | undefined;
   let active = false;
   let events = 'high 0\noom_kill 0\n';
   let usage = 0;
@@ -100,13 +102,13 @@ async function fixture() {
   };
   const owner = createSessionMemoryCeiling({ capability: { status: 'available' }, native, nowMs: () => now, activeServerDir: dir,
     readPolicy: () => policy,
-    readSessions: async () => {
+    readSessions: async (signal?: AbortSignal) => {
       reads++;
       if (heldPlanningRead?.boundary === 'targets') { const held = heldPlanningRead; heldPlanningRead = undefined; held.entered(); await held.wait; }
       if (cancelAfterNotice && notices.at(-1)?.kind === 'stopped') {
         controller.abort(new Error('Policy changed')); controller.signal.throwIfAborted();
       }
-      return targets ?? [target];
+      return readComposedTargets ? readComposedTargets(signal) : targets ?? [target];
     },
     hasSessionOverrides: () => readSessionMemoryCeilingOverride(target.metadata) != null,
     readEligibility: async runner => {
@@ -179,10 +181,50 @@ async function fixture() {
     usage: (value: number) => { usage = value; }, active: (value: boolean) => { active = value; },
     usageReadFails: (value: boolean) => { usageReadFails = value; },
     targets: (value: readonly SessionMemoryCeilingReadTarget[]) => { targets = value; },
+    useComposedTargets: (read: ReturnType<typeof createReadSessionMemoryCeilingTargets>) => { readComposedTargets = read; },
     target: (value: SessionMemoryCeilingTarget) => { target = value; }, readTarget: () => target };
 }
 
+function composeCeilingTargets(f: Awaited<ReturnType<typeof fixture>>, { guest, count }: { guest: boolean; count: number }) {
+  const first = f.readTarget();
+  const attribution = { accountId: guest ? 'guest' : 'owner', serverId: 'home', machineId: 'machine', installationId: 'installation' };
+  const tracked = Array.from({ length: count }, (_, index): TrackedSession => {
+    const pid = first.tracked.pid + index;
+    return { ...first.tracked, trackingKey: legacyPidSessionTrackingKey(pid), pid,
+      happySessionId: index === 0 ? 'session' : `sibling-${index}`,
+      ...(guest ? { scopedSessionRequester: { homeServerIdentityId: 'home', attribution } }
+        : { requesterWorkAttributionV1: attribution }) };
+  });
+  const principal = { kind: 'uid', value: '1' } as const;
+  const rows = tracked.map(item => ({ pid: item.pid, ppid: 1, start: first.root.start, principal,
+    name: 'runner', memory: null, cpuTimeUs: null, cgroup: `/user.slice/happier-jobs.slice/${f.unit}` }));
+  const daemonScopeKey = '0123456789ab';
+  const selfPid = 1;
+  const ownership = createProcessOwnershipRuntime({ selfPid, platform: 'linux', daemonScopeKey,
+    listRoots: snapshot => listHappierProcessRoots({ selfPid, daemonScopeKey, platform: 'linux', trackedSessions: tracked, snapshot }),
+    censusDependencies: { platform: 'darwin', selfPid, helperExecutablePath: '/fixture/native-census',
+      execFile: async () => ({ stdout: JSON.stringify({ v: 1, capturedAtMs: Date.now(), logicalCpus: 2, rows: [
+        { pid: selfPid, ppid: null, start: { startTimeMs: 0 }, principal, name: 'daemon', memory: null, cpuTimeUs: null },
+        ...rows,
+      ] }) }) } });
+  const metadataReads: Array<string | undefined> = [];
+  f.useComposedTargets(createReadSessionMemoryCeilingTargets({ ownership,
+    signal: new AbortController().signal, trackedSessions: () => tracked, isTrackedCurrent: item => tracked.includes(item),
+    readMetadata: async item => { metadataReads.push(item.happySessionId); return {}; },
+  }));
+  return metadataReads;
+}
+
 describe('per-Session soft memory ceiling owner', () => {
+  it('applies machine policy to a signed guest scope without reading Session content', async () => {
+    const f = await fixture();
+    const metadataReads = composeCeilingTargets(f, { guest: true, count: 1 });
+    f.setPolicyBytes(2000);
+    await f.run();
+    expect(f.properties).toEqual([{ unit: f.unit, bytes: 2000 }]);
+    expect(metadataReads).toEqual([]);
+  });
+
   it('retains only the unavailable runner scope and its applied limit while a healthy sibling applies current policy', async () => {
     const f = await fixture(); await f.run();
     const first = f.readTarget();
