@@ -6,12 +6,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
 import { buildWorkspaceHistoryBrowser } from '@/dev/testkit/render/buildWorkspaceHistoryBrowser.mjs';
 import { createWorkspaceBrowserServer } from '@/dev/testkit/render/workspaceBrowserServer';
+import { workflowBrowserNodeBoundaryModules } from '@/dev/testkit/render/workflowRouteStartupBrowserOptions';
 
 let script: string;
 let origin: string;
 const server = createWorkspaceBrowserServer(() => script);
 beforeAll(async () => {
-    script = await buildWorkspaceHistoryBrowser({ entryFile: 'sources/dev/testkit/render/workflowEditorDesignBrowserApp.tsx' });
+    script = await buildWorkspaceHistoryBrowser({ entryFile: 'sources/dev/testkit/render/workflowEditorDesignBrowserApp.tsx', lazy: false, boundaryModules: workflowBrowserNodeBoundaryModules });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Editor browser harness did not bind');
@@ -34,10 +35,15 @@ describe('DESIGN-12 editor truthfulness in the real workspace', () => {
             await page.addScriptTag({ url: `${origin}/bundle.js` });
             await page.evaluate(phone => (window as unknown as Harness).editorHarness.mount(phone, 'light', 'wait'), phone);
             await page.getByTestId('workflow-editor').waitFor();
-            expect(await page.getByTestId(phone ? 'workflow-editor-agent-row' : 'workflow-editor-header-engine-agentTarget').count()).toBe(0);
+            const placement = page.getByTestId('workflow-editor-how-where-toggle');
+            if (await placement.getAttribute('aria-expanded') === 'false') await placement.click();
+            await page.getByTestId('workflow-editor-how-where-each-step').waitFor();
+            const agent = page.getByTestId('workflow-editor-header-engine-agentTarget');
+            expect(await agent.count()).toBe(0);
             await page.getByTestId('workflow-editor-add-root').click();
             await page.getByRole('option', { name: /Agent step/ }).click();
-            await expect.poll(() => page.getByTestId(phone ? 'workflow-editor-agent-row' : 'workflow-editor-header-engine-agentTarget').count()).toBe(1);
+            await agent.waitFor();
+            expect(await agent.count()).toBe(1);
         } finally { await browser.close(); }
     });
 

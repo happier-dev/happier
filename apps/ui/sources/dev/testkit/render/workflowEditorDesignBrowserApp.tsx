@@ -1,4 +1,5 @@
 import '@/unistyles';
+import '@/sync/syncEngine';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { View } from 'react-native';
