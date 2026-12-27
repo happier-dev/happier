@@ -765,11 +765,7 @@ export function createDiscussionRepository(options: Readonly<{
             // Doc discovery retains its separate root-admission incompleteness.
             for (const listState of [other, state] as const) {
                 const current = getListSnapshot(anchorSessionId).lists[listState];
-                const status = !docScoped && current.errorCode === null
-                    && (current.status === 'ready' || current.status === 'locked')
-                    ? pages[listState].some(page => page.incomplete) ? 'locked' : 'ready'
-                    : current.status;
-                applyListPages(listState, status, current.errorCode, anchorSessionId);
+                applyListPages(listState, current.status, current.errorCode, anchorSessionId);
             }
         }
         const thread = snapshot.threads[row.id];
@@ -881,7 +877,7 @@ export function createDiscussionRepository(options: Readonly<{
                 if (outcome.kind === 'failed' && outcome.errorCode === 'canceled') {
                     const current = getListSnapshot(anchorSessionId).lists[state];
                     updateList(state, { ...current, status: input.complete && queryPages[state].length > 0
-                        ? current.incomplete ? 'locked' : 'ready' : retained.status, errorCode: retained.errorCode }, anchorSessionId);
+                        ? 'ready' : retained.status, errorCode: retained.errorCode }, anchorSessionId);
                     return;
                 }
                 if (outcome.kind !== 'succeeded') {
@@ -908,7 +904,8 @@ export function createDiscussionRepository(options: Readonly<{
             queryPages[state] = replacement.map(page => ({ ...page,
                 rows: page.rows.filter(row => (epochs.get(row.id) ?? 0) === (resourceEpochs.get(row.id) ?? 0)),
             }));
-            applyListPages(state, replacement.some((page) => page.incomplete) ? 'locked' : 'ready', null, anchorSessionId);
+            // A successful collection read may contain individual unreadable titles or previews.
+            applyListPages(state, 'ready', null, anchorSessionId);
             if (isDocListAnchor(anchorSessionId) && input.complete && !cursor) {
                 const admittedIds = new Set(queryPages[state].flatMap(page => page.rows.map(row => row.id)));
                 const absent = retained.items.filter(row => !admittedIds.has(row.id) && row.firstMessage);

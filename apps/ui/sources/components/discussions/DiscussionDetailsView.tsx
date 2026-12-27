@@ -166,6 +166,7 @@ import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProf
 import { joinList } from '@/utils/text/joinList';
 import { formatAccountDisplayName, resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
+import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation } from './discussionParticipantPresentation';
 import { isSelectableDiscussionMessage, prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
 import { sendDiscussionSelectionToSession } from '@/components/discussions/sendDiscussionSelectionToSession';
 import { DiscussionComposer } from '@/components/discussions/DiscussionComposer';
@@ -975,8 +976,34 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         router.push(buildApprovalHref(waitingApprovalId, props.scope.serverId,
             buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId } })) as Href);
     }, [props.scope.serverId, props.target.address.serverId, discussionId, router, waitingApprovalId]);
+    const roster = participantManagement.roster;
+    const rosterSessionAddresses = React.useMemo(() => (roster?.participants ?? []).flatMap(row => {
+        const sessionId = discussionParticipantSessionId(row);
+        return sessionId ? [{ serverId: props.scope.serverId, sessionId }] : [];
+    }), [props.scope.serverId, roster?.participants]);
+    const rosterSessionTitles = useSessionDisplayNameProjections(rosterSessionAddresses, useDiscussionSessionLabelProjection());
+    const rosterSessionAgentIds = useSessionDisplayNameProjections(rosterSessionAddresses, readVisibleAgentId);
+    const rosterPresentations = React.useMemo(() => {
+        const titles = new Map(rosterSessionAddresses.map(({ sessionId }, index) => [sessionId, rosterSessionTitles[index] ?? null]));
+        const presentations = new Map<string, ReturnType<typeof resolveDiscussionParticipantPresentation>>();
+        for (const row of roster?.participants ?? []) {
+            const sessionId = discussionParticipantSessionId(row);
+            if (sessionId) presentations.set(sessionId, resolveDiscussionParticipantPresentation(
+                row, props.scope.serverId, titles.get(sessionId) ?? null, isSessionVisible));
+        }
+        // Two Agents on the same model share a name; their Agent tells them apart.
+        const names = [...presentations.values()].map(({ label }) => label);
+        for (const [sessionId, row] of presentations) {
+            const agent = row.agentId ? resolveAgentCatalogTitle(row.agentId) : null;
+            if (agent && agent !== row.label && names.filter(name => name === row.label).length > 1) {
+                presentations.set(sessionId, { ...row, label: `${row.label} · ${agent}` });
+            }
+        }
+        return presentations;
+    }, [isSessionVisible, props.scope.serverId, roster?.participants, rosterSessionAddresses, rosterSessionAgentIds, rosterSessionTitles]);
     const sessionLabels = React.useMemo(() => new Map(mentionedSessionAddresses.map((address, index) => [address.sessionId, mentionedSessionTitles[index] ?? null])), [mentionedSessionAddresses, mentionedSessionTitles]);
-    const resolveSessionLabel = React.useCallback((sessionId: string) => sessionLabels.get(sessionId) ?? null, [sessionLabels]);
+    const resolveSessionLabel = React.useCallback((sessionId: string) =>
+        rosterPresentations.get(sessionId)?.label ?? sessionLabels.get(sessionId) ?? null, [rosterPresentations, sessionLabels]);
     const sessionAgentIds = React.useMemo(() => new Map(mentionedSessionAddresses.map((address, index) => [address.sessionId, mentionedSessionAgentIds[index] ?? null])), [mentionedSessionAddresses, mentionedSessionAgentIds]);
     const orderedSelectableMessages = React.useMemo(() => messages
         .filter(isSelectableDiscussionMessage)
@@ -1039,39 +1066,36 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const result = await repository.inviteMissingAndRetry(localId);
         if (result.kind === 'not_invited' && props.accountLifetime.isCurrent()) setLifecycleFailure({ operation: 'invite', outcome: result.outcome });
     }, [props.accountLifetime, repository]);
-    const roster = participantManagement.roster;
-    // DISC-18: admit the persisted Send to defaults through the same roster used by the chip.
-    const rosterSessionAddresses = React.useMemo(() => (roster?.participants ?? []).flatMap((row) => {
-        const sessionId = row.participant.kind === 'session' ? row.participant.sessionId : 'sessionId' in row ? row.sessionId : null;
-        return sessionId ? [{ serverId: props.scope.serverId, sessionId }] : [];
-    }), [props.scope.serverId, roster?.participants]);
-    const rosterSessionTitles = useSessionDisplayNameProjections(rosterSessionAddresses, useDiscussionSessionLabelProjection());
     const rosterSessionIds = React.useMemo(() => roster ? rosterSessionAddresses.map((address) => address.sessionId)
         : discussion?.participantSessionIds ?? [], [discussion?.participantSessionIds, roster, rosterSessionAddresses]);
     const recipientLabel = React.useCallback((participant: DiscussionParticipantRefV1): string => {
         if (participant.kind === 'session') {
-            const index = rosterSessionAddresses.findIndex((address) => address.sessionId === participant.sessionId);
-            return (index >= 0 ? rosterSessionTitles[index] : null) ?? resolveSessionLabel(participant.sessionId)
+            const address = { serverId: props.scope.serverId, sessionId: participant.sessionId };
+            return resolveSessionLabel(participant.sessionId)
+                ?? (isSessionVisible(address) ? readComposerSessionSuggestionDisplay(address)?.title : null)
                 ?? t('session.collaboration.discussion.participants.session');
         }
         const grant = roster?.grants.find((entry) => entry.principal.kind === 'account' && entry.principal.accountId === participant.accountId);
         return resolveAccountLabel(participant.accountId) ?? grant?.display.name ?? grant?.display.username ?? t('session.collaboration.unnamed');
-    }, [resolveAccountLabel, resolveSessionLabel, roster?.grants, rosterSessionAddresses, rosterSessionTitles]);
+    }, [isSessionVisible, props.scope.serverId, resolveAccountLabel, resolveSessionLabel, roster?.grants]);
     const participantAccounts = participantProfiles.accounts;
     const recipientIcon = React.useCallback((participant: DiscussionParticipantRefV1): React.ReactNode => {
         if (participant.kind === 'session') {
-            const display = readComposerSessionSuggestionDisplay({ serverId: props.scope.serverId, sessionId: participant.sessionId });
-            return <ParticipantAgentMark agentId={display?.agentId} machineId={display?.machineId ?? null}
-                serverId={display?.serverId ?? null} size={ICON_SIZE.md} />;
+            const presentation = rosterPresentations.get(participant.sessionId);
+            return <ParticipantAgentMark agentId={presentation?.agentId} machineId={presentation?.machineId ?? null}
+                serverId={props.scope.serverId} size={ICON_SIZE.md} />;
         }
         const avatar = resolveAccountActorAvatar({ serverId: props.scope.serverId, accountId: participant.accountId },
             participantAccounts.get(participant.accountId), props.scope);
         return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={ICON_SIZE.md} />;
-    }, [participantAccounts, props.scope]);
-    // A draft addressed to someone reads the roster at open, so the composer shows who it goes to before it is sent.
-    const addressedDraft = participantsReadable && draft.recipients.length > 0;
+    }, [participantAccounts, props.scope, rosterPresentations]);
+    // Addressed drafts and visible messages that name current Agents share the panel's admitted roster.
+    const namedRosterParticipant = threadViewed && !accessRevoked && Boolean(
+        discussion?.participantSessionIds?.some(sessionId => sessionLabels.has(sessionId)),
+    );
+    const rosterDemanded = participantsReadable && (draft.recipients.length > 0 || namedRosterParticipant);
     const { watchRoster } = participantManagement;
-    React.useEffect(() => addressedDraft ? watchRoster() : undefined, [addressedDraft, watchRoster]);
+    React.useEffect(() => rosterDemanded ? watchRoster() : undefined, [rosterDemanded, watchRoster]);
     const recipientSelection = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participantManagement.ensureRoster, label: recipientLabel, icon: recipientIcon });
     const initialSummaryRef = React.useRef(props.initialSummary);
     initialSummaryRef.current = props.initialSummary;
@@ -1511,11 +1535,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         workflowRoundErrors: workflowInvocations.errors,
         workflowInvocationFacts: workflowInvocations.byInvocationId,
         canReply: discussion?.archivedAt === null && discussion.capabilities.postMessages,
-        viewer, mutation, source: props.source, mentionedSessionTitles, mentionedSessionAgentIds, clockEnabled: threadViewed && !accessRevoked,
+        viewer, mutation, source: props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, clockEnabled: threadViewed && !accessRevoked,
         openQuotedMessage, replyToMessage, dismissRefusal, resolveTaskSource: taskSources.resolve, newestSendableAnswerId,
     }), [requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         managedRuns.metadataByRunId, managedRuns.callerAccessByRunId, managedRuns.supportsAnotherRoundByRunId, managedRuns.retry, workflowInvocations.errors, workflowInvocations.byInvocationId,
-        discussion?.archivedAt, discussion?.capabilities.postMessages, viewer, mutation, props.source, mentionedSessionTitles, mentionedSessionAgentIds, threadViewed, accessRevoked,
+        discussion?.archivedAt, discussion?.capabilities.postMessages, viewer, mutation, props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, threadViewed, accessRevoked,
         openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId]);
     // The canonical Legend adapter admits only a primitive dataVersion. Adapt
     // actual context changes to that key; do not serialize the entire history.
@@ -1673,6 +1697,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             ? messageById.get(item.message.replyTarget.messageId) : undefined;
         const quotedTask = item.message.replyTarget?.kind === 'task' ? taskSources.resolve(item.message.replyTarget.entry) : null;
         const labels = item.labels ?? EMPTY_DISCUSSION_MESSAGE_LABELS;
+        const agentSessionId = item.message.producerV1?.kind === 'agent' ? item.message.producerV1.sessionId : null;
+        const agentPresentation = agentSessionId === null ? undefined : rosterPresentations.get(agentSessionId);
         const quotedSpeaker = anchorTitle ?? t('session.collaboration.discussion.heldParticipant');
         const parentQuote = parentMessage ? readDiscussionQuotedAnswer(discussion.anchor, parentMessage) : null;
         const workflowLabel = item.message.producerV1?.kind === 'workflow'
@@ -1709,7 +1735,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 session: resolveSessionLabel,
                 workflowRun: workflowRunLabel,
             }, viewer)}
-            agentId={item.message.producerV1?.kind === 'agent' ? sessionAgentIds.get(item.message.producerV1.sessionId) ?? null : null}
+            agentId={agentPresentation ? agentPresentation.agentId : agentSessionId === null ? null : sessionAgentIds.get(agentSessionId) ?? null}
+            agentMachineId={agentPresentation?.machineId ?? null}
             workflowRunNamed={workflowLabel !== null}
             startsGroup={messageGroupStarts.has(item.message.id)}
             repeatsPassage={repeatedPassages.has(item.message.id)}
@@ -1945,10 +1972,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             {threadReadFailed ? waitingApprovalCard : null}
             {/* C3 §10 step 5: a participant Session waiting on its owner says so here and leads to the request in
                 that Session; only a viewer who can see that Session gets the line, and nothing here answers it. */}
-            {discussion.archivedAt === null ? rosterSessionAddresses.map((address, index) => <DiscussionParticipantRequestLine
+            {discussion.archivedAt === null ? rosterSessionAddresses.map((address) => <DiscussionParticipantRequestLine
                 key={address.sessionId} style={[styles.stateLine, threadColumn, styles.threadTextLine]} sessionId={address.sessionId} serverId={address.serverId}
                 accountLifetime={props.accountLifetime} enabled={props.active && !accessRevoked}
-                label={rosterSessionTitles[index] ?? resolveSessionLabel(address.sessionId) ?? t('session.collaboration.discussion.participants.session')} />) : null}
+                label={resolveSessionLabel(address.sessionId) ?? t('session.collaboration.discussion.participants.session')} />) : null}
             {/* Send to drops anyone who left; say so once, and OK keeps only who is still here. */}
             {recipientSelection.removedRecipients.length > 0 && discussion.archivedAt === null && discussion.capabilities.postMessages
                 ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
@@ -2082,8 +2109,9 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     serverId: string;
     accountLifetime: ServerAccountScopeLifetime;
     speakerLabel: string;
-    /** That Session's Agent, for its mark; null when this Home cannot read it (the neutral agent glyph stands in). */
+    /** The admitted Agent identity for the speaker's mark. */
     agentId: string | null;
+    agentMachineId: string | null;
     /** Whether Account-private metadata supplied a name beyond the generic Run label. */
     workflowRunNamed: boolean;
     proposalClient: ArtifactActionsClient;
@@ -2205,7 +2233,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         {...(phoneActions ? { onLongPress: () => setMenuOpen(true) } : {})}
         face={props.startsGroup
                 ? <DiscussionSpeakerFace message={message} serverId={props.serverId} viewerAccountId={props.viewerAccountId}
-                    agentId={props.agentId} size={SPEAKER_FACE_PX} markSize={ICON_SIZE.md}
+                    agentId={props.agentId} agentMachineId={props.agentMachineId} size={SPEAKER_FACE_PX} markSize={ICON_SIZE.md}
                     testID={(kind) => `session-discussion-message-face-${kind}-${message.id}`} />
                 : null}
         attribution={props.startsGroup ? <View style={styles.attributionLine}>

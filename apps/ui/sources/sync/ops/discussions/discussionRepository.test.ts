@@ -2164,12 +2164,12 @@ describe('Discussion repository', () => {
             : repository.getListSnapshot(anchorSessionId).lists[state];
         if (anchorSessionId === undefined) await repository.refreshList(state);
         else await repository.refreshAnchoredList(anchorSessionId, state);
-        expect(list()).toMatchObject({ status: 'locked', incomplete: true, nextCursor: 'unread-page' });
+        expect(list()).toMatchObject({ status: 'ready', incomplete: true, nextCursor: 'unread-page' });
         requests.length = 0;
 
         ready.add('discussion-a');
         await repository.refreshSummary('discussion-a');
-        expect(list()).toMatchObject({ status: 'locked', incomplete: true });
+        expect(list()).toMatchObject({ status: 'ready', incomplete: true });
         expect(list().items.find(row => row.id === 'discussion-a')).toMatchObject({ title: 'Release discussion',
             latestMessage: { content: { parts: [{ text: 'Ready for review' }] } } });
 
@@ -2205,7 +2205,7 @@ describe('Discussion repository', () => {
         expect(list.items.map(row => row.title)).toEqual([null, 'Private payroll review']);
         const selected = selectDiscussionListSearch(list, 'PAYROLL', new Map());
         expect(selected.items.map(row => row.id)).toEqual(['opened-title']);
-        expect(selected).toMatchObject({ status: 'locked', nextCursor: null, incomplete: true });
+        expect(selected).toMatchObject({ status: 'ready', nextCursor: null, incomplete: true });
         expect(selectDiscussionListSearch(list, title.content.c, new Map()).items).toEqual([]);
         expect(selectDiscussionListSearch(list, 'body-only-needle', new Map()).items).toEqual([]);
         expect(requests.every(({ url, init }) => init?.method === 'GET' && init.body === undefined

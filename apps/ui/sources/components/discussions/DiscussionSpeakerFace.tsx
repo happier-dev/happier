@@ -39,8 +39,9 @@ export const DiscussionSpeakerFace = React.memo(function DiscussionSpeakerFace(
     message: Pick<DiscussionOpenedMessageV1, 'producerV1' | 'content' | 'accountActor' | 'authorAccountId'>;
     serverId: string;
     viewerAccountId: string;
-    /** The speaking Session's Agent, when the caller's Session projection can see it. */
+    /** The speaking participant's Agent identity and optional Machine scope. */
     agentId: string | null;
+    agentMachineId?: string | null;
     /** The face's box, and the mark drawn inside it for a speaker who is not a person. */
     size: number;
     markSize: number;
@@ -65,7 +66,7 @@ export const DiscussionSpeakerFace = React.memo(function DiscussionSpeakerFace(
         {kind === 'agent' && props.agentId ? (
           <SessionAgentCatalogIdentityIcon
             agentId={props.agentId}
-            machineId={null}
+            machineId={props.agentMachineId ?? null}
             serverId={props.serverId}
             size={props.markSize}
           />

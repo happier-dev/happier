@@ -338,6 +338,83 @@ it('names the agents of a freshly opened Discussion, each Session read once', as
     expect(sessionReads).toBe(1);
 });
 
+it.each(['plain', 'e2ee'] as const)('names shared model Agents before their roster opens (%s)', async mode => {
+    const creationLocalId = 'viewer-agent-names';
+    const discussionId = mode === 'plain' ? 'committed-thread'
+        : deriveDiscussionIdV1({ createdByAccountId: 'alice', creationLocalId })!;
+    const { serverId, fixture, client, roster, setRoster } = await prepareDiscussionHome(undefined,
+        mode === 'plain' ? undefined : { e2ee: { secret: new Uint8Array(32).fill(25), discussionId } });
+    const text = (value: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text: value }] });
+    expect((await client.create({ creationLocalId, messageLocalId: 'model-root', title: 'Model discussion',
+        content: text('Which approach should we use?') })).kind).toBe('succeeded');
+    // The encrypted case gives both the same name: their Agent then tells them apart.
+    const shared = mode === 'e2ee' ? 'shared-model' : null;
+    const agents = [['pi', 'Pi'], ['opencode', 'OpenCode']]
+        .map(([agentId, agent]) => [agentId!, shared ? `${shared} · ${agent}` : agent!] as const);
+    for (const [agentId, name] of agents) {
+        expect((await client.post({ discussionId, localId: `answer-${agentId}`, content: text(`Answer from ${name}`),
+            ...(agentId === 'opencode' ? { replyTarget: { kind: 'message' as const, messageId: 'committed-2' } } : {}),
+        })).kind).toBe('succeeded');
+        fixture.messages.at(-1)!.producerV1 = DiscussionProducerV1Schema.parse({ v: 1, kind: 'agent', sessionId: `private-${agentId}` });
+    }
+    fixture.messages[0]!.participantDeliveryV1 = [{
+        participantSessionId: 'private-opencode', disposition: 'held', code: 'session_input_target_unavailable',
+    }];
+    const discussion = fixture.stored()!.discussion;
+    const threadRoute = `/v1/discussions/${discussionId}`;
+    homes.answer(serverId, `GET ${threadRoute}`, { body: { discussion: {
+        ...discussion, ownerAccountId: 'colleague', access: 'edit', capabilities: { ...discussion.capabilities, manageAccess: false },
+        participantSessionIds: agents.map(([agentId]) => `private-${agentId}`),
+    } } });
+    setRoster(DiscussionParticipantsListResponseV1Schema.parse({
+        ...roster, ownerAccountId: 'colleague', access: 'edit',
+        participants: agents.map(([agentId]) => ({
+            participant: { kind: 'model', participantSlotId: `slot-${agentId}` },
+            display: { agentIdentity: { pluginId: `happier.agent.${agentId}`, localId: agentId }, ...(shared ? { modelId: shared } : {}) },
+            sessionId: `private-${agentId}`, answerPolicy: 'when_addressed', createdAt: 1,
+        })),
+    }));
+    for (const [agentId] of agents) homes.answer(serverId, `GET /v2/sessions/private-${agentId}`, {
+        status: 404, body: { error: 'Session not found' },
+    });
+
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null} authenticatedDisplay>
+        <AppPaneProvider><DiscussionDetailsView
+            target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface /></AppPaneProvider>
+    </InjectedAuthProvider>);
+    const rosterReads = () => homes.requestsFor(`${threadRoute}/participants`).filter(({ method }) => method === 'GET').length;
+    try {
+        await vi.waitFor(() => {
+            agents.forEach(([agentId, name], index) => {
+                const messageId = `committed-${index + 2}`;
+                expect(screen.findHostByTestId(`session-discussion-message-actor-${messageId}`)?.props.children).toBe(name);
+                const face = screen.findByTestId(`session-discussion-message-face-agent-${messageId}`);
+                expect(face?.findAllByProps({ agentId, serverId, machineId: null }).length).toBeGreaterThan(0);
+            });
+            const composer: React.ComponentProps<typeof DiscussionComposer> = screen.root.findByType(DiscussionComposer).props;
+            for (const [agentId, name] of agents) {
+                expect(composer.recipients?.targets.find(target => target.id === `session:private-${agentId}`))
+                    .toMatchObject({ label: name, icon: expect.anything() });
+            }
+            const quotedPi = screen.findByTestId('discussion-reply-quote-committed-3')?.findAllByProps({ children: agents[0]![1] });
+            expect(quotedPi?.length).toBeGreaterThan(0);
+            expect(screen.findHostByTestId('session-discussion-participant-held-committed-root-private-opencode')?.props.children)
+                .toContain('OpenCode');
+        });
+        expect(rosterReads()).toBe(1);
+        await screen.pressByTestIdAsync('discussion-participants-toggle');
+        await vi.waitFor(() => {
+            const panel = screen.findByTestId('discussion-participants-panel');
+            expect(panel?.findAll(node => typeof node.props.children === 'string' && node.props.children.split(' · ').includes('Pi')).length).toBeGreaterThan(0);
+            expect(panel?.findAll(node => typeof node.props.children === 'string' && node.props.children.split(' · ').includes('OpenCode')).length).toBeGreaterThan(0);
+        });
+        expect(rosterReads()).toBe(1);
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it.each(['header menu', 'Details switch'] as const)('reports a refused check-in save and keeps the previous value from the %s', async surface => {
     const { serverId, client } = await prepareDiscussionHome();
     const discussionId = 'committed-thread';
@@ -1038,6 +1115,46 @@ it('gives a bare New route a fresh document while preserving the abandoned singl
         draftId: expect.stringMatching(/^[0-9a-f-]{36}$/i) });
     expect(screen.root.findByType(DiscussionComposer).props.value.text).toBe('');
     expect(getSessionDraftSnapshot(scope, { kind: 'newDiscussion' })?.document).toMatchObject({ composer: { text: { value: 'An older abandoned draft' } } });
+});
+
+it('creates a plain Discussion while an older encrypted Discussion is locked', async () => {
+    const { serverId, scope, client, fixture: old } = await prepareDiscussionHome();
+    expect((await client.create({ creationLocalId: 'old-readable', messageLocalId: 'old-root', title: 'Still readable',
+        content: { v: 1, parts: [{ t: 'text', text: 'Previous question' }] } })).kind).toBe('succeeded');
+    const prior = old.stored()!;
+    const readable = { ...prior.discussion, id: 'old-readable', latestMessage: {
+        ...prior.discussion.latestMessage, content: prior.firstMessage.content,
+    } };
+    const locked = { ...readable, id: 'old-encrypted', encryptionMode: 'e2ee', keyReadiness: false,
+        titleContent: { t: 'encrypted', c: 'unavailable' }, latestMessage: {
+            ...readable.latestMessage, content: { t: 'encrypted', c: 'unavailable' },
+        } };
+    const fixture = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => ({ body: {
+        discussions: new URL(request.url).searchParams.get('state') === 'archived' ? [] : [locked, readable], nextCursor: null,
+    } }) });
+    const binding = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
+    const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime: binding.getCurrent().get(serverId)! });
+    await repository.refreshList('active');
+    expect(repository.getListSnapshot().lists.active).toMatchObject({
+        status: 'ready', errorCode: null, incomplete: true,
+        items: expect.arrayContaining([expect.objectContaining({ id: 'old-encrypted', title: null }),
+            expect.objectContaining({ id: 'old-readable', title: 'Still readable' })]),
+    });
+    const address = { kind: 'newDiscussion' as const, draftId: '00000000-0000-5000-8000-000000000009' };
+    writeDiscussionSessionDraft({ scope, address, patch: { title: 'New plain thread', text: 'A new question' } });
+    await flushSessionDraftLocally({ scope });
+    const onCreated = vi.fn();
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'new', address: { serverId }, draftId: address.draftId }} active onCreated={onCreated} /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.root.findByType(DiscussionComposer).props.disabled).toBe(false));
+        await act(async () => screen.root.findByType(DiscussionComposer).props.onSend({ v: 1, parts: [{ t: 'text', text: 'A new question' }] }));
+        await vi.waitFor(() => expect(onCreated.mock.calls[0]?.[0]).toMatchObject({ encryptionMode: 'plain', title: 'New plain thread' }));
+        expect(fixture.stored()?.firstMessage.content.t).toBe('plain');
+    } finally {
+        await screen.unmount();
+    }
 });
 
 it.each([false, true])('opens the confirmed thread once and reports a device persistence failure (%s)', async failClear => {

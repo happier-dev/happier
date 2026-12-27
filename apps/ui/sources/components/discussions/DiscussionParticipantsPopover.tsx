@@ -1,4 +1,4 @@
-import { resolveModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
+import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation } from './discussionParticipantPresentation';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -22,7 +22,6 @@ import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -50,7 +49,6 @@ import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/
 import { useActivityPersonalSessionMembership } from '@/activity/source/activityPersonalSessionMembership';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
 import { useDiscussionSessionAgentIdProjection } from './discussionSessionLabel';
 import { useMachineListForServer, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -184,8 +182,7 @@ export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
   const isSessionVisible = useSessionRecordingVisibility();
   // A Session that loads after the roster still gives its Agent's mark.
   const sessionAddresses = React.useMemo(() => (roster ? roster.participants.map((participant) =>
-    (participant.participant.kind === 'session' ? participant.participant.sessionId
-      : 'sessionId' in participant ? participant.sessionId : null) ?? '') : members!.sessionIds)
+    discussionParticipantSessionId(participant) ?? '') : members!.sessionIds)
     .map((sessionId) => ({ serverId: props.serverId, sessionId })), [members, props.serverId, roster]);
   const sessionAgentIds = useSessionDisplayNameProjections(sessionAddresses, useDiscussionSessionAgentIdProjection());
   const entries = React.useMemo(() => {
@@ -201,19 +198,7 @@ export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
     // Each agent wears its own Agent's mark, as its rows and answers do; one not yet born (or not on this
     // device) keeps the neutral kind glyph.
     const agentMarks = roster
-      ? roster.participants.map((participant, index) => {
-        const sessionId = participant.participant.kind === 'session' ? participant.participant.sessionId
-          : 'sessionId' in participant ? participant.sessionId : null;
-        const privateSession = Boolean(sessionId && !isSessionVisible({ serverId: props.serverId, sessionId }));
-        const display = sessionId && props.serverId && !privateSession ? readComposerSessionSuggestionDisplay({ serverId: props.serverId, sessionId }) : null;
-        const launch = !privateSession && 'launch' in participant ? participant.launch : null;
-        const agentIdentity = privateSession ? null : 'display' in participant ? participant.display.agentIdentity : launch?.agentTarget.identity;
-        return {
-          agentId: display?.agentId ?? sessionAgentIds[index] ?? (agentIdentity ? resolveBundledAgentIdFromContributionIdentity(agentIdentity) : null),
-          machineId: display?.machineId ?? launch?.executionTarget.machineId ?? null,
-          serverId: display?.serverId ?? props.serverId ?? null,
-        };
-      })
+      ? roster.participants.map((participant) => resolveDiscussionParticipantPresentation(participant, props.serverId, null, isSessionVisible))
       : members!.sessionIds.map((_, index) => ({ agentId: sessionAgentIds[index] ?? null, machineId: null, serverId: props.serverId }));
     const agents: AvatarStackEntry[] = agentMarks.map((mark, index) => ({
       key: `agent:${index}`,
@@ -638,14 +623,12 @@ function useDiscussionRosterAgentSections(
     () =>
       roster.participants.map((participant) => ({
         serverId: props.serverId,
-        sessionId:
-          participant.participant.kind === 'session'
-            ? participant.participant.sessionId
-            : 'sessionId' in participant ? (participant.sessionId ?? '') : '',
+        sessionId: discussionParticipantSessionId(participant) ?? '',
       })),
     [props.serverId, roster.participants],
   );
   const agentTitles = useSessionDisplayTitles(agentSessions);
+  const agentIds = useSessionDisplayNameProjections(agentSessions, useDiscussionSessionAgentIdProjection());
   const isSessionVisible = useSessionRecordingVisibility();
   const namesMachine = roster.participants.some(participant => 'launch' in participant);
   const machines = useMachineListForServer(props.serverId, namesMachine) ?? NO_MACHINES;
@@ -665,22 +648,19 @@ function useDiscussionRosterAgentSections(
     roster.participants.forEach((participant, index) => {
       const testID = `discussion-agent-participant-${index}`;
       const sessionId = agentSessions[index]?.sessionId || null;
-      const privateSession = Boolean(sessionId && !isSessionVisible({ sessionId, serverId: props.serverId }));
+      const presentation = resolveDiscussionParticipantPresentation(participant, props.serverId, agentTitles[index] ?? null, isSessionVisible);
+      const { label, details, privateSession } = presentation;
       const policy = answerPolicyLabel(participant.answerPolicy);
       if ('sessionId' in participant) {
         const slotId = participant.participant.participantSlotId;
         const view = modelViewBySlotId?.get(slotId) ?? null;
         const launch = 'launch' in participant ? participant.launch : null;
-        const display = view?.display ?? ('display' in participant ? resolveModelParticipantDisplay(participant.display) : null);
-        const machineId = launch?.executionTarget.machineId ?? null;
+        const machineId = presentation.machineId;
         // Said inside a sentence: a machine still loading reads "this machine", never "Loading…".
-        const shownMachine = display?.machineLabel;
+        const shownMachine = view?.display.machineLabel;
         const machine = shownMachine && shownMachine !== t('common.loading')
           ? shownMachine
           : machineId ? getMachineSentenceName(machineById?.get(machineId) ?? { id: machineId, absence: 'unlisted' }) : null;
-        // A model left at its agent's own settings is named by its agent (lab T2-S names the model).
-        const namedModel = display !== null && display.modelLabel !== t('agentInput.model.useCliSettings');
-        const name = display?.name ?? (namedModel ? display?.modelLabel : display?.agentLabel);
         const birth = sessionId ? 'started' : view?.birth.kind ?? 'unknown';
         const state =
           machine === null ? null : birth === 'started'
@@ -702,15 +682,10 @@ function useDiscussionRosterAgentSections(
         started.push({
           id: `model:${slotId}`,
           testID,
-          label: privateSession ? t('session.collaboration.discussion.participants.session')
-            : name ?? agentTitles[index] ?? t('session.collaboration.discussion.participants.model'),
-          subtitle: [privateSession ? t('session.collaboration.discussion.participants.session')
-            : display?.name || namedModel ? display?.agentLabel : t('session.collaboration.discussion.participants.model'), privateSession ? null : state, manager ? null : policy]
-            .filter(Boolean).join(' · '),
+          label,
+          subtitle: [...details, privateSession ? null : state, manager ? null : policy].filter(Boolean).join(' · '),
           loading: birth === 'starting',
-          icon: () => <ParticipantAgentMark
-            agentId={privateSession ? null : display?.agentId ?? (launch ? resolveBundledAgentIdFromContributionIdentity(launch.agentTarget.identity) : null)}
-            machineId={privateSession ? null : machineId} serverId={props.serverId ?? null} size={ICON_SIZE.md} />,
+          icon: () => <ParticipantAgentMark {...presentation} size={ICON_SIZE.md} />,
           ...(manager || sessionId
             ? {
                 rightAccessoryOutsidePressable: true,
@@ -727,7 +702,7 @@ function useDiscussionRosterAgentSections(
                     <DiscussionAgentMenu
                       testID={testID}
                       participant={participant}
-                      title={privateSession ? t('session.collaboration.discussion.participants.session') : name ?? t('session.collaboration.discussion.participants.model')}
+                      title={label}
                       sessionId={sessionId}
                       serverId={props.serverId}
                       management={manager}
@@ -741,17 +716,12 @@ function useDiscussionRosterAgentSections(
         });
         return;
       }
-      const display = sessionId && !privateSession ? readComposerSessionSuggestionDisplay({ serverId: props.serverId, sessionId }) : null;
-      const title = (privateSession ? null : agentTitles[index]) ?? display?.title ?? t('session.collaboration.discussion.heldParticipant');
       agents.push({
         id: `session:${sessionId ?? index}`,
         testID,
-        label: title,
-        subtitle: [t('session.collaboration.discussion.participants.session'), display?.agentLabel, display?.workspaceLabel, manager ? null : policy]
-          .filter(Boolean).join(' · '),
-        // A session leads with its Agent's own mark, as its answers do in the thread.
-        icon: () => <ParticipantAgentMark agentId={display?.agentId} machineId={display?.machineId ?? null}
-          serverId={display?.serverId ?? null} size={ICON_SIZE.md} />,
+        label,
+        subtitle: [...details, manager ? null : policy].filter(Boolean).join(' · '),
+        icon: () => <ParticipantAgentMark {...presentation} size={ICON_SIZE.md} />,
         ...(manager || sessionId
           ? {
               rightAccessoryOutsidePressable: true,
@@ -759,7 +729,7 @@ function useDiscussionRosterAgentSections(
                 <DiscussionAgentMenu
                   testID={testID}
                   participant={participant}
-                  title={title}
+                  title={label}
                   sessionId={sessionId}
                   serverId={props.serverId}
                   management={manager}
@@ -792,7 +762,7 @@ function useDiscussionRosterAgentSections(
         options: started,
       });
     return sections;
-  }, [accountLifetime, agentSessions, agentTitles, isSessionVisible, machines, manager, modelViews, mutedScopes, phone, props.serverId, roster.participants, theme]);
+  }, [accountLifetime, agentIds, agentSessions, agentTitles, isSessionVisible, machines, manager, modelViews, mutedScopes, phone, props.serverId, roster.participants, theme]);
   return afterAccess;
 }
 
