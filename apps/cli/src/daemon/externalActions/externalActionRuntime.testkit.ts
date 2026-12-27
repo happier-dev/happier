@@ -1,6 +1,7 @@
 import { expect } from 'vitest';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity, type PluginMachineExecutionOriginV1, type TargetActionApprovalReplayPlacementV1, type PluginActionContributionV2, type PluginHostAccessRequestV2, type PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -50,6 +51,8 @@ export function createExternalActionRuntime(
     onInput?: (input: JsonValue) => void;
     /** The plugin's own handler, instead of the observing stand-in. */
     run?: (input: JsonValue, context: PluginInvocationContext) => Promise<JsonValue>;
+    runAccount?: PluginAccountActionHandler;
+    readAccountScope?: Parameters<typeof buildTargetActionInvocationRegistry>[0]['readAccountScope'];
     confirmationWhen?: PluginActionContributionV2['confirmationWhen'];
     confirmation?: PluginActionContributionV2['confirmation'];
     sessionTarget?: PluginActionContributionV2['sessionTarget'];
@@ -159,6 +162,7 @@ export function createExternalActionRuntime(
   const targetActionInvocations = buildTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
     ...(actionOptions.executionTarget === 'account' ? { executionRealm: 'account' as const } : {}),
     ...(actionOptions.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: actionOptions.resolveEnvironmentApprovalScope } : {}),
+    readAccountScope: actionOptions.readAccountScope,
     contributes,
     targetRegistrations: activationOnly ? [] : hostedActions.map((entry) => ({
       pluginId,
@@ -166,7 +170,7 @@ export function createExternalActionRuntime(
       registration: {
         family: 'actions' as const,
         localId: entry.definition.id,
-        value: async (_input: JsonValue, context: PluginInvocationContext) => {
+        value: actionOptions.runAccount ?? (async (_input: JsonValue, context: PluginInvocationContext) => {
           actionOptions.onInput?.(_input);
           await onActionInvocation?.(context);
           if (actionOptions.run) return await actionOptions.run(_input, context);
@@ -176,7 +180,7 @@ export function createExternalActionRuntime(
             sessionId: context.session?.id ?? null,
             ...(actionOptions.overlappingTool ? { localId: entry.definition.id } : {}),
           };
-        },
+        }),
       },
     })),
     readCurrentPluginOccurrenceId: (currentPluginId) => (
