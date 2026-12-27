@@ -177,6 +177,7 @@ function resolveVoiceGlanceCaption(
   if (voice.recoveryAvailable && model.subtitle) return model.subtitle;
   return (
     resolveVoicePresenceCaption(voice, targetName) ??
+    voice.startRefusal?.reason ??
     model.subtitle ??
     voice.micStateLabel
   );

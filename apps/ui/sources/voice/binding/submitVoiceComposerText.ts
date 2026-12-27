@@ -17,7 +17,7 @@ export type VoiceComposerSubmission =
  * Voice card. Anything but `accepted` keeps the words in the field that sent them.
  */
 export async function submitVoiceComposerText(input: Readonly<{
-    conversationSessionId: string;
+    conversationSessionId?: string;
     text: string;
     sessionMetadata?: unknown;
     accountScope: ServerAccountScope;
@@ -37,6 +37,10 @@ export async function submitVoiceComposerText(input: Readonly<{
     });
     if (!input.isCurrent()) return { status: 'rejected' };
     if (!sent.ok) {
+        if (sent.reason === 'direct_turn_refused' && sent.errorCode) {
+            return { status: 'rejected', errorCode: sent.errorCode,
+                message: translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('provider_error', sent.errorCode)) };
+        }
         if (sent.reason === 'visual_turn_refused') {
             return { status: 'rejected', errorCode: sent.errorCode, ...(sent.errorCode === 'tool_cancelled' ? {}
                 : { message: translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('provider_error', sent.errorCode)) }) };
@@ -44,7 +48,7 @@ export async function submitVoiceComposerText(input: Readonly<{
         return { status: 'rejected', message: sent.reason === 'send_failed' && sent.message
             ? sent.message : t('errors.voiceServiceUnavailable') };
     }
-    if (sent.disposition === 'pending') return { status: 'rejected' };
+    if (sent.disposition === 'pending') return { status: 'rejected', message: t('session.pendingActivation.queued.title') };
     if (sent.disposition === 'ambiguous') {
         return { status: 'rejected', message: sent.message ?? t('errors.voiceServiceUnavailable') };
     }

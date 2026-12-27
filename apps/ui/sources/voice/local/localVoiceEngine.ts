@@ -926,14 +926,27 @@ function isMicPermissionDeniedError(error: unknown): boolean {
 async function startLocalVoiceCapture(args: Readonly<{
   sessionId: string;
   interrupted?: boolean;
+  startMuted?: boolean;
   currentUiContext?: VoiceCurrentUiToolPort;
 }>): Promise<void> {
   const admission = acquireCaptureAdmission(args.sessionId, args.currentUiContext);
   if (!admission) {
     return;
   }
-  admission.inputEnabled = true;
+  admission.inputEnabled = !args.startMuted;
   const captureAttempt = admission.captureAttempt;
+
+  if (args.startMuted) {
+    await localVoiceCaptureOwner.setMuted({ sessionId: args.sessionId, muted: true });
+    if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
+    voiceConversationRuntimeMachine.transitionToConnected({ controlSessionId: args.sessionId });
+    voiceConversationRuntimeMachine.setMuted({
+      controlSessionId: args.sessionId, adapterId: null, attemptId: null, micMuted: true,
+    });
+    beginAutomaticCurrentUiContextUpdates(args.sessionId);
+    startNativePermissionInput(admission, captureAttempt);
+    return;
+  }
 
   let startError: unknown = null;
   const startListening = async (signal?: AbortSignal) => {
@@ -1643,9 +1656,12 @@ export function announceLocalVoiceAgentAssistantText(sessionId: string, text: st
   fireAndForget(announcement, { tag: 'voice.nativeSession.announce' });
 }
 
-export function prepareLocalVoiceAgentTextTurn(sessionId: string, text: string): (
-  durableDispatch?: Readonly<{ localId: string; deliveryCommand: 'interrupt_and_send' }>,
-  onAccepted?: () => Promise<void>,
+export function prepareLocalVoiceTypedTurn(sessionId: string, text: string): (
+  options?: Readonly<{
+    durableDispatch?: Readonly<{ localId: string; deliveryCommand: 'interrupt_and_send' }>;
+    onAccepted?: () => Promise<void>;
+    onDirectSubmitted?: Parameters<typeof sendVoiceTextTurnImpl>[0]['onDirectSubmitted'];
+  }>,
 ) => Promise<void> {
   const trimmed = text.trim();
   const saved = storage.getState().settings;
@@ -1655,7 +1671,7 @@ export function prepareLocalVoiceAgentTextTurn(sessionId: string, text: string):
   const resolvedSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const currentUiContext = readCaptureCurrentUiContext(resolvedSessionId);
   const dispatch = prepareVoiceTextTurn({ sessionId: resolvedSessionId, playbackController, voiceAgentSessions });
-  return async (durableDispatch, onAccepted) => {
+  return async ({ durableDispatch, onAccepted, onDirectSubmitted } = {}) => {
     if (!trimmed) return;
     await runVoiceTurnWithSendFailureHandling(resolvedSessionId, signal => dispatch({
       settings, userText: trimmed,
@@ -1663,7 +1679,7 @@ export function prepareLocalVoiceAgentTextTurn(sessionId: string, text: string):
       onAssistantFinalAvailable: noteAssistantFinalAvailable,
       onTtsStopped: noteTtsStopped,
       waitForPendingReadout: activeNativePermissionInput?.waitForPendingReadout,
-      signal, durableDispatch, onUserTranscriptAccepted: onAccepted,
+      signal, durableDispatch, onUserTranscriptAccepted: onAccepted, onDirectSubmitted,
       ...(currentUiContext ? { currentUiContext } : {}),
     }));
   };
@@ -1675,7 +1691,7 @@ export async function sendLocalVoiceAgentTextTurn(
   durableDispatch?: Readonly<{ localId: string; deliveryCommand: 'interrupt_and_send' }>,
   onAccepted?: () => Promise<void>,
 ): Promise<void> {
-  return prepareLocalVoiceAgentTextTurn(sessionId, text)(durableDispatch, onAccepted);
+  return prepareLocalVoiceTypedTurn(sessionId, text)({ durableDispatch, onAccepted });
 }
 
 export async function sendLocalVoiceAgentTextUpdate(sessionId: string, update: string | VoiceHostTextNow, context?: string, admit?: () => boolean): Promise<void> {
@@ -1850,6 +1866,9 @@ export async function setLocalVoiceMuted(sessionId: string, muted: boolean): Pro
     attemptId: null,
     micMuted: muted,
   });
+  if (!muted && readCaptureAdmission(resolvedSessionId)?.inputEnabled === false) {
+    await startLocalVoiceCapture({ sessionId: resolvedSessionId });
+  }
 }
 
 export async function toggleLocalVoiceTurn(
@@ -1859,6 +1878,7 @@ export async function toggleLocalVoiceTurn(
   conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection,
   onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void,
   onAgentSelection?: VoiceAgentSelectionObserver,
+  startMuted?: boolean,
 ): Promise<void> {
   const initialSettings = storage.getState().settings as any;
   if (!isLocalVoiceProviderSelected(initialSettings)) {
@@ -2070,6 +2090,7 @@ export async function toggleLocalVoiceTurn(
     }
     const operation = startLocalVoiceCapture({
       sessionId: controlSessionId,
+      startMuted,
       ...(currentUiContext ? { currentUiContext } : {}),
     }).finally(() => {
       if (inFlight === operation) inFlight = null;

@@ -36,6 +36,8 @@ import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessio
 import { publishVoiceConversationFirstHumanTitle } from '@/voice/persistence/voiceConversationTitle';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { prepareLocalVoiceSessionPicture } from './localVoiceSessionPicture';
+import { getLocalVoiceVisualSessionAddress } from '@/voice/session/voiceSessionStore';
+import type { SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 
 type VoicePlaybackControllerLike = Readonly<{
   registerStopper: VoicePlaybackStopperRegistrar;
@@ -95,6 +97,7 @@ export async function sendVoiceTextTurn(params: {
     deliveryCommand: 'interrupt_and_send';
   }>;
   onUserTranscriptAccepted?: () => Promise<void>;
+  onDirectSubmitted?: (result: SubmitSessionUserMessageResult) => void;
   /** Provider-owned current UI port carried by this exact local voice attempt. */
   currentUiContext?: VoiceCurrentUiToolPort;
 }): Promise<void> {
@@ -620,8 +623,9 @@ async function dispatchVoiceTextTurn(
   }
   try {
     throwIfAborted();
-    const directAddress = currentToolSessionAddress?.sessionId === sessionId
-      ? currentToolSessionAddress
+    const activeDirectAddress = getLocalVoiceVisualSessionAddress();
+    const directAddress = activeDirectAddress?.sessionId === sessionId
+      ? activeDirectAddress
       : resolveSessionAddressFromLocalState(storage.getState(), sessionId);
     const preparingPicture = directAddress && prepareLocalVoiceSessionPicture(directAddress, params.signal);
     const picture = preparingPicture ? await preparingPicture : null;
@@ -633,6 +637,7 @@ async function dispatchVoiceTextTurn(
       forceImmediate: true,
       hostAdmissionOrigin: 'voice',
     });
+    params.onDirectSubmitted?.(submission);
     if (!autoSpeak) {
       transitionVoiceRuntimeToIdleIfCurrent({ controlSessionId: sessionId });
       return;

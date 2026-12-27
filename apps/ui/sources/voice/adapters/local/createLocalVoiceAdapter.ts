@@ -68,6 +68,7 @@ export function createLocalVoiceAdapter(
       opts.conversationSelection,
       opts.onConversationSelection,
       opts.onAgentSelection,
+      opts.startMuted,
     );
   };
 
@@ -106,11 +107,14 @@ export function createLocalVoiceAdapter(
 
   const prepareTextTurn = capabilities.textTurns
     ? (opts: Parameters<NonNullable<VoiceAdapterController['prepareTextTurn']>>[0]) => {
-        const dispatch = localVoiceRuntimeController.prepareAgentTextTurn({
+        const dispatch = localVoiceRuntimeController.prepareTypedTurn({
           controlSessionId: opts.controlSessionId, text: opts.text,
         });
         return async (input: Parameters<ReturnType<NonNullable<VoiceAdapterController['prepareTextTurn']>>>[0]) =>
-          await dispatch({ localId: input.localId, deliveryCommand: input.deliveryCommand }, input.onAccepted);
+          await dispatch({
+            durableDispatch: { localId: input.localId, deliveryCommand: input.deliveryCommand },
+            onAccepted: input.onAccepted,
+          });
       }
     : undefined;
 

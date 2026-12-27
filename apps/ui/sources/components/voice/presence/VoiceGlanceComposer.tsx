@@ -10,7 +10,6 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { submitVoiceComposerText } from '@/voice/binding/submitVoiceComposerText';
-import { getVoiceSessionPresentedBinding } from '@/voice/session/voiceSessionStore';
 
 const NO_SUGGESTION_KINDS = [] as const;
 const noSuggestions = async () => [];
@@ -21,7 +20,7 @@ const noSuggestions = async () => [];
  * the field until the conversation accepted them.
  */
 export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props: Readonly<{
-    voice: Pick<VoiceAttemptControlProjection, 'live' | 'canStart' | 'canStop' | 'onStartMuted'>;
+    voice: Pick<VoiceAttemptControlProjection, 'canStart' | 'canStop' | 'onStartMuted' | 'startRefusal'>;
     /** The call is open; while it still connects the field keeps its words and Send waits. */
     connected: boolean;
     testID: string;
@@ -34,13 +33,14 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
 
     const submit = useEventCallback(async (words: string): Promise<boolean> => {
         const account = captureActiveServerAccountScopeLifetime();
-        if (!account || (!props.connected && !await voice.onStartMuted?.())) return false;
-        const conversation = getVoiceSessionPresentedBinding()?.conversationSessionAddress;
-        if (!conversation || !account.isCurrent()) return false;
-        const result = await submitVoiceComposerText({ conversationSessionId: conversation.sessionId, text: words,
-            accountScope: account.scope, isCurrent: () => account.isCurrent() });
-        if (result.status === 'accepted') return true;
-        if (result.message) setRefusal(result.message);
+        if (account && (props.connected || await voice.onStartMuted?.()) && account.isCurrent()) {
+            const result = await submitVoiceComposerText({ text: words,
+                accountScope: account.scope, isCurrent: () => account.isCurrent() });
+            if (result.status === 'accepted') return true;
+            setRefusal(result.message ?? t('errors.voiceServiceUnavailable'));
+        } else {
+            setRefusal(voice.startRefusal?.reason ?? t('errors.voiceServiceUnavailable'));
+        }
         return false;
     });
     const send = React.useCallback((options?: AgentInputSendOptions) => {
@@ -52,6 +52,9 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         fireAndForget(submit(words).then((accepted) => {
             // Words typed while the turn was on its way stay.
             if (accepted) setText(current => current.trim() === words ? '' : current);
+        }).catch((error: unknown) => {
+            setRefusal(t('errors.voiceServiceUnavailable'));
+            throw error;
         }).finally(() => {
             sendingRef.current = false;
             setSending(false);
@@ -73,7 +76,7 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
                 onChangeText={changeText}
                 onSend={send}
                 isSending={sending}
-                isSendDisabled={!props.connected && !voice.canStart}
+                isSendDisabled={!props.connected && (!voice.canStart || !voice.onStartMuted)}
                 autocompleteKinds={NO_SUGGESTION_KINDS}
                 autocompleteSuggestions={noSuggestions}
                 // Inside the card: on its content edges, with its rhythm around it and no floating coat of its own.

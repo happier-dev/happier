@@ -16,7 +16,7 @@ import { voiceSessionBindingStore } from './voiceConversationBindingStore';
 import { resolveVoiceSessionComposerRouting } from './voiceSessionComposerRouting';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
-    getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, getVoiceSessionPresentedAttemptId,
+    getGlobalVoiceVisualAttemptId, getLocalVoiceVisualSessionAddress, getRegisteredVoiceVisualFeature, getVoiceSessionPresentedAttemptId,
     getVoiceSessionPresentedBinding, recordVoiceSessionFirstSuccessInput,
 } from '@/voice/session/voiceSessionStore';
 import { areSessionAddressesEqual } from '@/sync/domains/session/sessionAddress';
@@ -25,6 +25,7 @@ import { prepareMountedVoiceVisualTurn, type MountedVoiceVisualTurn, type VoiceV
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts, type VoiceRuntimeFailureCause } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { log } from '@/log';
+import { localVoiceRuntimeController } from '@/voice/local/localVoiceRuntimeController';
 
 export type VoiceTextTurnPendingPort = Readonly<{
     enqueuePendingMessage(params: Readonly<{
@@ -282,7 +283,7 @@ export async function submitDurableVoiceTextTurn(params: Readonly<{
 }
 
 export async function sendVoiceSessionComposerText(params: Readonly<{
-    conversationSessionId: string;
+    conversationSessionId?: string;
     text: string;
     store?: typeof voiceSessionBindingStore;
     sessionMetadata?: unknown;
@@ -294,10 +295,35 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
 }>): Promise<
     | DurableVoiceTextTurnResult
     | { ok: false; reason: 'not_voice_session' | 'adapter_unavailable'; message?: string }
+    | { ok: false; reason: 'direct_turn_refused'; errorCode?: string }
     | { ok: false; reason: 'visual_turn_refused'; errorCode: Extract<VoiceVisualMediaResult<never>, { status: 'refused' }>['code'] }
 > {
+    const conversationSessionId = params.conversationSessionId
+        ?? getVoiceSessionPresentedBinding()?.conversationSessionAddress?.sessionId;
+    if (conversationSessionId === undefined) {
+        const target = getLocalVoiceVisualSessionAddress();
+        if (!target) return { ok: false, reason: 'not_voice_session' };
+        const dispatch = localVoiceRuntimeController.prepareTypedTurn({
+            controlSessionId: target.sessionId,
+            text: params.text,
+        });
+        return new Promise(resolve => {
+            // The Session owns the submitted input from this point. Playback can
+            // continue or fail independently after the composer clears the draft.
+            void dispatch({ onDirectSubmitted: submission => {
+                if (submission.localId && submission.persistence !== 'none') {
+                    resolve({ ok: true, localId: submission.localId, disposition: 'settled' });
+                } else {
+                    resolve({ ok: false, reason: 'direct_turn_refused', errorCode: submission.errorCode });
+                }
+            } }).then(
+                () => resolve({ ok: false, reason: 'direct_turn_refused' }),
+                error => resolve({ ok: false, reason: 'direct_turn_refused', errorCode: readSafeVoiceRuntimeFailureCode(error) }),
+            );
+        });
+    }
     const routing = resolveVoiceSessionComposerRouting({
-        conversationSessionId: params.conversationSessionId,
+        conversationSessionId,
         store: params.store,
         sessionMetadata: params.sessionMetadata,
     });
