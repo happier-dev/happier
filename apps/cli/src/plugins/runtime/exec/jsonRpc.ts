@@ -192,6 +192,8 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
     const maxFrameBytes = params.maxFrameBytes;
     let nextId = 1;
     let disposedError: Error | null = null;
+    let pendingIncomingMessages = 0;
+    let stdoutEnded = false;
     let detachLineReader: () => void = () => undefined;
     let writeWebSocketFrame: ((frame: string) => Promise<void>) | undefined;
 
@@ -426,6 +428,30 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         failClient(error);
     }
 
+    function closeAfterStdoutEnd(): void {
+        if (stdoutEnded && pendingIncomingMessages === 0) {
+            failClient(new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'JSON-RPC stdout is closed'));
+        }
+    }
+
+    function onStdoutEnd(): void {
+        stdoutEnded = true;
+        closeAfterStdoutEnd();
+    }
+
+    async function dispatchIncomingMessage(message: unknown): Promise<void> {
+        pendingIncomingMessages += 1;
+        try {
+            await handleMessage(message);
+        } catch (error) {
+            failClient(createPluginExecClientProtocolError('JSON-RPC message hook failed', error, readStderrPreview()));
+        } finally {
+            // A complete reply can still be in its incoming hook when stdout closes.
+            pendingIncomingMessages -= 1;
+            closeAfterStdoutEnd();
+        }
+    }
+
     function dispatchFrame(message: unknown, encodedFrame?: string): void {
         if (isObject(message)
             && readId(message.id) === null
@@ -440,9 +466,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
             notificationDispatchQueue.enqueue(frameBytes, () => handleMessage(message));
             return;
         }
-        void handleMessage(message).catch((error) => {
-            failClient(createPluginExecClientProtocolError('JSON-RPC message hook failed', error, readStderrPreview()));
-        });
+        void dispatchIncomingMessage(message);
     }
 
     const adoption = params.sessionHolderAdoption?.((message) => {
@@ -491,6 +515,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
             handleLine(Buffer.from(frame).toString(params.encoding ?? 'utf8'));
         }, {
             maxFrameBytes,
+            onEnd: onStdoutEnd,
             onError: (error) => {
                 failClient(createPluginExecClientProtocolError('JSON-RPC content-length reader failed', error, readStderrPreview()));
             },
@@ -501,6 +526,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         : attachJsonlLineReader(params.stdout, handleLine, {
             encoding: params.encoding,
             maxLineBytes: maxFrameBytes,
+            onEnd: onStdoutEnd,
             onOversizedLine: rejectOversizedFrame,
             onError: (error) => {
                 failClient(createPluginExecClientProtocolError('JSON-RPC LF reader failed', error, readStderrPreview()));

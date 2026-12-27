@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 
 import { describe, expect, it } from 'vitest';
@@ -327,25 +328,34 @@ describe('A.13p.1 stream protocol clients', () => {
         protocol.dispose(new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'disposed'));
     });
 
-    it('rejects framed-bytes writes after a clean close without writing stdin', async () => {
-        const stdout = new PassThrough();
-        const writes: Array<string | Uint8Array> = [];
-        const protocol = createFramedBytesProcessClient({
-            process: createInMemoryProcess(writes),
-            stdout,
-            write: async (input) => {
-                writes.push(input);
-            },
-        });
+    it.each(['lengthPrefix', 'contentLength'] as const)(
+        'rejects framed-bytes %s writes after clean stdout EOF',
+        async (framing) => {
+            const stdout = new PassThrough();
+            const writes: Array<string | Uint8Array> = [];
+            const process = createInMemoryProcess(writes);
+            const protocol = createFramedBytesProcessClient({
+                process,
+                stdout,
+                framing,
+                write: process.writeStdin,
+            });
 
-        stdout.end();
+            try {
+                const eof = once(stdout, 'end');
+                stdout.end();
+                await eof;
 
-        await expect(protocol.client.closed).resolves.toBeUndefined();
-        await expect(protocol.client.writeFrame(Uint8Array.from([1]))).rejects.toMatchObject({
-            code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
-        });
-        expect(writes).toEqual([]);
-    });
+                await expect(protocol.client.writeFrame(Uint8Array.from([1]))).rejects.toMatchObject({
+                    code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
+                });
+                await expect(protocol.client.closed).resolves.toBeUndefined();
+                expect(writes).toEqual([]);
+            } finally {
+                protocol.dispose();
+            }
+        },
+    );
 
     it('rejects framed-bytes writes with an already-aborted signal without writing stdin', async () => {
         const stdout = new PassThrough();

@@ -17,6 +17,7 @@ export function attachContentLengthFrameReader(
     options: Readonly<{
         maxFrameBytes?: number;
         onError(error: Error): void;
+        onEnd?(): void;
         onTrailingPartialFrame(frame: Uint8Array): void;
     }>,
 ): () => void {
@@ -238,6 +239,8 @@ export function attachContentLengthFrameReader(
             const remaining = new Uint8Array(bufferedBytes);
             consumeInto(remaining, bufferedBytes);
             options.onTrailingPartialFrame(remaining);
+        } else {
+            options.onEnd?.();
         }
     }
     function onStreamError(error: unknown): void {

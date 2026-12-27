@@ -8,6 +8,7 @@ export type AttachJsonlLineReaderOptions = Readonly<{
     maxLineBytes?: number;
     onOversizedLine?: (sample: string, maxLineBytes: number) => void;
     onError?: JsonlLineReaderErrorHandler;
+    onEnd?: () => void;
     onTrailingPartialLine?: (partialLine: string) => void;
 }>;
 
@@ -158,12 +159,13 @@ export function attachJsonlLineReader(
         if (detached) return;
         const trailingDecodedText = decoder.end();
         if (trailingDecodedText && !processText(trailingDecodedText)) return;
-        if (buffer.length > 0 && !discardingOversizedLine) {
-            const partialLine = buffer;
-            clearBuffer();
-            options?.onTrailingPartialLine?.(partialLine);
-        }
+        const partialLine = discardingOversizedLine ? '' : buffer;
         detachInternal();
+        if (partialLine.length > 0) {
+            options?.onTrailingPartialLine?.(partialLine);
+        } else {
+            options?.onEnd?.();
+        }
     }
 
     function onStreamError(error: unknown): void {

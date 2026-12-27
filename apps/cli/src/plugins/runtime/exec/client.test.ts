@@ -1,8 +1,10 @@
+import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ExecProcessHandleV1 } from './privateContract';
+import type { ExecProcessHandleV1, JsonRpcMessageHookDecisionV1 } from './privateContract';
 
 import { PluginExecClientError } from './errors';
 import { createJsonRpcProcessClient } from './jsonRpc';
@@ -12,7 +14,7 @@ type JsonRpcMessageHookFixture = Readonly<{
     onMessage?: (
         message: unknown,
         context: Readonly<{ phase: 'incoming' | 'outgoing' }>,
-    ) => 'pass' | 'suppress' | Readonly<{ kind: 'replace'; message: unknown }>;
+    ) => JsonRpcMessageHookDecisionV1 | Promise<JsonRpcMessageHookDecisionV1>;
 }>;
 
 function createInMemoryJsonRpcProcess(params?: Readonly<{
@@ -316,6 +318,55 @@ describe('A.13p spawned protocol client runtime', () => {
             code: 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR',
         });
     });
+
+    it.each(['jsonLines', 'contentLength'] as const)(
+        'delivers the final JSON-RPC %s reply and closes unanswered requests on stdout EOF',
+        async (framing) => {
+            let releaseReply!: () => void;
+            const replyHook = new Promise<void>((resolve) => { releaseReply = resolve; });
+            const onFailure = vi.fn();
+            const { stdout, writes, protocol } = createInMemoryJsonRpcProcess({
+                framing,
+                onFailure,
+                hooks: {
+                    async onMessage(_message, { phase }) {
+                        if (phase === 'incoming') await replyHook;
+                        return 'pass';
+                    },
+                },
+            });
+            const eof = once(stdout, 'end');
+            let unansweredError: unknown;
+            const unanswered = protocol.client.request('child/wait', {}, { timeoutMs: null })
+                .catch((error: unknown) => { unansweredError = error; });
+            const finalReply = protocol.client.request('child/last', {}, { timeoutMs: null });
+            void finalReply.catch(() => undefined);
+
+            try {
+                await setImmediate();
+                expect(writes).toHaveLength(2);
+                const reply = '{"jsonrpc":"2.0","id":2,"result":"last reply"}';
+                stdout.end(framing === 'contentLength'
+                    ? encodeContentLengthFrame(Buffer.from(reply))
+                    : `${reply}\n`);
+                await eof;
+                releaseReply();
+
+                await expect(finalReply).resolves.toBe('last reply');
+                await setImmediate();
+                expect(unansweredError).toMatchObject({ code: 'PLUGIN_EXEC_CLIENT_DISPOSED' });
+                await expect(protocol.client.notify('child/after-eof')).rejects.toMatchObject({
+                    code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
+                });
+                expect(writes).toHaveLength(2);
+                expect(onFailure).not.toHaveBeenCalled();
+            } finally {
+                releaseReply();
+                protocol.dispose();
+                await unanswered;
+            }
+        },
+    );
 
     it('redacts handler failure messages before writing JSON-RPC errors to the child', async () => {
         const { stdout, writes, protocol } = createInMemoryJsonRpcProcess();

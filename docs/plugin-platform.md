@@ -15401,11 +15401,15 @@ from the frame header without waiting for its body. Application byte checks run
 on completed messages. Shared JSON-RPC process clients also have no default payload-size
 cap; a caller can supply an explicit `maxFrameBytes` budget. Content-Length
 framing still requires exactly one valid non-negative safe-integer length and
-fails malformed or truncated frames closed. Local LSP uses this same uncapped
-client, with process supervision and request cancellation unchanged. Explicit
-frame budgets for other protocol kinds, encoded-header byte contracts, RFC
-protocol-token validation and the WebSocket driver's peer-security defaults
-remain. In particular, the driver retains its fragment/chunk allocation
+fails malformed or truncated frames closed. Clean stdout EOF closes JSON-RPC
+clients using JSON Lines or Content-Length after they finish processing received
+replies. Unanswered requests and later writes fail with
+`PLUGIN_EXEC_CLIENT_DISPOSED`. For both framed-bytes modes, clean stdout EOF
+closes the client and later frame writes fail with the same code. The process
+supervisor still owns child termination. Local LSP uses this same uncapped
+JSON-RPC client. Explicit frame budgets for other protocol kinds, encoded-header
+byte contracts, RFC protocol-token validation and the WebSocket driver's
+peer-security defaults remain. In particular, the driver retains its fragment/chunk allocation
 protections documented in
 [GHSA-96hv-2xvq-fx4p](https://github.com/websockets/ws/security/advisories/GHSA-96hv-2xvq-fx4p),
 without Happier's former tighter 1,024-fragment override.
