@@ -59,6 +59,7 @@ export type CrewsActionResultById = {
             storeCopy?: ActionDtoShape_a0c6b088e1f31f5a;
         }[];
         nextCursor?: string | undefined;
+        lockedArtifactIds?: string[] | undefined;
     };
     readonly "crews.get": {
         access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
