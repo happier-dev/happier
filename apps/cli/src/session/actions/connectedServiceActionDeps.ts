@@ -477,7 +477,8 @@ export function createCliConnectedServiceAction(params: Readonly<{
         if (!params.consumeRecoveryCredit) return { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable',
           error: 'connected_service_quota_recovery_credit_unavailable' };
         const request = ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema.parse({ serviceId, profileId,
-          idempotencyKey: buildRecoveryCreditConsumeIdempotencyKey({ serviceId, profileId, providerCreditId, sourceSnapshotFetchedAtMs }),
+          idempotencyKey: buildRecoveryCreditConsumeIdempotencyKey({ serviceId, profileId, providerCreditId, sourceSnapshotFetchedAtMs,
+            requestId: context.actionRequestId || randomUUID() }),
           ...(providerCreditId ? { providerCreditId } : {}),
         });
         return await params.consumeRecoveryCredit({ sessionId, request, context });

@@ -1368,4 +1368,25 @@ describe('native connected-service Action adapter', () => {
       idempotencyKey: buildRecoveryCreditConsumeIdempotencyKey({ ...input, serviceId: debitServiceId }),
     } }]);
   });
+
+  it('spends once for a replayed reset request without a selector, and again for the next request', async () => {
+    const credentials = { token: 'boundary-test-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } } satisfies StoredCredentials;
+    const keys: string[] = [];
+    const action = createCliConnectedServiceAction({ credentials, serverId: 'home-work', serverHttpBaseUrl: 'https://work.invalid',
+      resolveHeaders() { throw new Error('quota_reset_is_not_http'); },
+      async callMachineAction() { throw new Error('quota_reset_requires_original_action'); },
+      async consumeRecoveryCredit({ request }) {
+        keys.push(request.idempotencyKey);
+        return { ok: false, errorCode: 'reset_unavailable', error: 'reset_unavailable' };
+      },
+    });
+    for (const actionRequestId of ['request-1', 'request-1', 'request-2', undefined, undefined]) {
+      await action({ actionId: 'connectedServices.quota.reset',
+        input: { machineId: 'machine-work', serviceId: 'openai-codex', profileId: 'account-work' },
+        context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, ...(actionRequestId ? { actionRequestId } : {}) } });
+    }
+    expect(keys[1]).toBe(keys[0]);
+    // Without a request id nothing can be replayed, so each one is a request of its own.
+    expect(new Set(keys).size).toBe(4);
+  });
 });
