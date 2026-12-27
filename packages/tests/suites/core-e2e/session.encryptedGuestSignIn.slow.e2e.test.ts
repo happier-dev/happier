@@ -39,6 +39,7 @@ import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { redactHarnessLogText } from '../../src/testkit/process/harnessLogRedaction';
@@ -112,15 +113,16 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
 async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspaceDir?: string,
-  guestJourney?: Readonly<{ mode: 'plain' | 'e2ee' }>) {
+  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-${randomUUID()}`);
   const plainGuest = guestJourney?.mode === 'plain';
+  const releaseProviderReceipt = join(testDir, 'release-provider-receipt');
   const reviewFailurePath = /^\/v1\/reviews(?:\/|$)/u;
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
-    ...(guestJourney ? {
+    ...(guestJourney?.mode ? {
       advertiseRequestObservationEndpoint: true,
       requestObservation: {
         captureRequestBody: ({ method, path }) => method === 'POST' && /^\/v1\/sessions\/[^/]+\/machine-secret-grants$/u.test(path),
@@ -131,28 +133,33 @@ async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspa
       requestObservation: { captureResponseBody: ({ path }) => reviewFailurePath.test(path) },
     } : {}) }),
     serverEnv: {
-      ...(guestJourney ? { HAPPIER_SERVER_LOG_FORMAT: 'json' } : {}),
+      ...(guestJourney?.mode ? { HAPPIER_SERVER_LOG_FORMAT: 'json' } : {}),
       ...(plainGuest ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
     } });
   onTestFinished(() => fixture.stop());
   const accountMode = plainGuest ? { encryptionMode: 'plain' as const } : {};
   const owner = await fixture.createAccount('owner', accountMode);
-  const guest = await fixture.createAccount('guest', accountMode);
+  const guest = guestJourney?.ownComputer ? owner : await fixture.createAccount('guest', accountMode);
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
-    initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
-  await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
+  if (guest !== owner) {
+    const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
+      initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
+    await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
+  }
   const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: SHOP_NAMES, logFullStdin: true, scenario, keepLaunchConfigDir: true,
+    ...(guestJourney?.holdProviderReceipt ? { runtimeContinuityReleaseFile: releaseProviderReceipt } : {}),
     captureStartupInstructions: true });
   const machine = await fixture.enrollDaemon(owner, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-    principal: { kind: 'account', accountId: accountIdOf(guest) } });
-  await accept(owner, 'machines.access.prepareKeys', machine.target);
+  if (guest !== owner) {
+    await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+      principal: { kind: 'account', accountId: accountIdOf(guest) } });
+    await accept(owner, 'machines.access.prepareKeys', machine.target);
+  }
   const connectedServices: Awaited<ReturnType<typeof connectEncryptedClaudeAccount>> = plainGuest
     ? { v: 2, bindingsByServiceId: {} }
     : await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest);
-  return { fixture, owner, guest, agent, machine, connectedServices, testDir };
+  return { fixture, owner, guest, agent, machine, connectedServices, testDir, releaseProviderReceipt };
 }
 
 function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<ReturnType<typeof shareComputer>>) {
@@ -425,8 +432,8 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
 }, 900_000);
 
 it("answers an encrypted guest after their Session's process ended on somebody else's computer, without the setup steps they skipped", async () => {
-  const shared = await shareComputer('echo-user-text');
-  const { fixture, guest, agent, machine } = shared;
+  const shared = await shareComputer('echo-user-text', undefined, { holdProviderReceipt: true });
+  const { fixture, guest, agent, machine, releaseProviderReceipt } = shared;
   const shop = join(machine.workspaceDir, 'with-setup');
   await mkdir(join(shop, '.happier'), { recursive: true });
   const setUp = (command: string) => writeFile(join(shop, '.happier/project.json'), JSON.stringify({ version: 1,
@@ -499,22 +506,30 @@ it("answers an encrypted guest after their Session's process ended on somebody e
     await say(`guest-after-cut-off-${randomUUID()}`);
     expect(await timesHeard(cutOff)).toBe(1);
 
-    // Its process ends right after it took a message, before the Home knows that the Agent has it: only the guest can say
-    // whether to ask again, and what they wrote after it waits for that choice.
-    const taken = `guest-taken-${randomUUID()}`;
-    await send(`${taken} lsl 400 20 100`);
+    // Hold the provider receipt after it reads the message, so Home still has a claim without proof of acceptance.
+    const taken = `DAEMON_RUNTIME_CONTINUITY_HOLD_BEFORE_RECEIPT_${randomUUID()}`;
+    await send(taken);
     await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(taken));
+    const claimed = await listPendingQueueV2({ baseUrl: fixture.server.baseUrl, token: guest.auth.token, sessionId });
+    expect(claimed.data.pending).toEqual([expect.objectContaining({ status: 'queued', deliveryState: 'delivering' })]);
+    const [claimedInput] = claimed.data.pending ?? [];
+    if (!claimedInput) throw new Error('The input has no delivery claim');
     process.kill(await runnerPid(), 'SIGKILL');
     const afterTaken = `guest-after-taken-${randomUUID()}`;
     await send(afterTaken);
-    let uncertain: string | undefined;
+    let delivery: unknown;
     await waitFor(async () => {
       const { data } = await listPendingQueueV2({ baseUrl: fixture.server.baseUrl, token: guest.auth.token, sessionId });
-      uncertain = data.pending?.find(row => JSON.stringify(row).includes('delivery_outcome_uncertain'))?.localId ?? undefined;
-      return uncertain !== undefined;
-    }, { timeoutMs: 90_000, intervalMs: 1_000, context: 'the guest is asked about the message its Agent may have' });
+      const row = data.pending?.find(item => item.localId === claimedInput.localId);
+      delivery = row && 'deliveryStatus' in row ? row.deliveryStatus : undefined;
+      return delivery !== undefined && typeof delivery === 'object' && delivery !== null
+        && 'status' in delivery && delivery.status === 'blocked'
+        && 'reason' in delivery && delivery.reason === 'delivery_outcome_uncertain';
+    }, { timeoutMs: 90_000, intervalMs: 1_000, context: 'the guest is asked about the message its Agent may have' })
+      .catch(cause => { throw new Error(`The guest's Pending delivery status was ${JSON.stringify(delivery)}`, { cause }); });
     expect([await timesHeard(taken), await timesHeard(afterTaken)]).toEqual([1, 0]);
-    await act('session.pending.sendAsNew', { sessionId, localId: uncertain });
+    await writeFile(releaseProviderReceipt, '');
+    await act('session.pending.sendAsNew', { sessionId, localId: claimedInput.localId });
     await answeredOnce(afterTaken);
     expect(await timesHeard(taken)).toBe(2);
 
@@ -1184,16 +1199,32 @@ it.each(['e2ee', 'plain'] as const)('captures the workspace before Workflow admi
   expect(await keepsSessionSignIn()).toBe(false);
 }, 480_000);
 
-it.each(['Preset', 'unchanged Preset with a Saved Secret', 'several reviewers', 'steps', 'Fix in this Session', 'grant removal'] as const)(
-  "starts a composed Review for an encrypted guest: %s", async scenario => {
+it.each([
+  { scenario: 'Preset', requester: 'encrypted guest' },
+  { scenario: 'unchanged Preset with a Saved Secret', requester: 'encrypted guest' },
+  { scenario: 'several reviewers', requester: 'encrypted guest' },
+  { scenario: 'steps', requester: 'encrypted guest' },
+  { scenario: 'Fix in this Session', requester: 'encrypted guest' },
+  { scenario: 'Fix in this Session', requester: 'plain guest' },
+  { scenario: 'Fix in this Session', requester: 'own computer' },
+  { scenario: 'grant removal', requester: 'encrypted guest' },
+] as const)('starts a composed Review for $requester: $scenario', async ({ scenario, requester }) => {
   const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-review-workflow-${randomUUID()}`);
   await initGitRepo({ repoDir: workspaceDir });
   await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
   execGit(workspaceDir, ['add', 'README.md']);
   execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
   await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
-  const shared = await shareComputer('review-json', workspaceDir);
+  const shared = await shareComputer('review-json', workspaceDir,
+    requester === 'plain guest' ? { mode: 'plain' } : requester === 'own computer' ? { ownComputer: true } : undefined);
   const { owner, guest, machine, connectedServices, agent } = shared;
+  const other = requester === 'encrypted guest' && scenario === 'Fix in this Session'
+    ? await shared.fixture.createAccount('other') : undefined;
+  if (other) {
+    expect(new Set([accountIdOf(owner), accountIdOf(guest), accountIdOf(other)]).size).toBe(3);
+    await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+      principal: { kind: 'account', accountId: accountIdOf(other) } });
+  }
   onTestFailed(async () => {
     const observations = shared.fixture.requestProxy?.entries() ?? [];
     const refusals = observations.filter(entry => entry.statusCode === 400 || entry.path.startsWith('/v1/reviews'))
@@ -1217,7 +1248,10 @@ it.each(['Preset', 'unchanged Preset with a Saved Secret', 'several reviewers', 
 
   const sessionId = await guest.withPersonActionClient(async execute => {
     const { start } = guestCalls(execute, shared);
-    return await start({ creationKey: randomUUID() }, true);
+    return await start({
+      creationKey: randomUUID(),
+      ...(scenario === 'Fix in this Session' ? { permissionMode: 'default' } : {}),
+    }, true);
   });
   const review = await guest.withPersonActionClient(async (execute, compose) => {
     const { act } = guestCalls(execute, shared);
@@ -1278,10 +1312,56 @@ it.each(['Preset', 'unchanged Preset with a Saved Secret', 'several reviewers', 
     const readComments = async () => ReviewCommentListResponseV1Schema.parse(
       await act('reviews.comments.list', { reviewId: started.reviewRound!.reviewId }),
     ).items;
+    const acceptFinding = async (comments: Awaited<ReturnType<typeof readComments>>) => {
+      const finding = comments.find(comment => comment.findingId && typeof comment.body === 'string' && comment.body.includes('Fake finding summary'));
+      if (!finding) throw new Error('Review did not publish the finding to fix');
+      await act('reviews.comments.transition', buildReviewTriageTransitionRequestV1({
+        comment: finding, decision: 'accept', clientMutationId: randomUUID(),
+      }));
+      return finding;
+    };
     const wait = async () => WorkflowRunWaitResultV1Schema.parse(
       await act('workflow.run.wait', { runId, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120 }),
     );
-    const waited = await wait();
+    let waited = await wait();
+    if (scenario === 'Fix in this Session') {
+      expect(waited).toMatchObject({ observation: 'needs_attention' });
+      const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(
+        await act('workflow.run.invocations.list', { runId, includeContent: true }),
+      );
+      const fix = invocationDetails?.find(({ progress }) => progress.invocationPath.blockId === 'fix');
+      expect(fix).toMatchObject({
+        index: { lifecycle: 'waiting_for_approval' },
+        progress: { reason: { code: 'approval_required' } },
+      });
+      const approval = readWorkflowInvocationActionApprovalV1(fix?.progress.execution);
+      if (!approval) throw new Error('Fix did not open an approval request');
+      expect(approval.actionId).toBe('review.apply');
+      const fixPrompts = async () => (await readFakeClaudeLogEvents(agent.logPath))
+        .filter(event => event.type === 'sdk_stdin' && String(event.userText).includes('Fake finding summary'));
+      await acceptFinding(await readComments());
+      const approve = { artifactId: approval.artifactId, decision: 'approve' };
+      if (other) {
+        const refused = await other.execute('approval.request.decide', approve,
+          { presentUserConfirmation: { actionId: 'approval.request.decide' } });
+        expect(refused).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
+      }
+      expect(await fixPrompts()).toHaveLength(0);
+      const decision = await act('approval.request.decide', approve);
+      const { status, execution } = decision as {
+        status?: string;
+        execution?: { errorCode?: string; failureCause?: { phase?: string; errorCode?: string } };
+      };
+      expect(decision, JSON.stringify({
+        status, errorCode: execution?.errorCode, phase: execution?.failureCause?.phase,
+        cause: execution?.failureCause?.errorCode,
+      })).toMatchObject({ status: 'executed', execution: { ok: true, result: { status: 'accepted' } } });
+      waited = WorkflowRunWaitResultV1Schema.parse(
+        await act('workflow.run.wait', { runId, conditions: ['terminal'], timeoutSeconds: 120 }),
+      );
+      await waitForFakeClaudeUserText(agent.logPath, prompt => prompt.includes('Fake finding summary'), { timeoutMs: 30_000 });
+      expect(await fixPrompts()).toHaveLength(1);
+    }
     console.info('Review first wait', { scenario, observation: waited.observation, state: waited.run.state, custody: waited.run.workflowCustodyState });
     if (scenario === 'several reviewers' || waited.observation !== 'terminal' || waited.run.state !== 'succeeded') {
       const listed = await execute('workflow.run.invocations.list', { runId, includeContent: true });
@@ -1311,18 +1391,13 @@ it.each(['Preset', 'unchanged Preset with a Saved Secret', 'several reviewers', 
       expect(new Set(appearances).size).toBe(2);
     }
     const fixInThisSession = async () => {
-      const finding = findings.find(comment => typeof comment.body === 'string' && comment.body.includes('Fake finding summary'));
-      if (!finding) throw new Error('Review did not publish the finding to fix');
-      await act('reviews.comments.transition', buildReviewTriageTransitionRequestV1({
-        comment: finding, decision: 'accept', clientMutationId: randomUUID(),
-      }));
+      const finding = await acceptFinding(findings);
       const applied = ReviewFindingsApplyResultV1Schema.parse(await act('review.apply', {
         sessionId, reviewId: started.reviewRound.reviewId, commentIds: [finding.id],
       }));
       console.info('Review Fix result', applied.status);
       expect(applied).toMatchObject({ status: 'accepted' });
     };
-    if (scenario === 'Fix in this Session') await fixInThisSession();
     if (scenario === 'unchanged Preset with a Saved Secret') {
       const expectedDigest = (value: string) => createHash('sha256').update(value).digest('hex');
       const startedWithSecret = async () => {
@@ -1401,9 +1476,8 @@ it.each(['Preset', 'unchanged Preset with a Saved Secret', 'several reviewers', 
       })).includes(answer), { timeoutMs: 60_000, context: 'the conversation answers' });
       console.info('Guest conversation answered', { runId: conversation.runId });
     }
-    if (scenario === 'steps' || scenario === 'Fix in this Session') {
-      const text = scenario === 'steps' ? 'Verify the findings.' : 'Fake finding summary';
-      await waitForFakeClaudeUserText(agent.logPath, prompt => prompt.includes(text), { timeoutMs: 30_000 });
+    if (scenario === 'steps') {
+      await waitForFakeClaudeUserText(agent.logPath, prompt => prompt.includes('Verify the findings.'), { timeoutMs: 30_000 });
     }
     return request;
   }, { confirmation: 'direct' });

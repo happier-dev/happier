@@ -181,7 +181,14 @@ export function createCliMessageActionDeps(
           code: 'session_input_invalid' as const,
         };
       }
-      const credentials = params.credentials;
+      // Review's host child has its own request ID, while the verified decision
+      // still names the Workflow invocation that owns its Session input.
+      const reviewApproval = actionCaller?.kind === 'workflowRun' && context?.presentUserApproval?.actionId === 'review.apply'
+        ? context.presentUserApproval : undefined;
+      const replayCredentials = reviewApproval && params.readWorkflowApprovalRunCredentials?.({
+        executionRunWorkflowRunId: context?.executionRunWorkflowRunId, actionRequestId: reviewApproval.requestId,
+      });
+      const credentials = replayCredentials ?? params.credentials;
       if (!credentials) {
         return pluginCaller
           ? { status: 'rejected' as const, code: 'session_input_unauthorized' as const }
@@ -232,7 +239,7 @@ export function createCliMessageActionDeps(
         && preparationActionId === 'session.message.send'
         ? { ...context, externalActionTarget: { kind: 'session' as const, sessionId } }
         : context;
-      const resolveAuthorizationHeaders = externalActionRequest
+      const resolveAuthorizationHeaders = externalActionRequest && !replayCredentials
         ? (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
             resolveServerRequestHeaders(messageContext, preparationActionId, request)
         : undefined;
@@ -657,7 +664,7 @@ export function createCliMessageActionDeps(
           }) : undefined;
       const workflowLocalId = workflow ? deriveWorkflowSessionInputLocalIdV2(workflow) : undefined;
       const protectedInputAdmission = pluginInputAdmission ?? causalSessionInputAdmission ?? workflowInputAdmission;
-      const replyCredentials = params.credentials;
+      const replyCredentials = credentials;
       const sentAtMs = Date.now();
       let resolvedSendSessionTarget: import('@/session/services/sendSessionMessage').ResolvedSessionTransportTarget | undefined;
       const settleCanonicalReply = async (sent: Extract<SendSessionMessageResult, { ok: true }>, admission: SessionMessageSendResultV1) => {
@@ -844,17 +851,17 @@ export function createCliMessageActionDeps(
         ? readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId) : hostSessionMaterial;
       // Such a host can't open the owner metadata that names this Session's Machine; it is that Machine.
       // The same holds for an encrypted guest's Run: its key opens only the Sessions its own steps started here.
-      const hostTargetMachine = (hostSessionMaterial || params.credentials.heldWorkflowRun) && params.explicitMachineId ? { targetMachineId: params.explicitMachineId } : {};
+      const hostTargetMachine = (hostSessionMaterial || credentials.heldWorkflowRun) && params.explicitMachineId ? { targetMachineId: params.explicitMachineId } : {};
       const directTarget = params.machineActionDirectTargetTransport;
       const machineResumeTransport: Parameters<typeof sendSessionMessage>[0]['machineResumeTransport'] = directTarget
-        ? (method, request, options) => directTarget.invoke(method, request, context?.authority === 'present_user'
+        ? (method, request, options) => directTarget.invoke(method, request, replayCredentials || context?.authority === 'present_user'
           ? { ...options, localActionContext: context }
           : options)
         : undefined;
       if (protectedInputAdmission) {
         const [{ sendSessionMessage }, { resolveSessionMessageAdmissionTimeoutMs }] = await Promise.all([import("@/session/services/sendSessionMessage"), import("@/session/transport/shared/sessionTimeouts")]);
         // Another person's Agent here has no Account key. Their other Session on this computer opens with that Session's own key.
-        const ownSessionHere = provenLimitedToken || hostSessionMaterial || params.credentials.encryption ? undefined
+        const ownSessionHere = provenLimitedToken || hostSessionMaterial || credentials.encryption ? undefined
           : await params.openRequesterSessionHere?.(sessionId, signal);
         const protectedResult = await sendSessionMessage({
           onResolvedSessionTarget: target => { resolvedSendSessionTarget = target; },
@@ -865,7 +872,7 @@ export function createCliMessageActionDeps(
           ...(source?.recovery?.kind === 'emptyReply' ? { resumeInactiveSession: false } : {}),
           executionAuthority: context?.presentUserSessionSend ? 'present_user' : context?.authority,
           ...(inputRoot ? { callerInputAuthorization: inputRoot } : {}),
-          credentials: params.credentials,
+          credentials,
           idOrPrefix: sessionId,
           serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,
           ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),

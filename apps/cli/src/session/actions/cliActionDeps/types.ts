@@ -251,6 +251,7 @@ export type CliActionDepsParams = Readonly<{
   /** The requester reviews the wake, and its signed controller owns the effect. */
   reviewManagedExecForRemoteDispatch?: true;
   /** Host-local read capability for the existing Workflow family. */
+  readWorkflowApprovalRunCredentials?: (context: Pick<ActionExecutorContext, 'executionRunWorkflowRunId' | 'actionRequestId'>) => StoredCredentials | undefined;
   registerWorkflowTriggerList?: (list: import('../workflowFamily').CliWorkflowTriggerList) => void;
   /** This computer saves its own person's triggers again by itself: such a save follows stricter rules than a person's. */
   automaticTriggerRenewal?: Readonly<{ accountId: string }>;

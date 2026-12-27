@@ -671,6 +671,9 @@ async function runSdkStreamUntilEof() {
       ...(shouldLogFullStdin && typeof promptText === 'string' ? { userText: promptText } : {}),
     });
     if (!promptText) continue;
+    if (runtimeContinuityReleaseFile && promptText.includes('DAEMON_RUNTIME_CONTINUITY_HOLD_BEFORE_RECEIPT_')) {
+      await waitForRuntimeContinuityReleaseFile();
+    }
 
     // Custody is acknowledged before UserPromptSubmit can await the host's
     // accepted Turn publication. Generation and the user replay stay after the hook.

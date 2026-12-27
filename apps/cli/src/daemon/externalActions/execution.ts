@@ -712,7 +712,9 @@ resolveServerFeaturesSnapshot?: () =>
           && context.actionRequestId === admitted.actionRequestId ? admitted : undefined;
       };
       const resolveRequesterIngress = (context?: RpcActionExecutorContext): RpcHandlerContext | undefined => {
-        const workflowRequester = readWorkflowReplayRequester(context);
+        const approvedReview = context?.presentUserApproval?.actionId === 'review.apply' ? context.presentUserApproval : undefined;
+        const workflowRequester = readWorkflowReplayRequester(approvedReview && context
+          ? { ...context, actionRequestId: approvedReview.requestId } : context);
         if (workflowRequester) {
           const { requesterSessionBootstrap, machineAdmission, verifyMachineAdmissionCurrent } = workflowRequester;
           // The signed origin stays on the Action. Its Run custody is the
@@ -1396,6 +1398,8 @@ resolveServerFeaturesSnapshot?: () =>
         openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
         resolveTransitionConnectedServiceAdmission: request => resolveTransitionConnectedServiceAdmission?.(
           credentials, requesterRuntime ?? null, request) ?? Promise.resolve(undefined),
+        readWorkflowApprovalRunCredentials: context => readWorkflowReplayRequester(context)
+          ? workflowReplayRequester?.credentials : undefined,
         registerWorkflowTriggerList: list => { workflowTriggerList = list; },
         ...(requesterAccountContext ? { workflowRequesterCustody: createWorkflowRequesterCustody({
           credentials: requesterAccountContext.credentials, happyHomeDir: configuration.happyHomeDir,

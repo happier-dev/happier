@@ -823,8 +823,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
     : null;
   const reviewCredentials = params.credentials;
   let reviewCommentAction: Promise<ReturnType<typeof createCliReviewCommentActionExecutorFromCredentials>> | undefined;
-  const loadReviewCommentAction = reviewCredentials ? () => reviewCommentAction ??= import('@/agent/reviews/comments/executor')
-    .then(({ createCliReviewCommentActionExecutorFromCredentials }) => createCliReviewCommentActionExecutorFromCredentials({ credentials: reviewCredentials })) : null;
+  const createReviewCommentAction = async (credentials: NonNullable<typeof reviewCredentials>) => {
+    const { createCliReviewCommentActionExecutorFromCredentials } = await import('@/agent/reviews/comments/executor');
+    return createCliReviewCommentActionExecutorFromCredentials({ credentials });
+  };
+  const loadReviewCommentAction = reviewCredentials
+    ? () => reviewCommentAction ??= createReviewCommentAction(reviewCredentials) : null;
   const { callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent } = createCliMachineActionTransport(params);
   const inventoryDeps = createCliActionInventoryDeps({ ...params, callMachineAction, dispatchOriginalAccountMachineAction,
     localMachineId,
@@ -2429,13 +2433,22 @@ export function createCliActionDeps(params: CliActionDepsParams,
       }));
     } } : {}),
     ...(loadReviewCommentAction ? {
-      reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, context, signal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) =>
-        (await loadReviewCommentAction())(actionId, input, {
+      reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, context, signal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) => {
+        const actor = reviewCommentPrincipal?.actor;
+        const scope = reviewCommentPrincipal?.workflowScope;
+        // The workflow principal already names this step. The held Run supplies the key for its Review.
+        const replayCredentials = actor?.kind === 'workflow' && scope
+          ? params.readWorkflowApprovalRunCredentials?.({
+            executionRunWorkflowRunId: actor.runId, actionRequestId: scope.actionRequestId,
+          }) : undefined;
+        const execute = await (replayCredentials ? createReviewCommentAction(replayCredentials) : loadReviewCommentAction());
+        return execute(actionId, input, {
           ...(reviewCommentPrincipal ? { principal: reviewCommentPrincipal } : {}),
-          ...(context?.externalActionCredential ? { authorizationHeaders: (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
+          ...(context?.externalActionCredential && !replayCredentials ? { authorizationHeaders: (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
             requireAccountStorageHeaders(context, actionId, request) } : {}),
           ...(signal ? { signal } : {}),
-        }), {
+        });
+      }, {
         createBatch: async (...args: Parameters<NonNullable<Awaited<ReturnType<typeof loadReviewCommentAction>>['createBatch']>>) =>
           (await loadReviewCommentAction()).createBatch!(...args),
       }),

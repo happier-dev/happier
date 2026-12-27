@@ -16,7 +16,7 @@ export type CliWorkflowRequestHeaders = (context: ActionExecutorContext | undefi
 export type CliWorkflowCurrentSessionValue = (key: 'path' | 'host' | 'machineId', signal?: AbortSignal) => Promise<string | null>;
 export type CliWorkflowRunStorageFactory = (caller?: Readonly<{ actionId: string; context: ActionExecutorContext }>
   | (Pick<WorkflowCombinedRunStartV1, 'parent' | 'context'> & Readonly<{ start?: undefined }>) | WorkflowCombinedRunStartV1,
-  retainedRequesterContext?: ActionExecutorContext, readHost?: ReadCombinedRunHostV1) => WorkflowAccountRunActionDeps['storage'];
+  retainedRequesterContext?: ActionExecutorContext, readHost?: ReadCombinedRunHostV1, approvalRunToken?: string) => WorkflowAccountRunActionDeps['storage'];
 export type CliWorkflowRunStorage = Readonly<{
   workflowRunServerHttpBaseUrl: string;
   createWorkflowRunStorage: CliWorkflowRunStorageFactory;
@@ -30,7 +30,7 @@ export function createCliWorkflowRunStorage(
 ): CliWorkflowRunStorage {
 
   const workflowRunServerHttpBaseUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-  const createWorkflowRunStorage: CliWorkflowRunStorageFactory = (caller, retainedRequesterContext, readHost) => {
+  const createWorkflowRunStorage: CliWorkflowRunStorageFactory = (caller, retainedRequesterContext, readHost, approvalRunToken) => {
     // Automatic checks retain the admitted parent's private Account/Home;
     // the internal Workflow child cannot spend the parent as a new effect.
     // Private Account custody retains ordinary Run access. HTTP-only callers
@@ -50,7 +50,7 @@ export function createCliWorkflowRunStorage(
       ? combined?.context.externalActionExecutionAuthorization?.requesterHttpProjection : undefined;
     // The existing Account socket supplies content-free wakes only; every
     // signed request below retains its original requester effect authority.
-    const token = requester?.credentials.token ?? params.token;
+    const token = approvalRunToken ?? requester?.credentials.token ?? params.token;
     const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? requesterHttp?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl;
     // Select the admitted requester here; Home authorizes each storage request.
     // An observation gap cannot revoke the starter's already-admitted Run.
@@ -110,7 +110,7 @@ export function createCliWorkflowRunStorage(
         token,
         ...(machineId ? { machineId } : {}),
         serverHttpBaseUrl,
-        ...(caller && 'actionId' in caller && !retainedRequesterContext ? { resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(caller.context, caller.actionId, request) }
+        ...(!approvalRunToken && caller && 'actionId' in caller && !retainedRequesterContext ? { resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(caller.context, caller.actionId, request) }
           : combined && requesterHttp ? { resolveAuthorizationHeaders: (request) => backupReceiverSetup
             ? requesterHttp.createRequestHeaders({ ...request, effectActionId: combined.parent.actionId,
                 ...(options?.signal ? { signal: options.signal } : {}) })

@@ -175,6 +175,8 @@ export type CliWorkflowFamily = Readonly<{
   readCombinedWorkflowInvocations: (request: WorkflowCombinedRunStartV1, read: CombinedMachineSetupInvocationRead) => Promise<unknown>;
 }>;
 export type CliWorkflowTriggerList = NonNullable<CliWorkflowFamily['workflowTriggers']>['list'];
+type ApprovalRunCredentials = ReturnType<NonNullable<CliActionDepsParams['readWorkflowApprovalRunCredentials']>>;
+
 type WorkflowActionArgs = Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0] & Readonly<{
   pluginOrigin?: NonNullable<Awaited<ReturnType<typeof resolveWorkflowSessionConversation>>>;
 }>;
@@ -436,11 +438,11 @@ export function createCliWorkflowFamily(
       ...(directory ? { directory } : {}),
     });
   };
-  const resolveWorkflowEncryption = async (context: ActionExecutorContext, signal?: AbortSignal, actionId?: string) => {
+  const resolveWorkflowEncryption = async (context: ActionExecutorContext, signal?: AbortSignal, actionId?: string, approvalRunCredentials?: ApprovalRunCredentials) => {
     const authorization = context.externalActionExecutionAuthorization;
     const requester = readRequesterAccountActionContext(authorization);
     const requesterHttp = requester ? undefined : authorization?.requesterHttpProjection;
-    const credentials = requester?.credentials ?? params.credentials;
+    const credentials = approvalRunCredentials ?? requester?.credentials ?? params.credentials;
     // A signed root for another Account that carries neither custody nor an
     // admitted projection never borrows this executor's Account material.
     if (!credentials || authorization && !requester && !requesterHttp
@@ -511,8 +513,9 @@ export function createCliWorkflowFamily(
   const resolveWorkflowRunEncryption = async (
     caller: Readonly<{ actionId: string; context: ActionExecutorContext }>,
     signal?: AbortSignal,
+    approvalRunCredentials?: ApprovalRunCredentials,
   ) => {
-    const resolved = await resolveWorkflowEncryption(caller.context, signal, caller.actionId);
+    const resolved = await resolveWorkflowEncryption(caller.context, signal, caller.actionId, approvalRunCredentials);
     const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
     if (resolved.kind === 'unavailable' && 'cause' in resolved
       && classifyServerEndpointError(resolved.cause).retryable) throw resolved.cause;
@@ -532,7 +535,7 @@ export function createCliWorkflowFamily(
     const authorization = caller.context.externalActionExecutionAuthorization;
     const requester = authorization && authorization.binding.accountId === authorization.binding.custodianAccountId
       ? readRequesterAccountActionContext(authorization) : null;
-    const credentials = authorization ? requester?.credentials : params.credentials;
+    const credentials = approvalRunCredentials ?? (authorization ? requester?.credentials : params.credentials);
     if (!credentials) return resolved;
     return { ...resolved, readPredecessorHistory: async () => {
       const { readCliAccountPredecessorHistory } = await import('@/api/client/accountKvJsonTransport');
@@ -560,7 +563,8 @@ export function createCliWorkflowFamily(
   };
 
   const createOwnedWorkflowExecutor = workflowDefinitions && params.credentials
-    ? async (args: Pick<WorkflowActionArgs, 'actionId' | 'context' | 'pluginOrigin'>, combined?: WorkflowCombinedRunStartV1, retainedRequesterContext?: ActionExecutorContext) => {
+    ? async (args: Pick<WorkflowActionArgs, 'actionId' | 'context' | 'pluginOrigin'>, combined?: WorkflowCombinedRunStartV1, retainedRequesterContext?: ActionExecutorContext,
+      approvalRunCredentials?: ApprovalRunCredentials) => {
       const { pluginOrigin } = args;
       // Each invocation retains its original proof; concurrent Session calls
       // must never spend another caller's authority through a shared closure.
@@ -575,7 +579,7 @@ export function createCliWorkflowFamily(
         installed && { machineId: installed.machineId, installationId: installed.identity.installationId,
           orchestrationDirectory: configuration.happyHomeDir });
       const workflowRunStorage = createWorkflowRunStorage(combinedRun ? { ...combinedRun, context: args.context }
-        : combined ? { parent: combined.parent, context: args.context } : args, retainedRequesterContext, readCombinedRunHost);
+        : combined ? { parent: combined.parent, context: args.context } : args, retainedRequesterContext, readCombinedRunHost, approvalRunCredentials?.token);
       const [{ createWorkflowActionExecutor }, { logger }, { createWorkflowRunActionOwner }, { createCommittedInputTypeDeps }, { doesWorkflowImmediateEligibleStepTargetSession }] = await Promise.all([import("./workflowActionExecutor"), import("@/ui/logger"), import("./workflowRunActions"), import("@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps"), import("@/daemon/workflows/coordinator")]);
       type AdmitProjectInput = Omit<
         Parameters<NonNullable<WorkflowAccountRunActionDeps['admitProjectWorkspace']>>[0],
@@ -862,11 +866,12 @@ export function createCliWorkflowFamily(
           resolveAccountId: async (signal) => {
             const boundAccountId = args.context.externalActionExecutionAuthorization?.binding.accountId;
             if (boundAccountId) return boundAccountId;
-            const tokenAccountId = params.token ? readAccountIdFromToken(params.token) : null;
+            const token = approvalRunCredentials?.token ?? params.token;
+            const tokenAccountId = token ? readAccountIdFromToken(token) : null;
             if (tokenAccountId) return tokenAccountId;
             const { fetchChangesAccountId } = await import("@/api/changes");
             return await fetchChangesAccountId({
-              token: params.token,
+              token,
               serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
               ...(signal ? { signal } : {}),
             });
@@ -875,7 +880,7 @@ export function createCliWorkflowFamily(
           definitions: workflowDefinitions,
           acquireWorkflowPlacement: params.acquireWorkflowPlacement,
           readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
-          resolveEncryption: (signal) => resolveWorkflowRunEncryption(encryptionCaller, signal),
+          resolveEncryption: (signal) => resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials),
           observeRecovery: async ({ run, progress, signal }) => {
             const { observeWorkflowInvocationRecoveryEvidence } = await import("@/daemon/workflows/invocationRecoveryObserver");
             return await observeWorkflowInvocationRecoveryEvidence({
@@ -1000,8 +1005,21 @@ export function createCliWorkflowFamily(
     }
     : null;
   const ownedWorkflowAction = createOwnedWorkflowExecutor
-    ? async (args: WorkflowActionArgs, combined?: WorkflowCombinedRunStartV1) =>
-      await (await createOwnedWorkflowExecutor(args, combined))(args)
+    ? async (args: WorkflowActionArgs, combined?: WorkflowCombinedRunStartV1) => {
+      const runId = args.context.executionRunWorkflowRunId;
+      if (!combined && args.context.approvedActionReplay && runId
+        && (args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.invocations.list')
+        && typeof args.input === 'object' && args.input !== null && 'runId' in args.input && args.input.runId === runId) {
+        const credentials = params.readWorkflowApprovalRunCredentials?.(args.context);
+        if (credentials) {
+          // The approved effect keeps its original proof. Its Session scope reads the Run with the requester's sign-in.
+          const { externalActionExecutionAuthorization: _effect, externalActionTarget: _target, ...context } = args.context;
+          const read = { ...args, context };
+          return (await createOwnedWorkflowExecutor(read, undefined, undefined, credentials))(read);
+        }
+      }
+      return (await createOwnedWorkflowExecutor(args, combined))(args);
+    }
     : null;
   const workflowAction: ActionExecutorDeps['workflowAction'] | null = params.workflowAction ?? ownedWorkflowAction;
   const startCombinedWorkflow: CliWorkflowFamily['startCombinedWorkflow'] = async request => {
