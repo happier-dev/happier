@@ -48,8 +48,8 @@ export async function runCrawl(
         }, { signal });
         if ('ok' in receipt && receipt.ok) {
             deploymentObservedAt ??= receipt.deployment?.settledAtMs ?? null;
-            const source = receipt.investigation?.source;
-            if (source?.kind === 'repository') commitSha = source.sha;
+            const built = receipt.investigation?.sourceLabel;
+            if (built?.kind === 'repository') commitSha = built.sha;
         }
     }
     const header = {

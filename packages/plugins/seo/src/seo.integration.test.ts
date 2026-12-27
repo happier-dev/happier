@@ -309,7 +309,9 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                 }] };
                 if (ref === 'deployments.receipts.get') {
                     receiptReads.push(input);
-                    return { ok: true, investigation: { source: { kind: 'repository', sha: 'commit-sha' } } };
+                    // The platform can build another commit than the requested one, or report none.
+                    return { ok: true, investigation: { source: { kind: 'repository', sha: 'requested-sha' },
+                        sourceLabel: (input as { deploymentId?: string }).deploymentId === 'unreported' ? null : { kind: 'repository', sha: 'commit-sha' } } };
                 }
                 throw new Error(`Unexpected Action ${ref}`);
             },
@@ -2273,6 +2275,9 @@ describe('SEO backend with SQLite and HTTP', () => {
         await expect(diffCrawl(site.id, second.crawlId, sqlite.db, signal)).resolves.toMatchObject({
             banners: ['detail_pruned'], counts: { critical: 0 }, changes: [],
         });
+        expect(await trackAdmittedHistoryWork(site.id, context,
+            () => runCrawl({ siteId: site.id, deploymentId: 'unreported', receiptRevision: 1 }, context, () => {})))
+            .toMatchObject({ commitSha: null });
     });
 
     it('skips Machine Search Console sync for a Home Cloud placement before opening local history', async () => {
