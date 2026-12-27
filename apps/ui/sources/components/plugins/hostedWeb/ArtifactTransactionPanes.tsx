@@ -22,7 +22,7 @@ import {
     type PluginUiHostedWebArtifactTechnicalAdmission,
 } from '@/sync/domains/plugins/ui/artifactAdoption';
 import { PluginHostedWebPane } from './PluginHostedWebPane';
-import { DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE, resolveHostedWebFrameAvailability } from './hostedWebFrameCapability.web';
+import { resolveHostedWebFrameAvailability } from './hostedWebFrameCapability.web';
 import { PluginHostedWebUnavailable } from './PluginHostedWebUnavailable';
 
 function isNativeHostedArtifactPlatform(platform: LocalServicePreviewPlatform | undefined): boolean {
@@ -130,13 +130,15 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
         ownerRef.current = owner;
 
         void (async () => {
+            let useDocument = props.platform === 'web';
             if (props.platform === 'desktop') {
                 const frame = await resolveHostedWebFrameAvailability();
                 if (!active || !isCurrent()) return;
-                if (frame?.kind === 'unavailable' && frame.code === DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE) {
-                    setUnavailableDiagnosticCode(frame.code);
+                if (frame?.kind !== 'available') {
+                    setUnavailableDiagnosticCode(frame?.code ?? 'transport_unavailable');
                     return;
                 }
+                useDocument = frame.capability.adapter === 'domIframe';
             }
             const adoptionInput = {
                 reader: props.reader!,
@@ -164,7 +166,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
                     }
                     : {}),
             };
-            const acquired = props.platform === 'web'
+            const acquired = useDocument
                 ? await owner.adoptHostedWebBrowser(adoptionInput)
                 : await owner.adoptHostedWebNative(adoptionInput);
             if (acquired.kind !== 'available') {

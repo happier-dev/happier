@@ -2684,6 +2684,7 @@ async function mountEncryptedAccountHostedWeb(
     iframeSource?: ReturnType<typeof createOpaquePluginFrameSource>,
     observeProjection = false,
     initialLaunch?: Readonly<{ mountInstanceKey: string; subPath: string; retainedVisible?: boolean }>,
+    platform: 'web' | 'desktop' = 'web',
 ) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
     const { usePluginAccountAvailabilityReader } = await import('@/sync/domains/plugins/availability/projection');
@@ -2705,11 +2706,11 @@ async function mountEncryptedAccountHostedWeb(
         const { retainedVisible, ...launchProps } = launch ?? {};
         const surface = <AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
-            machineId: null, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId, platform: 'web',
+            machineId: null, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId, platform,
             accountLifetime: pluginSurfaceAccountLifetime.value, reloadConnectedAccountProjection() {},
             clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
         }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[fixture.placement.id]!}
-            pluginUiProjection={projection} platform="web" {...launchProps} /></AppShellPluginUiProjectionValueProvider>;
+            pluginUiProjection={projection} platform={platform} {...launchProps} /></AppShellPluginUiProjectionValueProvider>;
         return retainedVisible === undefined ? surface : (
             <RetainedPanelSurface isActive={retainedVisible} suspendWhenHidden>{surface}</RetainedPanelSurface>
         );
@@ -8692,18 +8693,31 @@ describe('PluginSurfacePlacementHost', () => {
             } finally { await screen.unmount(); mounts.mockRestore(); acquisitions.mockRestore(); }
         });
 
-        it('promotes the loaded hosted candidate with one renderer mount and zero nonce changes', async () => {
+        it.each(['web', 'desktop'] as const)('promotes the loaded hosted candidate with one renderer mount and zero nonce changes on %s', async platform => {
             const fixture = await prepareEncryptedAccountHostedWebFixture();
+            if (platform === 'desktop') {
+                const { JSDOM } = await import('jsdom');
+                const dom = new JSDOM('');
+                vi.stubGlobal('document', dom.window.document);
+                onTestFinished(() => { dom.window.close(); vi.unstubAllGlobals(); });
+                const desktop = await import('@/utils/platform/desktopHost');
+                const host = vi.spyOn(desktop, 'isDesktopHost').mockReturnValue(true);
+                const invoke = vi.spyOn(desktop, 'invokeDesktopHost').mockResolvedValue({
+                    kind: 'available', capability: { platform: 'desktop', adapter: 'wry' },
+                });
+                onTestFinished(() => { host.mockRestore(); invoke.mockRestore(); });
+            }
             const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
             // Observe the real renderer identity producer without replacing its implementation.
             const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
             const { PluginHostedWebPane } = await import('@/components/plugins/hostedWeb/PluginHostedWebPane');
-            const screen = await mountEncryptedAccountHostedWeb(fixture);
+            const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, undefined, platform);
             try {
-                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe'), surfaceFixtureDiagnostics(screen, fixture.pluginId)).toHaveLength(1));
                 const guest = await prepareHostedArtifactDocument(screen);
                 expect(guest.html).toContain(fixture.marker);
                 const pane = screen.root.findByType(PluginHostedWebPane);
+                expect(pane.props.platform).toBe(platform);
                 const adoption = pane.props.browserArtifactAdoption;
                 expect(pane.props.artifactCandidatePreparing).toBe(true);
                 expect(mounts).toHaveBeenCalledTimes(1);

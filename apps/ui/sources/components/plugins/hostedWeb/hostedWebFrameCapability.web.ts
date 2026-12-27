@@ -39,8 +39,8 @@ function readNativeHostedArtifactFrameAvailability(value: unknown): HostedWebFra
 }
 
 /**
- * Reports the one physical hosted-frame adapter the running web shell can
- * actually construct. This publishes a host fact only; Artifact admission,
+ * Reports the physical hosted-frame adapter selected by the running web
+ * shell. This publishes a host fact only; Artifact admission,
  * source selection, and renderer fallback remain daemon/registry-owned.
  */
 let hostAvailability: Promise<HostedWebFrameAvailability | null> | undefined;
@@ -65,21 +65,24 @@ export function resolveHostedWebFrameAvailability(): Promise<HostedWebFrameAvail
 }
 
 async function detectHostedWebFrameAvailability(): Promise<HostedWebFrameAvailability | null> {
-
-    // The packaged Tauri host owns a direct Wry child view rather than a DOM
-    // iframe. Its restricted Artifact-native owner, rather than the general
-    // browser's profile capability or UI-side OS inference, decides whether
-    // this exact physical adapter exists.
-    if (isDesktopHost()) {
-        try {
-            return readNativeHostedArtifactFrameAvailability(await invokeDesktopHost<unknown>(
-                'desktop_hosted_artifact_get_frame_capability',
-            ));
-        } catch {
-            return null;
-        }
+    // A native child paints above the whole shell, including Share and floating
+    // Side Chat. Prefer a composited frame for generated web documents even
+    // inside Tauri. Probe once, before projection and adoption, never when a
+    // panel opens: swapping a running editor would discard its local state.
+    if (!isDesktopHost()) return probeSandboxedFrame();
+    try {
+        const native = readNativeHostedArtifactFrameAvailability(await invokeDesktopHost<unknown>(
+            'desktop_hosted_artifact_get_frame_capability',
+        ));
+        // Retain the packaged shell's platform refusals (notably Wayland).
+        if (native?.kind !== 'available' || native.capability.adapter !== 'wry') return native;
+        return probeSandboxedFrame() ?? native;
+    } catch {
+        return null;
     }
+}
 
+function probeSandboxedFrame(): HostedWebFrameAvailability | null {
     const document = globalThis.document;
     const body = document?.body;
     if (!document || !body || typeof document.createElement !== 'function') return null;

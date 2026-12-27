@@ -560,7 +560,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const interactionEnabled = props.interactionEnabled ?? Boolean(props.hostApi);
     const effectiveInteractionEnabled = interactionEnabled && props.focusEligible !== false;
     const inlineDocument = props.inlineDocument;
-    const browserArtifactAdoption = platform === 'web' && descriptor?.generatedV2 === true
+    const browserArtifactAdoption = (platform === 'web' || platform === 'desktop') && descriptor?.generatedV2 === true
         ? props.browserArtifactAdoption ?? null : null;
     const browserArtifactHandle = browserArtifactAdoption?.handle ?? null;
     const rendererDocument = inlineDocument ?? browserArtifactHandle?.bundle;
@@ -605,7 +605,7 @@ export function PluginHostedWebPane(props: Readonly<{
     });
     const bridgeIdentity = rendererMount.identity;
     const bridgeNonce = bridgeIdentity?.mountNonce ?? null;
-    const opaqueArtifactFrame = platform === 'web' && (props.opaqueArtifactFrame === true || browserArtifactHandle !== null);
+    const opaqueArtifactFrame = browserArtifactHandle !== null || (platform === 'web' && props.opaqueArtifactFrame === true);
     const hostedRuntime = hasDescriptor
         ? resolveHostedWebRuntimeDiagnostics({
             hostedWeb: descriptor,

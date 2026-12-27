@@ -39,7 +39,11 @@ describe('hosted web frame capability', () => {
         else Reflect.deleteProperty(globalThis, 'document');
     });
 
-    it('reports the exact capability only after the active browser DOM creates an iframe', async () => {
+    it.each([false, true])('reports the composited iframe when the shell can construct it (Tauri=%s)', async desktop => {
+        hostRuntime.tauriDesktop = desktop;
+        hostedArtifactNativeCapability.invoke.mockResolvedValue({
+            kind: 'available', capability: { platform: 'desktop', adapter: 'wry' },
+        });
         const appendChild = vi.fn();
         const removeChild = vi.fn();
         const setAttribute = vi.fn();
@@ -142,7 +146,8 @@ describe('hosted web frame capability', () => {
         const missingHost = await import('./hostedWebFrameCapability.web');
         hostedArtifactNativeCapability.invoke.mockRejectedValueOnce(new Error('native command unavailable'));
         expect(await missingHost.resolveHostedWebFrameCapability()).toBeNull();
-        expect(createElement).not.toHaveBeenCalled();
+        // Only the supported packaged shell may probe the composited adapter.
+        expect(createElement).toHaveBeenCalledTimes(1);
     });
 
     it.each([true, false])('shares one in-flight desktop probe including an available=%s answer', async (available) => {

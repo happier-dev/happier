@@ -235,38 +235,33 @@ one fact to runtime admission. Authors never select, branch on, or work around
 it, and it is never valid to substitute a dev server, remote URL, blob URL,
 source checkout, or URL-encoded launch data for the adapter.
 
-Each row below is derived by the host that owns it — the browser probes a
-sandboxed iframe, the packaged desktop shell asks its Artifact frame owner, and
-the mobile hosts report the native adapter their renderer already proved. A
-host that cannot construct its adapter reports the typed reason instead, so an
-unimplemented cell is never presented as a generic "desktop is unsupported"
-claim.
+In 0.3 development, the desktop shell first checks platform support. On a
+supported desktop it prefers a sandboxed iframe so Happier can display
+dialogs and Side Chat above the running editor. If the shell cannot mount
+that frame, it selects a native Wry child before opening the editor.
+The reported adapter describes how the page is drawn. Selecting an iframe
+keeps the desktop app's existing artifact source and Account eligibility rules.
 
 | Host | Frame adapter | Reported runtime status |
 | --- | --- | --- |
 | Browser | DOM iframe | `{ platform: 'web', adapter: 'domIframe' }` |
-| Packaged desktop — macOS | Direct Wry child (`WKWebView` subview) | `{ platform: 'desktop', adapter: 'wry' }` |
-| Packaged desktop — Windows | Direct Wry child (child `HWND` + WebView2) | `{ platform: 'desktop', adapter: 'wry' }` |
-| Packaged desktop — Linux/X11 | Direct Wry child (native X11 container window) | `{ platform: 'desktop', adapter: 'wry' }` |
+| Packaged desktop — macOS, Windows, Linux/X11 | DOM iframe when available | `{ platform: 'web', adapter: 'domIframe' }` |
+| Same desktops without iframe support | Direct Wry child (macOS `WKWebView`, Windows WebView2 or X11 container window) | `{ platform: 'desktop', adapter: 'wry' }` |
 | Packaged desktop — Linux/Wayland | None | `desktop_hosted_artifact_wayland_gtk_container_unimplemented` |
 | Packaged desktop — Linux, no display server | None | `desktop_hosted_artifact_linux_display_unavailable` |
 | iOS | `WKWebView` | `{ platform: 'ios', adapter: 'WKWebView' }` |
 | Android | `WebViewAssetLoader` | `{ platform: 'android', adapter: 'WebViewAssetLoader' }` |
 
-The macOS, Windows and Linux/X11 direct-Wry children are implemented and
-selectable at runtime. This capability fact does not itself prove a loaded
-hosted-Artifact product row: a current packaged loaded run is still required
-for Preview publication/support claims, and a compiling implementation, a
-passing unit test, a CI build matrix, or desktop-browser QA does not stand in
-for it.
+Preview publication and support claims require opening the artifact in a
+current packaged app on the target platform. A capability report, build,
+unit test or browser run alone cannot establish that the page loads there.
 
-Linux/Wayland is the one desktop cell with no adapter at all. Wry's
+The desktop shell still reports Linux/Wayland as unavailable. Wry's
 `build_as_child` constructor requires an X11 parent window handle and returns
 `UnsupportedWindowHandle` under Wayland, which has no X11-style native
 subwindow. Wry's supported Wayland route builds into an application-owned
-`gtk::Fixed` that overlays the shell's own webview — a different host widget
-topology than the direct child every other desktop cell uses — so the shell
-reports the typed reason rather than a frame it cannot construct.
+`gtk::Fixed` that overlays the shell's own webview. The desktop shell
+currently supports only direct children for native hosted artifacts.
 
 Availability is a transport fact only. It does not attest to Artifact hosting,
 Account eligibility, an endpoint, or any other server-owned admission
