@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { inlineDesignCascade } from '../../artifacts/designCode.js';
 import {
   DesignWorkV1Schema,
   editDesignWorkLayers,
@@ -118,16 +119,14 @@ function mount(
   const onEdit =
     vi.fn<(frameId: string, operations: DesignLayerEditV1[]) => void>();
   const render = (next: DesignWorkV1 = work) => {
-    const layer = next.frames.slide!.layerTree.nodes[layerId] as {
-      styles: Record<string, string>;
-    };
+    const styles = inlineDesignCascade(next.frames.slide!).get(layerId)!;
     act(() =>
       root.render(
         <DesignEffectsSection
           work={next}
           frameId="slide"
           layerId={layerId}
-          styles={{ ...layer.styles }}
+          styles={styles}
           tokens={{ '--sc-shadow-ink': '#1c1b18' }}
           onEdit={onEdit}
           {...extra}
@@ -170,6 +169,36 @@ const stylesOf = (call: [string, DesignLayerEditV1[]] | undefined) =>
   (call?.[1][0] as Extract<DesignLayerEditV1, { op: 'set_styles' }>).styles;
 
 describe('Inspector v2 Effects', () => {
+  it.each(['slider', 'reset'])('keeps the angle at zero over a stylesheet rotation via %s', (method) => {
+    const work = launchCard();
+    work.frames.slide!.stylesheet = 'div { rotate: 37deg; scale: -1 1 }';
+    const { container, onEdit, render } = mount(work, 'glass');
+    const angle = byLabel(container, 'Angle') as HTMLInputElement;
+    expect(angle.value).toBe('37');
+    click(byLabel(container, 'Rotate 90°'));
+    const turned = editDesignWorkLayers(work, 'slide', onEdit.mock.calls[0]![1], 2).work;
+    render(turned);
+    expect(angle.value).toBe('127');
+
+    if (method === 'slider') {
+      act(() => {
+        angle.value = '0';
+        angle.dispatchEvent(new Event('input', { bubbles: true }));
+        angle.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    } else {
+      click(byLabel(container, 'Reset rotation'));
+    }
+    expect(onEdit).toHaveBeenCalledTimes(2);
+    const reset = editDesignWorkLayers(turned, 'slide', onEdit.mock.calls[1]![1], 3).work;
+    render(reset);
+    expect(angle.value).toBe('0');
+    expect(inlineDesignCascade(reset.frames.slide!).get('glass')).toMatchObject({
+      rotate: 'none',
+      scale: '-1 1',
+    });
+  });
+
   it('lists several drop shadows and an inner shadow, and Add effect stacks another shadow through set_styles', () => {
     const { container, onEdit } = mount(launchCard(), 'glass');
     const rows = [...container.querySelectorAll('.dce-fx-row .t')].map(

@@ -20,6 +20,8 @@ const PATHS = {
   vector:
     '<path d="M4 20 20 4"/><circle cx="4" cy="20" r="1.6"/><circle cx="20" cy="4" r="1.6"/>',
   box: '<rect x="4.5" y="4.5" width="15" height="15" rx="2"/>',
+  group: '<rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/><rect x="7" y="7" width="6" height="6" rx="1"/><path d="M13 11h4v6h-6v-4"/>',
+  ungroup: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/><path d="M15 4h5v5M9 20H4v-5"/>',
   mask: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 13h16M4 16.5h16" stroke-dasharray="2 2"/>',
   unmask: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 13h16M4 16.5h16" stroke-dasharray="2 2"/><path d="m3 21 18-18"/>',
   pages:

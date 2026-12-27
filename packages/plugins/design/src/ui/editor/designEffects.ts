@@ -4,6 +4,8 @@
  * canvas draws. Values this model cannot read stay as written and are offered as raw text, never rewritten.
  */
 import valueParser from 'postcss-value-parser';
+import { designFlipOf, designRotationOf } from '../../render/designGestureGeometry.js';
+export { designFlipOf, designRotationOf };
 import { designHtmlVoidTags } from '../../artifacts/designMarkup.js';
 import {
   designLayerLocation,
@@ -390,27 +392,12 @@ export function designBlurPatch(
 
 /* ───────── Rotate and flip ───────── */
 
-export function designRotationOf(
-  styles: Readonly<Record<string, string>>,
-): number {
-  const match = /^(-?\d*\.?\d+)deg$/u.exec(styles.rotate?.trim() ?? '');
-  return match ? Number(match[1]) : 0;
-}
 export const designRotationPatch = (degrees: number): DesignStylePatch => {
   const normalized = ((((degrees + 180) % 360) + 360) % 360) - 180;
-  return { rotate: normalized === 0 ? null : `${round(normalized)}deg` };
+  // Removing the inline declaration would bring back a rotation from the frame stylesheet.
+  return { rotate: normalized === 0 ? 'none' : `${round(normalized)}deg` };
 };
 
-export function designFlipOf(
-  styles: Readonly<Record<string, string>>,
-): Readonly<{ x: number; y: number }> | undefined {
-  const value = styles.scale?.trim();
-  if (!value || value === 'none') return { x: 1, y: 1 };
-  const parts = value.split(/\s+/u).map(Number);
-  if (parts.some((part) => !Number.isFinite(part)) || parts.length > 2)
-    return undefined;
-  return { x: parts[0]!, y: parts[1] ?? parts[0]! };
-}
 export function designFlipPatch(
   styles: Readonly<Record<string, string>>,
   axis: 'x' | 'y',
@@ -791,7 +778,7 @@ export function designEffectStyleProperties(
   const backdrop = parseDesignFilter(styles['backdrop-filter']);
   if (backdrop?.length === 1 && designFilterAmount(backdrop, 'blur') !== undefined)
     shown.add('backdrop-filter');
-  if (/^-?\d*\.?\d+deg$/u.test(styles.rotate?.trim() ?? '')) shown.add('rotate');
+  if (styles.rotate && designRotationOf(styles) !== undefined) shown.add('rotate');
   const flip = designFlipOf(styles);
   if (flip && Math.abs(flip.x) === 1 && Math.abs(flip.y) === 1) shown.add('scale');
   if ((DESIGN_BLEND_MODES as readonly string[]).includes(styles['mix-blend-mode']?.trim() ?? ''))

@@ -50,11 +50,12 @@ import {
   useDesignLayerAsMask, type DesignLayerInsertTarget,
   type DesignLayerMove, type DesignShapeKind,
   designArrangeEdits, designHiddenEdits, designLayerOrderEdits, designLockEdits, designNudgeEdits, groupDesignLayers,
-  ungroupDesignLayers, type DesignMeasuredLayer,
+  positionEdits, ungroupDesignLayers, type DesignLayerDisplacement, type DesignMeasuredLayer,
 } from './designLayerCommands.js';
 import { DesignAutoLayoutPad, type DesignArrange } from './designArrangeControls.js';
+import { useDesignLayerDrag, type LayerDragHandlers } from './useDesignLayerDrag.js';
 import {
-  DesignLayerBrandLock, DesignLayerFramingSections, DesignLayerLockPill, DesignMultiSelectionArrange, DesignMultiSelectionStyle, designInspectorLock,
+  DesignLayerBrandLock, DesignLayerFramingSections, DesignLayerLockPill, DesignMultiSelectionArrange, DesignMultiSelectionStyle, designInspectorLock, designSelectionLock,
 } from './designInspectorLayout.js';
 import type { DesignImageBackgroundRemoval } from './designImageSection.js';
 import { DESIGN_LAYOUT_CSS } from './designLayoutCss.js';
@@ -92,14 +93,16 @@ import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection } from '../DesignAssetImportPicker.js';
 import { createDesignMarkupDrafts, designFeedbackDraftTarget, type DesignDraftDevice } from './designMarkupDrafts.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
+import { DesignLayerRowMenu, type DesignLayerRowActions } from './DesignLayerRowMenu.js';
 import { designLibrarySelection } from './designLibraryPlacements.js';
 import { designBlockParameterKey } from '../../artifacts/designBlocks.js';
 import { DESIGN_LIBRARY_CSS, DesignLibraryBlockParameters, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls, type DesignLibraryInsertItem, type DesignLibraryParameterFocus } from './DesignLibrary.js';
 import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
 import { Field } from './designField.js';
 import { paintDesignLayerPreview, restoreDesignLayerPreview, type DesignLayerPreviewOriginals } from '../../render/designLayerPreview.js';
+import { designParentAxes, designRotationOf, type DesignParentAxes } from '../../render/designGestureGeometry.js';
 import { DesignEffectsSection, DESIGN_EFFECTS_CSS } from './designEffectsSection.js';
-import { designEffectStyleProperties, designProgressiveBlurOf } from './designEffects.js';
+import { designEffectStyleProperties, designProgressiveBlurOf, designRotationPatch } from './designEffects.js';
 import { DesignFillRow } from './designFillEditor.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
@@ -109,7 +112,7 @@ import { DesignWorkSheet, DesignWorkTitle, type DesignWorkPlacement } from './De
 import { DesignFontControlsProvider, DesignFontFamilyField } from './DesignFontPicker.js';
 import { useDesignRowWindow } from './designRowWindow.js';
 import { createDesignFillDraft, DesignFill, type DesignFillControls } from './DesignFill.js';
-import { DESIGN_INSERT_CSS, DesignInsertPanel, type DesignInsertCategory, type DesignInsertCommands, type DesignInsertReplace, type DesignInsertSources, designInsertDockWidth, designReplaceCategories } from './DesignInsertPanel.js';
+import { DESIGN_INSERT_CSS, DesignInsertPanel, DesignQuickInsert, type DesignInsertCategory, type DesignInsertCommands, type DesignInsertReplace, type DesignInsertSources, designInsertDockWidth, designReplaceCategories } from './DesignInsertPanel.js';
 import { DesignParameterAuthoring } from './DesignParameterAuthoring.js';
 import { Segmented } from './designEffectControls.js';
 import {
@@ -384,12 +387,17 @@ type CanvasCommands = {
   editText: (frameId: string, layerId: string) => void;
   focusGradient: (frameId: string, layerId: string, kind: 'mask' | 'progressive') => void;
   /** The active frame's layers as drawn: their boxes in design pixels and the position styles a move rewrites. */
-  measure: (layerIds: readonly string[]) => readonly DesignMeasuredLayer[];
+  measure: (layerIds: readonly string[], space?: 'canvas' | 'parent') => readonly DesignMeasuredLayer[];
+  measureMove: (frameId: string, layerId: string, parentId: string | null) => DesignLayerDisplacement | undefined;
 };
 const NO_COMMANDS: CanvasCommands = {
   zoomBy: () => undefined, fit: () => undefined, actualSize: () => undefined, editText: () => undefined,
-  focusGradient: () => undefined, measure: () => [],
+  focusGradient: () => undefined, measure: () => [], measureMove: () => undefined,
 };
+
+function parentAngle(axes: DesignParentAxes | undefined) {
+  return axes ? Math.atan2(axes.c, axes.a) * 180 / Math.PI : 0;
+}
 
 /** 100%: exactly one design pixel per screen pixel, about the canvas centre (a factor of the current zoom drifts). */
 function zoomToActualSize(store: DesignCanvasStore, box: Readonly<{ width: number; height: number }> | undefined) {
@@ -401,7 +409,7 @@ function zoomToActualSize(store: DesignCanvasStore, box: Readonly<{ width: numbe
 
 type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; toggle: () => void }>;
 const NO_INSERT_SOURCES: DesignInsertSources = {};
-/** A selection command from the keyboard or the align bar; each writes one `layers/edit` batch. */
+/** Selection commands from the keyboard, Layers menu or align bar each write one `layers/edit` batch. */
 type DesignLayerCommand = Readonly<
   | { kind: 'arrange'; arrange: DesignArrange }
   | { kind: 'group' | 'ungroup' | 'lock' | 'hide' }
@@ -651,7 +659,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [sheet, setSheet] = useState<DesignTouchSheet>(null);
   // The layer being saved to a library while the Save to library sheet is open.
   // The Insert panel: open or not, on one image when replacing; it reopens where the person left it.
-  const [insertPanel, setInsertPanel] = useState<Readonly<{ replace?: DesignInsertReplace }> | null>(null);
+  const [insertPanel, setInsertPanel] = useState<Readonly<{ replace?: DesignInsertReplace; fromQuickMenu?: boolean }> | null>(null);
   const [insertCategory, setInsertCategory] = useState<DesignInsertCategory>('templates');
   const [librarySheet, setLibrarySheet] = useState<Readonly<{
     id: number;
@@ -1033,7 +1041,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const frame = work.frames[move.frameId];
     if (!editable || !frame) return;
     const operation = moveDesignLayer(frame.layerTree, move);
-    if (operation) onEdit(move.frameId, [operation]);
+    if (!operation) return;
+    const placement = canvasCommands.current.measureMove(move.frameId, operation.nodeId, operation.parentId);
+    onEdit(move.frameId, placement ? [operation, ...positionEdits([placement])] : [operation]);
   };
 
   const onInsertImage = async (file: File, target = currentInsertionTarget()): Promise<void> => {
@@ -1057,12 +1067,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const selected = store.selection();
     if (!editable || !frameId || !frame || !selected.length) return false;
     const tree = frame.layerTree;
-    const measure = () => canvasCommands.current.measure(selectedDesignSubtrees(tree, selected).roots);
+    const measure = (space: 'canvas' | 'parent' = 'canvas') => canvasCommands.current.measure(selectedDesignSubtrees(tree, selected).roots, space);
     if (command.kind === 'mask') {
       return selected.length === 1 && onMaskLayer(frameId, selected[0]!, true);
     }
     if (command.kind === 'group') {
-      const grouped = groupDesignLayers(tree, selected, measure());
+      const grouped = groupDesignLayers(tree, selected, measure('parent'));
       if (!grouped) return false;
       onEdit(frameId, grouped.operations);
       select(frameId, [grouped.groupId], viewportRef.current?.id);
@@ -1072,17 +1082,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       const [groupId] = selected;
       const group = groupId ? tree.nodes[groupId] : undefined;
       const children = group?.kind === 'element' ? group.children : [];
-      const drawn = new Map(canvasCommands.current.measure([groupId!, ...children]).map(layer => [layer.layerId, layer.styles]));
-      const operations = selected.length === 1 ? ungroupDesignLayers(tree, groupId!, id => drawn.get(id) ?? {}) : undefined;
+      const operations = selected.length === 1 ? ungroupDesignLayers(tree, groupId!,
+        (id, parentId) => canvasCommands.current.measureMove(frameId, id, parentId)) : undefined;
       if (!operations) return false;
       onEdit(frameId, operations);
       select(frameId, children.filter(id => tree.nodes[id]?.kind === 'element'), viewportRef.current?.id);
       return true;
     }
     if (command.kind === 'lock') {
-      // A lock owner decision: the selection locks unless every layer is locked; then it unlocks.
-      if (selected.every(id => designInspectorLock(frame, id).own)) onEdit(frameId, designLockEdits(selected, null), { allowLocked: true });
-      else onEdit(frameId, designLockEdits(selected, 'full'));
+      const lock = designSelectionLock(frame, selected);
+      if (!lock) return false;
+      if (lock.unlock) onEdit(frameId, designLockEdits(lock.ids, null), { allowLocked: true });
+      else onEdit(frameId, designLockEdits(lock.ids, 'full'));
       return true;
     }
     const operations = command.kind === 'arrange' ? designArrangeEdits(measure(), command.arrange)
@@ -1173,7 +1184,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     } } : {}),
     ...(props.importAssets || props.onImportRepoFolder ? { importAssets: () => { if (chrome === 'touch') setInsertPanel(null); setImportAssetsOpen(true); } } : {}),
   };
-  /** The Insert panel's switch (the `+` tool, `I`) and the shapes with keys of their own. */
+  /** The Insert panel's switch (touch, `I`) and the shapes with keys of their own. */
   const canvasInsert: CanvasInsert | undefined = editable ? {
     shape: insertShape,
     toggle: () => { putToolDown(); setInsertPanel(current => current && !current.replace ? null : {}); },
@@ -1509,6 +1520,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         open: (frameId, layerId, viewportId) => {
           if (frameId !== activeFrameRef.current || !store.selection().includes(layerId)) select(frameId, [layerId], viewportId);
         },
+        command: onLayerCommand,
         duplicate: onDuplicateLayers,
         remove: onDeleteLayers,
         mask: onMaskLayer,
@@ -1780,7 +1792,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   ) : null;
   const insertBody = inserting ? (
     <DesignInsertPanel key={inserting.replace ? `replace:${inserting.replace.layerId}` : 'insert'}
-      placement={chrome === 'touch' ? 'sheet' : 'dock'} category={insertCategory} onCategory={setInsertCategory}
+      placement={chrome === 'touch' ? 'sheet' : 'dock'} focusSearchOnOpen={!inserting.fromQuickMenu} category={insertCategory} onCategory={setInsertCategory}
       replace={inserting.replace} sources={insertSources ?? NO_INSERT_SOURCES} commands={insertCommands} library={props.library}
       work={work} media={props.rasterMedia} resolveAsset={props.resolveAsset} undone={props.canRedo} onClose={() => setInsertPanel(null)} />
   ) : null;
@@ -2252,7 +2264,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
           {...(newFrame && !playing ? { onNewFrame: newFrame } : {})}
           {...(addViewport && !playing ? { onAddViewport: addViewport } : {})}
-          {...(canvasInsert && !playing ? { insert: { open: inserting !== null && !inserting.replace, toggle: canvasInsert.toggle } } : {})}
+          insert={canvasInsert && !playing ? (
+            <DesignQuickInsert key="insert" onShape={canvasInsert.shape} onOpen={() => {
+              putToolDown();
+              if (!inserting || inserting.replace) setInsertPanel({ fromQuickMenu: true });
+            }} />
+          ) : null}
         >
           {playing && playFrameId ? (
             <div className="dce-flt dce-playbar" role="status">
@@ -2730,8 +2747,8 @@ type CanvasProps = {
   selectionKey: string;
   onNewFrame?: () => void;
   onAddViewport?: (frameId: string) => void;
-  /** The pill's Insert (Studio, editable) opens and closes the Insert panel. */
-  insert?: Readonly<{ open: boolean; toggle: () => void }>;
+  /** The editable Studio's Insert menu, beside Text in the tool pill. */
+  insert?: ReactNode;
   children?: ReactNode;
 };
 
@@ -2940,7 +2957,7 @@ function Canvas(props: CanvasProps) {
     let hitMatchesSelection = false;
     const activeEntry = () => preferredEntry(latest.current.activeFrameRef.current) ?? null;
     const viewportBox = () => viewport.getBoundingClientRect();
-    const boxOf = (element: Element, v = viewportBox()) => {
+    const boxOf = (element: Element, v: Pick<DOMRect, 'left' | 'top'> = viewportBox()) => {
       const r = element.getBoundingClientRect();
       return {
         x: r.left - v.left,
@@ -3169,7 +3186,7 @@ function Canvas(props: CanvasProps) {
       if (!node || layer?.kind !== 'element') return undefined;
       const authored = latest.current.stylesOf(frameId)(layerId, layer);
       const computed = node.ownerDocument.defaultView?.getComputedStyle(node);
-      const position = Object.fromEntries(['position', 'left', 'top', 'right', 'bottom', 'translate'].map(property => [
+      const position = Object.fromEntries(['position', 'left', 'top', 'right', 'bottom', 'translate', 'rotate'].map(property => [
         property, computed?.getPropertyValue(property) || authored[property]?.replace(/\s*!important\s*$/iu, '') || '',
       ]));
       return { node, authored, position };
@@ -3359,18 +3376,69 @@ function Canvas(props: CanvasProps) {
           ? undefined : { frameId, layerId, kind };
         paint();
       },
-      measure: (layerIds) => {
+      measureMove: (frameId, layerId, parentId) => {
+        const current = preferredEntry(frameId);
+        if (!current) return;
+        const drawn = drawnStyles(current, layerId);
+        const target = parentId ? current.renderer.layerElement(parentId) : current.renderer.frameRoot();
+        if (!drawn || !target) return;
+        const { node, position } = drawn;
+        const parent = node.parentElement;
+        if (!parent || target === parent || node.contains(target)) return;
+        // The layout of a flow child belongs to its new container. A placed layer keeps its canvas pose.
+        if (position.position !== 'absolute' && position.position !== 'fixed') return;
+        const before = node.getBoundingClientRect();
+        const angle = parentAngle(designParentAxes(node));
+        const own = designRotationOf(position);
+        const next = node.nextSibling;
+        const original: DesignLayerPreviewOriginals = new Map();
+        try {
+          // Measure in the actual containing block so CSS insets, origins, translations and borders stay browser-owned.
+          target.append(node);
+          const axes = designParentAxes(node);
+          const delta = angle - parentAngle(axes);
+          const rotate = own !== undefined && delta ? designRotationPatch(own + delta).rotate : undefined;
+          if (rotate) paintDesignLayerPreview(node, { rotate }, original);
+          const after = node.getBoundingClientRect();
+          const { zoom } = store.camera();
+          const dx = (before.left - after.left + (before.width - after.width) / 2) / zoom;
+          const dy = (before.top - after.top + (before.height - after.height) / 2) / zoom;
+          return { layerId, styles: position, dx, dy, axes, rotate: rotate ?? undefined };
+        } finally {
+          restoreDesignLayerPreview(node, original);
+          parent.insertBefore(node, next);
+        }
+      },
+      measure: (layerIds, space = 'canvas') => {
         const current = activeEntry();
         if (!current) return [];
-        const viewportRect = viewportBox();
         const { zoom } = store.camera();
-        return layerIds.flatMap(layerId => {
+        const measureFrom = (origin: Pick<DOMRect, 'left' | 'top'>) => layerIds.flatMap(layerId => {
           const drawn = drawnStyles(current, layerId);
           if (!drawn) return [];
-          const box = boxOf(drawn.node, viewportRect);
-          return [{ layerId, styles: drawn.position,
+          const box = boxOf(drawn.node, origin);
+          return [{ layerId, styles: drawn.position, axes: space === 'canvas' ? designParentAxes(drawn.node) : undefined,
             box: { x: box.x / zoom, y: box.y / zoom, width: box.width / zoom, height: box.height / zoom } }];
         });
+        if (space === 'canvas') return measureFrom(viewportBox());
+        const first = layerIds[0] && current.renderer.layerElement(layerIds[0]);
+        if (!first) return [];
+        // Group needs the siblings' bounds in their containing block. Cancel the ancestors' axes on the frame
+        // while measuring so the browser still accounts for each member's own rotation and transform origin.
+        const parent = (first instanceof HTMLElement ? first.offsetParent : null) ?? current.renderer.frameRoot();
+        const axes = designParentAxes(first);
+        const host = (first.getRootNode() as ShadowRoot).host as HTMLElement;
+        const original: DesignLayerPreviewOriginals = new Map();
+        try {
+          if (axes) paintDesignLayerPreview(host, { transform: `matrix(${axes.a},${axes.b},${axes.c},${axes.d},0,0)` }, original);
+          const box = parent.getBoundingClientRect();
+          return measureFrom({
+            left: box.left + (parent.clientLeft - parent.scrollLeft) * zoom,
+            top: box.top + (parent.clientTop - parent.scrollTop) * zoom,
+          });
+        } finally {
+          restoreDesignLayerPreview(host, original);
+        }
       },
     };
     latest.current.commandsRef.current = commands;
@@ -3676,10 +3744,7 @@ function Canvas(props: CanvasProps) {
             >
               <DesignIcon name={icon} />
             </button>,
-            id === 'text' && insert && !props.compact ? (
-              <button key="insert" type="button" className={`tb${insert.open ? ' on' : ''}`} aria-label={say('plugins.design.ui.insert', 'Insert')} aria-pressed={insert.open}
-                title={say('plugins.design.ui.insertI', 'Insert  I')} onClick={() => { props.onFrameMenu(false); insert.toggle(); }}><DesignIcon name="plus" /></button>
-            ) : null,
+            id === 'text' && !props.compact ? insert : null,
           ],
         )}
         {props.compact ? null : (
@@ -3761,9 +3826,10 @@ type LayersBodyProps = {
   onMoveLayer?: (move: DesignLayerMove) => void;
   /** A layer row's eye: `hidden` is the layer's current state; absent when the viewer cannot edit. */
   onToggleHidden?: (frameId: string, layerId: string, hidden: boolean) => void;
-  /** The row menu's Duplicate and Delete (Move up / down go through `onMoveLayer`); absent when the viewer cannot edit. */
+  /** Layer menu actions are absent when the viewer cannot edit. */
   layerActions?: Readonly<{
     open: (frameId: string, layerId: string, viewportId: string) => void;
+    command: DesignLayerRowActions['command'];
     duplicate: () => void;
     remove: () => void;
     mask: (frameId: string, layerId: string, use: boolean) => void;
@@ -3905,7 +3971,6 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
   const rowHeight = props.variant === 'sheet' ? 30 : ROW_HEIGHT;
   const { work, store } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const dragged = useRef<{ frameId: string; nodeId: string } | null>(null);
   const { range: windowRange, onScroll } = useDesignRowWindow(scrollRef, rowHeight);
   const selection = useSyncExternalStore(
     useCallback((listener) => store.subscribe('selection', listener), [store]),
@@ -3991,6 +4056,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
     windowRange.start,
     windowRange.start + windowRange.count,
   );
+  const dragHandlers = useDesignLayerDrag(visible, work, rowHeight, props.onMoveLayer);
   return (
     <div
       ref={scrollRef}
@@ -4018,47 +4084,26 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
             actions={props.layerActions && props.onMoveLayer && row.id ? (() => {
               const { layerActions, onMoveLayer } = props;
               const layerId = row.id;
-              const tree = work.frames[row.frameId]?.layerTree;
+              const frame = work.frames[row.frameId]!;
+              const tree = frame.layerTree;
               const step = (direction: -1 | 1) => {
-                const targetId = tree ? designLayerNeighbour(tree, layerId, direction) : undefined;
+                const targetId = designLayerNeighbour(tree, layerId, direction);
                 return targetId ? () => onMoveLayer({ frameId: row.frameId, nodeId: layerId, targetId, placement: direction < 0 ? 'before' : 'after' }) : undefined;
               };
-              const masking = tree ? designLayerMask(tree, layerId) !== undefined : false;
+              const masking = designLayerMask(tree, layerId) !== undefined;
               return {
                 open: () => layerActions.open(row.frameId, layerId, row.viewportId),
+                frame, selection, command: layerActions.command,
                 duplicate: layerActions.duplicate, remove: layerActions.remove, up: step(-1), down: step(1),
                 masking,
                 // Use as mask is checked on a mask; choosing it again releases it, as Release mask does.
                 useAsMask: masking ? () => layerActions.mask(row.frameId, layerId, false)
-                  : tree && canUseDesignLayerAsMask(tree, layerId) ? () => layerActions.mask(row.frameId, layerId, true) : undefined,
+                  : canUseDesignLayerAsMask(tree, layerId) ? () => layerActions.mask(row.frameId, layerId, true) : undefined,
                 releaseMask: masking ? () => layerActions.mask(row.frameId, layerId, false) : undefined,
                 saveToLibrary: layerActions.saveToLibrary ? () => layerActions.saveToLibrary!(row.frameId, layerId, row.name) : undefined,
               };
             })() : undefined}
-            move={props.onMoveLayer && row.id ? {
-              start: event => {
-                dragged.current = { frameId: row.frameId, nodeId: row.id! };
-                event.dataTransfer.effectAllowed = 'move';
-                event.dataTransfer.setData('text/plain', row.name);
-              },
-              end: () => { dragged.current = null; },
-              over: event => {
-                if (dragged.current?.frameId === row.frameId && dragged.current.nodeId !== row.id) {
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = 'move';
-                }
-              },
-              drop: event => {
-                const source = dragged.current;
-                dragged.current = null;
-                if (source?.frameId !== row.frameId || !row.id || source.nodeId === row.id) return;
-                event.preventDefault();
-                const box = event.currentTarget.getBoundingClientRect();
-                const fraction = (event.clientY - box.top) / (box.height || rowHeight);
-                props.onMoveLayer?.({ ...source, targetId: row.id,
-                  placement: fraction < 1 / 3 ? 'before' : fraction > 2 / 3 ? 'after' : 'inside' });
-              },
-            } : undefined}
+            move={dragHandlers(index)}
             onSelect={(additive) => {
               const layerId = row.id ?? work.frames[row.frameId]?.layerTree.roots[0];
               if (!row.id && !row.expanded) props.onToggle(row.key, false);
@@ -4091,24 +4136,8 @@ function LayerRow(props: {
   onSelect: (additive: boolean) => void;
   /** Hides or shows the row's layer; absent on frame rows and when the viewer cannot edit. */
   onToggleHidden?: () => void;
-  actions?: {
-    open: () => void;
-    duplicate: () => void;
-    remove: () => void;
-    up?: () => void;
-    down?: () => void;
-    /** This layer is a mask's content (drawn with the mask glyph). */
-    masking?: boolean;
-    useAsMask?: () => void;
-    releaseMask?: () => void;
-    saveToLibrary?: () => void;
-  };
-  move?: {
-    start: React.DragEventHandler<HTMLDivElement>;
-    end: React.DragEventHandler<HTMLDivElement>;
-    over: React.DragEventHandler<HTMLDivElement>;
-    drop: React.DragEventHandler<HTMLDivElement>;
-  };
+  actions?: DesignLayerRowActions;
+  move?: LayerDragHandlers;
 }) {
   const { row, store } = props;
   // Per-row hover: only the rows whose hovered state flips re-render.
@@ -4143,10 +4172,7 @@ function LayerRow(props: {
         if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
       }}
       draggable={Boolean(props.move)}
-      onDragStart={props.move?.start}
-      onDragEnd={props.move?.end}
-      onDragOver={props.move?.over}
-      onDrop={props.move?.drop}
+      {...props.move}
       onPointerEnter={() => row.id && store.setHover(row.id)}
       onPointerLeave={() =>
         row.id && store.hover() === row.id && store.setHover(null)
@@ -4174,7 +4200,7 @@ function LayerRow(props: {
           <i />
         </span>
       ) : null}
-      {props.actions ? <LayerRowActions name={row.name} actions={props.actions} /> : null}
+      {props.actions ? <DesignLayerRowMenu name={row.name} actions={props.actions} /> : null}
       {props.onToggleHidden ? (
         // The eye is its own press: it does not select the row.
         <button type="button" className="eye" aria-label={row.hidden ? say('plugins.design.ui.showLayer', 'Show layer') : say('plugins.design.ui.hideLayer', 'Hide layer')} aria-pressed={row.hidden}
@@ -4185,40 +4211,6 @@ function LayerRow(props: {
         <span className="eye" aria-hidden="true"><DesignIcon name="eye" size={14} /></span>
       )}
     </div>
-  );
-}
-
-/**
- * A row's quiet ⋯ (shown on hover and selection): Use as mask / Release mask, Save to library (where blocks can be
- * written), then Duplicate, Move up, Move down and Delete.
- */
-function LayerRowActions({ name, actions }: { name: string; actions: NonNullable<Parameters<typeof LayerRow>[0]['actions']> }) {
-  const choices: ReadonlyArray<readonly [string, DesignIconName, (() => void) | undefined, string | null]> = [
-    [say('plugins.design.ui.useAsMask', 'Use as mask'), 'mask', actions.useAsMask, '⌃⌘M'],
-    [say('plugins.design.ui.releaseMask', 'Release mask'), 'unmask', actions.releaseMask, null],
-    ...(actions.saveToLibrary ? [[say('plugins.design.ui.saveToLibrary', 'Save to library…'), 'books', actions.saveToLibrary, null] as const] : []),
-    [say('plugins.design.ui.duplicate', 'Duplicate'), 'copy', actions.duplicate, '⌘D'],
-    [say('plugins.design.ui.moveUp', 'Move up'), 'arrowUp', actions.up, null],
-    [say('plugins.design.ui.moveDown', 'Move down'), 'arrowDown', actions.down, null],
-    [say('plugins.design.ui.delete', 'Delete'), 'trash', actions.remove, '⌫'],
-  ];
-  return (
-    // The row selects on a press; a press in its menu belongs to the menu.
-    <span className="act" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-      <DesignMenu label={say('plugins.design.ui.actions', '{name} actions', { name })} triggerLabel={say('plugins.design.ui.actionsFor', 'Actions for {name}', { name })} trigger={<DesignIcon name="more" size={14} />}
-        triggerClassName="dce-ib" menuClassName="dce-rowmenu" align="end" onOpen={actions.open}>
-        {(close) => choices.map(([label, icon, run, key]) => (
-          <button key={icon} type="button" role={icon === 'mask' ? 'menuitemcheckbox' : 'menuitem'}
-            aria-checked={icon === 'mask' ? Boolean(actions.masking) : undefined}
-            className={`dce-mi2${icon === 'trash' ? ' danger' : ''}`} disabled={!run}
-            onClick={() => { close(); run?.(); }}>
-            <DesignIcon name={icon} />
-            <span className="t">{label}</span>
-            {key ? <span className="c">{key}</span> : null}
-          </button>
-        ))}
-      </DesignMenu>
-    </span>
   );
 }
 

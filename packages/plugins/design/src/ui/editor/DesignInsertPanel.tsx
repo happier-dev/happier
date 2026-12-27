@@ -13,6 +13,7 @@ import { errorMessage } from '../designMessages.js';
 import { DesignFramePreview, designImageResolver, type DesignImageResolver } from '../designPanelCard.js';
 import type { DesignShapeKind } from './designLayerCommands.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
+import { DesignMenu } from './DesignMenu.js';
 import {
   acquireDesignMedia, useDesignMediaSearch, useDesignMediaSources,
   type DesignBrowseMedia, type DesignMediaCollection, type DesignMediaItem, type DesignMediaKind, type DesignMediaSource,
@@ -711,10 +712,28 @@ function UploadsPane({ work, media, resolveAsset, loadUploads, browse, place, on
   );
 }
 
+/** The desktop tool pill offers the panel's shapes in place, while the dock stays available for browsing. */
+export function DesignQuickInsert({ onOpen, onShape }: { onOpen(): void; onShape: DesignInsertCommands['shape'] }) {
+  return (
+    <DesignMenu label={say('plugins.design.ui.insert', 'Insert')} triggerClassName="tb" side="above" onOpen={onOpen}
+      trigger={<span className="dce-crumbw" title={say('plugins.design.ui.insertI', 'Insert  I')}><DesignIcon name="plus" /></span>}>
+      {close => SHAPES.map(([kind, icon, label, key], index) => (
+        <button key={kind} type="button" className="dce-mi2" role="menuitem" autoFocus={index === 0}
+          onClick={() => { close(); onShape(kind); }}>
+          <DesignIcon name={icon} />
+          <span className="t">{label}</span>
+          {key ? <span className="dce-kbd">{key}</span> : null}
+        </button>
+      ))}
+    </DesignMenu>
+  );
+}
+
 /* ───────── the panel ───────── */
 
 export function DesignInsertPanel(props: {
   placement: 'dock' | 'sheet';
+  focusSearchOnOpen?: boolean;
   category: DesignInsertCategory;
   onCategory: (category: DesignInsertCategory) => void;
   replace?: DesignInsertReplace | undefined;
@@ -737,7 +756,7 @@ export function DesignInsertPanel(props: {
   const ids = useId();
   const panel = useRef<HTMLDivElement>(null);
   const chooser = useRef<HTMLInputElement>(null);
-  const [focusSearch, setFocusSearch] = useState(true);
+  const [focusSearch, setFocusSearch] = useState(props.focusSearchOnOpen ?? true);
   const [pending, setPending] = useState<string | null>(null);
   const [note, setNote] = useState<Readonly<{ tone: 'done' | 'failed'; text: string }> | null>(null);
   useEffect(() => { if (undone) setNote(current => current?.tone === 'done' ? null : current); }, [undone]);

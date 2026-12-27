@@ -4,6 +4,54 @@ import type { DesignSnapGuide } from './designCanvasStore.js';
 export type DesignBox = { x: number; y: number; width: number; height: number };
 type Styles = Readonly<Record<string, string>>;
 
+export function designRotationOf(styles: Styles): number | undefined {
+  const value = styles.rotate?.trim();
+  if (!value || value === 'none') return 0;
+  const match = /^(-?\d*\.?\d+)deg$/u.exec(value);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function designFlipOf(styles: Styles): Readonly<{ x: number; y: number }> | undefined {
+  const value = styles.scale?.trim();
+  if (!value || value === 'none') return { x: 1, y: 1 };
+  const parts = value.split(/\s+/u).map(Number);
+  if (parts.some((part) => !Number.isFinite(part)) || parts.length > 2)
+    return undefined;
+  return { x: parts[0]!, y: parts[1] ?? parts[0]! };
+}
+
+/** Canvas vectors to the axes in which CSS positions a layer, excluding the layer's own transform and the camera. */
+export type DesignParentAxes = Readonly<{ a: number; b: number; c: number; d: number }>;
+
+export function designParentAxes(node: Element): DesignParentAxes | undefined {
+  const view = node.ownerDocument.defaultView;
+  if (!view) return;
+  let a = 1, b = 0, c = 0, d = 1;
+  // The frame's shadow root ends the walk before the zoom/pan transform. Offsets and origins cancel for vectors.
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    const style = view.getComputedStyle(parent);
+    const angle = designRotationOf({ rotate: style.rotate }) ?? 0;
+    const scale = designFlipOf({ scale: style.scale });
+    const transform = style.transform;
+    if (transform && transform !== 'none' && view.DOMMatrixReadOnly) {
+      const m = new view.DOMMatrixReadOnly(transform);
+      [a, b, c, d] = [m.a * a + m.c * b, m.b * a + m.d * b, m.a * c + m.c * d, m.b * c + m.d * d];
+    }
+    if (scale) {
+      a *= scale.x; c *= scale.x;
+      b *= scale.y; d *= scale.y;
+    }
+    if (angle) {
+      const radians = angle * Math.PI / 180;
+      const cos = Math.cos(radians), sin = Math.sin(radians);
+      [a, b, c, d] = [cos * a - sin * b, sin * a + cos * b, cos * c - sin * d, sin * c + cos * d];
+    }
+  }
+  const determinant = a * d - b * c;
+  if (!determinant || (a === 1 && b === 0 && c === 0 && d === 1)) return;
+  return { a: d / determinant, b: -b / determinant, c: -c / determinant, d: a / determinant };
+}
+
 function offset(value: string, delta: number): string {
   if (!delta) return value;
   const pixels = /^(-?(?:\d+(?:\.\d+)?|\.\d+))px$/u.exec(value);
@@ -15,7 +63,14 @@ const SIMPLE_TRANSLATE =
   /^(-?(?:\d+(?:\.\d+)?|\.\d+)px|0)(?:\s+(-?(?:\d+(?:\.\d+)?|\.\d+)px|0))?(?:\s+(-?(?:\d+(?:\.\d+)?|\.\d+)px|0))?$/u;
 
 /** Keep translate independent of the authored transform/rotate/scale. Preserve CSS lengths such as percentages. */
-export function designPositionPatch(styles: Styles, dx: number, dy: number): Record<string, string> {
+export function designPositionPatch(styles: Styles, dx: number, dy: number, axes?: DesignParentAxes): Record<string, string> {
+  if (axes) {
+    // Drop floating-point noise from quarter turns before deciding which CSS axes need a change.
+    const x = axes.a * dx + axes.c * dy;
+    const y = axes.b * dx + axes.d * dy;
+    dx = Number(x.toFixed(6));
+    dy = Number(y.toFixed(6));
+  }
   const position: Record<string, string> = {};
   const anchored = styles.position === 'absolute' || styles.position === 'fixed';
   if (dx && anchored && styles.left && styles.left !== 'auto' && (!styles.right || styles.right === 'auto')) {

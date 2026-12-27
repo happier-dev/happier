@@ -25,6 +25,7 @@ import {
   type DesignMeasuredLayer,
 } from './designLayerCommands.js';
 import { DesignVectorSections } from './designVectorSection.js';
+import { designLayerPath } from './designWorkProjection.js';
 import { say } from '../designText.js';
 
 type Edit = (
@@ -50,6 +51,21 @@ export function designInspectorLock(
     own: layer?.kind === 'element' ? designBrandLockOf(layer.attributes) : null,
     styleLocked: isDesignLayerEditLocked(covering, false),
   };
+}
+
+/** Lock the remaining unlocked layers together. Only a selection of lock owners can request Unlock. */
+export function designSelectionLock(frame: DesignFrameV1, selected: readonly string[]) {
+  const unlocked = [];
+  for (const id of selected) {
+    const lock = designInspectorLock(frame, id);
+    if (lock.own) continue;
+    if (lock.covering) return;
+    unlocked.push({ id, depth: designLayerPath(frame, id).length });
+  }
+  if (!unlocked.length) return { unlock: true, ids: selected };
+  // Edits apply in order. A parent locked first would reject its child's lock in the same batch.
+  unlocked.sort((a, b) => b.depth - a.depth);
+  return { unlock: false, ids: unlocked.map(layer => layer.id) };
 }
 
 /** Under the header of a multi-selection: the align bar and what it aligns to. */

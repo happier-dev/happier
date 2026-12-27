@@ -217,9 +217,12 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-pg .m{color:var(--dce-text3);font-size:var(--dce-meta-size);font-variant-numeric:tabular-nums}
 .dce-pg.on{background:var(--dce-row-sel);font-weight:var(--dce-medium)}
 .dce-pg:hover:not(.on),.dce-lr:hover:not(.on){background:color-mix(in srgb,var(--dce-text) 3.5%,transparent)}
-.dce-lr{padding-left:calc(4px + var(--d) * var(--dce-lr-step,14px));gap:4px}
+.dce-lr{--dce-lr-step:14px;--dce-indent:calc(4px + var(--d) * var(--dce-lr-step));padding-left:var(--dce-indent);gap:4px}
 .dce-lr.on{background:color-mix(in srgb,var(--dce-sel) 13%,transparent);font-weight:var(--dce-medium)}
 .dce-lr.hov{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-sel) 45%,transparent)}
+.dce-lr[data-dce-drop]::after{content:'';position:absolute;pointer-events:none;z-index:1;top:calc(var(--dce-drop-top) - 1px);left:var(--dce-indent);right:4px;height:2px;border-radius:1px;background:var(--dce-sel)}
+.dce-lr[data-dce-drop=inside]{box-shadow:inset 0 0 0 1.5px var(--dce-sel)}
+.dce-lr[data-dce-drop=inside]::after{left:calc(var(--dce-indent) + var(--dce-lr-step))}
 .dce-lr .car{width:14px;height:14px;display:grid;place-items:center;color:var(--dce-text3);flex:none}
 .dce-lr .car svg{width:11px;height:11px;transition:transform 120ms var(--dce-ease)}
 .dce-lr .car.open svg{transform:rotate(90deg)}
@@ -483,6 +486,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-mi2.danger,.dce-mi2.danger svg{color:var(--happier-plugin-color-red,#FF3B30)}
 .dce-mi2 .sw{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent);flex:none}
 .dce-rowmenu{width:192px}
+@media (pointer:fine){.dce-rowmenu .dce-mi2{padding-inline-start:7px}}
 .dce-tokmenu{width:240px;max-height:320px;overflow-y:auto;scrollbar-width:thin}
 .dce-sec .dce-crumbw:has(> .dce-fillrow){display:flex}
 .dce-fillrow{flex:1;display:flex;align-items:center;gap:8px;min-width:0;height:var(--dce-field-h);padding:0 var(--dce-field-pr) 0 var(--dce-field-pl);border-radius:var(--dce-seg-c-r);background:var(--dce-field);color:var(--dce-text);text-align:left}

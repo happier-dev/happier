@@ -507,7 +507,8 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
     );
   }
 
-  const rotation = designRotationOf(styles);
+  const rotation = designRotationOf(styles) ?? 0;
+  const rotationLabel = say('plugins.design.ui.rotation', 'Rotation');
   const flip = (axis: 'x' | 'y') => {
     const next = designFlipPatch(styles, axis);
     if (next) patch?.(next);
@@ -522,8 +523,18 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
     <>
       <section className="dce-sec">
         <div className="dce-sh">
-          <span>{say('plugins.design.ui.rotation', 'Rotation')}</span>
+          <span>{rotationLabel}</span>
           <span className="dce-fx-acts">
+            {patch && rotation !== 0 ? (
+              <button
+                type="button"
+                className="dce-fx-link"
+                aria-label={say('plugins.design.ui.reset', 'Reset {label}', { label: inSentence(rotationLabel) })}
+                onClick={() => patch(designRotationPatch(0))}
+              >
+                {say('plugins.design.ui.reset2', 'Reset')}
+              </button>
+            ) : null}
             <button
               type="button"
               className="dce-ib"

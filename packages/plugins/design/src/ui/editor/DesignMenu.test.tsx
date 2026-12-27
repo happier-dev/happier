@@ -26,7 +26,7 @@ const rect = ({ left, top, width, height }: (typeof boxes)[string]) =>
     toJSON: () => ({}),
   }) as DOMRect;
 
-function mount(side?: 'below' | 'beside', inRoleDialog = false, windowWidth = 1440) {
+function mount(side?: 'below' | 'beside', inRoleDialog = false, windowWidth = 1440, windowHeight = 900, role: 'menu' | 'dialog' = 'dialog') {
   const host = document.createElement('div');
   host.innerHTML = inRoleDialog ? '<div class="dce-rail r" role="dialog"></div>' : '<div class="dce-rail r"></div>';
   document.body.append(host);
@@ -42,14 +42,14 @@ function mount(side?: 'below' | 'beside', inRoleDialog = false, windowWidth = 14
     windowWidth,
   );
   vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(
-    900,
+    windowHeight,
   );
   const root = createRoot(host.firstElementChild!);
   act(() =>
     root.render(
       <DesignMenu
         label="Shadow"
-        role="dialog"
+        role={role}
         trigger="Edit"
         triggerClassName="t"
         menuClassName="m"
@@ -61,7 +61,7 @@ function mount(side?: 'below' | 'beside', inRoleDialog = false, windowWidth = 14
     ),
   );
   act(() => host.querySelector<HTMLButtonElement>('button.t')!.click());
-  const menu = host.querySelector<HTMLElement>('[role="dialog"][aria-label="Shadow"]')!;
+  const menu = host.querySelector<HTMLElement>(`[role="${role}"][aria-label="Shadow"]`)!;
   return {
     menu,
     done: () => {
@@ -120,6 +120,18 @@ describe('DesignMenu placement', () => {
     boxes['.m'] = { left: 0, top: 0, width: 248, height: 300 };
     const { menu, done } = mount('beside');
     expect(menu.style.top).toBe(`${900 - 8 - 300}px`);
+    done();
+  });
+
+  it('lets the last action scroll into reach when the entire menu is taller than the frame', () => {
+    boxes['button.t'] = { left: 180, top: 90, width: 24, height: 24 };
+    boxes['.m'] = { left: 0, top: 0, width: 192, height: 317 };
+    const { menu, done } = mount('below', false, 640, 280, 'menu');
+    const top = Number.parseFloat(menu.style.top);
+    expect(top + Number.parseFloat(menu.style.maxHeight)).toBeLessThanOrEqual(document.documentElement.clientHeight);
+    expect(menu.style.overflowY).toBe('auto');
+    act(() => menu.dispatchEvent(new Event('scroll')));
+    expect(menu.isConnected).toBe(true);
     done();
   });
 

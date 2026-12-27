@@ -2,6 +2,8 @@ import {
   collectDesignLayerCopy,
   collectDesignLayerSubtree,
   designLayerLocation,
+  designLayerLockFor,
+  designLayerLocks,
   remapDesignLayerCopy,
   type DesignLayerEditV1,
   type DesignLayerTreeV1,
@@ -15,6 +17,7 @@ import {
   designSelectionBounds,
   type DesignAlignment,
   type DesignBox,
+  type DesignParentAxes,
   type DesignDistribution,
 } from '../../render/designGestureGeometry.js';
 import { designMaskGradientCss, designMaskGradientStyles } from '../../render/designGradients.js';
@@ -76,7 +79,7 @@ export function duplicateDesignLayers(tree: DesignLayerTreeV1, selected: readonl
   return { operations, ids };
 }
 
-export function moveDesignLayer(tree: DesignLayerTreeV1, move: DesignLayerMove): DesignLayerEditV1 | undefined {
+export function moveDesignLayer(tree: DesignLayerTreeV1, move: DesignLayerMove): Extract<DesignLayerEditV1, { op: 'move' }> | undefined {
   const { nodeId, targetId, placement } = move;
   if (nodeId === targetId) return;
   if (placement === 'inside') {
@@ -347,12 +350,17 @@ export function designShapeLayer(kind: DesignShapeKind, at?: Readonly<{ x: numbe
 }
 
 /** A selected layer as the canvas draws it: its box in design pixels and the position styles a move rewrites. */
-export type DesignMeasuredLayer = Readonly<{ layerId: string; box: DesignBox; styles: Readonly<Record<string, string>> }>;
+export type DesignMeasuredLayer = Readonly<{ layerId: string; box: DesignBox; styles: Readonly<Record<string, string>>; axes?: DesignParentAxes }>;
 type Styles = Readonly<Record<string, string>>;
 
-function positionEdits(moves: ReadonlyArray<Readonly<{ layerId: string; styles: Styles; dx: number; dy: number }>>): DesignLayerEditV1[] {
-  return moves.flatMap(({ layerId, styles, dx, dy }) => {
-    const patch = designPositionPatch(styles, dx, dy);
+export type DesignLayerDisplacement = Readonly<{
+  layerId: string; styles: Styles; dx: number; dy: number; axes?: DesignParentAxes; rotate?: string;
+}>;
+
+export function positionEdits(moves: readonly DesignLayerDisplacement[]): DesignLayerEditV1[] {
+  return moves.flatMap(({ layerId, styles, dx, dy, axes, rotate }) => {
+    const patch = designPositionPatch(styles, dx, dy, axes);
+    if (rotate) patch.rotate = rotate;
     return Object.keys(patch).length ? [{ op: 'set_styles' as const, nodeId: layerId, styles: patch }] : [];
   });
 }
@@ -374,19 +382,29 @@ const positioned = (styles: Styles) => (styles.position === 'absolute' || styles
 const GROUP_LAYOUT = ['display', 'flex-direction', 'flex-wrap', 'gap', 'row-gap', 'column-gap', 'align-items', 'justify-content',
   'grid-template-columns', 'grid-template-rows'];
 
+/** Both commands reparent the selected subtrees. A lock above or anywhere inside them prevents that move. */
+export function designGroupingTarget(tree: DesignLayerTreeV1, selected: readonly string[]) {
+  const single = selected.length === 1 ? tree.nodes[selected[0]!] : undefined;
+  const subtrees = single ? collectDesignLayerSubtree(tree, selected[0]!) : selectedDesignSubtrees(tree, selected);
+  const { roots } = subtrees;
+  const at = roots.length ? designLayerLocation(tree, roots[0]!) : undefined;
+  if (!at || roots.some(id => designLayerLocation(tree, id)?.parentId !== at.parentId)) return;
+  if ((at.parentId && designLayerLockFor(tree, at.parentId)) || designLayerLocks(subtrees).size) return;
+  const group = single?.kind === 'element' && single.children.length && (single.tag === 'div' || single.tag === 'g') ? single : undefined;
+  return { roots, ...at, group };
+}
+
 /**
  * Group: siblings move, in their order, into one new `Group` layer where the first of them stood. Absolutely placed
- * layers get an absolutely placed group at their bounds (measured) and keep their place on the canvas; in-flow layers
+ * layers get a group at their drawn bounds in the containing block and keep their place on the canvas; in-flow layers
  * get a group that lays them out as their parent did. Layers of different parents do not group.
  */
 export function groupDesignLayers(tree: DesignLayerTreeV1, selected: readonly string[], measured?: readonly DesignMeasuredLayer[],
   newId: () => string = () => crypto.randomUUID()): { operations: DesignLayerEditV1[]; groupId: string } | undefined {
-  const roots = selectedDesignSubtrees(tree, selected).roots;
-  const places = roots.map(id => designLayerLocation(tree, id));
-  const parentId = places[0]?.parentId;
-  if (!roots.length || places.some(place => !place || place.parentId !== parentId)) return;
+  const target = designGroupingTarget(tree, selected);
+  if (!target) return;
+  const { roots, parentId, index } = target;
   const groupId = newId();
-  const index = Math.min(...places.map(place => place!.index));
   const parent = parentId ? tree.nodes[parentId] : undefined;
   const byId = new Map(measured?.map(layer => [layer.layerId, layer]));
   const layers = roots.map(id => byId.get(id));
@@ -394,8 +412,7 @@ export function groupDesignLayers(tree: DesignLayerTreeV1, selected: readonly st
   let shift: { x: number; y: number } | undefined;
   if (layers.every((layer): layer is DesignMeasuredLayer => layer !== undefined && positioned(layer.styles))) {
     const bounds = designSelectionBounds(layers.map(layer => layer.box));
-    const first = layers[0]!;
-    shift = { x: Number.parseFloat(first.styles.left!) + bounds.x - first.box.x, y: Number.parseFloat(first.styles.top!) + bounds.y - first.box.y };
+    shift = bounds;
     styles = { position: 'absolute', left: `${shift.x}px`, top: `${shift.y}px`, width: `${bounds.width}px`, height: `${bounds.height}px` };
   } else if (parent?.kind === 'element') {
     styles = Object.fromEntries(GROUP_LAYOUT.flatMap(property => parent.styles[property] === undefined ? [] : [[property, parent.styles[property]!]]));
@@ -406,22 +423,21 @@ export function groupDesignLayers(tree: DesignLayerTreeV1, selected: readonly st
         tag: parent?.kind === 'element' && parent.namespace === 'svg' ? 'g' : 'div', attributes: { 'data-name': 'Group' }, styles, children: [] },
     } } },
     ...roots.map((nodeId, at): DesignLayerEditV1 => ({ op: 'move', nodeId, parentId: groupId, index: at })),
-    ...(shift ? positionEdits(layers.map(layer => ({ ...layer!, dx: -shift!.x, dy: -shift!.y }))) : []),
+    ...(shift ? positionEdits(layers.map(layer => ({ layerId: layer!.layerId, styles: layer!.styles, dx: -shift!.x, dy: -shift!.y }))) : []),
   ];
   return { operations, groupId };
 }
 
 /** Ungroup: the group's layers return to its place in its parent, keeping their place on the canvas, and it goes. */
-export function ungroupDesignLayers(tree: DesignLayerTreeV1, groupId: string, stylesOf: (layerId: string) => Styles): DesignLayerEditV1[] | undefined {
-  const group = tree.nodes[groupId];
-  const at = designLayerLocation(tree, groupId);
-  if (group?.kind !== 'element' || !group.children.length || !at || (group.tag !== 'div' && group.tag !== 'g')) return;
-  const own = stylesOf(groupId);
-  const offset = positioned(own) ? { x: Number.parseFloat(own.left!), y: Number.parseFloat(own.top!) } : undefined;
+export function ungroupDesignLayers(tree: DesignLayerTreeV1, groupId: string,
+  measureMove: (layerId: string, parentId: string | null) => DesignLayerDisplacement | undefined): DesignLayerEditV1[] | undefined {
+  const at = designGroupingTarget(tree, [groupId]);
+  if (!at?.group) return;
+  const { group } = at;
+  const shifts = group.children.flatMap(id => measureMove(id, at.parentId) ?? []);
   return [
     ...group.children.map((nodeId, index): DesignLayerEditV1 => ({ op: 'move', nodeId, parentId: at.parentId, index: at.index + index })),
-    ...(offset ? positionEdits(group.children.filter(id => tree.nodes[id]?.kind === 'element')
-      .map(layerId => ({ layerId, styles: stylesOf(layerId), dx: offset.x, dy: offset.y }))) : []),
+    ...positionEdits(shifts),
     { op: 'delete', nodeId: groupId },
   ];
 }

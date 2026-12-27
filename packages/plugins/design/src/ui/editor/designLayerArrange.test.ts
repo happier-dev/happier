@@ -164,7 +164,8 @@ describe('keyboard layer commands', () => {
     ]);
     const ungrouped = ungroupDesignLayers(tree, 'group', (layerId) => {
       const layer = tree.nodes[layerId]!;
-      return layer.kind === 'element' ? layer.styles : {};
+      // The three boxes all move 20px left and 100px up when lifted to the parent.
+      return layer.kind === 'element' ? { layerId, styles: layer.styles, dx: 20, dy: 100 } : undefined;
     });
     const restored = editDesignWorkLayers(next, frameId, ungrouped!, 4).work;
     expect(

@@ -2044,13 +2044,16 @@ it('reorders and reparents against the unfiltered tree and leaves cycle rejectio
   const editor = await mount({ work, chrome: 'studio', canEdit: true });
   const row = (name: string) => [...editor.container.querySelectorAll<HTMLElement>('[role=treeitem]')]
     .find(element => element.querySelector('.t')?.textContent === name)!;
+  const dataTransfer = { setData() {}, effectAllowed: '', dropEffect: '' };
+  const dragEvent = (type: string, element: HTMLElement, clientY = 0) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY });
+    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+    element.dispatchEvent(event);
+  };
   const drag = (source: string, target: string, y: number) => {
-    const dataTransfer = { setData() {}, effectAllowed: '', dropEffect: '' };
-    for (const [type, element] of [['dragstart', row(source)], ['dragover', row(target)], ['drop', row(target)]] as const) {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY: y });
-      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
-      element.dispatchEvent(event);
-    }
+    dragEvent('dragstart', row(source));
+    dragEvent('dragover', row(target), y);
+    dragEvent('drop', row(target), y);
   };
   try {
     await act(async () => editor.button('Find a layer')?.click());
@@ -2060,7 +2063,33 @@ it('reorders and reparents against the unfiltered tree and leaves cycle rejectio
       search.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(row('Hidden')).toBeUndefined();
-    await act(async () => drag('Find first', 'Find last', 2));
+    const first = row('Find first');
+    const last = row('Find last');
+    const container = row('Find container');
+    const preview = () => editor.container.querySelector('[data-dce-drop]');
+    const before = editor.commits.mock.calls.length;
+    await act(async () => {
+      dragEvent('dragstart', first);
+      dragEvent('dragover', last, 26);
+      expect(last.dataset.dceDrop).toBe('after');
+      dragEvent('dragover', container, 12);
+      expect(container.dataset.dceDrop).toBe('inside');
+      expect(last.dataset.dceDrop).toBeUndefined();
+      dragEvent('dragleave', container);
+      expect(preview()).toBeNull();
+      dragEvent('dragover', last, 2);
+      dragEvent('dragend', first);
+      expect(preview()).toBeNull();
+    });
+    expect(editor.commits).toHaveBeenCalledTimes(before);
+    expect(editor.onEdit).not.toHaveBeenCalled();
+    await act(async () => {
+      dragEvent('dragstart', first);
+      dragEvent('dragover', last, 2);
+      expect(last.dataset.dceDrop).toBe('before');
+      dragEvent('drop', last, 2);
+      expect(preview()).toBeNull();
+    });
     const operation = editor.onEdit.mock.calls.at(-1)?.[1];
     const moved = editDesignWorkLayers(work, frameId, operation ?? [], 2).work.frames[frameId]!.layerTree;
     expect(moved.roots).toEqual(['hidden', 'a', 'b', 'container']);
@@ -2109,7 +2138,8 @@ describe('Studio visible controls', () => {
       inspectorName: () => element.querySelector('.dce-ih b')?.textContent,
       choose: async (name: string) => {
         const panel = await openInsertPanel(element, 'icons');
-        await act(async () => insertChoice(panel, name).click());
+        const choice = insertChoice(panel, name);
+        await act(async () => { pressAt(choice, 0, 0); choice.click(); });
       },
       unmount: () => act(async () => root.unmount()),
     };
@@ -2148,6 +2178,45 @@ describe('Studio visible controls', () => {
       await key(scope, { key: 'r' });
       expect(studio.inserted().node.styles).toMatchObject({ width: '160px', height: '100px' });
       expect(studio.onEdit).toHaveBeenCalledTimes(7);
+    } finally { await studio.unmount(); }
+  });
+
+  it('the desktop + opens quick shapes above the toolbar alongside Insert and keeps the dock when the menu closes', async () => {
+    const studio = await live({ insertSources: { templates: {
+      list: async () => [{ id: 'template', title: 'Pricing', project: true }],
+      read: async () => ({ work: createPricingWork() }),
+      insert: async () => frameId,
+    } } });
+    try {
+      const { element } = studio;
+      const plus = element.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!;
+      const dock = () => element.querySelector<HTMLElement>('[role="complementary"][aria-label="Insert"]');
+      const quick = () => menu(element, 'Insert');
+      await act(async () => plus.click());
+      const panel = dock()!;
+      expect(panel.querySelector('input[type="search"]')).not.toBeNull();
+      expect(quick()).not.toBeNull();
+      // The template list resolves after opening. Its search must not take keyboard focus from the menu.
+      expect(quick()!.contains(document.activeElement)).toBe(true);
+      await act(async () => item(element, 'Insert', 'Rectangle')!.click());
+      expect(studio.onEdit).toHaveBeenCalledTimes(1);
+      expect(studio.inspectorName()).toBe('Rectangle');
+      expect(quick()).toBeNull();
+      expect(dock()).toBe(panel);
+      await act(async () => plus.click());
+      expect(quick()).not.toBeNull();
+      await key(document.activeElement!, { key: 'Escape' });
+      expect(quick()).toBeNull();
+      expect(document.activeElement).toBe(plus);
+      expect(studio.inspectorName()).toBe('Rectangle');
+      await act(async () => plus.click());
+      expect(quick()).not.toBeNull();
+      await act(async () => pressAt(panel, 0, 0));
+      expect(quick()).toBeNull();
+      expect(dock()).toBe(panel);
+      await key(plus, { key: 'i' });
+      expect(dock()).toBeNull();
+      expect(element.querySelector('.dce-rail.l')).not.toBeNull();
     } finally { await studio.unmount(); }
   });
 
@@ -2734,6 +2803,65 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
   }
   const name = (work: DesignWorkV1, layer: string) => layerIdByName(work, frameId, layer);
 
+  it('previews, saves and nudges in canvas axes through nested rotations without rotating the child itself', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = { roots: ['outer'], nodes: {
+      outer: { kind: 'element', namespace: 'html', tag: 'div', attributes: {}, styles: { rotate: '60deg' }, children: ['inner'] },
+      inner: { kind: 'element', namespace: 'html', tag: 'div', attributes: {}, styles: { rotate: '30deg' }, children: ['child'] },
+      child: { kind: 'element', namespace: 'html', tag: 'div', attributes: {}, children: [],
+        styles: { position: 'absolute', left: '50px', top: '60px', rotate: '15deg' } },
+    } };
+    const view = await studio({ work, initialSelection: { frameId, layerId: 'child' } });
+    try {
+      await zoomToActualSize(view.element);
+      const child = view.layerNode('child');
+      await act(async () => {
+        studioPointer(child, 'pointerdown', 80, 90);
+        studioPointer(child, 'pointermove', 100, 100);
+      });
+      expect(view.onEdit).not.toHaveBeenCalled();
+      expect([child.style.left, child.style.top]).toEqual(['60px', '40px']);
+      await act(async () => studioPointer(child, 'pointerup', 100, 100));
+      expect(view.onEdit).toHaveBeenCalledTimes(1);
+      const saved = () => view.work().frames[frameId]!.layerTree.nodes.child;
+      expect(saved()).toMatchObject({ styles: { left: '60px', top: '40px', rotate: '15deg' } });
+      await view.key({ key: 'ArrowDown' });
+      expect(saved()).toMatchObject({ styles: { left: '61px', top: '40px' } });
+    } finally { await view.unmount(); }
+  });
+
+  it.each(['dropped from a rotated container to the root', 'ungrouped from a rotated container'])('keeps a placed child at its drawn position and angle when %s', async mode => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = { roots: ['box'], nodes: {
+      box: { kind: 'element', namespace: 'html', tag: 'div', attributes: { 'data-name': 'Box' }, children: ['child'],
+        styles: { position: 'absolute', left: '100px', top: '80px', width: '300px', height: '240px', rotate: '90deg' } },
+      child: { kind: 'element', namespace: 'html', tag: 'div', attributes: { 'data-name': 'Child' }, children: [],
+        styles: { position: 'absolute', left: '70px', top: '100px', width: '120px', height: '60px', rotate: '15deg' } },
+    } };
+    const ungroup = mode.startsWith('ungrouped');
+    const view = await studio({ work, initialSelection: { frameId, layerId: ungroup ? 'box' : 'child' } });
+    try {
+      await zoomToActualSize(view.element);
+      // jsdom has no layout. The box rotates the child's centre from (230,210) to (240,180) about (250,200).
+      const child = view.layerNode('child');
+      const box = view.layerNode('box');
+      child.getBoundingClientRect = () => child.parentElement === box
+        ? new DOMRect(195.5, 114, 89, 132) : new DOMRect(85.5, 64, 89, 132);
+      const drag = (name: string, type: string) => {
+        const row = [...view.element.querySelectorAll('[role=treeitem]')].find(item => item.querySelector('.t')?.textContent === name)!;
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY: 2 });
+        Object.defineProperty(event, 'dataTransfer', { value: { setData() {} } });
+        row.dispatchEvent(event);
+      };
+      if (ungroup) await view.key({ key: 'G', metaKey: true, shiftKey: true });
+      else await act(async () => { drag('Child', 'dragstart'); drag('Box', 'dragover'); drag('Box', 'drop'); });
+      expect(view.onEdit).toHaveBeenCalledTimes(1);
+      const tree = view.work().frames[frameId]!.layerTree;
+      expect(tree.roots).toEqual(ungroup ? ['child'] : ['child', 'box']);
+      expect(tree.nodes.child).toMatchObject({ styles: { left: '180px', top: '150px', rotate: '105deg' } });
+    } finally { await view.unmount(); }
+  });
+
   it('aligns and distributes a multi-selection through one layers/edit batch, from the align bar', async () => {
     const work = createPricingWork();
     const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Headline') } });
@@ -2757,6 +2885,108 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       await act(async () => view.button('Distribute vertically').click());
       // Equal 50px gaps between 100–140, 160–180 and 260–290 move Subhead down 30px, on top of its aligned offset.
       expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: name(work, 'Subhead'), styles: { translate: '-50px 30px' } }]);
+    } finally { await view.unmount(); }
+  });
+
+  it('groups rotated siblings at their drawn bounds in the containing block without moving either member', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = { roots: ['container'], nodes: {
+      container: { kind: 'element', namespace: 'html', tag: 'div', attributes: {}, children: ['a', 'b'],
+        styles: { position: 'relative', translate: '200px 120px' } },
+      a: { kind: 'element', namespace: 'html', tag: 'div', attributes: { 'data-name': 'First' }, children: [],
+        styles: { position: 'absolute', left: '50px', top: '60px', width: '100px', height: '60px', rotate: '90deg' } },
+      b: { kind: 'element', namespace: 'html', tag: 'div', attributes: { 'data-name': 'Second' }, children: [],
+        styles: { position: 'absolute', left: '150px', top: '100px', width: '100px', height: '40px', rotate: '-90deg' } },
+    } };
+    const view = await studio({ work, initialSelection: { frameId, layerId: 'a' } });
+    try {
+      await zoomToActualSize(view.element);
+      await view.shiftClick('Second');
+      // jsdom has no layout. The rendered corners differ from the CSS left/top because each layer turns about its centre.
+      const container = view.layerNode('container');
+      container.getBoundingClientRect = () => new DOMRect(200, 120, 400, 300);
+      for (const id of ['a', 'b']) Object.defineProperty(view.layerNode(id), 'offsetParent', { value: container });
+      view.layerNode('a').getBoundingClientRect = () => new DOMRect(270, 160, 60, 100);
+      view.layerNode('b').getBoundingClientRect = () => new DOMRect(380, 190, 40, 100);
+      await view.key({ key: 'g', metaKey: true });
+      const tree = view.work().frames[frameId]!.layerTree;
+      expect(tree.nodes[name(view.work(), 'Group')]).toMatchObject({
+        styles: { left: '70px', top: '40px', width: '150px', height: '130px' }, children: ['a', 'b'],
+      });
+      expect(tree.nodes.a).toMatchObject({ styles: { left: '-20px', top: '20px', rotate: '90deg' } });
+      expect(tree.nodes.b).toMatchObject({ styles: { left: '80px', top: '60px', rotate: '-90deg' } });
+    } finally { await view.unmount(); }
+  });
+
+  it('a Layers menu groups the selection, respects its lock, and ungroups back to the selected children', async () => {
+    const work = createPricingWork();
+    const headline = name(work, 'Headline');
+    const subhead = name(work, 'Subhead');
+    const view = await studio({ work, initialSelection: { frameId, layerId: headline } });
+    const tree = () => view.work().frames[frameId]!.layerTree;
+    const open = async (layer: string) => {
+      await act(async () => view.button(`Actions for ${layer}`).click());
+      const menu = view.element.querySelector(`[role="menu"][aria-label="${layer} actions"]`)!;
+      const item = (label: string) => [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+        .find(button => button.querySelector('.t')?.textContent === label);
+      expect(item('Duplicate')?.disabled).toBe(false);
+      return item;
+    };
+    const choose = async (item: Awaited<ReturnType<typeof open>>, action: string) => {
+      const before = view.onEdit.mock.calls.length;
+      expect(item(action)?.disabled, action).toBe(false);
+      await act(async () => item(action)!.click());
+      expect(view.onEdit).toHaveBeenCalledTimes(before + 1);
+    };
+    try {
+      await view.shiftClick('Subhead');
+      const pair = await open('Headline');
+      expect(pair('Ungroup')?.disabled).toBe(true);
+      await choose(pair, 'Group');
+      expect(view.header()).toBe('Group');
+      const group = name(view.work(), 'Group');
+      expect(tree().nodes[group]).toMatchObject({ children: [headline, subhead] });
+      await choose(await open('Group'), 'Lock');
+      expect(tree().nodes[group]).toMatchObject({ attributes: { 'data-design-lock': 'full' } });
+      const locked = await open('Group');
+      expect(locked('Ungroup')?.disabled).toBe(true);
+      await choose(locked, 'Unlock');
+      expect(view.onEdit).toHaveBeenLastCalledWith(frameId,
+        [{ op: 'set_attributes', nodeId: group, attributes: { 'data-design-lock': null } }], { allowLocked: true });
+      await choose(await open('Group'), 'Ungroup');
+      expect(tree().nodes[group]).toBeUndefined();
+      expect(view.header()).toBe('2 layers');
+      await choose(await open('Headline'), 'Lock');
+      await view.shiftClick('Nav');
+      const acrossParents = await open('Nav');
+      expect(acrossParents('Group')?.disabled).toBe(true);
+      await choose(acrossParents, 'Lock');
+      expect(view.lastOps()).toEqual([{ op: 'set_attributes', nodeId: name(work, 'Nav'), attributes: { 'data-design-lock': 'full' } }]);
+      // Opening the menu outside the selection targets Hero alone. Its locked children cannot move.
+      const parent = await open('Hero');
+      expect(parent('Group')?.disabled).toBe(true);
+      await choose(parent, 'Lock');
+      const child = await open('Billing toggle');
+      expect(child('Group')?.disabled).toBe(true);
+      expect(child('Lock')?.disabled).toBe(true);
+      expect(child('Unlock')).toBeUndefined();
+    } finally { await view.unmount(); }
+  });
+
+  it('locks and unlocks a parent selected before its child in a single batch each', async () => {
+    const work = createPricingWork();
+    const hero = name(work, 'Hero');
+    const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Headline') } });
+    try {
+      await act(async () => view.button('Actions for Hero').closest<HTMLElement>('[role=treeitem]')!.click());
+      await view.shiftClick('Headline');
+      await view.key({ key: 'L', metaKey: true, shiftKey: true });
+      for (const id of [hero, name(work, 'Headline')]) {
+        expect(view.work().frames[frameId]!.layerTree.nodes[id]).toMatchObject({ attributes: { 'data-design-lock': 'full' } });
+      }
+      await view.key({ key: 'L', metaKey: true, shiftKey: true });
+      expect(view.onEdit).toHaveBeenCalledTimes(2);
+      expect(view.work().frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
     } finally { await view.unmount(); }
   });
 

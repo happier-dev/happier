@@ -71,13 +71,17 @@ export function DesignMenu({
     if (from.top + height > bottom) {
       const above = from.trigger - 4 - height;
       next.top = !from.beside && above >= GAP ? above : Math.max(GAP, bottom - height);
+      if (role === 'menu' && height > bottom - GAP) {
+        next.maxHeight = bottom - GAP;
+        next.overflowY = 'auto';
+      }
     }
     // A menu wider than the room beside its trigger (a narrow Board widget) slides back inside the window.
     const left = typeof open.left === 'number' ? open.left : typeof open.right === 'number' ? root.clientWidth - open.right - width : GAP;
     if (left < GAP) Object.assign(next, { left: GAP, right: 'auto' });
     else if (left + width > root.clientWidth - GAP) Object.assign(next, { left: 'auto', right: GAP });
     if (Object.keys(next).length) setOpen((style) => (style ? { ...style, ...next } : style));
-  }, [open]);
+  }, [open, role]);
   /** Escape closes the menu alone: pressed inside it, nothing around the menu (a sheet, a panel) sees the key. */
   const escape = (event: Pick<KeyboardEvent, 'key' | 'preventDefault' | 'stopPropagation'>) => {
     if (!open || event.key !== 'Escape') return;

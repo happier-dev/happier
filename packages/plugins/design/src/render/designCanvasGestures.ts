@@ -13,10 +13,12 @@
  */
 import {
   createDesignSnapIndex,
+  designParentAxes,
   designPositionPatch,
   designSelectionBounds,
   snapDesignBoxIndexed,
   type DesignBox as Box,
+  type DesignParentAxes,
   type DesignSnapIndex,
 } from './designGestureGeometry.js';
 import {
@@ -101,6 +103,7 @@ type Target = {
   layerId: string;
   node: HTMLElement | SVGElement;
   base: Box;
+  axes?: DesignParentAxes;
   styles: Readonly<Record<string, string>>;
   important: Set<string>;
   original: Map<string, { value: string; priority: string }>;
@@ -157,7 +160,8 @@ export function attachDesignCanvasGestures(
     });
     const targets = drawn.filter(({ node }) => !drawn.some(other => other.node !== node && other.node.contains(node)))
       .map(({ layerId, node }): Target => ({
-        layerId, node, base: measure(node, viewportRect), styles: options.layerStyles?.(layerId) ?? { translate: node.style.translate },
+        layerId, node, base: measure(node, viewportRect), axes: designParentAxes(node),
+        styles: options.layerStyles?.(layerId) ?? { translate: node.style.translate },
         important: new Set(Array.from(node.style).filter(property => node.style.getPropertyPriority(property) === 'important')),
         original: new Map(),
       }));
@@ -187,7 +191,7 @@ export function attachDesignCanvasGestures(
     const x = box.x - change.base.x;
     const y = box.y - change.base.y;
     const changes = change.targets.map(target => {
-      const styles = designPositionPatch(target.styles, x, y);
+      const styles = designPositionPatch(target.styles, x, y, target.axes);
       if (change.kind === 'resize') {
         if (box.width !== change.base.width) styles.width = `${Math.max(1, change.contentWidth + box.width - change.base.width)}px`;
         if (box.height !== change.base.height) styles.height = `${Math.max(1, change.contentHeight + box.height - change.base.height)}px`;
