@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { userRoutes } from '@/app/api/routes/user/userRoutes';
 import { Context } from '@/context';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -89,16 +91,57 @@ describe('Friend relationship and AccountChange publication (SQLite integration)
         ]);
     });
 
-    it('publishes request rejection only to the acting Account', async () => {
-        const [first, second] = await accounts();
-        await db.userRelationship.createMany({ data: [
-            { fromUserId: first.id, toUserId: second.id, status: 'requested' },
-            { fromUserId: second.id, toUserId: first.id, status: 'pending' },
-        ] });
-        expect(await friendRemove(Context.create(first.id), second.id)).toMatchObject({ id: second.id, status: 'rejected' });
-        await friendChanges([first.id]);
+    it('clears the recipient request and advances both cursors when the sender withdraws', async () => {
+        const [sender, recipient] = await accounts();
+        await withAuthenticatedTestApp(userRoutes, async (app) => {
+            const senderHeaders = { 'x-test-user-id': sender.id };
+            const recipientHeaders = { 'x-test-user-id': recipient.id };
+            const profileUrl = `/v1/user/${sender.id}`;
+            const request = () => app.inject({
+                method: 'POST', url: '/v1/friends/add', headers: senderHeaders, payload: { uid: recipient.id },
+            });
+            const withdraw = () => app.inject({
+                method: 'POST', url: '/v1/friends/remove', headers: senderHeaders, payload: { uid: recipient.id },
+            });
+            const list = () => app.inject({ url: '/v1/friends', headers: recipientHeaders });
+
+            expect((await request()).json()).toMatchObject({ user: { id: recipient.id, status: 'requested' } });
+            const requested = await friendChanges([sender.id, recipient.id]);
+            expect((await list()).json()).toMatchObject({ friends: [{ id: sender.id, status: 'pending' }] });
+            const pendingProfile = await app.inject({ url: profileUrl, headers: recipientHeaders });
+            expect(pendingProfile.json()).toMatchObject({ user: { status: 'pending' } });
+
+            expect((await withdraw()).json()).toMatchObject({ user: { id: recipient.id, status: 'rejected' } });
+            expect.soft((await list()).json()).toEqual({ friends: [] });
+            const refreshedProfile = await app.inject({
+                url: profileUrl, headers: { ...recipientHeaders, 'if-none-match': pendingProfile.headers.etag },
+            });
+            expect.soft(refreshedProfile.statusCode).toBe(200);
+            expect.soft(refreshedProfile.body && refreshedProfile.json()).toMatchObject({ user: { status: 'none' } });
+            const withdrawn = await friendChanges([sender.id, recipient.id]);
+            expect(withdrawn.every((change, index) => change.cursor > requested[index].cursor)).toBe(true);
+            expect(await db.userRelationship.findMany({ orderBy: { fromUserId: 'asc' }, select: { status: true } }))
+                .toEqual([{ status: 'rejected' }, { status: 'none' }]);
+
+            expect((await withdraw()).json()).toMatchObject({ user: { status: 'rejected' } });
+            expect(await friendChanges([sender.id, recipient.id])).toEqual(withdrawn);
+            expect((await request()).json()).toMatchObject({ user: { status: 'requested' } });
+            expect((await list()).json()).toMatchObject({ friends: [{ id: sender.id, status: 'pending' }] });
+            expect((await app.inject({
+                method: 'POST', url: '/v1/friends/add', headers: recipientHeaders, payload: { uid: sender.id },
+            })).json()).toMatchObject({ user: { status: 'friend' } });
+        });
+    });
+
+    it('clears the sender request when the recipient declines', async () => {
+        const [sender, recipient] = await accounts();
+        await friendAdd(Context.create(sender.id), recipient.id);
+        const requested = await friendChanges([sender.id, recipient.id]);
+        expect(await friendRemove(Context.create(recipient.id), sender.id)).toMatchObject({ id: sender.id, status: 'none' });
+        const declined = await friendChanges([sender.id, recipient.id]);
+        expect(declined.every((change, index) => change.cursor > requested[index].cursor)).toBe(true);
         expect(await db.userRelationship.findMany({ orderBy: { fromUserId: 'asc' }, select: { status: true } }))
-            .toEqual([{ status: 'rejected' }, { status: 'pending' }]);
+            .toEqual([{ status: 'none' }, { status: 'none' }]);
     });
 
     it('clears friendship and publishes both Accounts when the higher-id Account removes it', async () => {

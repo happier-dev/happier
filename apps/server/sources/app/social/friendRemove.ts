@@ -4,8 +4,9 @@ import { inTx } from "@/storage/inTx";
 import { relationshipSet } from "./relationshipSet";
 import { relationshipGet } from "./relationshipGet";
 import { RelationshipStatus } from "@/storage/prisma";
-import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
 
+/** Withdraw an outgoing request, decline an incoming request, or remove a friendship. */
 export async function friendRemove(ctx: Context, uid: string): Promise<UserProfile | null> {
     // Share friendAdd's complete bilateral admission before either state is read.
     return await inTx(async (tx) => {
@@ -41,10 +42,14 @@ export async function friendRemove(ctx: Context, uid: string): Promise<UserProfi
         const currentUserRelationship = await relationshipGet(tx, currentUser.id, targetUser.id);
         const targetUserRelationship = await relationshipGet(tx, targetUser.id, currentUser.id);
 
-        // If status is requested, set it to rejected
+        // Withdraw the outgoing request and clear its reciprocal pending edge.
         if (currentUserRelationship === RelationshipStatus.requested) {
             await relationshipSet(tx, currentUser.id, targetUser.id, RelationshipStatus.rejected);
-            await markAccountChanged(tx, { accountId: currentUser.id, kind: 'friends', entityId: 'self' });
+            const targetChanged = targetUserRelationship === RelationshipStatus.pending;
+            if (targetChanged) {
+                await relationshipSet(tx, targetUser.id, currentUser.id, RelationshipStatus.none);
+            }
+            await markAccountsChanged(tx, { accountIds: targetChanged ? [currentUser.id, targetUser.id] : [currentUser.id], kind: 'friends', entityId: 'self' });
             return buildUserProfile(targetUser as any, RelationshipStatus.rejected, identities, presentation);
         }
 

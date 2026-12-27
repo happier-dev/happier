@@ -44,7 +44,7 @@ function callbackUrl(authorizeUrl: URL) {
 }
 
 // Only provider HTTP and DNS are replaced. The callback still exercises OAuth state, PKCE and SQLite.
-function mockProviders(authorizeUrl: URL, options: Readonly<{ verified?: boolean; githubStatus?: number; discordWriteStatus?: number }> = {}) {
+function mockProviders(authorizeUrl: URL, options: Readonly<{ verified?: boolean; githubStatus?: number; githubMatches?: number; discordWriteStatus?: number }> = {}) {
     const roleWrites: unknown[] = [];
     http.mockImplementation(async (url: URL, init?: RequestInit) => {
         const headers = new Headers(init?.headers);
@@ -52,7 +52,7 @@ function mockProviders(authorizeUrl: URL, options: Readonly<{ verified?: boolean
             expect(url.pathname).toBe("/search/issues");
             expect(url.searchParams.get("q")).toBe("repo:happier-dev/happier is:pr is:merged author:contributor");
             expect(headers.has("authorization")).toBe(false);
-            return Response.json({ total_count: 1, incomplete_results: false, items: [{}] }, { status: options.githubStatus ?? 200 });
+            return Response.json({ total_count: options.githubMatches ?? 1 }, { status: options.githubStatus ?? 200 });
         }
         expect(url.origin).toBe("https://discord.com");
         if (url.pathname === "/api/v10/oauth2/token") {
@@ -136,6 +136,38 @@ describe("Discord Linked Roles on SQLite", () => {
         expect(firstDiscordRequest?.[1].dispatcher.destroyed).toBe(true);
     });
 
+    it.each(["Discord menu", "bound record"] as const)("preserves an existing Contributor role during a GitHub outage from the %s", async (entry) => {
+        const code = "c".repeat(32);
+        await db.supporterRecord.create({ data: {
+            code, number: 12, kind: "supporter_once", grantedAt: new Date(), discordUserId,
+        } });
+        await withAuthenticatedTestApp(registerCloudRoutes, async (app) => {
+            const start = async () => {
+                if (entry === "Discord menu") return new URL((await app.inject(startPath)).headers.location!);
+                const response = await app.inject({ method: "POST", url: startPath, payload: { code } });
+                expect(response.statusCode).toBe(200);
+                return new URL(response.json().url);
+            };
+
+            const initial = await start();
+            const initialWrites = mockProviders(initial);
+            expect((await app.inject(callbackUrl(initial))).headers.location).toBe("https://happier.dev/supporters?linked=supporter");
+            const contributorRoles = { platform_name: "Happier", platform_username: "Supporter No. 12", metadata: { supporter: "1", contributor: "1" } };
+            expect(initialWrites).toEqual([contributorRoles]);
+
+            const outage = await start();
+            const outageWrites = mockProviders(outage, { githubStatus: 503 });
+            const callback = await app.inject(callbackUrl(outage));
+            expect.soft(outageWrites).toEqual([]);
+            expect(callback.headers.location).toBe("https://happier.dev/supporters?linked=none");
+
+            const retry = await start();
+            const retryWrites = mockProviders(retry);
+            expect((await app.inject(callbackUrl(retry))).headers.location).toBe("https://happier.dev/supporters?linked=supporter");
+            expect(retryWrites).toEqual([contributorRoles]);
+        }, realAuth);
+    });
+
     it("refuses tampered, unrelated and replayed state and cannot redeem a foreign PKCE code", async () => {
         await withAuthenticatedTestApp((app) => {
             billingRoutes(app, { env: { ...cloudEnv, POLAR_ACCESS_TOKEN: undefined } });
@@ -167,7 +199,7 @@ describe("Discord Linked Roles on SQLite", () => {
             const start = await app.inject({ method: "POST", url: startPath, payload: { code } });
             expect(start.statusCode).toBe(200);
             const authorizeUrl = new URL(start.json().url);
-            const roleWrites = mockProviders(authorizeUrl, { githubStatus: 403, discordWriteStatus: 503 });
+            const roleWrites = mockProviders(authorizeUrl, { githubMatches: 0, discordWriteStatus: 503 });
             expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?linked=none");
             expect(roleWrites).toEqual([{ platform_name: "Happier", platform_username: "Supporter No. 13", metadata: { supporter: "1", contributor: "0" } }]);
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id } })).discordUserId).toBe(discordUserId);

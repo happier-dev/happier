@@ -402,7 +402,7 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
         if (!identity) return refuse(describeSupporterDiscordFailure(failure));
 
         const { accessToken, discordUserId, githubLogin } = identity;
-        const contributor = githubLogin ? await readMergedHappierPullRequest(env, githubLogin) === true : false;
+        const contributor = githubLogin ? await readMergedHappierPullRequest(env, githubLogin) : false;
         const binding = attempt.supporterDiscord;
         const record = await db.supporterRecord.findFirst({
             where: binding ? { id: binding.id, accountId: binding.accountId } : { discordUserId },
@@ -430,6 +430,8 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
                 }
             }
         }
+        // Discord replaces both role values, so leave them alone when GitHub's answer is unknown.
+        if (contributor === null) return refuse("GitHub contributions could not be read");
         try {
             await discord.writeRoles(accessToken, {
                 supporter, contributor, platformUsername: supporter ? `Supporter No. ${record.number}` : githubLogin,
