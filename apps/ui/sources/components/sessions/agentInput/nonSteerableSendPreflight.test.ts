@@ -272,6 +272,27 @@ describe('resolveNonSteerableSendPlan (G4 busy-send preflight)', () => {
         expect(plan).toEqual({ kind: 'cancelled' });
     });
 
+    it('offers only Queue, Interrupt and Cancel for a mode change when the steer window is closed', async () => {
+        await expect(resolvePlanWithChoice({
+            session: busyModeChangeSession({
+                agentState: {
+                    controlledByUser: false,
+                    capabilities: {
+                        inFlightSteerSupported: true,
+                        inFlightSteerAvailable: false,
+                        inFlightConfigApplySupported: true,
+                    },
+                },
+            }),
+        }, 'common.cancel')).resolves.toEqual({ kind: 'cancelled' });
+        const buttons = alertAsyncMock.mock.calls[0]?.[2];
+        expect(buttons?.map((button) => button.text)).toEqual([
+            'agentInput.nonSteerableSend.queueForAfterTurn',
+            'agentInput.nonSteerableSend.interruptAndSend',
+            'common.cancel',
+        ]);
+    });
+
     it('never offers apply-and-steer when the capability is not published (fail-closed)', async () => {
         await resolvePlanWithChoice(undefined, 'common.cancel');
         const buttons = alertAsyncMock.mock.calls[0]?.[2] as unknown as AlertButton[];

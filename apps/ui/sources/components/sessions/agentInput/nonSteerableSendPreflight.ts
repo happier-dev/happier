@@ -7,7 +7,6 @@ import {
     getPermissionModeTitleForAgentType,
 } from '@/sync/domains/permissions/permissionModeOptions';
 import {
-    canApplySteerConfigInFlight,
     decideSessionMessageDelivery,
     type BusySteerSendPolicy,
     type MessageSendMode,
@@ -101,8 +100,8 @@ export async function resolveNonSteerableSendPlan(opts: {
             ? opts.session.permissionMode
             : null;
     const choice = await confirmNonSteerableSend(reason, {
-        offerApplyAndSteer: canApplySteerConfigInFlight(opts.session),
-        offerSteerWithoutApplying: isModeChangeBlocker,
+        offerApplyAndSteer: preflight.canApplyAndSteer,
+        offerSteerWithoutApplying: preflight.canSteerWithoutApplying,
         ...(isModeChangeBlocker && desiredMode && opts.agentId
             ? {
                 settingLabel: getPermissionModeTitleForAgentType(opts.agentId),

@@ -50,6 +50,8 @@ export type SessionMessageDeliveryDecision = Readonly<{
     requestedAction?: PendingRequestedActionV1;
     directBypassReason?: SessionMessageDirectBypassReason;
     nonSteerablePayloadReason?: string;
+    canSteerWithoutApplying?: boolean;
+    canApplyAndSteer?: boolean;
     sessionSteerUnavailableReason?: string;
 }>;
 
@@ -158,7 +160,7 @@ function classifyLocalNonSteerablePayload(opts: {
     });
 }
 
-export function canApplySteerConfigInFlight(session: Session | null): boolean {
+function canApplySteerConfigInFlight(session: Session | null): boolean {
     return session?.agentState?.capabilities?.inFlightConfigApplySupported === true;
 }
 
@@ -344,12 +346,9 @@ export function decideSessionMessageDelivery(opts: {
         if (nonSteerablePayloadReason) {
             // G4 explicit user choices may only ride the steer path when the steer window is
             // actually open — a flag must never inject into a turn that cannot steer right now.
-            if (
-                nonSteerablePayloadReason === 'mode_change_refused'
-                && canSteerBusyTurnNow
-                && opts.applyConfigAndSteer === true
-                && canApplySteerConfigInFlight(session)
-            ) {
+            const canSteerWithoutApplying = nonSteerablePayloadReason === 'mode_change_refused' && canSteerBusyTurnNow;
+            const canApplyAndSteer = canSteerWithoutApplying && canApplySteerConfigInFlight(session);
+            if (canApplyAndSteer && opts.applyConfigAndSteer === true) {
                 return {
                     mode: 'server_pending',
                     intent,
@@ -358,11 +357,7 @@ export function decideSessionMessageDelivery(opts: {
                     requestedAction: { v: 1, kind: 'steer_now' },
                 };
             }
-            if (
-                nonSteerablePayloadReason === 'mode_change_refused'
-                && canSteerBusyTurnNow
-                && opts.steerWithoutConfig === true
-            ) {
+            if (canSteerWithoutApplying && opts.steerWithoutConfig === true) {
                 return {
                     mode: 'server_pending',
                     intent,
@@ -377,6 +372,8 @@ export function decideSessionMessageDelivery(opts: {
                 reason: 'busy_non_steerable_payload_pending',
                 pendingSupportState,
                 nonSteerablePayloadReason,
+                canSteerWithoutApplying,
+                canApplyAndSteer,
                 requestedAction: { v: 1, kind: 'enqueue' },
             };
         }
