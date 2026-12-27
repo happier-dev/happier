@@ -152,9 +152,10 @@ export function projectOwnServerDeploymentRetention(input: Readonly<{
             .flatMap(receipt => (receipt.content.ownServer?.stageLogs ?? []).map(log => ({ deploymentId: receipt.deployment.id, log }))) };
 }
 
-/** Environment Delete: nothing of the removed Environment serves or stays retained, so every
- * settled origin's holder archives expire, except unsettled work with the references its header
- * names and origins a live Environment still references (the same Home fact retention reads).
+/** Environment Delete, after its containers are proved gone: nothing of the removed Environment serves
+ * or stays retained, so every ended origin's holder archives expire, a deploy with an unknown outcome
+ * included, except work still under way with the references its header names and origins a live
+ * Environment still references (the same Home fact retention reads).
  * Without a complete live-reference set nothing is retired. Header facts only. */
 export function projectOwnServerEnvironmentRemovalArchiveOrigins(input: Readonly<{
     headers: readonly DeploymentReceiptHeaderV1[]; teardownDeploymentId: string;
@@ -162,13 +163,14 @@ export function projectOwnServerEnvironmentRemovalArchiveOrigins(input: Readonly
 }>): readonly string[] {
     if (!input.liveReferences.complete) return [];
     const protectedIds = new Set(input.liveReferences.ids);
+    const hasEnded = ({ state }: DeploymentReceiptHeaderV1) => isDeploymentSettledV1(state) || state === 'outcome_unknown';
     for (const header of input.headers) {
-        if (header.id === input.teardownDeploymentId || isDeploymentSettledV1(header.state)) continue;
+        if (header.id === input.teardownDeploymentId || hasEnded(header)) continue;
         for (const id of [header.id, header.predecessorDeploymentId, header.rollbackOfDeploymentId, header.promotedFromDeploymentId]) {
             if (id) protectedIds.add(id);
         }
     }
-    return input.headers.filter(header => header.operation !== 'teardown' && isDeploymentSettledV1(header.state)
+    return input.headers.filter(header => header.operation !== 'teardown' && hasEnded(header)
         && !protectedIds.has(header.id)).map(header => header.id);
 }
 

@@ -212,10 +212,12 @@ it('selects Environment Delete archive origins only from a complete live-referen
     const header = (id: string, change: Partial<ReturnType<typeof createDeploymentReceiptHeaderV1>> = {}) =>
         createDeploymentReceiptHeaderV1({ id, ...change });
     const headers = [header('teardown', { operation: 'teardown', state: 'running' }), header('abandoned'), header('promoted'),
-        header('stuck', { state: 'outcome_unknown', predecessorDeploymentId: 'stuck-predecessor' }), header('stuck-predecessor')];
+        header('stuck', { state: 'running', predecessorDeploymentId: 'stuck-predecessor' }), header('stuck-predecessor'),
+        // Its containers are proved gone by now, whatever became of the deploy.
+        header('unknown', { state: 'outcome_unknown' })];
     const select = (complete: boolean) => projectOwnServerEnvironmentRemovalArchiveOrigins({ headers, teardownDeploymentId: 'teardown',
         liveReferences: { ids: new Set(['promoted']), complete } });
-    expect(select(true)).toEqual(['abandoned']);
+    expect(select(true)).toEqual(['abandoned', 'unknown']);
     expect(select(false)).toEqual([]);
 });
 
