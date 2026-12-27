@@ -29,6 +29,7 @@ export async function commitRuntimeSessionEvent(params: Readonly<{
   meta?: Record<string, unknown>;
   admission?: CommittedTranscriptAdmission;
   awaitDelivery?: boolean;
+  retainOnPersistenceFailure?: false;
 }>): Promise<Readonly<{ localId: string }>> {
   const event = TranscriptRawAgentEventV1Schema.parse(params.event);
   const localId = params.localId;
@@ -49,6 +50,7 @@ export async function commitRuntimeSessionEvent(params: Readonly<{
     ...(params.meta === undefined ? {} : { meta: params.meta }),
     ...(params.admission === undefined ? {} : { admission: params.admission }),
     ...(params.awaitDelivery === undefined ? {} : { awaitDelivery: params.awaitDelivery }),
+    ...(params.retainOnPersistenceFailure === undefined ? {} : { retainOnPersistenceFailure: params.retainOnPersistenceFailure }),
   });
   return Object.freeze({ localId });
 }

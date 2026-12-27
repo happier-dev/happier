@@ -17,12 +17,12 @@ export function createHostWorkerUpdatePublication(params: Readonly<{
   agentId: string;
 }>) {
   let releaseSource: (() => void) | undefined;
-  const commitHostEvent = async (localId: string, event: TranscriptRawAgentEventV1, awaitDelivery?: false): Promise<void> => {
+  const commitHostEvent = async (localId: string, event: TranscriptRawAgentEventV1,
+    options?: Pick<Parameters<typeof commitRuntimeSessionEvent>[0], 'awaitDelivery' | 'retainOnPersistenceFailure'>): Promise<void> => {
     const session = params.getSession();
     const committed = getSessionCommittedTranscriptLocalIds(session);
     if (committed.has(localId)) return;
-    await commitRuntimeSessionEvent({ session, agentId: params.agentId, localId, event,
-      ...(awaitDelivery === undefined ? {} : { awaitDelivery }) });
+    await commitRuntimeSessionEvent({ session, agentId: params.agentId, localId, event, ...options });
     committed.add(localId);
   };
   const commitWorkerUpdateEvents = async (events: readonly WorkerEvent[], options: Readonly<{
@@ -33,7 +33,7 @@ export function createHostWorkerUpdatePublication(params: Readonly<{
       await commitHostEvent(event.localId, { type: 'worker-update', update: event.update,
         ...(event.followMatches?.length ? { followMatches: [...event.followMatches] } : {}),
         ...(event.followInputLocalId ? { followInputLocalId: event.followInputLocalId } : {}),
-        ...(options.followWakeEventLocalId ? { followWakeEventLocalId: options.followWakeEventLocalId } : {}) }, options.awaitDelivery);
+        ...(options.followWakeEventLocalId ? { followWakeEventLocalId: options.followWakeEventLocalId } : {}) }, options);
     }
   };
   return {

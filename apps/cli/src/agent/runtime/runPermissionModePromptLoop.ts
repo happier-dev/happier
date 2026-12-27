@@ -1978,13 +1978,10 @@ export async function runPermissionModePromptLoop(opts: {
                 ]);
                 return true;
               }
-              let publication: Promise<void> | null = null;
-              const claimed = hostContextOnly.withdrawal.claimDispatch(
+              return await hostContextOnly.withdrawal.claimDispatch(
                 { localInputId: hostContextOnly.localInputId },
-                () => { publication = hostContextOnly.commitHostEvent(); },
+                hostContextOnly.commitHostEvent,
               );
-              if (publication) await publication;
-              return claimed;
             },
           });
           if (result !== 'committed') {

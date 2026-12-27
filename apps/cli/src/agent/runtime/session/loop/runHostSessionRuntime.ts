@@ -2854,7 +2854,8 @@ async function runHostedSessionRuntime(
             message: { text: source.text, localId, ...startedBy, ...authority, hostContextOnly: {
               ...source, withdrawal: workflowStepWithdrawal,
               isWorkflowStepDeliverable: async (input) => await readWorkflowInputPort()?.isWorkflowStepDeliverable(input) ?? false,
-              commitHostEvent: () => commitContextOnlyHostEvent(localId, { type: 'message', message: WORKFLOW_STEP_INPUT_EVENT_MESSAGE }),
+              commitHostEvent: () => commitContextOnlyHostEvent(localId, { type: 'message', message: WORKFLOW_STEP_INPUT_EVENT_MESSAGE },
+                { awaitDelivery: false, retainOnPersistenceFailure: false }),
             } },
             mode,
             isolate: true, hash: localId,
