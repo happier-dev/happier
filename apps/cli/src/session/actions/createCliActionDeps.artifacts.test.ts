@@ -1568,24 +1568,42 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(await executor.execute('artifact.delete', { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 } }, context))
       .toMatchObject({ ok: true, result: { artifactId, deleted: true } });
   });
-  it.each(['declarative', 'builtin'] as const)('projects authored %s Home size and catalog availability without rewriting stale saved intent', async bodyKind => {
+  it.each(['html', 'builtin'] as const)('projects authored %s Home size and catalog availability without rewriting stale saved intent', async bodyKind => {
     const accountId = 'authored-home-account';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const homeArtifactId = buildHomeHubArtifactIdV1(accountId);
     const definition: WidgetDefinitionV1 = { v: 1, id: artifactId, name: 'Authored',
       sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' },
       body: bodyKind === 'builtin' ? { kind: 'builtin', id: 'usage_daily' }
-        : { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Hello' } } },
+        : { kind: 'html', source: { v: 1, entrypoint: 'index.html',
+          files: { 'index.html': { mime: 'text/html', contentBase64: 'PGgxPkhlbGxvPC9oMT4=' } } } },
       inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
       provenance: { source: { kind: 'authored' } } };
     const instance = { v: 1 as const, id: 'authored-copy', definition: { kind: 'artifact' as const, artifactId }, bindings: {} };
-    const layout = HomeHubLayoutV1Schema.parse({ v: 1, order: [instance.id], hidden: [],
-      items: [{ kind: 'widget', instance, size: 'medium', frameStyle: 'plain' }] });
+    const second = { ...instance, id: 'authored-second' };
+    const layout = HomeHubLayoutV1Schema.parse({ v: 1, order: [instance.id, second.id], hidden: [],
+      items: [instance, second].map(copy => ({ kind: 'widget', instance: copy, size: 'medium', frameStyle: 'plain' })) });
     const wireRow = (id: string, header: Readonly<Record<string, unknown>>, body?: string) => ({ id,
       header: encodePlainArtifactStoredContent(header), ...(body ? { body: encodePlainArtifactStoredContent({ body }) } : {}),
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
     let inventoryReads = 0;
+    let definitionBodyReads = 0;
+    const definitionHeaderIds: string[] = [];
+    const readDefinitionHeaders = (url: string, input: { projection: string; artifactIds: string[] }) => {
+      expect(new URL(url).pathname).toBe('/v1/artifacts/read');
+      expect(input.projection).toBe('headers');
+      const items = input.artifactIds.map(id => {
+        expect(id).toBe(artifactId);
+        definitionHeaderIds.push(id);
+        return { artifactId: id, ok: true, artifact: wireRow(id, buildWidgetDefinitionArtifactHeaderV1(definition)) };
+      });
+      return { status: 200, data: { projection: 'headers', items } };
+    };
+    http.post.mockImplementation(async (url: string, input: Parameters<typeof readDefinitionHeaders>[1]) => {
+      if (url.endsWith('/v3/automations/query')) return { status: 200, data: { automations: [], nextCursor: null } };
+      return readDefinitionHeaders(url, input);
+    });
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (new URL(url).pathname === '/v1/artifacts') {
@@ -1599,8 +1617,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         data: { artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
           dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, callerDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
           provenanceDataEncryptionKey: null, callerProvenanceDataEncryptionKey: null, recipients: [] } };
-      if (url.endsWith(`/v1/artifacts/${artifactId}`)) return { status: 200,
-        data: wireRow(artifactId, buildWidgetDefinitionArtifactHeaderV1(definition), JSON.stringify(definition)) };
+      if (url.endsWith(`/v1/artifacts/${artifactId}`)) {
+        definitionBodyReads += 1;
+        return { status: 200, data: wireRow(artifactId, buildWidgetDefinitionArtifactHeaderV1(definition), JSON.stringify(definition)) };
+      }
       if (url.endsWith(`/v1/artifacts/${homeArtifactId}`)) return { status: 200,
         data: wireRow(homeArtifactId, { kind: HOME_HUB_ARTIFACT_KIND_V1, v: 1 }, JSON.stringify(layout)) };
       throw new Error(`unexpected_get:${url}`);
@@ -1609,23 +1629,19 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'authored-home', serverHttpBaseUrl: 'https://authored-home.test' }));
     const described = await executor.execute('home.hub.layout.get', {}, { surface: 'cli', bypassApprovals: true });
     expect(described, JSON.stringify(described))
-      .toMatchObject({ ok: true, result: { layout, sections: expect.arrayContaining([
-        expect.objectContaining({ id: instance.id, size: 'wide', frameStyle: 'plain' }),
-      ]) } });
-    // Describing Home reads the definitions it places by id; the Account's whole artifact inventory is not paged for it.
-    expect(inventoryReads).toBe(0);
-    http.post.mockImplementation(async (url: string) => {
-      if (url.endsWith('/v3/automations/query')) return { status: 200, data: { automations: [], nextCursor: null } };
-      throw new Error(`unexpected_post:${url}`);
-    });
+      .toMatchObject({ ok: true, result: { layout, sections: expect.arrayContaining([instance, second].map(copy =>
+        expect.objectContaining({ id: copy.id, size: 'wide', frameStyle: 'plain' }))) } });
+    expect({ inventoryReads, definitionHeaderIds, definitionBodyReads })
+      .toEqual({ inventoryReads: 0, definitionHeaderIds: [artifactId], definitionBodyReads: 0 });
+    http.post.mockClear();
     const catalog = await executor.execute('widgets.catalog.list', { surface: { serverId: 'authored-home', accountId, owner: { kind: 'home' } } },
       { surface: 'cli', bypassApprovals: true });
     expect(catalog.ok).toBe(true);
     if (!catalog.ok) throw new Error(catalog.errorCode);
     const entries = WidgetInstanceActionOutputSchemasV1['widgets.catalog.list'].parse(catalog.result).entries;
     expect(entries.find(entry => entry.definition.kind === 'artifact' && entry.definition.artifactId === artifactId))
-      .toMatchObject({ definition: { kind: 'artifact', artifactId }, availability: 'available', instanceCount: 1 });
-    expect(http.post.mock.calls.filter(([url]) => !['/v2/sessions/lookup-by-tags', '/v3/automations/query']
+      .toMatchObject({ definition: { kind: 'artifact', artifactId }, availability: 'available', instanceCount: 2 });
+    expect(http.post.mock.calls.filter(([url]) => !['/v1/artifacts/read', '/v2/sessions/lookup-by-tags', '/v3/automations/query']
       .some(path => String(url).endsWith(path)))).toEqual([]);
     expect(entries.some(entry => entry.definition.kind === 'builtin' && entry.definition.id === 'deployment_status')).toBe(false);
     if (bodyKind === 'builtin') {
@@ -1645,9 +1661,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
               intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } })),
         }],
       });
-      http.post.mockImplementation(async (url: string) => {
+      http.post.mockImplementation(async (url: string, input: Parameters<typeof readDefinitionHeaders>[1]) => {
         if (url.endsWith('/v3/automations/query')) return { status: 200, data: { automations: [neverRun], nextCursor: null } };
-        throw new Error(`unexpected_post:${url}`);
+        return readDefinitionHeaders(url, input);
       });
       expect(await executor.execute('widgets.catalog.list', { surface: { serverId: 'authored-home', accountId, owner: { kind: 'home' } } },
         { surface: 'cli', bypassApprovals: true })).toMatchObject({ ok: true, result: { entries: expect.arrayContaining([
@@ -1657,9 +1673,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         { status: 503, data: { error: 'database_connection_unavailable' } },
         { status: 200, data: { automations: [], nextCursor: null } },
       ]) {
-        http.post.mockImplementation(async (url: string) => {
+        http.post.mockImplementation(async (url: string, input: Parameters<typeof readDefinitionHeaders>[1]) => {
           if (url.endsWith('/v3/automations/query')) return definitions;
-          throw new Error(`unexpected_post:${url}`);
+          return readDefinitionHeaders(url, input);
         });
         const afterFirstSave = await executor.execute('widgets.catalog.list', { surface: { serverId: 'authored-home', accountId, owner: { kind: 'home' } } },
           { surface: 'cli', bypassApprovals: true });

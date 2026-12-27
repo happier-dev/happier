@@ -231,7 +231,8 @@ import { PluginExecutionOriginActionIdSchema, PluginExecutionOriginActionInputSc
 import { NpmRegistryProfileActionIdV1Schema, NpmRegistryProfileActionInputSchemasV1 } from './npmRegistryProfileActionFamily.js';
 import { PluginAccountAdministrationActionIdSchema, PluginAccountAdministrationActionInputSchemas } from './pluginAccountAdministrationActionFamily.js';
 import { readWidgetActionAccountScopeAdmissionV1, readWidgetActionHostHomeAdmissionV1 } from '../widgets/widgetActionScopeV1.js';
-import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
+import { findWidgetLayoutItemV1 } from '../widgets/widgetLayoutItemV1.js';
+import { WidgetInstanceV1Schema, type WidgetInputBindingsV1 } from '../widgets/widgetInstanceV1.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_IDS, LOCAL_DAEMON_SERVICE_INPUT_SCHEMAS, type LocalDaemonServiceActionId } from './specs/localDaemonService.js';
 import { AutomationEventTestInputV1Schema, testAutomationEventV1 } from '../automations/automationEventTestV1.js';
 import { getWorkflowStarterExamplesV1, materializeWorkflowStarterExample } from '../workflows/builtins/examples.js';
@@ -392,7 +393,7 @@ import { HOME_HUB_LAYOUT_ACTION_IDS, HomeHubLayoutUpdateInputSchema } from './sp
 import { WidgetInstanceActionIdV1Schema, WidgetInstanceActionInputSchemasV1, WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1, readWidgetActionDestinationV1, readWidgetCatalogBoundSessionV1 } from '../widgets/actionsV1.js';
 import { WIDGET_GROUP_ADD_ACTION_ID_V1 } from '../widgets/instanceIdsV1.js';
 import { executeWidgetInstanceActionV1, admitWidgetGroupConfigurationV1, admitWidgetInstanceConfigurationV1, admitWidgetInstanceSizeV1, isWidgetAdmissionUndecidableHereV1, readWidgetActionSurfacePortV1 } from '../widgets/executeWidgetInstanceActionV1.js';
-import { getWidgetSizeFootprintV1, WIDGET_SIZE_ORDER_V1 } from '../widgets/widgetPresentationV1.js';
+import { getWidgetSizeFootprintV1, supportsWidgetGroupsV1, WIDGET_SIZE_ORDER_V1 } from '../widgets/widgetPresentationV1.js';
 import { clientActionUnavailable } from './clientDispatchV1.js';
 import { readWidgetNetworkSafetyV1 } from './executor/widgetNetworkApproval.js';
 import { projectKnownAccountAuthorityRetirementReceipt, type AccountAuthorityRetirementReceipt } from './accountAuthorityRetirement.js';
@@ -5275,10 +5276,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // audience through the same read that proves edit authority.
     let widgetSourceIsShared: boolean | undefined = widgetTarget?.owner.kind === 'home' ? false : undefined;
     let widgetSourceRead = existingAdmission?.widgetSurfaceRead;
+    const widgetAdd = actionId === 'widgets.item.add'
+      ? admittedInput as z.infer<(typeof WidgetInstanceActionInputSchemasV1)['widgets.item.add']> : undefined;
+    const widgetAddGroupId = widgetAdd?.groupId;
+    let widgetAddGroupBindings: WidgetInputBindingsV1 | undefined;
     let widgetDestinationIsShared: boolean | undefined;
+    if (widgetAddGroupId && widgetTarget && !supportsWidgetGroupsV1(widgetTarget.owner.kind)) {
+      return { ok: false, errorCode: 'widget_placement_unsupported', error: 'widget_placement_unsupported' };
+    }
     if (!existingAdmission && spec.safety === 'danger' && widgetTarget) {
       for (const [target, destination] of [[widgetTarget, false], [widgetDestination, true]] as const) {
-        const readPlacement = (actionId === 'widgets.item.remove' || actionId === 'widgets.item.network.set') && !destination;
+        const readPlacement = (actionId === 'widgets.item.remove' || actionId === 'widgets.item.network.set' || !!widgetAddGroupId) && !destination;
         if (!target || !readPlacement && target.owner.kind !== 'project' && target.owner.kind !== 'workBoard'
           && target.owner.kind !== 'pluginArea' && target.owner.kind !== 'corePage') continue;
         const admitted = await readWidgetActionSurfaceAdmissionV1(deps, target, ctx, readPlacement ? { readPlacement: true } : undefined);
@@ -5287,6 +5295,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (destination) widgetDestinationIsShared = admitted.read.isShared;
         else { widgetSourceIsShared = admitted.read.isShared; widgetSourceRead = admitted.read; }
       }
+    }
+    if (widgetAddGroupId) {
+      const group = findWidgetLayoutItemV1(widgetSourceRead?.items ?? [], widgetAddGroupId);
+      if (group?.kind !== 'group') return { ok: false, errorCode: 'widget_group_not_found', error: 'widget_group_not_found' };
+      widgetAddGroupBindings = group.context ?? {};
     }
     const widgetMoveWidensAudience = actionId === 'widgets.item.move' && widgetDestination !== null
       && widgetSourceIsShared === false && widgetDestinationIsShared === true;
@@ -6114,10 +6127,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       if ((approvalRouting.required || approvalRouting.uiConfirmationRequired) && !isApprovalAction) {
         // A person is asked to approve only an add whose inputs this host's input owner already admits.
-        if (actionId === 'widgets.item.add' && !existingAdmission && widgetTarget && deps.widgetInputs) {
-          const added = admittedInput as z.infer<(typeof WidgetInstanceActionInputSchemasV1)['widgets.item.add']>;
+        if (widgetAdd && !existingAdmission && widgetTarget && deps.widgetInputs) {
           const refusal = await admitWidgetInstanceConfigurationV1(deps,
-            { surface: widgetTarget, instanceId: added.instance.id }, added.instance, ctx);
+            { surface: widgetTarget, instanceId: widgetAdd.instance.id }, widgetAdd.instance, ctx,
+            widgetAddGroupBindings, undefined, widgetSourceRead);
           if (refusal && !isWidgetAdmissionUndecidableHereV1(refusal)) return refusal;
         }
         // Project runs find their Machine only after this question: the person's one yes also covers those reads.
@@ -7135,7 +7148,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const widgetActionId = isActionFamilyId(actionId, WidgetInstanceActionIdV1Schema) ? actionId : null;
       // This invocation's policy admission already read the placement. Approval
       // continuations enter a new execution and acquire their own admission.
-      if (widgetActionId !== null) return await executeWidgetInstanceActionV1(deps, widgetActionId, admittedInput, ctx, widgetSourceRead);
+      if (widgetActionId !== null) return await executeWidgetInstanceActionV1(deps, widgetActionId, admittedInput, ctx, widgetSourceRead, undefined, widgetAddGroupBindings);
       const widgetDefinitionActionId = isActionFamilyId(actionId, WidgetDefinitionActionIdV1Schema) ? actionId : null;
       if (widgetDefinitionActionId !== null) return await executeWidgetDefinitionActionV1(deps, widgetDefinitionActionId, parsed.data, ctx);
       const widgetFragmentActionId = isActionFamilyId(actionId, WidgetLayoutFragmentActionIdV1Schema) ? actionId : null;
@@ -7776,24 +7789,27 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 const refusal = await admitWidgetGroupConfigurationV1(deps, admitted.read, intent, ctx);
                 if (refusal) return refusal;
               }
-              if (intent.kind === 'widget_add' || intent.kind === 'widget_size' || intent.kind === 'widget_inputs') {
+              const widgetIntent = intent.kind === 'add' ? { ...intent, kind: 'widget_add' as const }
+                : intent.kind === 'inputs' ? { ...intent, kind: 'widget_inputs' as const }
+                : intent.kind === 'size' ? { ...intent, kind: 'widget_size' as const } : intent;
+              if (widgetIntent.kind === 'widget_add' || widgetIntent.kind === 'widget_size' || widgetIntent.kind === 'widget_inputs') {
                 const scope = deps.widgetAccountScope?.();
                 if (!scope) return { ok: false, errorCode: 'widget_scope_unavailable', error: 'widget_scope_unavailable' };
                 const surface = { serverId: scope.serverId, accountId: scope.accountId, owner: { kind: 'home' as const } };
-                const read = intent.kind !== 'widget_add'
+                const read = widgetIntent.kind !== 'widget_add'
                   ? WidgetSurfaceReadV1Schema.parse(await readWidgetActionSurfacePortV1(deps, surface)!.read(surface, ctx, ctx.signal)) : undefined;
-                const original = intent.kind === 'widget_add' ? intent.instance
-                  : read?.instances.find(value => value.instance.id === intent.instanceId)?.instance;
-                const instance = intent.kind === 'widget_inputs' && original ? { ...original,
-                  bindings: setWidgetInputBindingsV1(original.bindings, intent.bindings, intent.paths) } : original;
+                const original = widgetIntent.kind === 'widget_add' ? widgetIntent.instance
+                  : read?.instances.find(value => value.instance.id === widgetIntent.instanceId)?.instance;
+                const instance = widgetIntent.kind === 'widget_inputs' && original ? { ...original,
+                  bindings: setWidgetInputBindingsV1(original.bindings, widgetIntent.bindings, widgetIntent.paths) } : original;
                 if (!instance) return { ok: false, errorCode: 'widget_instance_not_found', error: 'widget_instance_not_found' };
                 const ref = { surface, instanceId: instance.id };
-                if (intent.kind === 'widget_add' || intent.kind === 'widget_inputs') {
+                if (widgetIntent.kind === 'widget_add' || widgetIntent.kind === 'widget_inputs') {
                   const refusal = await admitWidgetInstanceConfigurationV1(deps, ref, instance, ctx);
                   if (refusal) return refusal;
                 }
-                if (intent.kind === 'widget_inputs') return { ok: true, result: await deps.homeHubArtifacts.apply(intent, ctx.signal) };
-                const admission = await admitWidgetInstanceSizeV1(deps, ref, instance, intent.size, ctx);
+                if (widgetIntent.kind === 'widget_inputs') return { ok: true, result: await deps.homeHubArtifacts.apply(intent, ctx.signal) };
+                const admission = await admitWidgetInstanceSizeV1(deps, ref, instance, widgetIntent.size, ctx);
                 if ('ok' in admission) return admission;
                 return { ok: true, result: await deps.homeHubArtifacts.apply({ ...intent,
                   ...(admission.size ? { size: admission.size } : {}) }, ctx.signal) };

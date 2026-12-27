@@ -155,7 +155,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
       ? { ok: true as const, result: settlement.result }
       : settlement.result;
   }
-  const sessionBoardAction: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input, context, signal }) => {
+  const sessionBoardAction: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input, context, signal, includeWidgetItems }) => {
     if (context.serverId && !isSameHome(context.serverId)) return createSessionBoardFailureV1('server_target_mismatch');
     // Echo the admitted address expected by this caller's strict result reader.
     // The generic widget port uses the portable Home; Session MCP may use its profile.
@@ -261,6 +261,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
       }
       return projectSessionBoardGetResultV1({ serverId, sessionId, layout, entries, ownsSession: rawSession.effectiveAccess?.level === 'owner',
         ...(args.itemIds !== undefined ? { requestedItemIds: args.itemIds } : {}),
+        ...(includeWidgetItems ? { includeWidgetItems } : {}),
         incomplete: page?.hasNext === true,
         capabilities: { readTranscript: capabilities.readTranscript, editSessionRecords: capabilities.editSessionRecords },
         page: { cursor: page?.nextCursor ?? null, hasNext: page?.hasNext ?? false },

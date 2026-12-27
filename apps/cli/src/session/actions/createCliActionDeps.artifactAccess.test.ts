@@ -36,7 +36,9 @@ it.each([{ mode: 'plain', signed: false }, { mode: 'plain', signed: true }, { mo
     : decryptWithDataKey(decodeBase64(value), key.dataKey);
   const surface = { serverId: 'home', accountId, owner: { kind: 'project' as const, projectId: 'project', layoutId: 'dashboard' } };
   const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'private-definition', name: 'Private burn down',
-    body: { kind: 'builtin', id: 'project_about' }, inputs: { fields: [] }, inputSchema: { type: 'object', properties: {} },
+    body: { kind: 'html', source: { v: 1, entrypoint: 'index.html',
+      files: { 'index.html': { mime: 'text/html', contentBase64: 'PGgxPkNoZWNrczwvaDE+' } } } },
+    inputs: { fields: [] }, inputSchema: { type: 'object', properties: {} },
     sizeDeclaration: readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'project_about' })!.sizeDeclaration, provenance: { source: { kind: 'authored' } } });
   const instance = (id: string) => ({ v: 1, id, definition: { kind: 'artifact', artifactId: definition.id }, bindings: {} });
   const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface, items: [
@@ -117,10 +119,26 @@ it.each([{ mode: 'plain', signed: false }, { mode: 'plain', signed: true }, { mo
     throw new Error(`Unexpected read: ${path}`);
   });
   const writes: string[] = [];
+  const headerIds: string[] = [];
   vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, options) => {
     authorize(options, { method: 'POST', path: new URL(String(url)).pathname, body });
     if (new URL(String(url)).pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
       return { status: 200, data: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 1, snapshots: [], inventoryComplete: true }) };
+    }
+    if (new URL(String(url)).pathname === '/v1/artifacts/read') {
+      expect(body).toMatchObject({ projection: 'headers', artifactIds: expect.any(Array) });
+      if (rejectTitleAuthorization) return { status: 403, data: { error: 'artifact_access_forbidden' } };
+      const { artifactIds } = body as { artifactIds: string[] };
+      return { status: 200, data: { projection: 'headers', items: artifactIds.map(id => {
+        if (id === 'unavailable-definition') {
+          if (abortTitleRead) { abortTitleRead.abort(); throw new DOMException('Cancelled', 'AbortError'); }
+          return { artifactId: id, ok: false, error: 'artifact_access_unavailable', status: 500, retryable: true };
+        }
+        headerIds.push(id);
+        const row = rows.get(id)!;
+        const { body: _body, provenance: _provenance, ...header } = row;
+        return { artifactId: id, ok: true, artifact: header };
+      }) } };
     }
     expect(new URL(String(url)).pathname).toBe(`/v1/artifacts/${artifactId}`);
     const previous = rows.get(artifactId)!;
@@ -157,7 +175,8 @@ it.each([{ mode: 'plain', signed: false }, { mode: 'plain', signed: true }, { mo
   await expect(host.artifactAccessAction!({ actionId: 'artifact.access.grants.set',
     input: { artifactId, principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view' }, context })).resolves.toEqual(granted);
   expect(writes).toEqual(['layout', 'grant']);
-  expect(reads.filter(path => path === `/v1/artifacts/${definition.id}`)).toHaveLength(1);
+  expect({ headerResults: headerIds.filter(id => id === definition.id), bodyReads: reads.filter(path => path === `/v1/artifacts/${definition.id}`) })
+    .toEqual({ headerResults: [definition.id], bodyReads: [] });
   expect(reads).not.toContain('/v1/artifacts');
   if (signed) {
     const acknowledgedWrites = [...writes];

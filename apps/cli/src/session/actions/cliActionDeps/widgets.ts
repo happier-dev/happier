@@ -207,10 +207,9 @@ export function createCliWidgetActionDeps(
     const { readCliWidgetInstanceTitlesV1 } = await import('../widgetCatalogProjection');
     if (!roleArtifactStore || !homeAccountId) return new Map();
     const definitions = createWidgetDefinitionArtifactPortV1({ ...roleArtifactStore,
-      read: (id, options) => runWithServerHttpBaseUrl(todoHomeBaseUrl, async () => {
+      readHeader: (id, options) => runWithServerHttpBaseUrl(todoHomeBaseUrl, async () => {
         try {
-          return await roleArtifactStore.read(id, { ...options, authorizationHeaders,
-            prepareRecipients: false, includeSharedAudience: false });
+          return await roleArtifactStore.readHeader(id, { ...options, authorizationHeaders, prepareRecipients: false });
         } catch (error) {
           options?.signal?.throwIfAborted();
           // An unavailable private definition remains an unnamed placement;

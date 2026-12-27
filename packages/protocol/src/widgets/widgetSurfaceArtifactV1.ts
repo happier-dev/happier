@@ -471,6 +471,7 @@ export function applyWidgetAreaLayoutIntentV1(
         : {}),
     };
   }
+  let resolveTopLevelIndex: ((remaining: readonly WidgetLayoutItemV1[]) => number) | undefined;
   if (
     (operation.kind === 'add' || operation.kind === 'move') &&
     layout.surface.owner.kind === 'project' &&
@@ -483,26 +484,18 @@ export function applyWidgetAreaLayoutIntentV1(
           findWidgetLayoutItemV1(layout.items, operation.instanceId)?.area)
         : undefined) ??
       'main';
-    const candidates = layout.items.filter(
-      (item) =>
-        operation.kind !== 'move' ||
-        getWidgetLayoutItemIdV1(item) !== operation.instanceId,
-    );
-    const positions = candidates.flatMap((item, at) =>
-      (item.area ?? 'main') === area ? [at] : [],
-    );
-    const ordinal = Math.min(
-      operation.toIndex ?? positions.length,
-      positions.length,
-    );
-    const toIndex =
-      positions[ordinal] ??
-      (positions.length
-        ? positions[positions.length - 1]! + 1
-        : candidates.length);
-    operation = { ...operation, area, toIndex };
+    const requestedIndex = operation.toIndex;
+    resolveTopLevelIndex = remaining => {
+      const positions = remaining.flatMap((item, at) =>
+        (item.area ?? 'main') === area ? [at] : [],
+      );
+      const ordinal = Math.min(requestedIndex ?? positions.length, positions.length);
+      return positions[ordinal] ??
+        (positions.length ? positions[positions.length - 1]! + 1 : remaining.length);
+    };
+    operation = { ...operation, area };
   }
-  const items = applyWidgetLayoutItemIntentV1(layout.items, operation);
+  const items = applyWidgetLayoutItemIntentV1(layout.items, operation, resolveTopLevelIndex);
   return items === layout.items ? layout : { ...layout, items };
 }
 export type WidgetSurfaceArtifactPortV1 = Readonly<{

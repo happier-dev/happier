@@ -13,7 +13,7 @@ import { createWorkBoardV1 } from '../boards/workBoardV1.js';
 import { createWorkBoardWidgetActionPortV1 } from './workBoardWidgetActionPortV1.js';
 import { createWidgetDefinitionArtifactPortV1 } from './widgetDefinitionArtifactV1.js';
 import { createHomeHubArtifactPortV1 } from '../home/homeHubArtifactV1.js';
-import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1 } from './widgetSurfaceArtifactV1.js';
+import { buildWidgetSurfaceArtifactIdV1, createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1 } from './widgetSurfaceArtifactV1.js';
 import { WidgetDefinitionV1Schema } from './widgetDefinitionV1.js';
 import { createSessionWidgetDefinitionSourceReaderV1 } from './widgetDefinitionPromotionV1.js';
 import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '../sessions/board/item.js';
@@ -91,12 +91,25 @@ describe('shared widget publication purpose admission', () => {
         }
         for (const surface of [home, board, project]) for (const definition of [installed, html, declarative]) {
             const instance = { v: 1, id: `${definition.id}-${surface.owner.kind}`, definition: { kind: 'artifact', artifactId: definition.id }, bindings: {} };
+            boundary.reads.length = 0;
             const result = await executor.execute('widgets.item.add', { surface, instance }, context);
             expect(result).toMatchObject({ ok: true, result: { instance: { ...instance,
                 ...(definition.id === declarative.id ? {} : {
                     networkOverride: definition.id === installed.id ? { network: 'none' } : { networkOrigins: ['https://cdn.example.com'] },
                 }) } } });
         }
+        const projectArtifactId = buildWidgetSurfaceArtifactIdV1(project);
+        expect(boundary.reads.filter(id => id === projectArtifactId)).toHaveLength(2);
+        const editable = boundary.rows.get(projectArtifactId)!;
+        boundary.rows.set(projectArtifactId, { ...editable, access: 'view' });
+        boundary.reads.length = 0;
+        const writesBefore = boundary.updates.length;
+        expect(await executor.execute('widgets.item.add', { surface: project, instance: { v: 1, id: 'read-only',
+            definition: { kind: 'artifact', artifactId: html.id }, bindings: {} } }, context))
+            .toMatchObject({ ok: false, errorCode: 'widget_edit_denied' });
+        expect(boundary.reads.filter(id => id === projectArtifactId)).toHaveLength(1);
+        expect(boundary.updates).toHaveLength(writesBefore);
+        boundary.rows.set(projectArtifactId, editable);
         await widgetDefinitionArtifacts.update(installed.id, { networkOverride: { network: 'open' } });
         await widgetDefinitionArtifacts.update(html.id, { body: { ...html.body, requestedCapabilities: { network: 'open' } } });
         for (const surface of [home, board, project]) expect(await executor.execute('widgets.item.list', { surface }, context))

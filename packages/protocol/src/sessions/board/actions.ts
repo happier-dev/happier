@@ -176,6 +176,7 @@ export function projectSessionBoardGetResultV1(input: Readonly<{
   capabilities: SessionBoardGetResultV1['capabilities'];
   layout: SessionBoardGetResultV1['layout'];
   requestedItemIds?: readonly string[];
+  includeWidgetItems?: true;
   /** Whether the Account that reads owns the Session: what it copies from somebody else's Session stays theirs. */
   ownsSession: boolean;
   entries: readonly SessionBoardReadProjectionEntryV1[];
@@ -205,7 +206,7 @@ export function projectSessionBoardGetResultV1(input: Readonly<{
       revision: revision.data,
       title: item.data.title,
       sourceKind: item.data.source.kind,
-      ...(requested?.has(itemId.data) ? { item: input.ownsSession ? item.data : { ...item.data, fromAnotherPerson: true as const } } : {}),
+      ...(requested?.has(itemId.data) || (input.includeWidgetItems && item.data.source.kind === 'widget') ? { item: input.ownsSession ? item.data : { ...item.data, fromAnotherPerson: true as const } } : {}),
     });
   }
   return SessionBoardGetResultV1Schema.parse({

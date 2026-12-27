@@ -87,12 +87,26 @@ describe('Account widget definition Artifact owner', () => {
     it('reads the named definitions\' summaries by exact id without paging the Account inventory', async () => {
         const b = boundary();
         const port = createWidgetDefinitionArtifactPortV1(b.transport, { accountId: 'owner' });
-        await port.create(original('wanted'));
+        await port.create({ ...original('wanted'), body: { kind: 'html',
+            source: { v: 1, entrypoint: 'index.html', files: { 'index.html': { mime: 'text/html', contentBase64: 'PGgxPkNoZWNrczwvaDE+' } } },
+        } });
         await port.create(original('other'));
         await b.transport.create({ artifactId: 'note', header: { kind: 'note.v1', v: 1, title: 'Note' }, body: '{}' });
-        const exact = createWidgetDefinitionArtifactPortV1({ ...b.transport, list: async () => { throw new Error('inventory_must_not_be_listed'); } }, { accountId: 'owner' });
-        expect(await exact.summaries(['wanted', 'wanted', 'note', 'absent'])).toMatchObject([{ artifactId: 'wanted', name: 'Checks' }]);
-        expect(await createWidgetDefinitionArtifactPortV1(b.transport, { accountId: 'someone-else' }).summaries(['wanted'])).toEqual([]);
+        const summaries = (await port.list()).filter(summary => summary.artifactId === 'wanted');
+        expect(summaries).toMatchObject([{ artifactId: 'wanted', name: 'Checks', bodyKind: 'html' }]);
+        const headerReads: string[] = [];
+        const readHeader = async (id: string) => {
+            headerReads.push(id);
+            const row = b.rows.get(id);
+            return row ? { artifactId: id, ownerAccountId: 'owner', header: row.header } : null;
+        };
+        const transport = { ...b.transport, readHeader,
+            list: async () => { throw new Error('inventory_must_not_be_listed'); } };
+        const exact = createWidgetDefinitionArtifactPortV1(transport, { accountId: 'owner' });
+        b.reads.length = 0;
+        expect(await exact.summaries(['wanted', 'wanted', 'note', 'absent'])).toEqual(summaries);
+        expect({ headerReads, bodyReads: b.reads }).toEqual({ headerReads: ['wanted', 'note', 'absent'], bodyReads: [] });
+        expect(await createWidgetDefinitionArtifactPortV1(transport, { accountId: 'someone-else' }).summaries(['wanted'])).toEqual([]);
     });
     it('replays independent changes on the CAS winner, updates every reference, duplicates independently and leaves deleted refs intact', async () => {
         const b = boundary();

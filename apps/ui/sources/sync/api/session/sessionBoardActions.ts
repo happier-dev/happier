@@ -164,7 +164,7 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
             ? { ok: true as const, result: settlement.result }
             : settlement.result;
     }
-    const execute: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input, context, signal }) => {
+    const execute: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input, context, signal, includeWidgetItems }) => {
         if (!areServerProfileIdentifiersEquivalent(options.session.serverId, options.scope.serverId)
             || (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, options.scope.serverId))) {
             return createSessionBoardFailureV1('server_target_mismatch');
@@ -221,6 +221,7 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
             return projectSessionBoardGetResultV1({ serverId: options.session.serverId, sessionId, capabilities: options.capabilities,
                 layout: layout.layout, entries: projectedEntries, ownsSession: options.ownsSession,
                 ...(args.itemIds !== undefined ? { requestedItemIds: args.itemIds } : {}),
+                ...(includeWidgetItems ? { includeWidgetItems } : {}),
                 incomplete: page?.hasNext === true, page: { cursor: page?.nextCursor ?? null, hasNext: page?.hasNext ?? false },
             });
         }

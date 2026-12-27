@@ -184,6 +184,7 @@ describe('Widget Action input transport authority', () => {
             inputs: native.inputs!, inputSchema: native.inputSchema!, sessionInputPath: native.sessionInputPath,
             provenance: { source: { kind: 'authored' } } };
         const artifacts = createWidgetDefinitionArtifactPortV1({
+            readHeader: async artifactId => ({ artifactId, ownerAccountId: 'viewer', header: buildWidgetDefinitionArtifactHeaderV1(definition) }),
             read: async artifactId => ({ artifactId, ownerAccountId: 'viewer', header: buildWidgetDefinitionArtifactHeaderV1(definition),
                 body: JSON.stringify(definition), revision: { headerVersion: 1, bodyVersion: 1 } }),
             list: async () => ({ items: [] }),

@@ -36,6 +36,7 @@ import type { ArtifactPublicLinkKeyholdingResourceV1, WorkflowDefinitionArtifact
 import type { RoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import type { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
+import type { WidgetDefinitionArtifactTransportV1 } from '@happier-dev/protocol/widgets';
 import { REVIEW_ARTIFACT_KIND_V1, isArtifactAuthoredByOwnKeyCopyV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ReviewHumanResourceV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { bindReviewWorkflowLinkArtifactMutationV1, readReviewWorkflowLinkArtifactResultV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
@@ -251,9 +252,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const unavailable = async (): Promise<never> => { throw new Error('Account content is unavailable in an embed Session'); };
         const artifactUnavailable = async (): Promise<never> => { assertCurrent(); throw artifactContentUnavailable(); };
         const workflowArtifacts = {
-            read: artifactUnavailable, readMany: artifactUnavailable, list: artifactUnavailable, create: artifactUnavailable,
+            read: artifactUnavailable, readHeader: artifactUnavailable, readMany: artifactUnavailable, list: artifactUnavailable, create: artifactUnavailable,
             update: artifactUnavailable, delete: artifactUnavailable,
-        } satisfies WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>>;
+        } satisfies WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>> & Pick<WidgetDefinitionArtifactTransportV1, 'readHeader'>;
         const artifactAccessGrants: ArtifactAccessActionTransportV1 = {
             list: artifactUnavailable, set: artifactUnavailable, remove: artifactUnavailable,
         };
@@ -1286,6 +1287,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             }));
         };
         const workflowArtifacts = {
+            readHeader: async (artifactId, options) => {
+                const artifact = await readArtifactHeader(artifactId, options);
+                return artifact?.isDecrypted && artifact.rawHeader
+                    ? { artifactId: artifact.id, header: artifact.rawHeader, ownerAccountId: artifact.ownerAccountId }
+                    : null;
+            },
             read: async (artifactId: string, options?: ArtifactContentReadOptions) => {
                 const content = await readArtifactDocument(true, artifactId, options);
                 if (!content) return null;
@@ -1353,7 +1360,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     throw error;
                 }
             },
-        } satisfies WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>>;
+        } satisfies WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>> & Pick<WidgetDefinitionArtifactTransportV1, 'readHeader'>;
         const homeHubArtifactTransport = {
             read: workflowArtifacts.read,
             list: workflowArtifacts.list,

@@ -16,9 +16,9 @@ const inventory = { v: 1, serverId: 'home', sessionId: 'shared', capabilities: {
 describe('configured widget Session Board transport', () => {
   it('edits a transcript widget network choice through the revision-checked item owner without a Board layout', async () => {
     let saved: SessionSurfaceItemV1 = { ...item, destination: 'transcript' };
-    const port = createSessionBoardWidgetActionPortV1(async ({ actionId, input }) => {
+    const port = createSessionBoardWidgetActionPortV1(async ({ actionId, input, includeWidgetItems }) => {
       if (actionId === 'session.board.get') return { ...inventory, items: [{ itemId: 'copy', revision,
-        title: 'Copy', sourceKind: 'widget', ...(input && typeof input === 'object' && 'itemIds' in input ? { item: saved } : {}) }] };
+        title: 'Copy', sourceKind: 'widget', ...(includeWidgetItems ? { item: saved } : {}) }] };
       const request = SessionBoardItemUpsertInputV1Schema.parse(input);
       expect(request.expectedItemRevision).toBe(revision);
       expect(request).not.toHaveProperty('placement');
@@ -37,9 +37,9 @@ describe('configured widget Session Board transport', () => {
     let layout: typeof inventory.layout | { revision: string; document: SessionBoardLayoutV1 } = placed
       ? { revision, document: { v: 1, tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'copy', width: 'compact' }] }] } }
       : null;
-    const action: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input }) => {
+    const action: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input, includeWidgetItems }) => {
       if (actionId === 'session.board.get') return { ...inventory, layout, items: saved ? [{ itemId: 'copy', revision,
-        title: 'Copy', sourceKind: 'widget', ...(input && typeof input === 'object' && 'itemIds' in input ? { item: saved } : {}) }] : [] };
+        title: 'Copy', sourceKind: 'widget', ...(includeWidgetItems ? { item: saved } : {}) }] : [] };
       expect(actionId).toBe('session.board.item.remove');
       const request = SessionBoardItemRemoveInputV1Schema.parse(input);
       expect(request).toEqual({ sessionId: 'shared', itemId: 'copy', expectedItemRevision: revision,
@@ -70,7 +70,7 @@ describe('configured widget Session Board transport', () => {
     ] }] };
     const before = structuredClone({ nativeItem, document });
     let removed = false;
-    const action: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input }) => {
+    const action: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input, includeWidgetItems }) => {
       if (actionId === 'session.board.item.remove') {
         const request = SessionBoardItemRemoveInputV1Schema.parse(input);
         if (request.expectedItemRevision !== itemRevision || request.expectedLayoutRevision !== revision)
@@ -81,7 +81,7 @@ describe('configured widget Session Board transport', () => {
       }
       if (actionId !== 'session.board.get') throw new Error('presentation read must not write');
       return { ...inventory, layout: { revision, document }, items: [{ itemId: 'copy', revision: itemRevision, title: 'Copy', sourceKind: 'widget',
-        ...(input && typeof input === 'object' && 'itemIds' in input ? { item: nativeItem } : {}) }] };
+        ...(includeWidgetItems ? { item: nativeItem } : {}) }] };
     };
     const port = createSessionBoardWidgetActionPortV1(action);
     expect(await port.read(surface, { surface: 'ui_button' }))
@@ -110,7 +110,7 @@ describe('configured widget Session Board transport', () => {
       { itemId: 'copy', width: 'full', frameStyle: 'plain' }, { itemId: 'sibling', width: 'compact' },
     ] }] };
     const mutations: string[] = [];
-    const port = createSessionBoardWidgetActionPortV1(async ({ actionId, input }) => {
+    const port = createSessionBoardWidgetActionPortV1(async ({ actionId, input, includeWidgetItems }) => {
       if (actionId === 'session.board.item.upsert') {
         const request = SessionBoardItemUpsertInputV1Schema.parse(input);
         mutations.push(actionId);
@@ -125,7 +125,7 @@ describe('configured widget Session Board transport', () => {
           result: { operation: 'upsert_item', itemId: 'copy', outcome: 'updated', itemRevision: revision, layoutRevision: revision } };
       }
       return { ...inventory, layout: { revision, document }, items: [{ itemId: 'copy', revision, title: 'Copy', sourceKind: 'widget',
-        ...(input && typeof input === 'object' && 'itemIds' in input ? { item: savedItem } : {}) }] };
+        ...(includeWidgetItems ? { item: savedItem } : {}) }] };
     });
     expect(await port.apply(surface, { kind: 'size', instanceId: 'copy', size: 'tall' }, { surface: 'ui_button' })).toMatchObject({ ok: true });
     expect(mutations).toEqual(['session.board.item.upsert']);
@@ -134,10 +134,10 @@ describe('configured widget Session Board transport', () => {
   });
   it.each(['frameless', 'full_bleed'] as const)('keeps native %s body geometry distinct from the portable placement frame', async frame => {
     const nativeItem = { ...item, frame };
-    const port = createSessionBoardWidgetActionPortV1(async ({ input }) => ({ ...inventory,
+    const port = createSessionBoardWidgetActionPortV1(async ({ includeWidgetItems }) => ({ ...inventory,
       layout: { revision, document: { v: 1, tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'copy', width: 'compact' }] }] } },
       items: [{ itemId: 'copy', revision, title: 'Copy', sourceKind: 'widget',
-        ...(input && typeof input === 'object' && 'itemIds' in input ? { item: nativeItem } : {}) }],
+        ...(includeWidgetItems ? { item: nativeItem } : {}) }],
     }));
     expect(await port.read(surface, { surface: 'ui_button' }))
       .toEqual({ surface, canEdit: true, instances: [{ instance }] });
@@ -153,18 +153,18 @@ describe('configured widget Session Board transport', () => {
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
   it('rejects record/instance identity disagreement after opening record bytes', async () => {
-    const port = createSessionBoardWidgetActionPortV1(async ({ input }) => ({ ...inventory,
+    const port = createSessionBoardWidgetActionPortV1(async ({ includeWidgetItems }) => ({ ...inventory,
       items: [{ itemId: 'outer', revision, title: 'Copy', sourceKind: 'widget',
-        ...(input && typeof input === 'object' && 'itemIds' in input ? { item } : {}) }],
+        ...(includeWidgetItems ? { item } : {}) }],
     }));
     expect(await port.read(surface, { surface: 'ui_button' })).toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
   it('refuses an undeclared size operand while retaining the native compact tier', async () => {
     const compactItem = { ...item, height: { mode: 'fixed' as const, size: 'compact' as const } };
-    const port = createSessionBoardWidgetActionPortV1(async ({ input }) => ({ ...inventory,
+    const port = createSessionBoardWidgetActionPortV1(async ({ includeWidgetItems }) => ({ ...inventory,
       layout: { revision, document: { v: 1, tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'copy', width: 'compact' }] }] } },
       items: [{ itemId: 'copy', revision, title: 'Copy', sourceKind: 'widget',
-        ...(input && typeof input === 'object' && 'itemIds' in input ? { item: compactItem } : {}) }],
+        ...(includeWidgetItems ? { item: compactItem } : {}) }],
     }));
     expect(await port.read(surface, { surface: 'ui_button' })).toMatchObject({ instances: [{ size: 'small' }] });
     expect(await port.apply(surface, { kind: 'size', instanceId: 'copy', size: 'half' } as never, { surface: 'ui_button' }))
@@ -175,7 +175,7 @@ describe('configured widget Session Board transport', () => {
     let document: SessionBoardLayoutV1 = { v: 1, tabs: [{ id: 'overview', title: 'Overview', items: [
       { itemId: 'copy', width: 'compact' }, { itemId: 'read-only', width: 'wide', frameStyle: 'plain' }, { itemId: 'second', width: 'full' },
     ] }] };
-    const port = createSessionBoardWidgetActionPortV1(async ({ actionId, input }) => {
+    const port = createSessionBoardWidgetActionPortV1(async ({ actionId, input, includeWidgetItems }) => {
       if (actionId === 'session.board.layout.update') {
         const command = SessionBoardLayoutUpdateInputV1Schema.parse(input);
         const updated = applySessionBoardLayoutOperationV1(document, command.operation);
@@ -184,7 +184,7 @@ describe('configured widget Session Board transport', () => {
         return { v: 1, serverId: 'home', sessionId: 'shared', destination: null,
           result: { operation: 'update_layout', outcome: 'updated', layoutRevision: revision } };
       }
-      const bodies = input && typeof input === 'object' && 'itemIds' in input;
+      const bodies = includeWidgetItems;
       // Record update order differs from the canonical view order.
       return { ...inventory, layout: { revision, document }, items: [
         { itemId: 'second', revision, title: 'Second', sourceKind: 'widget', ...(bodies ? { item: second } : {}) },
@@ -215,12 +215,12 @@ describe('configured widget Session Board transport', () => {
   it('retains unplaced instances and refuses to guess which repeated native placement to edit', async () => {
     const records = ['z-unplaced', 'copy', 'a-unplaced'].map(itemId => ({ itemId, revision, title: 'Copy', sourceKind: 'widget',
       item: { ...item, source: { kind: 'widget', instance: { ...instance, id: itemId } } } }));
-    const port = createSessionBoardWidgetActionPortV1(async ({ input }) => ({ ...inventory,
+    const port = createSessionBoardWidgetActionPortV1(async ({ includeWidgetItems }) => ({ ...inventory,
       layout: { revision, document: { v: 1, tabs: [
         { id: 'overview', title: 'Overview', items: [{ itemId: 'copy', width: 'compact' }] },
         { id: 'metrics', title: 'Metrics', items: [{ itemId: 'copy', width: 'full' }] },
       ] } }, items: records.map(({ item: body, ...record }) => ({ ...record,
-        ...(input && typeof input === 'object' && 'itemIds' in input ? { item: body } : {}) })),
+        ...(includeWidgetItems ? { item: body } : {}) })),
     }));
     const read = await port.read(surface, { surface: 'ui_button' });
     expect(read).toMatchObject({ instances: [{ instance: { id: 'copy' } }, { instance: { id: 'a-unplaced' } }, { instance: { id: 'z-unplaced' } }] });

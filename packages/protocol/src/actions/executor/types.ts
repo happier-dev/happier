@@ -4267,6 +4267,7 @@ export type ActionExecutorDeps = Readonly<{
    */
   sessionBoardAction?: (args: Readonly<{
     actionId: SessionBoardActionIdV1;
+    includeWidgetItems?: true;
     input: unknown;
     context: ActionExecutorContext;
     signal?: AbortSignal;

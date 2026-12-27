@@ -626,11 +626,17 @@ describe('UI Artifact sharing Action front door', () => {
             const homeId = buildHomeHubArtifactIdV1('owner');
             const definition: WidgetDefinitionV1 = { v: 1, id: 'authored', name: 'Authored',
                 sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' },
-                body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Hello' } } },
+                body: { kind: 'html', source: { v: 1, entrypoint: 'index.html',
+                    files: { 'index.html': { mime: 'text/html', contentBase64: 'PGgxPkhlbGxvPC9oMT4=' } } } },
                 inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
                 provenance: { source: { kind: 'authored' } } };
             const instance = { v: 1 as const, id: 'copy', definition: { kind: 'artifact' as const, artifactId: definition.id }, bindings: {} };
-            const layout = { v: 1, order: [instance.id], hidden: [], items: [{ kind: 'widget', instance, size: 'medium', frameStyle: 'plain' }] };
+            const duplicate = { ...instance, id: 'copy-again' };
+            const layout = { v: 1, order: [instance.id, duplicate.id], hidden: [], items: [
+                { kind: 'widget', instance, size: 'medium', frameStyle: 'plain' },
+                { kind: 'widget', instance: duplicate, size: 'medium', frameStyle: 'plain' },
+            ] };
+            const headerIds: string[] = [];
             const row = (id: string, header: Readonly<Record<string, unknown>>, body?: string) => ({ id,
                 header: encodePlainArtifactStoredContent(header), ...(body ? { body: encodePlainArtifactStoredContent({ body }) } : {}),
                 dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
@@ -640,6 +646,15 @@ describe('UI Artifact sharing Action front door', () => {
             let mixedInstalledPlacement = false;
             setRuntimeFetch(async (url, init) => {
                 const target = new URL(String(url));
+                if (target.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+                    const input = JSON.parse(String(init.body));
+                    expect(input.projection).toBe('headers');
+                    return createArtifactReadBatchHttpResponse(input, id => {
+                        headerIds.push(id);
+                        expect(id).toBe(definition.id);
+                        return { artifactId: id, ok: true, artifact: row(id, buildWidgetDefinitionArtifactHeaderV1(definition)) };
+                    });
+                }
                 expect(init?.method ?? 'GET').toBe('GET');
                 requests.push(target.pathname);
                 if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
@@ -659,10 +674,11 @@ describe('UI Artifact sharing Action front door', () => {
             });
             const result = await f.executor.execute('home.hub.layout.get', {}, f.context);
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
-                layout, sections: expect.arrayContaining([expect.objectContaining({ id: instance.id, size: 'wide', frameStyle: 'plain' })]),
+                layout, sections: expect.arrayContaining([instance, duplicate].map(copy =>
+                    expect.objectContaining({ id: copy.id, size: 'wide', frameStyle: 'plain' }))),
             } });
-            expect(new Set(requests.filter(path => path.startsWith('/v1/artifacts/'))))
-                .toEqual(new Set([`/v1/artifacts/${homeId}`, '/v1/artifacts/authored', '/v1/artifacts/authored/access/grants']));
+            expect({ headerIds, bodyReads: requests.filter(path => path === '/v1/artifacts/authored') })
+                .toEqual({ headerIds: [definition.id], bodyReads: [] });
             expect(requests).not.toContain('/v1/artifacts');
             mixedInstalledPlacement = true;
             expect(await f.executor.execute('home.hub.layout.get', {}, f.context))

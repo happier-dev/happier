@@ -75,7 +75,11 @@ function assertFit(group: WidgetLayoutGroupV1) {
   if (!fit.available) throw new WidgetLayoutMutationErrorV1('widget_group_width_no_fit', fit.blockingChildId);
 }
 /** One placement rule set; Home retains built-ins and areas retain Artifact custody. */
-export function applyWidgetLayoutItemIntentV1(current: readonly WidgetLayoutItemV1[], raw: WidgetLayoutItemIntentV1): WidgetLayoutItemV1[] {
+export function applyWidgetLayoutItemIntentV1(
+  current: readonly WidgetLayoutItemV1[],
+  raw: WidgetLayoutItemIntentV1,
+  resolveTopLevelIndex?: (remaining: readonly WidgetLayoutItemV1[]) => number,
+): WidgetLayoutItemV1[] {
   const intent = WidgetLayoutItemIntentV1Schema.parse(raw);
   let items = [...current];
   const take = (itemId: string): WidgetLayoutItemV1 => {
@@ -97,7 +101,7 @@ export function applyWidgetLayoutItemIntentV1(current: readonly WidgetLayoutItem
       const children = [...group.children]; children.splice(intent.toIndex ?? children.length, 0, entry);
       const next = { ...group, children }; assertFit(next);
       items = items.map(item => item === group ? next : item);
-    } else items.splice(intent.toIndex ?? items.length, 0, entry);
+    } else items.splice(resolveTopLevelIndex?.(items) ?? intent.toIndex ?? items.length, 0, entry);
   } else if (intent.kind === 'group_add') {
     assertFit(intent.group);
     items.splice(intent.toIndex ?? items.length, 0, intent.group);
@@ -131,7 +135,7 @@ export function applyWidgetLayoutItemIntentV1(current: readonly WidgetLayoutItem
         children.splice(intent.toIndex, 0, moving);
         const next = { ...group, children }; assertFit(next);
         items = items.map(item => item === group ? next : item);
-      } else items.splice(intent.toIndex, 0, { ...moving, ...(intent.area ? { area: intent.area } : {}) });
+      } else items.splice(resolveTopLevelIndex?.(items) ?? intent.toIndex, 0, { ...moving, ...(intent.area ? { area: intent.area } : {}) });
     } else if (intent.kind === 'group_ungroup') {
       if (item.kind !== 'group') throw new WidgetLayoutMutationErrorV1('widget_group_not_found');
       const at = items.indexOf(item); items.splice(at, 1, ...item.children.map(child => ({ ...child, ...(item.area ? { area: item.area } : {}) })));

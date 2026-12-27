@@ -59,22 +59,19 @@ export function createSessionBoardWidgetActionPortV1(
     let first: SessionBoardGetResultV1 | undefined;
     const items: SessionBoardGetResultV1['items'] = [];
     do {
-      const listed = await action({ actionId: 'session.board.get', input: { sessionId, limit: SESSION_BOARD_GET_MAX_LIMIT_V1, ...(cursor ? { cursor } : {}) }, context: scopedContext, signal });
+      const listed = await action({ actionId: 'session.board.get', includeWidgetItems: true, input: { sessionId, limit: SESSION_BOARD_GET_MAX_LIMIT_V1, ...(cursor ? { cursor } : {}) }, context: scopedContext, signal });
       const refused = ActionExecuteFailureSchema.safeParse(listed);
       if (refused.success) return refused.data;
       const inventory = SessionBoardGetResultV1Schema.safeParse(listed);
       if (!inventory.success || inventory.data.serverId !== surface.serverId || inventory.data.sessionId !== sessionId) return fail('invalid_action_output');
       first ??= inventory.data;
-      const itemIds = inventory.data.items.filter(entry => entry.sourceKind === 'widget').map(entry => entry.itemId);
-      if (itemIds.length) {
-        const full = await action({ actionId: 'session.board.get', input: { sessionId, itemIds }, context: scopedContext, signal });
-        const failed = ActionExecuteFailureSchema.safeParse(full);
-        if (failed.success) return failed.data;
-        const opened = SessionBoardGetResultV1Schema.safeParse(full);
-        if (!opened.success || opened.data.serverId !== surface.serverId || opened.data.sessionId !== sessionId) return fail('invalid_action_output');
-        if (opened.data.items.some(entry => entry.item && !isSessionSurfaceItemIdentityCorrespondingV1(entry.itemId, entry.item))) return fail('invalid_action_output');
-        if (opened.data.incomplete) return fail('widget_surface_incomplete');
-        items.push(...opened.data.items.filter(entry => itemIds.includes(entry.itemId)));
+      for (const entry of inventory.data.items) {
+        if (entry.sourceKind !== 'widget') continue;
+        if (!entry.item) return fail('widget_surface_incomplete');
+        if (entry.item.source.kind !== 'widget' || !isSessionSurfaceItemIdentityCorrespondingV1(entry.itemId, entry.item)) {
+          return fail('invalid_action_output');
+        }
+        items.push(entry);
       }
       if (inventory.data.incomplete && !inventory.data.page.hasNext) return fail('widget_surface_incomplete');
       cursor = inventory.data.page.hasNext ? inventory.data.page.cursor ?? undefined : undefined;

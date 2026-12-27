@@ -53,12 +53,12 @@ async function fixture(candidate: WidgetInstanceV1 = instance, widgetInputs?: Ac
   const effects = { adds: 0, removes: 0 };
   const upserts: SessionBoardItemUpsertInputV1[] = [];
   // This is the sealed transport/persistent-record boundary; schemas and layout reducer remain real.
-  const sessionBoardAction: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input }) => {
+  const sessionBoardAction: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input, includeWidgetItems }) => {
     if (actionId === 'session.board.get') return faults.readRefusal ? denied('session_board_forbidden') : {
       v: 1, serverId: home.serverId, sessionId: 'shared', capabilities: { readTranscript: true, editSessionRecords: !faults.sharedReadOnly },
       layout: { revision: revision(layoutVersion), document }, incomplete: false, page: { hasNext: false, cursor: null },
       items: body ? [{ itemId: instance.id, revision: revision(itemVersion), title: body.title, sourceKind: 'widget',
-        ...(input && typeof input === 'object' && 'itemIds' in input ? { item: body } : {}) }] : [],
+        ...(includeWidgetItems ? { item: body } : {}) }] : [],
     };
     if (actionId === 'session.board.item.upsert') {
       if (faults.addRefusal) return denied('session_board_forbidden');
