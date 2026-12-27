@@ -219,7 +219,10 @@ it.each(forges.flatMap(forge => startPaths.map(path => ({ ...forge, path }))))(
                     id: 'a'.repeat(64), source, repository: { rootPath: '/review-repo' },
                     endpoints: { before: 'base', after: source.locator.headOid },
                     pullRequest: { baseOid: 'base', url },
-                    inventory: { state: 'complete', files: [], reasons: [] },
+                    inventory: { state: 'complete', files: [{
+                        path: 'src/changed.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+                        evidence: { state: 'available', unifiedDiff: '@@ -1 +1 @@\n-before\n+after\n' }, occurrences: [],
+                    }], reasons: [] },
                 }, metadata: { source, sourceKey: 'selected-pr' } };
             },
         });
