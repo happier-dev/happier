@@ -365,7 +365,20 @@ export function parserFlags(root, script, command, entryFunction) {
           flags.add(value.slice(0, -1));
           recognized = true;
         }
+        let loop = node.parent;
+        while (loop && !ts.isForOfStatement(loop)) loop = loop.parent;
+        if (loop && /^(?:process\.argv\.slice\(2\)|argv)$/.test(loop.expression.getText(tree)) && ts.isVariableDeclarationList(loop.initializer)
+          && loop.initializer.declarations[0].name.getText(tree) === receiver.getText(tree)) {
+          flags.add(value.slice(0, -1));
+          recognized = true;
+        }
       }
+    }
+    // A wrapper that hands its arguments to Node itself accepts exactly Node's options.
+    if (ts.isCallExpression(node) && node.arguments[0]?.getText(tree) === 'process.execPath' && node.arguments[1] && ts.isArrayLiteralExpression(node.arguments[1])
+      && node.arguments[1].elements.some((item) => ts.isSpreadElement(item) && item.expression.getText(tree) === 'process.argv.slice(2)')) {
+      for (const flag of process.allowedNodeEnvironmentFlags) flags.add(flag);
+      recognized = true;
     }
     if (ts.isBinaryExpression(node) && literal(node.right)?.startsWith('--')
       && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken].includes(node.operatorToken.kind)) {
