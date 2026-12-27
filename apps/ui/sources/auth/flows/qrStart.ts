@@ -2,6 +2,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { encodeBase64 } from '@/encryption/base64';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { readHomeCertificateConnectionFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 
 /**
  * Explicit enrollment target. Requests are bound to this endpoint once and are never
@@ -19,6 +20,7 @@ export interface QRAuthKeyPair {
 
 export type AuthQrStartResult =
     | Readonly<{ ok: true }>
+    | Readonly<{ ok: false; reason: 'client_certificate'; status: 0; failure: HomeClientCertificateFailure }>
     | Readonly<{
         ok: false;
         reason: 'cancelled' | 'invalid_target' | 'transient' | 'rejected';
@@ -67,9 +69,10 @@ export async function authQRStart(
             return { ok: false, reason: 'transient', status: response.status };
         }
         return { ok: false, reason: 'rejected', status: response.status };
-    } catch {
-        return options.signal?.aborted
-            ? { ok: false, reason: 'cancelled', status: 0 }
-            : { ok: false, reason: 'transient', status: 0 };
+    } catch (error) {
+        if (options.signal?.aborted) return { ok: false, reason: 'cancelled', status: 0 };
+        const failure = readHomeCertificateConnectionFailure(error);
+        if (failure && !failure.retryable) return { ok: false, reason: 'client_certificate', status: 0, failure: { code: failure.code } };
+        return { ok: false, reason: 'transient', status: 0 };
     }
 }

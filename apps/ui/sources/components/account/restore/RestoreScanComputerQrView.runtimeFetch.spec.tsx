@@ -7,6 +7,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import { type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
+import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
 import { buildHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -21,14 +22,21 @@ import { installRestoreScanComputerQrViewCommonModuleMocks } from './restoreScan
 
 const modalAlertAsyncSpy = vi.hoisted(() => vi.fn(async () => {}));
 const confirmSpy = vi.hoisted(() => vi.fn(async () => false));
+const savedCertificate = vi.hoisted(() => ({ address: '', replaced: false }));
 const certificateNative = vi.hoisted(() => {
     const binding = { label: 'Test identity', status: 'available', issuer: null, expiresAt: null, managed: false, locked: false } as const;
     return {
-        async readBinding() { return null; },
-        async prepareBinding(_origin, trial) { return trial ? { status: 'ready', bindingId: trial } : { status: 'unbound' }; },
+        async readBinding(origin) { return origin === savedCertificate.address ? binding : null; },
+        async prepareBinding(origin, trial) {
+            if (trial) return { status: 'ready', bindingId: trial };
+            return origin === savedCertificate.address ? { status: 'ready', bindingId: 'saved' } : { status: 'unbound' };
+        },
         async choose() { return { status: 'selected', binding }; },
         async cancel() {},
-        async commitTrial() { return { status: 'committed', binding, previousBindingId: null }; },
+        async commitTrial(origin) {
+            if (origin === savedCertificate.address) savedCertificate.replaced = true;
+            return { status: 'committed', binding, previousBindingId: null };
+        },
         async removeBinding() { return { status: 'removed', previousBindingId: null }; },
         async startEndpoint() { return { handle: 'qr-trial-listener', port: 49_189, capability: 'local-header' }; },
         async stopEndpoint() {},
@@ -61,7 +69,12 @@ const { RestoreScanComputerQrView } = await import('./RestoreScanComputerQrView'
 import type { HomeQrCertificateRepair } from './RestoreScanComputerQrView';
 
 await initializeAuthRouteRuntimeForTests();
-afterEach(async () => { await standardCleanup(); resetServerFeaturesClientForTests(); });
+afterEach(async () => {
+    await standardCleanup();
+    resetServerFeaturesClientForTests();
+    savedCertificate.address = '';
+    savedCertificate.replaced = false;
+});
 
 function createBoundQrV2Features(overrides?: Parameters<typeof createRootLayoutFeaturesResponse>[0]) {
     const features = createRootLayoutFeaturesResponse(overrides);
@@ -150,6 +163,95 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
             await act(async () => { await repair.retryWithCertificate(candidate); });
             expect(writes).toEqual(['/v2/auth/account/request', '/v1/auth/pairing/request']);
             expect(confirmSpy).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['register', 'wait'] as const)('reports a late %s certificate refusal and finishes with a repaired certificate', async (refusedAt) => {
+        const address = 'https://late-certificate-restore.example.test:8443';
+        const protectedLoopback = 'http://127.0.0.1:49189';
+        savedCertificate.address = address;
+        const homeDescriptor = {
+            v: 1, homeServerIdentityId: 'srv_late_certificate', canonicalServerUrl: address, revision: 1,
+            endpoints: [{ kind: 'https', url: address }],
+        } satisfies HomeQrInviteV2['home'];
+        const invite = {
+            v: 2, intent: 'home_device', direction: 'trusted_home_displays', pairId: 'pair_first',
+            home: homeDescriptor, qrSecretBase64Url: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc',
+            issuedAtMs: Date.now() - 1_000, expiresAtMs: Date.now() + 60_000,
+        } satisfies HomeQrInviteV2;
+        const newInvite = { ...invite, pairId: 'pair_new' };
+        let refusals = 0;
+        const boundPairs: string[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/features') {
+                return Response.json({
+                    ...createBoundQrV2Features({
+                        capabilities: { serverIdentity: { serverIdentityId: url.origin === protectedLoopback
+                            ? homeDescriptor.homeServerIdentityId : 'srv_retained' } },
+                    }),
+                    ...(url.origin === protectedLoopback ? { homeConnectionDescriptor: homeDescriptor } : {}),
+                });
+            }
+            if (url.origin !== protectedLoopback) return new Response(null, { status: 404 });
+            if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
+            const body = JSON.parse(String(init?.body)) as { pairId?: string; publicKey: string };
+            if (url.pathname === '/v1/auth/pairing/request') {
+                const pairId = body.pairId!;
+                if (boundPairs.includes(pairId)) return Response.json({ error: 'already_requested' }, { status: 409 });
+                boundPairs.push(pairId);
+                return Response.json({ state: 'requested' });
+            }
+            if (url.pathname === '/v2/auth/account/request') {
+                if (!savedCertificate.replaced && (body.pairId ? refusedAt === 'wait' : refusedAt === 'register')) {
+                    refusals += 1;
+                    return new Response(null, { status: 502, headers: {
+                        'x-happier-home-client-certificate-failure': 'client_certificate_rejected',
+                    } });
+                }
+                if (!body.pairId) return Response.json({});
+                const requestedInvite = body.pairId === newInvite.pairId ? newInvite : invite;
+                return Response.json(await makeAuthorizedHomeQrResponseForTests(requestedInvite, body.publicKey, 'late-qr-fixture-token'));
+            }
+            return new Response(null, { status: 404 });
+        });
+        const home = await upsertAndActivateServer({ serverUrl: 'https://retained-before-late-refusal.example.test', source: 'manual', scope: 'device' });
+        expect((await getServerFeaturesSnapshot({ serverId: home.id, force: true })).status).toBe('ready');
+        const captureRepair = vi.fn((_repair: HomeQrCertificateRepair) => null);
+        const onCredentials = vi.fn(async () => {});
+        const view = (code: HomeQrInviteV2) => <InjectedAuthProvider credentials={null}>
+            <RestoreScanComputerQrView entryIntent="add_home" initialPairingLink={buildHomeQrInviteDeepLink({ invite: code })}
+                expectedHomeServerIdentityId={homeDescriptor.homeServerIdentityId} onCredentials={onCredentials} renderCertificateRepair={captureRepair} />
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(view(invite));
+        try {
+            await vi.waitFor(() => expect(refusals).toBeGreaterThan(0));
+            await vi.waitFor(() => expect(captureRepair).toHaveBeenCalledWith(expect.objectContaining({
+                address, failure: { code: 'client_certificate_rejected' },
+            })));
+            expect(refusals).toBe(1);
+            expect(onCredentials).not.toHaveBeenCalled();
+            const repair = captureRepair.mock.lastCall?.[0];
+            if (!repair) throw new Error('Expected retained certificate repair');
+            const selection = createHomeClientCertificateSelection({
+                origin: address, native: certificateNative, nextAttemptId: () => 'late-qr-trial', mode: 'connect',
+            });
+            expect(await selection.choose()).toBe('selected');
+            const candidate = selection.takeCertificateAttempt();
+            if (!candidate) throw new Error('Expected selected trial');
+            await act(async () => { await repair.retryWithCertificate(candidate); });
+            if (refusedAt === 'wait') {
+                await vi.waitFor(() => expect(screen.findByTestId('restore-enrollment-scan-new')).not.toBeNull());
+                await screen.pressByTestIdAsync('restore-enrollment-scan-new');
+                await screen.update(view(newInvite));
+            }
+            await vi.waitFor(() => expect(onCredentials).toHaveBeenCalledWith({
+                homeServerIdentityId: homeDescriptor.homeServerIdentityId, credentials: { token: 'late-qr-fixture-token' },
+            }));
+            expect(onCredentials).toHaveBeenCalledTimes(1);
+            expect(boundPairs).toEqual(refusedAt === 'wait' ? [invite.pairId, newInvite.pairId] : [invite.pairId]);
         } finally {
             await screen.unmount();
         }

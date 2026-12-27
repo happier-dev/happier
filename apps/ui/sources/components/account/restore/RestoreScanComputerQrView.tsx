@@ -80,7 +80,7 @@ import {
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { cancelHomeClientCertificateAttempt, commitVerifiedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
-import type { HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
+import type { HomeClientCertificateFailure, HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { readActiveHomeTransport } from '@/sync/domains/server/serverRuntime';
 import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFeaturesProbeRetryability';
@@ -695,9 +695,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     },
                 });
             };
-            const repairFromFeatures = (transport: HomeQrEnrollmentTarget, snapshot: ServerFeaturesSnapshot) => {
+            const repairAtTarget = (transport: HomeQrEnrollmentTarget, failure: HomeClientCertificateFailure | undefined) => {
                 const destination = transport.authenticatedCredentialDestination;
-                const failure = readServerFeaturesCertificateFailure(snapshot);
                 if (!failure || destination?.kind !== 'https' || !resolveHomeClientCertificateOrigin(destination.applicationUrl)) {
                     return false;
                 }
@@ -760,7 +759,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                             force: retry,
                         });
                         if (!isCurrentAttempt(attempt.id)) return;
-                        if (repairFromFeatures(approvalTarget, targetFeatureSnapshot)) return;
+                        if (repairAtTarget(approvalTarget, readServerFeaturesCertificateFailure(targetFeatureSnapshot))) return;
                         if (targetFeatureSnapshot.status === 'error') {
                             publishTerminalResult(targetFeatureSnapshot.reason === 'identity_conflict'
                                 ? 'wrong_target'
@@ -966,7 +965,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     });
                     if (!isCurrentAttempt(attempt.id)) return;
 
-                    if (repairFromFeatures(target, targetFeatureSnapshot)) return;
+                    if (repairAtTarget(target, readServerFeaturesCertificateFailure(targetFeatureSnapshot))) return;
                     if (isServerFeaturesProbeRetryable(targetFeatureSnapshot)) {
                         featureProbeFailureCount += 1;
                         if (featureProbeFailureCount === 1) retainContactRetry();
@@ -1037,6 +1036,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     if (!isCurrentAttempt(attempt.id)) return;
                     if (startResult.ok) break;
                     if (startResult.reason === 'cancelled') return;
+                    if (startResult.reason === 'client_certificate' && repairAtTarget(target, startResult.failure)) return;
                     if (startResult.reason !== 'transient') {
                         publishTerminalResult('invalid_request');
                         return;
@@ -1187,6 +1187,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     if (result.reason === 'cancelled') {
                         return;
                     }
+                    if (result.reason === 'client_certificate' && repairAtTarget(target, result.failure)) return;
                     if (result.reason === 'expired') {
                         publishTerminalResult('expired');
                     } else if (result.reason === NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE) {

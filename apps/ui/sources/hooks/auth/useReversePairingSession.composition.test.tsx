@@ -59,9 +59,15 @@ describe('requester-displayed Home QR role composition', () => {
         boundary.probe.mockReset();
     });
 
-    it.each(['tokenOnly', 'dataKey'] as const)(
-        'keeps a credentialless requester QR live while a second authenticated client starts and completes %s material',
-        async (materialKind) => {
+    it.each([
+        { materialKind: 'tokenOnly', refusedAt: null },
+        { materialKind: 'dataKey', refusedAt: null },
+        { materialKind: 'tokenOnly', refusedAt: 'register' },
+        { materialKind: 'tokenOnly', refusedAt: 'wait' },
+        { materialKind: 'tokenOnly', refusedAt: 'server_trust_wait' },
+    ] as const)(
+        'completes $materialKind requester QR with gateway refusal at $refusedAt',
+        async ({ materialKind, refusedAt }) => {
         vi.useFakeTimers({ now: new Date('2026-09-06T12:00:00.000Z') });
         vi.spyOn(Math, 'random').mockReturnValue(0);
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `reverse_qr_composition_${Date.now()}`;
@@ -72,6 +78,7 @@ describe('requester-displayed Home QR role composition', () => {
         const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
         const { pairingStart, pairingStatus } = await import('@/sync/api/account/apiPairingAuth');
         const { useReversePairingSession } = await import('./useReversePairingSession');
+        const { HomeClientCertificateTransportError } = await import('@/sync/runtime/homeClientCertificates/types');
 
         const homeA = await profiles.upsertServerProfile({ serverUrl: 'https://home-a.test', source: 'manual' });
         await profiles.setActiveServerId(homeA.id);
@@ -108,9 +115,14 @@ describe('requester-displayed Home QR role composition', () => {
         } | null = null;
         let authorizedResponse: Record<string, unknown> | null = null;
         let authorizationReadAtMs = 0;
+        let registerCount = 0;
+        let repaired = false;
+        let refusedPolls = 0;
         boundary.fetch.mockImplementation(async (path: string, init?: RequestInit, options?: { includeAuth?: boolean }) => {
             const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
             if (path === '/v2/auth/account/request' && !('pairId' in body)) {
+                registerCount += 1;
+                if (refusedAt === 'register' && !repaired) throw new HomeClientCertificateTransportError('client_certificate_rejected');
                 return json(200, { state: 'requested' });
             }
             if (path === '/v1/auth/pairing/start') {
@@ -153,6 +165,14 @@ describe('requester-displayed Home QR role composition', () => {
                 });
             }
             if (path === '/v2/auth/account/request' && 'pairId' in body) {
+                if (refusedAt === 'wait' && !repaired) {
+                    refusedPolls += 1;
+                    throw new HomeClientCertificateTransportError('client_certificate_expired');
+                }
+                if (refusedAt === 'server_trust_wait' && refusedPolls === 0) {
+                    refusedPolls += 1;
+                    throw new HomeClientCertificateTransportError('server_certificate_untrusted');
+                }
                 if (authorizedResponse) authorizationReadAtMs = Date.now();
                 return json(200, authorizedResponse ?? { state: 'requested' });
             }
@@ -163,35 +183,58 @@ describe('requester-displayed Home QR role composition', () => {
             enabled: true,
             targetProfileId: homeB.id,
         }));
+        if (refusedAt === 'register') {
+            await vi.waitFor(() => expect(hook.getCurrent().presentation).toMatchObject({
+                phase: 'target_failure', certificateFailure: { code: 'client_certificate_rejected' },
+            }));
+            repaired = true;
+            await act(async () => { void hook.getCurrent().start(); });
+        }
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
         expect(pairingRow).toBeNull();
         expect(hook.getCurrent().canCancel).toBe(true);
         expect(profiles.getActiveServerSnapshot().serverId).toBe(homeA.id);
 
-        const ready = hook.getCurrent().presentation;
-        if (ready.phase !== 'ready') throw new Error('Expected requester invite');
-        const qrSecret = decodeBase64(ready.invite.qrSecretBase64Url, 'base64url');
         const scannerTransport = await resolveHomeEnrollmentTransport(descriptor);
         if (!scannerTransport.ok) throw new Error('Expected HTTPS enrollment transport');
         const scannerTarget = { ...scannerTransport.transport, serverId: homeB.id };
 
-        await expect(pairingStart({
-            direction: 'requester_displays',
-            pairId: ready.invite.pairId,
-            expiresAtMs: ready.invite.expiresAtMs,
-            secretHash: encodeBase64(deriveHomeQrRendezvousVerifierV2(qrSecret), 'base64url'),
-        }, scannerTarget)).resolves.toEqual({
-            ok: true,
-            data: {
+        async function scanReadyCode() {
+            const ready = hook.getCurrent().presentation;
+            if (ready.phase !== 'ready') throw new Error('Expected requester invite');
+            const qrSecret = decodeBase64(ready.invite.qrSecretBase64Url, 'base64url');
+            await expect(pairingStart({
+                direction: 'requester_displays',
                 pairId: ready.invite.pairId,
-                expiresAt: new Date(ready.invite.expiresAtMs).toISOString(),
-            },
-        });
+                expiresAtMs: ready.invite.expiresAtMs,
+                secretHash: encodeBase64(deriveHomeQrRendezvousVerifierV2(qrSecret), 'base64url'),
+            }, scannerTarget)).resolves.toEqual({
+                ok: true,
+                data: {
+                    pairId: ready.invite.pairId,
+                    expiresAt: new Date(ready.invite.expiresAtMs).toISOString(),
+                },
+            });
 
-        await act(async () => {
-            await vi.advanceTimersByTimeAsync(1_000);
-        });
-        await vi.waitFor(() => expect(pairingRow?.request).not.toBeNull());
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+            await vi.waitFor(() => expect(pairingRow?.request).not.toBeNull());
+            return ready;
+        }
+
+        let ready = await scanReadyCode();
+        if (refusedAt === 'wait') {
+            await vi.waitFor(() => expect(hook.getCurrent().presentation).toMatchObject({
+                phase: 'target_failure', certificateFailure: { code: 'client_certificate_expired' },
+            }));
+            expect(refusedPolls).toBe(1);
+            const firstPairId = ready.invite.pairId;
+            repaired = true;
+            pairingRow = null;
+            await act(async () => { void hook.getCurrent().start(); });
+            await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
+            ready = await scanReadyCode();
+            expect(ready.invite.pairId).not.toBe(firstPairId);
+        }
         expect(hook.getCurrent().presentation.phase).toBe('ready');
         expect(hook.getCurrent().canCancel).toBe(true);
 
@@ -223,6 +266,8 @@ describe('requester-displayed Home QR role composition', () => {
             await vi.advanceTimersByTimeAsync(1_000);
         });
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('succeeded'));
+        expect(registerCount).toBe(refusedAt === 'register' || refusedAt === 'wait' ? 2 : 1);
+        if (refusedAt === 'server_trust_wait') expect(refusedPolls).toBe(1);
 
         expect(hook.getCurrent().canCancel).toBe(false);
         expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, {

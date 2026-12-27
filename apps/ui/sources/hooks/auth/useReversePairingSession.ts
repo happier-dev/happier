@@ -286,6 +286,10 @@ export function useReversePairingSession(params: Readonly<{
             const started = await authQRStart(keypair, target, { signal: attempt.controller.signal });
             if (!isCurrent(attempt)) return;
             if (!started.ok) {
+                if (started.reason === 'client_certificate') {
+                    publish(attempt, { phase: 'target_failure', reason: 'network', certificateFailure: started.failure, descriptor });
+                    return;
+                }
                 publish(attempt, {
                     phase: started.reason === 'transient' ? 'retryable_error' : 'invalid',
                     descriptor,
@@ -373,7 +377,9 @@ export function useReversePairingSession(params: Readonly<{
             });
             if (!isCurrent(attempt)) return;
             if (!result.ok) {
-                if (result.reason === 'expired') {
+                if (result.reason === 'client_certificate') {
+                    publish(attempt, { phase: 'target_failure', reason: 'network', certificateFailure: result.failure, descriptor });
+                } else if (result.reason === 'expired') {
                     // An early server refusal keeps the explicit recovery instead of registering in a loop.
                     publish(attempt, { phase: 'expired', descriptor, renew: Date.now() >= expiresAtMs });
                 } else if (result.reason === NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE || result.reason === 'update_required') {

@@ -20,6 +20,7 @@ import {
 import { trackAuthEnrollmentTransientRetry } from '@/track';
 import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
 import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
+import { readHomeCertificateConnectionFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 
 export type { AuthCredentials } from '@/auth/storage/tokenStorage';
 export type { HomeQrEnrollmentTarget } from './qrStart';
@@ -37,7 +38,8 @@ export type AuthQrWaitTerminalReason =
 
 export type AuthQrWaitResult =
     | Readonly<{ ok: true; credentials: AuthCredentials; homeServerIdentityId: string | null }>
-    | Readonly<{ ok: false; reason: AuthQrWaitTerminalReason }>;
+    | Readonly<{ ok: false; reason: AuthQrWaitTerminalReason }>
+    | Readonly<{ ok: false; reason: 'client_certificate'; failure: HomeClientCertificateFailure }>;
 
 export type AuthQrWaitOptions = Readonly<{
     onProgress?: (dots: number) => void;
@@ -304,6 +306,8 @@ export async function authQRWait(
             if (signal?.aborted || shouldCancel?.()) return terminal('cancelled');
             if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) return terminal('expired');
             if (error instanceof NativeCryptoWorkerUnavailableError) return terminal(error.code);
+            const failure = readHomeCertificateConnectionFailure(error);
+            if (failure && !failure.retryable) return { ok: false, reason: 'client_certificate', failure: { code: failure.code } };
             // Polling is long-lived; transport failures must not discard an otherwise
             // valid pairing. Payload-level problems above return terminal results
             // directly instead of throwing.
