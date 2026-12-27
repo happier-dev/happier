@@ -30,7 +30,7 @@ export function readOpenSshSignInFailure(diagnostic: string, login?: Readonly<{
     if (!diagnostic.split('\n').some(line => line.startsWith(prefix)
       && /^Permission denied \([\w@.,+-]+\)\.$/u.test(line.slice(prefix.length).trimEnd()))) return;
     if (login.mode === 'password') code = 'ssh_password_authentication_failed';
-    else if (login.mode === 'keyFile') code = 'native_ssh_key_authentication_failed';
+    else if (login.mode === 'keyFile' || login.mode === 'agent') code = 'native_ssh_key_authentication_failed';
     else return;
   } else {
     return;

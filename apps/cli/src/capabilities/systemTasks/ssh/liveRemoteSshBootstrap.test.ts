@@ -385,14 +385,15 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     expect(command).not.toContain('$HOME/.happier/cli');
   });
 
-  it('settles a refused SSH key with a typed task failure and no native output', async () => {
+  it.each([['key file', { auth: 'keyfile', identityFile: '/test/identity' }], ['SSH agent', { auth: 'agent' }]] as const)(
+    'settles a refused key of a %s with a typed task failure and no native output', async (_source, signIn) => {
     const previousImplementation = spawnSync.getMockImplementation()!;
     spawnSync.mockImplementation((command: string, args: readonly string[] = []) => command === 'ssh'
       ? { status: 255, stdout: '', stderr: 'private native diagnostic\ntester@example.test: Permission denied (publickey).\n' }
       : previousImplementation(command, args));
     const runner = createSystemTasksRunner({ kinds: { bootstrap: createLiveRemoteSshBootstrapTaskKind() } });
     const task = await runner.start({ taskId: 'refused-key', kind: 'bootstrap', params: {
-      ssh: { target: 'tester@example.test', auth: 'keyfile', identityFile: '/test/identity' },
+      ssh: { target: 'tester@example.test', ...signIn },
       relay: { relayUrl: 'https://relay.example.test' }, knownHostsMode: 'system', serviceMode: 'none',
     } });
     const result = await runner.wait(task);
