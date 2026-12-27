@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 
+import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { StoredApprovedPluginManifest } from '@/plugins/store/registry/generationStore';
 import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/paths';
 import type { PluginStateRecord } from '@/plugins/store/state';
@@ -53,10 +54,15 @@ export async function resolveInstalledPluginSource(params: Readonly<{
   // Preserve standalone JSON-manifest overrides and resolve managed artifacts
   // from their materialized installation, not their acquisition locator.
   const defaultManifestPath = resolve(record.source.locator, PLUGIN_MANIFEST_RELATIVE_PATH);
+  const installedPath = record.install.installedPath;
+  const manifestPath = record.source.manifestPath;
   const locator = record.install.mode === 'managed_install'
-    ? record.install.installedPath
-    : record.source.manifestPath && record.source.manifestPath !== defaultManifestPath
-      ? record.source.manifestPath
+    ? record.source.kind === 'path' && installedPath && manifestPath
+      && isCanonicalAbsolutePathInsideRoot(installedPath, manifestPath)
+      ? manifestPath
+      : installedPath
+    : manifestPath && manifestPath !== defaultManifestPath
+      ? manifestPath
       : record.source.locator;
   if (typeof locator !== 'string' || locator.trim().length === 0) {
     return {
