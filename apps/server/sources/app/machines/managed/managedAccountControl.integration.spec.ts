@@ -880,6 +880,72 @@ describe('Account-owned managed control without a controller', () => {
         } finally { await app.close(); }
     });
 
+    it.each(['move', 'clear'] as const)('closes the requester’s pending sign-in after a controller %s', async change => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const host = await securityMachine(owner.id);
+        const controller = { machineId: host.id, installationId: host.installationId! };
+        const target = await securityRow(owner.id, host);
+        const otherComputer = await securityRow(owner.id, host);
+        const otherRequester = await securityRow(owner.id, host);
+        await db.managedMachine.updateMany({ where: { id: { in: [target.id, otherComputer.id] } },
+            data: { admittedInput: { enrollmentAccountId: requester.id } } });
+        const destination = change === 'move' ? await securityMachine(owner.id) : null;
+        const nextController = destination ? { machineId: destination.id, installationId: destination.installationId! } : null;
+        const app = await securityServer();
+        const report = (row: typeof target, accountId: string, operationId: string, state: 'pending' | 'answered') => app.inject({
+            method: 'POST', url: '/v1/machines/managed/controller/report',
+            headers: { ...signedHeaders(accountId, host.id, 'machines.managed.acquire', row.admittedActionRequestId), 'x-custodian': owner.id },
+            payload: { homeId, managedId: row.id, expectedIntentRevision: row.intentRevision, requestId: row.admittedActionRequestId,
+                controller, signInOccurrence: { operationId, taskId: operationId, promptKind: 'auth.approveRemoteProvisioning', state } },
+        });
+        const readPending = async (accountId: string) => {
+            const response = await app.inject({ method: 'GET', url: '/v1/machines/managed/sign-in-occurrences',
+                headers: { 'x-user': accountId, 'x-kind': 'account' } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().occurrences;
+        };
+        const update = (expectedIntentRevision: number, binding: typeof nextController) => {
+            const action = 'machines.managed.controller.update';
+            const requestId = randomUUID();
+            return app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control',
+                headers: binding ? signedHeaders(owner.id, binding.machineId, action, requestId) : { 'x-user': owner.id, 'x-kind': 'account' },
+                payload: { action, requestId, input: { homeId, managedId: target.id,
+                    expectedIntentRevision, controller: binding, reviewedPendingEffects: true } } });
+        };
+        const operationId = randomUUID();
+        try {
+            for (const [row, accountId, id] of [
+                [target, requester.id, operationId],
+                [otherComputer, requester.id, randomUUID()],
+                [otherRequester, owner.id, randomUUID()],
+            ] as const) {
+                const pending = await report(row, accountId, id, 'pending');
+                expect(pending.statusCode, pending.body).toBe(200);
+            }
+            const requesterPrompts = await readPending(requester.id);
+            const ownerPrompts = await readPending(owner.id);
+            expect(requesterPrompts).toEqual([
+                expect.objectContaining({ managedId: target.id, operationId }),
+                expect.objectContaining({ managedId: otherComputer.id }),
+            ]);
+            expect(ownerPrompts).toEqual([expect.objectContaining({ managedId: otherRequester.id })]);
+
+            const unchanged = await update(target.intentRevision, controller);
+            expect(unchanged.statusCode, unchanged.body).toBe(200);
+            expect(await readPending(requester.id)).toEqual(requesterPrompts);
+
+            const changed = await update(unchanged.json().machine.intentRevision, nextController);
+            expect(changed.statusCode, changed.body).toBe(200);
+            expect(changed.json().machine.controller ?? null).toEqual(nextController);
+            const formerController = await report(target, requester.id, operationId, 'answered');
+            expect(formerController.statusCode, formerController.body).toBe(403);
+            expect(formerController.json()).toEqual({ code: 'permission_denied' });
+            expect(await readPending(requester.id)).toEqual([requesterPrompts[1]]);
+            expect(await readPending(owner.id)).toEqual(ownerPrompts);
+        } finally { await app.close(); }
+    });
+
     it.each(['submit-intent', 'submit', 'report', 'create-bootstrap-credential'])('refuses stranger-signed %s without changing the row or creating a credential', async path => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });

@@ -53,6 +53,7 @@ import {
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey, type StoredManagedAdmission,
 } from "./managedRows";
 import { mayControlManagedMachineInTx } from './managedWakeBinding';
+import { cancelPendingManagedMachineSignInOccurrencesInTx } from './managedSignInOccurrence';
 import { readHostedNativeTarget, settleActiveHostedSandboxLeaseForMachineInTx } from './hostedMachineCleanup';
 import { openMadeComputerCredentialInTx } from './madeComputerCredential';
 import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isFundedHostedMachine, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readStoredOpaquePresetLaunch } from './managedMachineProjection';
@@ -570,6 +571,10 @@ export async function admitManagedControl(params: Readonly<{
             await revokePendingManagedPairingInTx(tx, row);
         }
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+        if (request.action === 'machines.managed.controller.update'
+            && !sameManagedInput(controller, readManagedController(current))) {
+            await cancelPendingManagedMachineSignInOccurrencesInTx(tx, row);
+        }
         await invalidateManagedMachineInTx(tx, row);
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
         if (!params.admittedCreationRecovery

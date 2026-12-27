@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 
-import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from '@/app/changes/markAccountChanged';
+import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountChangesBatch } from '@/app/changes/markAccountChanged';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import {
     MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1,
     ManagedMachineSignInOccurrenceV1Schema, type ManagedMachineSignInOccurrenceReportV1,
@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { acceptsManagedMachineSignInTx } from './managedInstallation';
 import { hasBoundManagedLifecycle, ManagedMachineError, readManagedEnrollmentAccountId, readManagedMachineInTx,
-    requireCurrentManagedMachineInTx, sameManagedInput, readManagedController, readManagedCurrentRequestId } from './managedRows';
+    requireCurrentManagedMachineInTx, sameManagedInput, readManagedController, readManagedCurrentRequestId, type StoredManagedMachine } from './managedRows';
 
 /** The existing Account change row is the requester-only operation projection. */
 export async function reportManagedMachineSignInOccurrence(input: ManagedMachineSignInOccurrenceReportV1,
@@ -50,11 +50,29 @@ export async function reportManagedMachineSignInOccurrence(input: ManagedMachine
     });
 }
 
+function pendingSignInOccurrencesWhere(accountId: string) {
+    return { accountId, kind: 'account', entityId: { startsWith: MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1 },
+        hint: jsonPathEquals(['state'], 'pending') } as const;
+}
+
+/** Controller changes already hold the requester's Account publication lock. */
+export async function cancelPendingManagedMachineSignInOccurrencesInTx(tx: Tx,
+    row: Pick<StoredManagedMachine, 'id' | 'admittedInput' | 'custodianAccountId'>): Promise<void> {
+    const accountId = readManagedEnrollmentAccountId(row);
+    const rows = await tx.accountChange.findMany({
+        where: { ...pendingSignInOccurrencesWhere(accountId), AND: { hint: jsonPathEquals(['managedId'], row.id) } },
+        select: { entityId: true, hint: true },
+    });
+    await markAccountChangesBatch(tx, rows.flatMap(({ entityId, hint }) => {
+        const occurrence = ManagedMachineSignInOccurrenceV1Schema.safeParse(hint);
+        return occurrence.success ? [{ accountIds: [accountId], entityId, hint: { ...occurrence.data, state: 'cancelled' } }] : [];
+    }));
+}
+
 /** First observation and reconnection read the same projection that the Account feed pushes. */
 export async function listPendingManagedMachineSignInOccurrences(accountId: string) {
     const rows = await db.accountChange.findMany({
-        where: { accountId, kind: 'account', entityId: { startsWith: MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1 },
-            hint: jsonPathEquals(['state'], 'pending') },
+        where: pendingSignInOccurrencesWhere(accountId),
         orderBy: { cursor: 'asc' },
         select: { hint: true },
     });
