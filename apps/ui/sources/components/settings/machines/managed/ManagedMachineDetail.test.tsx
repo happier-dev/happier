@@ -2282,6 +2282,57 @@ describe('managed Machine detail', () => {
             expect(row?.props).toMatchObject({ subtitle: command, copy: command });
         } finally { await screen.unmount(); resetRemoteHostCatalogSnapshotsForTests(); }
     });
+    it.each([
+        { intent: 'delete', afterMs: undefined },
+        { intent: 'stop', afterMs: undefined },
+        { intent: 'suspend', afterMs: undefined },
+        { intent: 'delete', afterMs: 60_000 },
+    ] as const)('shows the archived Session’s Keep rule on compact Machine detail ($intent, $afterMs)', async ({ intent, afterMs }) => {
+        device.phone = true;
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-archived-session-policy.test', scope: 'tab' });
+        const homeId = 'srv_managed_archived_session_policy';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+        const launch = { provider, schemaVersion: 1, name: 'Session computer', choices: {} };
+        const effect = intent === 'suspend' ? 'stop' : intent;
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        // The Home projects the ended creation scope into the machine's effective retention on this read.
+        const retention = { kind: 'unused', effect, afterMs: afterMs ?? 0 } as const;
+        const machine = ManagedMachineFullV1Schema.parse({ id: 'archived-session-policy', homeId, custodianAccountId: 'owner', launch, controller,
+            allocation: 'bound', creationState: 'active', resource: { contributionRef: provider, schemaVersion: 1, value: {} },
+            desired: 'start', desiredWhen: 'now', intentRevision: 2, retention, wakeOnAcceptedMessage: false,
+            creationScopeRetention: { effect, source: { kind: 'session', sessionId: 'archived-session' }, endedAt: 10, afterMs },
+            reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' },
+                prerequisites: [], retentionCapabilities: { supportedIntents: ['start', intent] }, retention, wakeOnAcceptedMessage: false } });
+        const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: controller.machineId,
+            installationId: controller.installationId, updatedAt: Date.now() })]);
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            const qualification = staticRetentionQualification(machine, url, init, ['start', intent]);
+            if (qualification) return qualification;
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: createAccountTokenForTests('owner', { currentAccount: true }) }}>
+            <ModalProvider><ManagedMachineDetail managedId={machine.id} serverId={target.id}
+                executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} /></ModalProvider>
+        </InjectedAuthProvider>);
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.tree.findByType(ManagedMachinePolicySection).props.compactSummary).toBeDefined();
+            });
+            const row = screen.tree.findAllByType(Item).find(item => item.props.testID === 'managed-machine.policy.whenUnused');
+            const expected = afterMs === 60_000 ? t('managedRetention.deleteAfterUnused', { duration: t('managedRetention.minutes', { count: 1 }) })
+                : intent === 'suspend' ? `${t('actionPresentation.options.suspend')} ·\u00a0${t('actionPresentation.options.afterIdle')}`
+                    : t(intent === 'delete' ? 'managedRetention.scopeRuleDeleteIdle' : 'managedRetention.scopeRuleStopIdle', { name: launch.name });
+            expect(row?.props.subtitle?.split('\n')[0]).toBe(expected);
+        } finally { await screen.unmount(); }
+    });
     it('retains the authored deadline after a policy conflict and retries against the refreshed revision', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-policy-conflict.test', scope: 'tab' });

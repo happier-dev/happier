@@ -26,7 +26,7 @@ import { t } from '@/text';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 import { ManagedScopeRuleRow } from './ManagedMachineDetailSections';
-import { formatRetentionDuration } from './managedRetentionPresentation';
+import { describeRetention, formatRetentionDuration } from './managedRetentionPresentation';
 import { useManagedCreationScopeBirth } from './useManagedCreationScopeBirth';
 
 /** The machine's Home retention owner supplies the choice; birth supplies its source. */
@@ -79,16 +79,11 @@ function describeScopeRule(
   rule: ManagedCreationScopeRule,
   name: string,
 ): string {
-  const duration =
-    rule.afterMs === undefined ? null : formatRetentionDuration(rule.afterMs);
-  const effect =
-    rule.effect === 'stop'
-      ? duration
-        ? t('managedRetention.scopeRuleStop', { name, duration })
-        : t('managedRetention.scopeRuleStopIdle', { name })
-      : duration
-        ? t('managedRetention.scopeRuleDelete', { name, duration })
-        : t('managedRetention.scopeRuleDeleteIdle', { name });
+  const effect = rule.afterMs === undefined
+    ? describeRetention({ kind: 'unused', effect: rule.effect, afterMs: 0 }, undefined, 'stop', name)
+    : t(rule.effect === 'stop' ? 'managedRetention.scopeRuleStop' : 'managedRetention.scopeRuleDelete', {
+        name, duration: formatRetentionDuration(rule.afterMs),
+      });
   // While its run waits the row leads with that; the chosen-at-creation note would only repeat history.
   return rule.waiting
     ? effect

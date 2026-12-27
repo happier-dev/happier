@@ -1106,7 +1106,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     { tag: 'ManagedMachineSections.scopePolicy' }); }} />}
         {/* A resource confirmed gone, one that can't start again, or a creation canceled has nothing left to keep; its state row says what remains. */}
         {attached || resourceEnded || hoursGone || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={keptDescription} keep={keep} readOnly={!canManage}
-            compactSummary={compact ? { summary: describeRetention(policy.retention, undefined, parking),
+            compactSummary={compact ? { summary: describeRetention(policy.retention, undefined, parking, machineName),
                 onPress: () => {
                     closeKeepSheet();
                     keepSheetRef.current = showManagedKeepSheet(keepChannel, 'managed-machine.policy-sheet');

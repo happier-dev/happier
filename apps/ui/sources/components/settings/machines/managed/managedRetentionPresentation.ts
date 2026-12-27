@@ -110,9 +110,13 @@ export function describeRetention(
   retention: RetentionV1,
   formatTime: (at: number) => string = formatAsOfTime,
   parking: RetentionParking = 'stop',
+  machineName?: string,
 ): string {
   return describeSharedRetention(retention, { formatTime, parking, durationLabels: durationLabels(), labels: {
     untilDelete: t('managedRetention.untilDelete'),
+    whenIdle: intent => machineName !== undefined && intent !== 'suspend'
+      ? t(intent === 'delete' ? 'managedRetention.scopeRuleDeleteIdle' : 'managedRetention.scopeRuleStopIdle', { name: machineName })
+      : joinHappierFacts(t(`actionPresentation.options.${intent}`), t('actionPresentation.options.afterIdle')),
     deleteAfterUnused: duration => t('managedRetention.deleteAfterUnused', { duration }),
     stopAfterUnused: duration => t('managedRetention.stopAfterUnused', { duration }),
     suspendAfterUnused: duration => t('managedRetention.suspendAfterUnused', { duration }),
