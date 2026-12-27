@@ -220,11 +220,11 @@ async function confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(
         credentialIsCurrent: boolean;
         now: Date;
     }>,
-): Promise<void> {
+): Promise<boolean> {
     if (
         params.providerConfirmedAt !== null
         || !params.credentialIsCurrent
-    ) return;
+    ) return false;
     const pendingAttachment = {
         automation: { accountId: params.accountId, deletedAt: null },
         kind: "pluginEvent" as const,
@@ -233,17 +233,18 @@ async function confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(
         webhookEndpointId: params.endpointId,
     };
     if (params.providerRepositoryHookId !== null) {
-        if (params.githubHookId !== params.providerRepositoryHookId) return;
+        if (params.githubHookId !== params.providerRepositoryHookId) return false;
     } else if (await tx.automationTrigger.findFirst({ where: pendingAttachment, select: { id: true } })) {
         // A push trigger is still waiting for a conclusive registration response.
-        return;
+        return false;
     }
     const confirmed = await tx.pluginWebhookEndpoint.updateMany({
         where: { id: params.endpointId, providerConfirmedAt: null,
             providerRepositoryHookId: params.providerRepositoryHookId },
         data: { providerConfirmedAt: params.now },
     });
-    if (confirmed.count !== 1 || params.providerRepositoryHookId === null) return;
+    if (confirmed.count !== 1) return false;
+    if (params.providerRepositoryHookId === null) return true;
     const promoted = await tx.automationTrigger.updateMany({
         where: pendingAttachment,
         data: { observationTransport: "durablePush",
@@ -256,6 +257,7 @@ async function confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(
     if (promoted.count > 0) await ensureAutomationEventCatalogStateTx({
         tx, accountId: params.accountId, projectionChanged: true,
     });
+    return true;
 }
 
 function resolveVerifiedWebhookCredential(params: Readonly<{
@@ -443,7 +445,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 select: { id: true },
             });
             if (duplicate) {
-                if (stored) await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
+                if (stored && await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
                     endpointId: endpoint.id,
                     providerConfirmedAt: endpoint.providerConfirmedAt,
                     providerRepositoryHookId: endpoint.providerRepositoryHookId,
@@ -451,7 +453,9 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     accountId: endpoint.accountId,
                     credentialIsCurrent: credential.current,
                     now,
-                });
+                })) {
+                    await markPluginWebhookAccountChangedInTxV1(tx, { accountId: endpoint.accountId, pluginId: endpoint.pluginId });
+                }
                 return { kind: "duplicate", deliveryId: duplicate.id };
             }
 
@@ -662,6 +666,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 select: {
                     id: true,
                     accountId: true,
+                    pluginId: true,
                     revision: true,
                     providerConfirmedAt: true,
                     providerRepositoryHookId: true,
@@ -676,7 +681,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     },
                 },
             });
-            if (!endpoint || endpoint.accountId === null || (params.verifierKind === "github_hmac_sha256_v1" && endpoint.providerRepositoryHookId !== null
+            if (!endpoint || endpoint.accountId === null || endpoint.pluginId === null || (params.verifierKind === "github_hmac_sha256_v1" && endpoint.providerRepositoryHookId !== null
                 && endpoint.providerRepositoryHookId !== params.githubHookId)) return null;
             const credential = resolveVerifiedWebhookCredential({ ...params, endpoint: { ...endpoint, accountId: endpoint.accountId }, now });
             if (!credential) return null;
@@ -685,7 +690,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 select: { id: true },
             });
             if (!row) return null;
-            if (stored) await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
+            if (stored && await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
                 endpointId: endpoint.id,
                 providerConfirmedAt: endpoint.providerConfirmedAt,
                 providerRepositoryHookId: endpoint.providerRepositoryHookId,
@@ -693,7 +698,9 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 accountId: endpoint.accountId,
                 credentialIsCurrent: credential.current,
                 now,
-            });
+            })) {
+                await markPluginWebhookAccountChangedInTxV1(tx, { accountId: endpoint.accountId, pluginId: endpoint.pluginId });
+            }
             return row;
         }, transactionOptions);
         if (!duplicate) throw error;

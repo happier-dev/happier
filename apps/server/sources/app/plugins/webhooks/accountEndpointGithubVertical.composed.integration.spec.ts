@@ -64,6 +64,7 @@ import { removeUnusedManagedRepositoryWebhook } from "./removeUnusedManagedRepos
 import { sweepSep3415WebhookSubscriptionRenewalsV1 } from "./sep3415WebhookIngress";
 
 import { auth } from "@/app/auth/auth";
+import { eventRouter } from "@/app/events/connectionEventRouter";
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from "@/app/automations/automationAccountCurrentness";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -1799,15 +1800,39 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         })).resolves.toMatchObject({ kind: "accepted" });
         await expect(readEndpoint()).resolves.toMatchObject({ readiness: "providerConfirmationRequired" });
 
-        // Positive twin: the reconfigured provider's first delivery confirms
-        // the current credential, so the states above are the rotation and not
-        // a permanently unconfirmable endpoint.
-        await expect(ingestPluginWebhookV1({
-            opaqueRouteId,
-            rawBody: PUSH_BODY,
-            headers: githubHeaders(rotatedSecret, "delivery-rotation-3"),
-        })).resolves.toMatchObject({ kind: "accepted" });
-        await expect(readEndpoint()).resolves.toMatchObject({ readiness: "ready" });
+        const readMarker = () => db.accountChange.findFirstOrThrow({
+            where: { accountId, kind: "pluginDomain", entityId: `pluginDomain/${MANIFEST.pluginId}/webhook` },
+            select: { cursor: true },
+        });
+        const before = await readMarker();
+        const deliveryCount = await db.pluginWebhookDelivery.count({ where: { accountId } });
+        const wakes: unknown[] = [];
+        eventRouter.setIo({ to: () => ({
+            emit: (event, payload) => { if (event === "update") wakes.push(payload); },
+            disconnectSockets: () => undefined,
+        }) });
+        try {
+            const redeliver = (secret: string) => ingestPluginWebhookV1({
+                opaqueRouteId, rawBody: PUSH_BODY,
+                headers: githubHeaders(secret, "delivery-rotation-2"),
+            });
+            await expect(redeliver(ensured.oneTimeGeneratedSecret!)).resolves.toMatchObject({ kind: "accepted" });
+            await expect(readEndpoint()).resolves.toMatchObject({ readiness: "providerConfirmationRequired" });
+            expect(await readMarker()).toEqual(before);
+            expect(wakes).toHaveLength(0);
+
+            await expect(redeliver(rotatedSecret)).resolves.toMatchObject({ kind: "accepted" });
+            await expect(readEndpoint()).resolves.toMatchObject({ readiness: "ready" });
+            expect(await readMarker()).toEqual({ cursor: before.cursor + 1 });
+            expect(wakes).toHaveLength(1);
+
+            await expect(redeliver(rotatedSecret)).resolves.toMatchObject({ kind: "accepted" });
+            expect(await readMarker()).toEqual({ cursor: before.cursor + 1 });
+            expect(wakes).toHaveLength(1);
+            expect(await db.pluginWebhookDelivery.count({ where: { accountId } })).toBe(deliveryCount);
+        } finally {
+            eventRouter.clearIo();
+        }
     });
 
     it("rejects a delivery signed with any secret other than the one disclosed by ensure", async () => {
