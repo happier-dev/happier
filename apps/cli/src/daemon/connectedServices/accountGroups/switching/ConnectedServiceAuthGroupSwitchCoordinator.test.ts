@@ -852,6 +852,36 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     expect(debits).toEqual(when === 'before_debit' ? [] : ['primary']);
   });
 
+  it('does not continue on an account whose reset has an unknown outcome, even when its quota reads as usable', async () => {
+    let stored: ConnectedServiceAuthGroupSwitchState = {
+      ...state('primary', 1),
+      policy: { ...state('primary', 1).policy, autoUseQuotaResetsWhenExhausted: true },
+      memberStatesByProfileId: new Map(['primary', 'backup'].map((profileId) => [profileId, {
+        quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: 900, effectiveRemainingPercent: 0, meters: [
+          { meterId: 'weekly', limitCategory: 'usage_limit' as const, remainingPct: 0, resetAtMs: 100_000, providerLimitId: null },
+        ] },
+      }])),
+    };
+    const attempts: string[] = [];
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => 1_000,
+      loadState: async () => stored,
+      commitSwitch: async () => { throw new Error('must not switch to an exhausted account'); },
+      applyGeneration: async () => { throw new Error('must not continue on an unknown reset'); },
+      consumeAvailableRecoveryCreditForProfile: async ({ profileId }) => {
+        attempts.push(profileId);
+        stored = { ...stored, memberStatesByProfileId: new Map(stored.memberStatesByProfileId).set(profileId, {
+          quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: 1_000, effectiveRemainingPercent: 100 },
+        }) };
+        return { ok: true, snapshot: null, receipt: { idempotencyKey: `reset:${profileId}`, status: 'unknown_after_timeout' } };
+      },
+    });
+    await expect(coordinator.switchAfterClassifiedFailure({
+      serviceId: 'openai-codex', groupId: 'main', reason: 'usage_limit', observedProfileId: 'primary',
+    })).resolves.toMatchObject({ status: 'no_eligible_member' });
+    expect(attempts).toEqual(['primary']);
+  });
+
   it.each([false, true])('never cascades ambiguous reset expenditure (opt-in %s)', async (enabled) => {
     const initial: ConnectedServiceAuthGroupSwitchState = {
       ...state('primary', 1),
