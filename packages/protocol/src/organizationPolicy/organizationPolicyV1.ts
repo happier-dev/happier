@@ -391,6 +391,12 @@ export function evaluateOrganizationPolicyPermissionCeiling(
   return { ok: true };
 }
 
+const ORGANIZATION_POLICY_ACTION_ERROR_TEXT = {
+  organization_policy_locked: "Your organization has set this for this device, so it can't be changed here.",
+  organization_policy_off: 'Your organization has turned this off for this device.',
+  organization_policy_invalid: "This device's organization policy can't be read, so this can't be changed.",
+} as const;
+
 export class OrganizationPolicyActionError extends Error {
   readonly name = 'OrganizationPolicyActionError';
   constructor(
@@ -398,7 +404,7 @@ export class OrganizationPolicyActionError extends Error {
     readonly path: string,
     readonly issueCode?: string,
   ) {
-    super(`${code} at ${path}${issueCode ? `: ${issueCode}` : ''}`);
+    super(`${ORGANIZATION_POLICY_ACTION_ERROR_TEXT[code]} (${code} at ${path}${issueCode ? `: ${issueCode}` : ''})`);
   }
 }
 

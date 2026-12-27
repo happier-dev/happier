@@ -202,6 +202,16 @@ describe('organization policy v1', () => {
     expect(() => assertOrganizationPolicyEndpointAllowed({ status: 'invalid', error: { path: '$', code: 'invalid_json' } }, 'home', 'https://home.example.org')).toThrow('organization_policy_invalid');
   });
 
+  it('tells the person that their organization decides, and keeps the code for support', () => {
+    const { OrganizationPolicyActionError } = organizationPolicy;
+    for (const [code, words] of [['organization_policy_locked', 'Your organization'], ['organization_policy_off', 'Your organization'], ['organization_policy_invalid', "can't be read"]] as const) {
+      const message = new OrganizationPolicyActionError(code, 'home').message;
+      expect(message.startsWith('organization_policy')).toBe(false);
+      expect(message).toContain(words);
+      expect(message).toContain(code);
+    }
+  });
+
   it.each(['home', 'accountService'] as const)('keeps a %s lock to its own path on a shared gateway address', (field) => {
     const locked = (url: string) => parseOrganizationPolicyV1(JSON.stringify({ schemaVersion: 1, organization: 'Example', [field]: { url, locked: true } }));
     const gatewayHome = locked('https://gateway.example.org/a');
