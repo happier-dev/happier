@@ -91,6 +91,23 @@ describe('a reviewer that is the Session\'s own Agent', () => {
     expect(started.runs[0]).toMatchObject(filled);
   });
 
+  it.each([['shared', undefined, 'medium'], ['reviewer', 'low', 'low']] as const)(
+    'uses %s effort ahead of inherited effort and preserves the other shared options', async (_choice, reviewerEffort, expectedEffort) => {
+      const sessionConfigOptionOverrides = { v: 1, updatedAt: 1, overrides: {
+        reasoning_effort: { value: 'medium', updatedAt: 1 },
+        verbosity: { value: 'concise', updatedAt: 1 },
+      } };
+      const reviewer = reviewerEffort ? { ...own, sessionConfigOptionOverrides: { v: 1, updatedAt: 2,
+        overrides: { reasoning_effort: { value: reviewerEffort, updatedAt: 2 } } } } : own;
+      const started = await startReview({ reviewers: [reviewer], sessionConfigOptionOverrides }, automatic, setup);
+      expect(started.result, JSON.stringify(started.result)).toMatchObject({ ok: true });
+      expect(started.runs).toHaveLength(1);
+      expect(started.runs[0]).toMatchObject({ sessionConfigOptionOverrides: { overrides: {
+        reasoning_effort: { value: expectedEffort }, verbosity: { value: 'concise' },
+      } } });
+    },
+  );
+
   it('runs like the Session beside another Agent that keeps its own setup', async () => {
     const other = { kind: 'engine', engineId: OTHER };
     const started = await startReview({ reviewers: [own, other, own] }, byHand, setup);

@@ -179,6 +179,14 @@ export const ReviewReviewerChangeV1Schema = lazyZodSchema(() => ReviewEngineRevi
     'A new round cannot share a Session with a Team; share it first'),
 ));
 
+type ReviewSessionOptions = ReviewEngineReviewerSelectionV1['sessionConfigOptionOverrides'];
+
+/** Per-option launch defaults are carried into both native starts and retained reviewer slots. */
+export function mergeReviewSessionConfigOptionsV1(shared: ReviewSessionOptions, reviewer: ReviewSessionOptions): ReviewSessionOptions {
+  if (!shared || !reviewer) return reviewer ?? shared;
+  return { ...shared, ...reviewer, overrides: { ...shared.overrides, ...reviewer.overrides } };
+}
+
 /** Launch choices a Review may name once for all its engine reviewers. */
 const SHARED_ENGINE_LAUNCH_KEYS = ['runnerAgentTarget', 'modelId', 'modelSelection', 'launchProfileId', 'profileId', 'profileSourceCustody',
   'connectedServices', 'secretReferenceOverlay', 'presetSecretReferences', 'requiredMachineSecretNames', 'teamCredentialModel', 'sessionConfigOptionOverrides'] as const;
@@ -196,7 +204,11 @@ export function changeReviewReviewersV1(input: ReviewStartInput,
   const shared = Object.fromEntries(SHARED_ENGINE_LAUNCH_KEYS.flatMap(key => fields[key] === undefined ? [] : [[key, fields[key]]]));
   const roster = (reviewers: readonly ReviewReviewerSelectionV1[], stepIndex: number) => reviewers.map((reviewer, reviewerIndex) => {
     const change = changes[reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex)];
-    if (!change) return reviewer.kind === 'engine' ? { ...shared, ...reviewer } : reviewer;
+    if (!change) {
+      if (reviewer.kind !== 'engine') return reviewer;
+      const sessionConfigOptionOverrides = mergeReviewSessionConfigOptionsV1(input.sessionConfigOptionOverrides, reviewer.sessionConfigOptionOverrides);
+      return { ...shared, ...reviewer, ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}) };
+    }
     return { ...(reviewer.kind === 'engine' && reviewer.roleId ? { roleId: reviewer.roleId } : {}),
       ...(reviewer.kind !== 'person' && reviewer.includeSessionTranscript ? { includeSessionTranscript: true } : {}), ...change };
   });
@@ -298,6 +310,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     connectedServicesByBackendTargetKey: z.optional(z.record(z.string(), StrictJsonValueSchema)),
     secretReferenceOverlay: zMini.optional(SecretReferenceOverlayV1Schema),
     modelSelection: ExecutionRunStartRequestBaseSchema.shape.modelSelection,
+    sessionConfigOptionOverrides: ExecutionRunStartRequestBaseSchema.shape.sessionConfigOptionOverrides,
     teamCredentialModel: zMini.optional(TeamCredentialProviderModelSelectionV1Schema),
     teamCredentialSessionBindingConsent: zMini.optional(ExecutionRunTeamCredentialSessionBindingConsentV1Schema),
   }).check(z.superRefine((value, ctx) => {

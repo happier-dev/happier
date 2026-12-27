@@ -18,7 +18,7 @@ import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveSe
 import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
-import { deriveAdmittedDetachedReviewIdV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { deriveAdmittedDetachedReviewIdV1, mergeReviewSessionConfigOptionsV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -756,7 +756,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const admittedEngineSelections = [];
         for (const entry of engineSelections) {
           const hostLaunch = ctx.reviewReviewerLaunchInputs?.[entry.index];
-          const engineInput = { ...reviewInput, ...entry.selection, ...hostLaunch, intent: hostLaunch?.intent };
+          const sessionConfigOptionOverrides = mergeReviewSessionConfigOptionsV1(
+            reviewInput.sessionConfigOptionOverrides, entry.selection.sessionConfigOptionOverrides,
+          );
+          const engineInput = { ...reviewInput, ...entry.selection, sessionConfigOptionOverrides, ...hostLaunch, intent: hostLaunch?.intent };
           const runSelection = readReviewEngineRunSelectionV1(entry.selection.engineId, engineInput);
           if (!runSelection || (engineInput.teamCredentialSessionBindingConsent
             && engineInput.teamCredentialSessionBindingConsent.sessionId !== sessionId)) {
