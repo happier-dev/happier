@@ -15,7 +15,7 @@ import { resolveBundledStaticModelDisplayName } from '@/sync/domains/models/mode
 import { t } from '@/text';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { choiceRunsAgent, isFreshExecutionRunBackendChoice, type ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
-import { canReviewLauncherChoiceTakeRole, isReviewLauncherReviewerUnavailable, readReviewLauncherReviewers } from './reviewLauncherSelection';
+import { decideReviewLauncherChoiceWrites, isReviewLauncherReviewerUnavailable, readReviewLauncherReviewers } from './reviewLauncherSelection';
 
 /** What an attached reviewer takes from its Session when it chooses nothing itself. */
 export type ReviewLauncherInheritedModel = Readonly<{
@@ -85,17 +85,22 @@ export function readReviewLauncherReviewerReason(reviewer: ReviewEngineReviewerS
 }
 
 /**
- * The Agent a Role reviews on: the one its engine names, else the start's own Agent, else the first ready one. Null
- * when none of them is ready. A review tool with no Sessions of its own runs no role.
+ * A Role's named Agent takes precedence. For Hands-off Roles without a named Agent, prefer one that can block writes.
+ * A review tool without Sessions of its own has no separate Role row.
  */
 export function resolveReviewLauncherRoleChoice(role: RoleRailItem, choices: readonly ExecutionRunLauncherBackendChoice[],
     preferredTargetKey: string | null, inherited?: ReviewLauncherInheritedModel): ExecutionRunLauncherBackendChoice | null {
-    const ready = choices.filter(choice => isFreshExecutionRunBackendChoice(choice)
-        && choice.agentCatalogEntry?.capabilities?.sessions !== undefined && canReviewLauncherChoiceTakeRole(choice, role)
-        && !readReviewLauncherReviewerReason({ kind: 'engine', engineId: choice.reviewEngineId ?? choice.backendId, roleId: role.roleId }, choice, inherited));
+    const ready = choices.flatMap(choice => {
+        if (!isFreshExecutionRunBackendChoice(choice) || !choice.agentCatalogEntry?.capabilities?.sessions
+            || readReviewLauncherReviewerReason({ kind: 'engine', engineId: choice.reviewEngineId ?? choice.backendId, roleId: role.roleId }, choice, inherited)) return [];
+        const writes = decideReviewLauncherChoiceWrites(choice, role);
+        return writes === 'refused' ? [] : [{ choice, writes }];
+    });
     const { agentTargetKey } = role;
-    return (agentTargetKey ? ready.find(choice => choiceRunsAgent(choice, agentTargetKey))
-        : ready.find(choice => choice.targetKey === preferredTargetKey) ?? ready[0]) ?? null;
+    if (agentTargetKey) return ready.find(({ choice }) => choiceRunsAgent(choice, agentTargetKey))?.choice ?? null;
+    const restricted = role.handsOff ? ready.filter(({ writes }) => writes === 'as_role') : [];
+    const candidates = restricted.length > 0 ? restricted : ready;
+    return (candidates.find(({ choice }) => choice.targetKey === preferredTargetKey) ?? candidates[0])?.choice ?? null;
 }
 
 /** What a reviewer that names no model takes from its Session. */

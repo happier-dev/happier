@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
-import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { joinList } from '@/utils/text/joinList';
@@ -150,10 +149,10 @@ export function readReviewLauncherCostConsents(
     }));
 }
 
-/** A hands-off role needs an Agent that declares a way to keep from changing files; one that declares nothing is asked by the Machine. */
-export function canReviewLauncherChoiceTakeRole(choice: ExecutionRunLauncherBackendChoice, role: RoleRailItem): boolean {
+export function decideReviewLauncherChoiceWrites(choice: ExecutionRunLauncherBackendChoice, role?: RoleRailItem) {
     const capabilities = choice.agentCatalogEntry?.capabilities;
-    return !role.handsOff || !capabilities || supportsAgentWorkspaceWriteDenial(capabilities.sessions ?? capabilities.executionRuns);
+    return decidePickedReviewToolWritesV1(role && { roleId: role.roleId, workspaceWrites: role.handsOff ? 'deny' : 'allow' },
+        capabilities?.sessions ?? capabilities?.executionRuns);
 }
 
 /** A reviewer chosen as a Role: an Agent that runs this one role by name, whatever the start's own role is. */
@@ -174,10 +173,8 @@ export function readReviewLauncherFileChangers(
     const agents = new Set(readReviewLauncherSteps(input).flatMap(step => step.reviewers).flatMap(reviewer => {
         if (reviewer.kind !== 'engine') return [];
         const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
-        const capabilities = choice?.agentCatalogEntry?.capabilities;
         const role = roles.find(item => item.roleId === (reviewer.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')));
-        return choice && capabilities && decidePickedReviewToolWritesV1(role && { roleId: role.roleId, workspaceWrites: role.handsOff ? 'deny' : 'allow' },
-            capabilities.sessions ?? capabilities.executionRuns) === 'may_change_files' ? [choice.title] : [];
+        return choice?.agentCatalogEntry?.capabilities && decideReviewLauncherChoiceWrites(choice, role) === 'may_change_files' ? [choice.title] : [];
     }));
     return agents.size > 0 ? joinList([...agents]) : null;
 }

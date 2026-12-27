@@ -29,6 +29,24 @@ it('presents the account choice for an engine without a runner or selectable mod
         .toBe(t('settings.connectedAccounts'));
 });
 
+it('offers the shipped Reviewer on an unrestricted Agent and prefers one that can block writes', () => {
+    const [claude, codex] = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['claude', 'codex'],
+        executionRunsBackends: {}, reviewEngines: (['claude', 'codex'] as const).map(id => ({
+            engineId: id, value: `agent:happier.agent.${id}/${id}`, label: id, enabled: true, available: true,
+            capabilities: { structuredNarration: false },
+        })) });
+    const claudeCatalog = claude!.agentCatalogEntry!;
+    const capabilities = claudeCatalog.capabilities!;
+    const { workspaceWrites: _workspaceWrites, ...sessions } = capabilities.sessions!;
+    const unrestricted = { ...claude!, agentCatalogEntry: { ...claudeCatalog, capabilities: { sessions } } };
+    const reviewer = { roleId: 'reviewer', name: 'Reviewer', purpose: '', handsOff: true };
+
+    expect(resolveReviewLauncherRoleChoice(reviewer, [unrestricted], null)).toBe(unrestricted);
+    expect(resolveReviewLauncherRoleChoice(reviewer, [unrestricted, codex!], unrestricted.targetKey)).toBe(codex);
+    expect(resolveReviewLauncherRoleChoice({ ...reviewer, roleId: 'my-reviewer' }, [unrestricted], null)).toBeNull();
+    expect(resolveReviewLauncherRoleChoice({ ...reviewer, agentTargetKey: unrestricted.targetKey }, [unrestricted, codex!], null)).toBe(unrestricted);
+});
+
 it('names the unset runner model with the grid owner’s CLI settings choice', () => {
     const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['codex'], executionRunsBackends: {},
         reviewEngines: [{ engineId: 'codex', value: 'agent:happier.agent.codex/codex', label: 'Codex', enabled: true,
