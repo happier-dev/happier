@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -210,6 +210,8 @@ describe('reviewed workspace access at the setup interpreter', () => {
             await writeFile(join(checkout, 'script'), 'selected'); await chmod(join(checkout, 'script'), 0o4700);
             await writeFile(join(outside, 'private'), 'outside'); await chmod(join(outside, 'private'), 0o600);
             await symlink(outside, join(checkout, 'outside'));
+            // A package manager's store file and a local clone's object are the same file outside.
+            await link(join(outside, 'private'), join(checkout, 'linked'));
             let sharedGit = false, trusted = false, agentUid = process.getuid!();
             const run = async (input: { executable: string; args: readonly string[] }) => {
                 const { executable, args } = input;

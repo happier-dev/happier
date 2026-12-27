@@ -67,6 +67,8 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
             const stat = await limit(() => lstat(path));
             if (stat.isSymbolicLink()) return null;
             if (!stat.isDirectory() && !stat.isFile()) throw new MachineSetupEffectError('foreign_effect_conflict');
+            // Sharing a hard link would share the same file outside the Workspace too.
+            if (stat.isFile() && stat.nlink > 1) return null;
             const entry: WorkspaceTreeEntry = { path, dev: stat.dev, ino: stat.ino, uid: stat.uid, gid: stat.gid, mode: stat.mode & 0o7777, directory: stat.isDirectory() };
             if (!stat.isDirectory()) return { entry, children: [] };
             const names = (await limit(() => readdir(path))).sort();
@@ -198,6 +200,7 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
                         || current.isDirectory() !== entry.directory || !current.isDirectory() && !current.isFile()) {
                         throw new MachineSetupEffectError('foreign_effect_conflict');
                     }
+                    if (current.isFile() && current.nlink > 1) return;
                     if (current.gid !== targetGid) await file.chown(entry.uid, targetGid);
                     const desiredMode = desiredWorkspaceEntryMode(entry);
                     if ((current.mode & 0o7777) !== desiredMode) await file.chmod(desiredMode);
