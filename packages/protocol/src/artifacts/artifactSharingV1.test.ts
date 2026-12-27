@@ -130,14 +130,16 @@ describe('Document sharing kind owner', () => {
     expect(freezeWave2StoreArtifactContentV1('launchProfile', frozen!)).toEqual({ header: frozen!.header, body: frozen!.body });
   });
 
-  it('omits the private Crew reference from a public Preset copy', () => {
-    const profile = { id: 'release-preset', v: 2, name: 'Portable start', createdAt: 1, updatedAt: 2,
-      startsAs: { kind: 'crew', crewId: 'private-crew' } };
+  it.each([
+    { kind: 'crew', crewId: 'private-crew' },
+    { kind: 'role', roleId: 'private-role' },
+  ])('reports the private $kind reference omitted from a standalone Store Preset', startsAs => {
+    const profile = { id: 'release-preset', v: 2, name: 'Portable start', createdAt: 1, updatedAt: 2, startsAs };
     const content = freezeWave2StoreArtifactContentV1('launchProfile', {
       header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile }),
     });
-    expect(content).toMatchObject({ removed: ['crew'] });
+    expect(content).toMatchObject({ removed: [startsAs.kind] });
     expect(JSON.parse(content!.body).profile).not.toHaveProperty('startsAs');
   });
 

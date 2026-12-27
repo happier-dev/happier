@@ -85,7 +85,9 @@ const BotTemplateStartsAsV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 export function projectPortableBotTemplateStartsAsV1(selection: z.infer<typeof BotTemplateStartsAsV1Schema>) {
-  const { preset: { startsAs: _authorRole, ...preset }, removed: presetOmissions } = projectPortablePresetV1(selection.preset);
+  // The template carries its Role separately from the Preset.
+  const { startsAs, ...definition } = selection.preset;
+  const { preset, removed: presetOmissions } = projectPortablePresetV1(startsAs?.kind === 'role' ? definition : selection.preset);
   const { role, removed: roleOmissions } = projectPortableRoleV1(selection.role);
   return { startsAs: { preset: { ...preset, id: 'template-preset' }, role, skills: selection.skills }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
 }

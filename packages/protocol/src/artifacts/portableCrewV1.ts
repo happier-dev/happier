@@ -61,15 +61,7 @@ const presetKey = (index: number) => `preset-${index + 1}`;
 const rowKey = (index: number) => `row-${index + 1}`;
 
 function projectPreset(source: LaunchProfileV2, id: string, roleId: string | undefined) {
-  const { preset, removed } = projectPortablePresetV1({ ...source, id, createdAt: 0, updatedAt: 0 });
-  if (preset.startsAs?.kind === 'role') {
-    if (roleId) preset.startsAs = { kind: 'role', roleId };
-    else {
-      delete preset.startsAs;
-      removed.push('role');
-    }
-  }
-  return { preset, removed };
+  return projectPortablePresetV1({ ...source, id, createdAt: 0, updatedAt: 0 }, roleId);
 }
 
 function projectRowSetup(row: CrewRowV1) {

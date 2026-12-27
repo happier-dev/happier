@@ -10,6 +10,9 @@ import { freezeWave2StoreArtifactContentV1 } from '@happier-dev/protocol/artifac
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema, readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
+import { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import { openCrewStartDocumentsV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
 import {
@@ -32,6 +35,7 @@ import {
 } from '@happier-dev/protocol/registries';
 
 import { readCrewReferencedDocuments } from '@/components/settings/crews/readCrewReferencedDocuments';
+import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import { standardCleanup } from '@/dev/testkit';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -198,6 +202,42 @@ function crewIdFromResult(outcome: ActionExecuteResult): string {
     }
     return CrewActionOutputSchemasV1['crews.create'].parse(outcome.result).crewId;
 }
+
+it('previews the omitted private Role and prepares a start from the adopted standalone Preset', async () => {
+    const { scope, publish, served, createRole } = await setup();
+    const roleId = await createRole();
+    const profileId = randomUUID();
+    const content = LaunchProfileArtifactV1Schema.parse({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Release notes', createdAt: 1, updatedAt: 1,
+        startsAs: { kind: 'role', roleId },
+    } });
+    const publisherAccount = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    const { artifactId } = await publisherAccount.createArtifactDocument({
+        artifactId: randomUUID(), header: buildLaunchProfileArtifactHeaderV1(content), body: JSON.stringify(content),
+    }).finally(() => publisherAccount.dispose());
+    const { frozen, source } = await publish(artifactId);
+    expect(frozen.publication.removed).toContainEqual({ label: portableSetupOmissionLabel('role') });
+
+    await served.switchAccount('home', recipient);
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, { ...scope, accountId: recipient });
+    try {
+        const copyId = await adoptStoreWave2Artifact('launchProfile', source, account.accountLifetime);
+        const copy = await account.readArtifact(copyId, { fresh: true });
+        if (!copy || !copy.rawHeader || typeof copy.body !== 'string') throw new Error('The copied Preset did not reopen');
+        const installed = readLaunchProfileArtifactV1({ artifactId: copyId, header: copy.rawHeader, body: copy.body });
+        if (!installed || !isLaunchProfileV2(installed.profile)) throw new Error('The copied Preset could not be opened');
+        expect(installed.profile).not.toHaveProperty('startsAs');
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const key = buildBackendTargetKeyV2(agentTarget);
+        expect(projectSessionSpawnStartV1({
+            agentTarget, directory: { kind: 'managed' }, executionTarget: { serverId: scope.serverId, machineId: 'recipient-machine' },
+        }, {
+            documents: { preset: installed.profile },
+            routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+            managed: {},
+        })).toMatchObject({ ok: true });
+    } finally { account.dispose(); }
+});
 
 it('publishes a portable Board and copies it into an unrelated recipient Account', async () => {
     const { scope, publish, served, publicRequests, artifactStores, recipientArtifactWrites } = await setup();
