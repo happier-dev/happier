@@ -528,13 +528,18 @@ export function createCliWorkflowFamily(
           : readActionFailureCauseV1({ phase: 'workflow.run.encryption', errorClass: 'UnknownThrownValue', errorCode: ownerCode, httpStatus: null }),
       });
     }
-    // The Account's own sign-in can still open a Run from before a recovery-key replacement; signed requests can't.
-    const { credentials } = params;
-    if (!credentials || caller.context.externalActionExecutionAuthorization || 'heldRun' in resolved || !isAvailableE2eeAutomationAccountEncryptionV1(resolved)) return resolved;
+    if ('heldRun' in resolved || !isAvailableE2eeAutomationAccountEncryptionV1(resolved)) return resolved;
+    const authorization = caller.context.externalActionExecutionAuthorization;
+    const requester = authorization && authorization.binding.accountId === authorization.binding.custodianAccountId
+      ? readRequesterAccountActionContext(authorization) : null;
+    const credentials = authorization ? requester?.credentials : params.credentials;
+    if (!credentials) return resolved;
     return { ...resolved, readPredecessorHistory: async () => {
       const { readCliAccountPredecessorHistory } = await import('@/api/client/accountKvJsonTransport');
       const historySignal = signal ?? caller.context.signal;
-      return readCliAccountPredecessorHistory({ credentials, serverBaseUrl: workflowRunServerHttpBaseUrl, ...(historySignal ? { signal: historySignal } : {}) });
+      return readCliAccountPredecessorHistory({ credentials, serverBaseUrl: requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+        ...(requester ? { admittedCurrentness: requester.accountEncryptionCurrentness } : {}),
+        ...(historySignal ? { signal: historySignal } : {}) });
     } };
   };
 
