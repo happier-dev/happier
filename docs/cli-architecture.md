@@ -663,6 +663,17 @@ renders the optional pool control through the qualified pool's existing policy
 mutation owner. Qualified pool readers use the stored-read policy projection,
 which drops unknown additive policy fields for predecessor readers.
 
+## Claude shared memory (0.3 development)
+
+When a connected account links its `projects` directory to the native Claude
+home, Claude can ask before writing memory through the link. The plugin's
+session launch overlay supplies the physical path to the same memory directory.
+The Claude project scope and project ID helpers keep subdirectories and
+worktrees on the same repository memory. Explicit directory choices and
+unreadable settings leave the location to Claude. The plugin also leaves
+long project names to Claude's shortening rules. Catalog probes use the
+base overlay without resolving memory.
+
 ## Usage-limit recovery (0.3 development)
 
 Claude's plugin-owned usage mapper reads structured reset timing from

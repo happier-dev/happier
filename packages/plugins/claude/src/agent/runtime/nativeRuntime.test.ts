@@ -2626,7 +2626,10 @@ describe('createClaudeNativeRuntime', () => {
       });
       const args = plan?.argv ?? [];
       expect(args.filter(arg => arg === '--settings')).toHaveLength(1);
-      expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}').cleanupPeriodDays).toBe(365);
+      expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}')).toMatchObject({
+        cleanupPeriodDays: 365,
+        autoMemoryDirectory: join(await realpath(nativeHome), 'projects', (await realpath(root)).replace(/[^a-zA-Z0-9-]/g, '-'), 'memory'),
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -2646,12 +2649,12 @@ describe('createClaudeNativeRuntime', () => {
 
   it('refuses confined direct terminal launch without a Session-owned permission hook', async () => {
     const runtime = createTestClaudeNativeRuntime({ openSession: ({ request }) => createNativeOperations(request.sessionId).runtime });
-    expect(() => runtime.surfaces?.terminal?.resolveLaunch({
+    await expect(runtime.surfaces?.terminal?.resolveLaunch({
       sessionId: 'confined-direct', cwd: '/repo', metadata: {}, modelSelection: null,
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: 'yolo', updatedAtMs: 0 }, options: {},
         allowedTools: ['mcp__wilson__*'], unlistedTools: 'deny' },
-    })).toThrow(expect.objectContaining({ code: 'claude_tool_policy_requires_session_hooks' }));
+    })).rejects.toMatchObject({ code: 'claude_tool_policy_requires_session_hooks' });
   });
 
   it('declares a host-owned terminal launch plan from the current configuration snapshot', async () => {

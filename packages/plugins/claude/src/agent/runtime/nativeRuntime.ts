@@ -78,7 +78,7 @@ import type {
   ClaudeUnifiedTerminalNativeRuntime,
 } from './terminal/unified/turnOperations.js';
 import {
-  resolveClaudeLaunchSettingsOverlayArgs,
+  resolveClaudeSessionLaunchSettingsOverlayArgs,
   resolveClaudeNativeBaseLaunchEnvironment,
   resolveClaudeNativeLaunchSettings,
 } from './launchSettings.js';
@@ -1487,7 +1487,7 @@ function readStringArray(value: unknown): readonly string[] | null {
 
 function terminalSurface(): NonNullable<AgentRuntime['surfaces']>['terminal'] {
   return {
-    resolveLaunch(request) {
+    async resolveLaunch(request) {
       if (request.configuration?.unlistedTools === 'deny') {
         throw new PluginError({ code: 'claude_tool_policy_requires_session_hooks', retryable: false,
           message: 'Confined Claude terminal launches require Session-owned permission hooks.' });
@@ -1500,7 +1500,7 @@ function terminalSurface(): NonNullable<AgentRuntime['surfaces']>['terminal'] {
       const model = request.modelSelection?.modelId.trim() || null;
       const permissionMode = request.configuration?.permissionIntent.value ?? null;
       return {
-        argv: resolveClaudeLaunchSettingsOverlayArgs({
+        argv: await resolveClaudeSessionLaunchSettingsOverlayArgs({
           args: [
             ...(model ? ['--model', model] : []),
             ...buildClaudePermissionModeArgs(permissionMode),

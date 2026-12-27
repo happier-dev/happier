@@ -40,7 +40,7 @@ import type { ClaudeUnifiedTerminalWorkspaceTrustPolicy } from '../../../../agen
 import { createClaudeRuntimeActivityPublisher } from '../../shared/runtimeActivityPublisher.js';
 import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/plugin-sdk/settings';
 import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
-import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
+import { buildClaudeSettingSourcesArgs, resolveClaudeSessionLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { randomUUID } from 'node:crypto';
 import { resolveClaudeTerminalHostDisposeIntent } from './terminalHostDisposeIntent.js';
@@ -2088,7 +2088,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         ? materializeClaudeStartupInstructions(params.startupInstructions) : undefined;
       mcpConfigForSpawn ??= materializeClaudeMcpConfigArgsForSpawn(buildClaudeMcpConfigArgs(params.mcpServers, params.launchEnv), message => params.ctx.logger.warn(message));
       await launchArgsForSpawn?.cleanup();
-      launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(applyClaudeUnifiedTerminalLaunchIntent(resolveClaudeLaunchSettingsOverlayArgs({
+      launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(applyClaudeUnifiedTerminalLaunchIntent(await resolveClaudeSessionLaunchSettingsOverlayArgs({
         args: [
           ...buildClaudeSettingSourcesArgs(params.settingSources),
           ...(params.supportsSystemPromptSnapshotOff === true ? ['--system-prompt-snapshot', 'off'] : []),
@@ -2121,7 +2121,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
         providerSettingsEnv: params.providerSettingsEnv,
         allowedTools: params.allowedTools,
         unlistedTools: params.unlistedTools,
-      }), params.launchIntent ?? { kind: 'new_session' }), message => params.ctx.logger.warn(message), ['--settings']);
+      }, message => params.ctx.logger.warn(message)), params.launchIntent ?? { kind: 'new_session' }),
+      message => params.ctx.logger.warn(message), ['--settings']);
       handle = await params.ctx.agentRuntime.terminalHost.createOrAttachHost({
         preference: params.hostPreference,
         sessionName: resolution.hostKind === 'herdr' ? 'default' : sessionName,

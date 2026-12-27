@@ -170,7 +170,7 @@ import { createClaudePermissionHookHandler } from '../../shared/permissionHookHa
 import { isClaudePrimaryNativeActivity } from '../../nativeActivity.js';
 import { buildClaudeHookSettingsOverlay } from '../../../hooks/settings.js';
 import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
-import { resolveClaudeLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
+import { resolveClaudeSessionLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { buildClaudeEffortCliArgs } from '../../reasoningEffort.js';
 import { buildClaudePermissionModeArgs, mapToClaudePermissionMode, type ClaudeProviderPermissionMode } from '../../permissionMode.js';
@@ -1817,10 +1817,11 @@ export function createClaudeAgentSdkTurnOperations(
         if (!contextUsageProviderSessionId) return null;
 
         const hookPluginDir = await ensureSessionHookPluginDir();
+        const { options } = await buildQueryLaunchOptions(hookPluginDir);
         const idleController = new AbortController();
         const transientQuery = createOwnedQuery({
             prompt: createIdlePromptStream(idleController.signal),
-            options: { ...buildQueryLaunchOptions(hookPluginDir).options, resume: contextUsageProviderSessionId },
+            options: { ...options, resume: contextUsageProviderSessionId },
         });
         try {
             return await operation(transientQuery);
@@ -3112,9 +3113,9 @@ export function createClaudeAgentSdkTurnOperations(
      */
     async function adoptHeldAgent(): Promise<void> {
         const hookPluginDir = await ensureSessionHookPluginDir();
+        const { options, launchEffort } = await buildQueryLaunchOptions(hookPluginDir);
         if (runtimeDisposed) return;
         const resume = readCurrentResumeProviderSessionId();
-        const { options, launchEffort } = buildQueryLaunchOptions(hookPluginDir);
         const idle = new AbortController();
         const query = createOwnedQuery({
             prompt: createIdlePromptStream(idle.signal),
@@ -3194,10 +3195,10 @@ export function createClaudeAgentSdkTurnOperations(
             const uuid = await reserveHostPromptEcho();
             if (signal.aborted || runtimeDisposed) throw new Error('Claude compact query was cancelled before launch.');
             await runtimeAuthIdentity.captureRequest();
+            const { options } = await buildQueryLaunchOptions(hookPluginDir);
             if (signal.aborted || runtimeDisposed) throw new Error('Claude compact query was cancelled before launch.');
             const compactQuery = createOwnedQuery({ prompt: createPromptStream(prompt, uuid),
-                options: { ...buildQueryLaunchOptions(hookPluginDir).options, resume,
-                    abort: signal },
+                options: { ...options, resume, abort: signal },
                 onMessageReceived(message) {
                     if (isSdkResultMessage(message) && isClaudePrimaryNativeActivity(message)
                         && (!message.session_id || message.session_id === resume)) {
@@ -3225,9 +3226,9 @@ export function createClaudeAgentSdkTurnOperations(
      */
     async function startAgentBeforeFirstPrompt(): Promise<ClaudeSdkQuery | undefined> {
         const hookPluginDir = await ensureSessionHookPluginDir();
+        const { options, launchEffort } = await buildQueryLaunchOptions(hookPluginDir);
         if (runtimeDisposed || readCurrentResumeProviderSessionId() || turnInFlight || pendingSubmission
             || disposeQuery || readLiveRetainedQuery()) return;
-        const { options, launchEffort } = buildQueryLaunchOptions(hookPluginDir);
         const idle = new AbortController();
         const query = createOwnedQuery({
             prompt: createIdlePromptStream(idle.signal),
@@ -3295,7 +3296,7 @@ export function createClaudeAgentSdkTurnOperations(
                     ? materializeClaudeStartupInstructions(params.startupInstructions) : undefined;
                 terminalMcpConfig ??= materializeClaudeMcpConfigArgsForSpawn(buildClaudeMcpConfigArgs(mcpServers, params.launchEnv), message => params.ctx.logger.warn(message));
                 await terminalLaunchArgs?.cleanup();
-                terminalLaunchArgs = materializeClaudeMcpConfigArgsForSpawn(resolveClaudeLaunchSettingsOverlayArgs({
+                terminalLaunchArgs = materializeClaudeMcpConfigArgsForSpawn(await resolveClaudeSessionLaunchSettingsOverlayArgs({
                         args: [
                             ...(resumeId ? ['--resume', resumeId] : []),
                             ...(terminalStartupInstructions?.args ?? []),
@@ -3320,7 +3321,7 @@ export function createClaudeAgentSdkTurnOperations(
                         providerSettingsEnv: params.providerSettingsEnv,
                         allowedTools: noToolsLaunchOptions?.allowedTools ?? params.allowedTools,
                         unlistedTools: noToolsLaunchOptions?.unlistedTools ?? params.unlistedTools,
-                    }), message => params.ctx.logger.warn(message), ['--settings']);
+                    }, message => params.ctx.logger.warn(message)), message => params.ctx.logger.warn(message), ['--settings']);
                 const plan: LocalTerminalHookBinding['plan'] = {
                     requiredFiles: [...terminalMcpConfig.requiredFiles, ...terminalLaunchArgs.requiredFiles, ...(terminalStartupInstructions?.requiredFiles ?? [])],
                     argv: terminalLaunchArgs.args,
@@ -3649,11 +3650,11 @@ export function createClaudeAgentSdkTurnOperations(
                     // exited while idle): retire it and launch a process for this prompt.
                     if (retainedIdleQuery === retained) retainedIdleQuery = null;
                     await retainedQuery.dispose().catch(() => undefined);
-                    if (submission.cancelled || runtimeDisposed) {
-                        throw new Error('Claude Agent SDK turn was cancelled before provider submission.');
-                    }
                 }
-                const { options, launchEffort } = buildQueryLaunchOptions(hookPluginDir);
+                const { options, launchEffort } = await buildQueryLaunchOptions(hookPluginDir);
+                if (submission.cancelled || runtimeDisposed) {
+                    throw new Error('Claude Agent SDK turn was cancelled before provider submission.');
+                }
                 const turnQuery = createOwnedQuery({
                     prompt: createPromptStream(promptContent, nativeUserMessageId),
                     options: { ...options, ...(resumeProviderSessionId ? { resume: resumeProviderSessionId } : {}),
