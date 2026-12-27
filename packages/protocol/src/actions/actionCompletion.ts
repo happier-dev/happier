@@ -16,7 +16,7 @@ import { ExecutionRunStartRunCreationSchema, type ExecutionRunStartRunCreation }
 import { ExecutionRunOutputObservationSchema, type ExecutionRunOutputObservation } from '../reviews/reviewNarration.js';
 import { ScmDiffSummaryGenerateOutputSchema, type ScmDiffSummaryReviewRun } from '../scm/diffSummary.js';
 import { ScmDiffSummaryResultErrorCodeSchema } from '../scm/diffSummaryResult.js';
-import { projectReviewQuestionSummaryV1, ReviewPublicationEvidenceSchema, type ReviewPublicationMaterialization, type ReviewReviewerOutcomeV1 } from '../reviews/reviewPublicationEvidence.js';
+import { projectReviewQuestionSummaryV1, projectReviewRunReasonV1, ReviewPublicationEvidenceSchema, type ReviewPublicationMaterialization, type ReviewReviewerOutcomeV1 } from '../reviews/reviewPublicationEvidence.js';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from './operations/v1.js';
 import type { DeploymentReceiptResultV1 } from '../deployments/deploymentActionsV1.js';
 import type { WorkflowRunWaitResultV1 } from '../workflows/actionsV1.js';
@@ -38,6 +38,7 @@ export type ExecutionRunTerminalObservation = (
     materialization?: ReviewRunMaterialization;
     reviewOutcome?: ReviewReviewerOutcomeV1['reviewOutcome'];
     quality?: ReviewReviewerOutcomeV1['quality'];
+    reviewReason?: NonNullable<ReturnType<typeof projectReviewRunReasonV1>>;
   }>
   | Readonly<{ kind: 'failed'; code: string; inputDispatch?: 'not_attempted'; runtimeIssueV1?: SessionRuntimeIssueV1; reviewedRuns?: readonly ScmDiffSummaryReviewRun[] }>
   | Readonly<{ kind: 'cancelled'; code?: string; reviewedRuns?: readonly ScmDiffSummaryReviewRun[] }>
@@ -111,7 +112,9 @@ function readNativeRunTerminalObservation(native: NativeRunSnapshot, observation
   try { result = projectNativeJsonValueForTransport(native.latestToolResult); }
   catch { return { kind: 'outcome_uncertain', code: 'execution_run_result_unavailable' }; }
   const evidence = createStoredReadSchema(ReviewPublicationEvidenceSchema).safeParse(result);
-  return { kind: 'completed', result, ...(evidence.success ? evidence.data : {}) };
+  const review = evidence.success ? evidence.data : undefined;
+  const reviewReason = projectReviewRunReasonV1(native.run, review?.reviewOutcome);
+  return { kind: 'completed', result, ...review, ...(reviewReason ? { reviewReason } : {}) };
 }
 
 /** Unknown admission is settled uncertainty; only missing completion evidence remains pending. */

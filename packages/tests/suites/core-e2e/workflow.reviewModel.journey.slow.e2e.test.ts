@@ -871,15 +871,18 @@ else {
     const initialComments = ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId }));
     expect(initialComments.items).toHaveLength(1);
     await writeFile(codeRabbitReplyPath, JSON.stringify({ events: [finding,
-      { type: 'complete', status: 'review_completed', findings: 1, unreviewedFileCount: 1 }], exitCode: 0 }));
+      { type: 'error', errorType: 'rate_limit', metadata: { waitTime: '4 minutes and 30 seconds' } }], exitCode: 1 }));
     const next = ReviewNativeNewRoundResultV1Schema.parse(await act(REVIEW_NEW_ROUND_ACTION_ID_V1, {
       runId: firstRunId, target: { kind: 'detached' },
     }));
     expect(next.runId).not.toBe(firstRunId);
     await act('execution.run.wait', { runId: next.runId, condition: 'terminal' });
     const nextRound = ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { runId: next.runId, includeStructured: true }));
-    expect(nextRound, JSON.stringify(nextRound.run.error)).toMatchObject({ run: { status: 'succeeded' },
-      reviewFindings: { reviewOutcome: 'partial', findings: [{ filePath: 'README.md' }] } });
+    expect(nextRound, JSON.stringify(nextRound.run.error)).toMatchObject({
+      run: { status: 'succeeded', error: { code: 'coderabbit_rate_limit',
+        runtimeIssueV1: { source: 'usage_limit', usageLimit: { retryAfterMs: 270_000 } } } },
+      reviewFindings: { reviewOutcome: 'partial', findings: [{ filePath: 'README.md' }] },
+    });
     const carried = ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId }));
     expect(carried.items).toHaveLength(1);
     expect(carried.items[0]).toMatchObject({ id: initialComments.items[0]?.id,
@@ -889,6 +892,13 @@ else {
     ]));
     expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId })).review)
       .toMatchObject({ state: 'partial', currentRoundOrdinal: 2, counts: { total: 1 } });
+    expect((await readReviewRecord(reviewId!))?.rounds.at(-1)).toMatchObject({
+      ordinal: 2, state: 'partial',
+      reviewerOutcomes: [{ runId: next.runId, outcome: 'partial', reason: {
+        run: 'completed', errorCode: 'coderabbit_rate_limit', runtimeIssue: { source: 'usage_limit' },
+      } }],
+      reviewerQuestionSummaries: [{ overviewMarkdown: expect.stringContaining('The limit resets in about 5 minutes') }],
+    });
     await writeFile(codeRabbitReplyPath, JSON.stringify({ events: [{ type: 'error', errorType: 'rate_limit' }], exitCode: 1 }));
     const failed = await startNativeReview('coderabbit', { changeType: 'all' });
     expect(failed).toMatchObject({ run: { status: 'failed', error: { code: 'coderabbit_rate_limit' } } });
@@ -912,7 +922,7 @@ else {
     const commands = (await readFile(codeRabbitAuditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as unknown);
     expect(commands).toHaveLength(4);
     expect(commands).toEqual(expect.arrayContaining([expect.objectContaining({ cwd: machine.workspaceDir,
-      args: ['review', '--agent', '--dir', machine.workspaceDir, '--uncommitted'] })]));
+      args: ['review', '--agent', '--dir', machine.workspaceDir, '--uncommitted', '--include-untracked'] })]));
     const stopped = await stopNativeRound(firstRunId, codeRabbitAuditPath, args => args[0] === 'review');
     expect(stopped.reviewRound).toEqual({ reviewId, roundOrdinal: 3 });
     expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId })).review)

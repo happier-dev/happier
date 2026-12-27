@@ -74,7 +74,10 @@ function createRuntime(
           observed.kind === 'failed' ? observed.diagnostic : undefined);
         // A valid review document carries its own complete/partial/failed outcome.
         // Let the host normalize and materialize it even when the vendor exited unsuccessfully.
-        if (folded.hasReviewResult) return { status: 'complete' };
+        if (folded.hasReviewResult) return {
+          status: 'complete',
+          ...(folded.partialDiagnostic ? { diagnostic: folded.partialDiagnostic } : {}),
+        };
         if (observed.kind === 'failed') return { status: 'failed', diagnostic: observed.diagnostic };
         return { status: 'failed', diagnostic: folded.diagnostic };
       } finally {

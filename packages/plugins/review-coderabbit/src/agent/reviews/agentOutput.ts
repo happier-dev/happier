@@ -212,9 +212,11 @@ export function createCodeRabbitAgentOutput(publish: (text: string) => void) {
       });
       // Close the document started by the findings, or write it whole when there were none.
       publish((findings.length === 0 ? '{"findings":[],' : '],') + fields.slice(1));
-      // Findings reported before the CLI stopped are a partial review; what stopped it stays in the document.
-      return { hasReviewResult: findings.length > 0 || (!invalidOutput && errors.length === 0 && terminal !== null), code, message: details,
-        diagnostic: failureDiagnostic(code, details, invalidOutput ? undefined : errors[0]),
+      const diagnostic = failureDiagnostic(code, details, invalidOutput ? undefined : errors[0]);
+      return {
+        hasReviewResult: findings.length > 0 || (!invalidOutput && errors.length === 0 && terminal !== null),
+        diagnostic,
+        ...(!invalidOutput && reviewOutcome === 'partial' && errors[0] ? { partialDiagnostic: diagnostic } : {}),
       };
     },
   };

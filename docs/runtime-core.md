@@ -206,7 +206,10 @@ In 0.3 development, a native finite Run or conversation send that throws a
 typed `PluginError` publishes its code, message, details, cause and remediation
 through the existing terminal diagnostic. The finite Run's fallback mapper
 supplies diagnostics for untyped failures. The host applies its existing
-diagnostic sanitization before delivery.
+diagnostic sanitization before delivery. A finite Run can also finish successfully
+with an optional diagnostic when it publishes a partial result. This event field
+requires a matching 0.3 host when present because older development hosts validate
+a strict completion event. Completion events without a diagnostic remain valid.
 
 ACP tool calls remain Running until native terminal evidence or an explicit host
 lifecycle action settles them. Elapsed time alone does not manufacture a failed

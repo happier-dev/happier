@@ -272,6 +272,7 @@ export const reviewStartExecutionRunCompletion: ExecutionRunCompletionDeclaratio
             ...(reviewOutcome ? { reviewOutcome } : {}),
             ...(run.outcome.kind === 'completed' ? {
               ...(run.outcome.quality ? { quality: run.outcome.quality } : {}),
+              ...run.outcome.reviewReason,
               materialization: run.outcome.materialization && run.outcome.commentIds
                 ? run.outcome.materialization
                 : { kind: 'failed', errorCode: 'review_materialization_unavailable' },

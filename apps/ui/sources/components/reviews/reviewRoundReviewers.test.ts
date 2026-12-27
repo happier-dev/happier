@@ -264,7 +264,15 @@ it('names a reviewer once per Review across rounds, names a lone unfinished revi
 
 it('keeps a scored partial distinct from a failed reviewer and names the typed provider cause', async () => {
   const { t } = await import('@/text');
-  expect(reviewRoundReviewerStateLabel({ outcome: 'partial', reason: 'Stopped early' })).toBe(t('reviewWalkthrough.collection.statePartial'));
+  const round = ReviewArtifactBodyV1Schema.parse(twoStepRound).rounds[0]!;
+  const reviewerId = round.reviewerIds[0]!;
+  const [partial] = projectReviewRoundReviewers({ ...round, reviewerOutcomes: [{
+    reviewerId, displayName: 'CodeRabbit', outcome: 'partial',
+    reason: { run: 'completed', errorCode: 'coderabbit_rate_limit', reviewOutcome: 'partial',
+      runtimeIssue: { source: 'usage_limit', code: 'coderabbit_rate_limit' } },
+  }] }, undefined);
+  expect(partial).toMatchObject({ outcome: 'partial', reason: t('session.usageLimitRecovery.banner.title'), engineStopped: true });
+  expect(reviewRoundReviewerStateLabel(partial!)).toBe(t('reviewWalkthrough.collection.statePartial'));
   const reason = reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'provider_model_not_found', runtimeIssue: { source: 'agent_status_error', code: 'provider_model_not_found' } });
   expect(reason).toBe(t('session.startFailure.modelUnavailable'));
   expect(reviewRoundReviewerStateLabel({ outcome: 'failed', reason })).toBe(reason);

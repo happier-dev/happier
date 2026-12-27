@@ -8,7 +8,7 @@ import type { ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/review
 import { ScmComparisonSourceSchema, type ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import { ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
 import type { ScmComparisonCaptureInput } from '@happier-dev/protocol/scm/diffSummary';
-import { projectReviewQuestionSummaryV1, ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
+import { projectReviewQuestionSummaryV1, projectReviewRunReasonV1, ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { createReviewFindingIdentityV1, createReviewFindingMessageHashV1, normalizeReviewFindingPathV1,
   readReviewFindingFoundAgainReasonV1, reviewFindingFoundAgainEvidenceV1, reviewFindingFoundAgainReasonV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
@@ -363,13 +363,12 @@ export function createReviewRunCommentService(deps: Readonly<{
       const questionSummary = projectReviewQuestionSummaryV1(run.structuredMeta?.payload ?? run.latestToolResult);
       const outcome = run.status === 'cancelled' ? 'cancelled'
         : run.status === 'failed' || run.status === 'timeout' ? 'failed' : 'completed';
-      const failure = outcome === 'failed' ? run.error : undefined;
+
       const settlement = { ...binding.data,
         outcome,
         reviewerOutcomes: typeof input.reviewReviewerId === 'string' ? [{ key: input.reviewReviewerId, runId: run.runId,
           outcome,
-          ...(failure ? { errorCode: failure.code, ...(failure.message?.trim() ? { error: failure.message } : {}),
-            failureCause: failure.failureCause, runtimeIssueV1: failure.runtimeIssueV1 } : {}),
+          ...projectReviewRunReasonV1(run, evidence.reviewOutcome),
           ...(questionSummary ? { questionSummary } : {}), reviewOutcome: evidence.reviewOutcome, quality: evidence.quality, materialization: evidence.materialization,
           startedAt: run.startedAtMs, ...(run.finishedAtMs === undefined ? {} : { finishedAt: run.finishedAtMs }) }] : [],
         finishedAt: run.finishedAtMs ?? Date.now(), summary: run.summary,

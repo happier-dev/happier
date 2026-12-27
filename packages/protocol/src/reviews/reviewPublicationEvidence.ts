@@ -7,6 +7,8 @@ import { ExecutionRunStructuredRunRefSchema } from '../messages/structured/execu
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.js';
+import { projectSessionRuntimeIssueMetadataV1 } from '../sessions/control/runtimeIssueMetadataV1.js';
+import type { ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 
 /** Reviewer narrative, questions, assumptions and result evidence shown by Review detail. */
@@ -75,6 +77,23 @@ export const ReviewReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictObject(
   finishedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 export type ReviewReviewerOutcomeV1 = z.infer<typeof ReviewReviewerOutcomeV1Schema>;
+
+/** A successful Run can publish a partial review with its native reason for stopping. */
+export function projectReviewRunReasonV1(
+  run: Pick<ExecutionRunPublicState, 'status' | 'error'>,
+  reviewOutcome: ReviewPublicationEvidence['reviewOutcome'],
+): Pick<ReviewReviewerOutcomeV1, 'errorCode' | 'error' | 'failureCause' | 'runtimeIssueV1'> | undefined {
+  const { status, error } = run;
+  if (!error || (status !== 'failed' && status !== 'timeout' && (status !== 'succeeded' || reviewOutcome !== 'partial'))) {
+    return undefined;
+  }
+  return {
+    errorCode: error.code,
+    ...(error.message?.trim() ? { error: error.message } : {}),
+    failureCause: error.failureCause,
+    ...(error.runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(error.runtimeIssueV1) } : {}),
+  };
+}
 
 /** Empty findings are complete only when every admitted executable reviewer published successfully. */
 export function projectReviewRoundOutcomeV1(

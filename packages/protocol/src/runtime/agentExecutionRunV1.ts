@@ -65,6 +65,7 @@ export type AgentExecutionRunEventV1 =
       runId: string;
       emittedAtMs: number;
       kind: 'run-complete';
+      diagnostic?: AgentRuntimeDiagnosticDataV1;
     }>
   | Readonly<{
       sequence: number;
@@ -100,7 +101,11 @@ export const AgentExecutionRunEventV1Schema: z.ZodMiniType<AgentExecutionRunEven
     kind: z.literal('checkpoint'),
     checkpointId: CheckpointIdSchema,
   }),
-  z.strictObject({ ...BaseShape, kind: z.literal('run-complete') }),
+  z.strictObject({
+    ...BaseShape,
+    kind: z.literal('run-complete'),
+    diagnostic: z.optional(AgentRuntimeDiagnosticDataV1Schema),
+  }),
   z.strictObject({
     ...BaseShape,
     kind: z.literal('run-failed'),

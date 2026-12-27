@@ -42,7 +42,8 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { stopExecutionRun } from '@/agent/runtime/bridges/executionRun/executionRunStop';
 import { finishExecutionRun } from '@/agent/runtime/bridges/executionRun/finishExecutionRun';
-import { readExecutionRunErrorMessage } from '@/agent/runtime/bridges/executionRun/errors';
+import { buildAgentProviderLimitDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorMessage } from '@/agent/runtime/bridges/executionRun/errors';
 import { publishExecutionRunTurn } from '@/agent/runtime/bridges/executionRun/publishExecutionRunTurn';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { projectExecutionRunPublicState, projectExecutionRunSessionUpdateState } from '@/agent/runtime/bridges/executionRun/publicState';
@@ -1875,6 +1876,65 @@ describe('canonical review Run comments', () => {
       reviewerOutcomes: [{ reviewerId: 'claude', runId: initial.runId, outcome: 'failed',
         reason: { run: 'failed', materialization: 'partial' } }],
     });
+    });
+  });
+
+  it('reopens the saved finding and typed CodeRabbit limit from a successful partial Review', async () => {
+    await runWithScmAccountScope('account', async () => {
+      const boundary = createPlainAccountArtifactHttpBoundary();
+      const openRecords = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+        createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' }),
+      ));
+      const records = openRecords();
+      const { reviewRound, updateHandle } = await records.start({ reviewId: 'limited-review', title: 'Review',
+        subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: ['reviewer-1'], startedAt: 1 });
+      const initial: ExecutionRunState = { ...run(), sessionId: null,
+        intentInput: { reviewReviewerId: 'reviewer-1', reviewRound, reviewRoundSettlement: 'execution' },
+      };
+      await records.linkExecutionRun({ ...reviewRound, updateHandle,
+        run: { kind: 'execution', runId: initial.runId, machineId: workspace.machineId } });
+
+      const persisted: ReviewCommentV1[] = [];
+      const execute: ReviewCommentActionExecutor = async () => ({ items: persisted, cursor: null });
+      execute.createBatch = async items => items.map(({ input }) => {
+        const comment = commentForCreate(input);
+        persisted.push(comment);
+        return { ok: true, comment, replayed: false };
+      });
+      const reviewComments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute, reviewRecords: records });
+      const output = {
+        ...buildReviewFindingsV2Payload({ runId: initial.runId, callId: initial.callId, backendId: initial.backendId,
+          summary: 'One finding', overviewMarkdown: 'The limit resets in about 5 minutes.',
+          findings: findings.slice(0, 1), generatedAtMs: 2 }),
+        reviewOutcome: 'partial' as const,
+      };
+      const error = projectExecutionRunError(createExecutionRunDiagnosticError({
+        ...buildAgentProviderLimitDiagnostic({ message: 'CodeRabbit reached its usage limit.',
+          limitCategory: 'usage_limit', retryAfterMs: 270_000 }),
+        code: 'coderabbit_rate_limit',
+      }, 2, 'coderabbit'), { runId: initial.runId });
+      const runs = new Map([[initial.runId, initial]]);
+      await finishExecutionRun({
+        runId: initial.runId, next: { status: 'succeeded', finishedAtMs: 2, error },
+        toolResult: { output }, structuredMeta: { kind: 'review_findings.v2', payload: output },
+        runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+        enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites, reviewComments,
+      });
+
+      const reopenedRun = (await readRetainedExecutionRunRecord(initial.runId))?.state;
+      expect(reopenedRun).toMatchObject({
+        status: 'succeeded', error: { code: 'coderabbit_rate_limit', runtimeIssueV1: { usageLimit: { retryAfterMs: 270_000 } } },
+        structuredMeta: { payload: { reviewOutcome: 'partial', findings: [{ id: 'file-finding' }] } },
+      });
+      expect(persisted).toMatchObject([{ findingId: 'file-finding' }]);
+      const reopened = await openRecords().read(reviewRound.reviewId);
+      expect(reopened?.rounds[0]).toMatchObject({
+        state: 'partial',
+        reviewerOutcomes: [{ runId: initial.runId, outcome: 'partial', reason: {
+          run: 'completed', errorCode: 'coderabbit_rate_limit', runtimeIssue: { source: 'usage_limit' },
+        } }],
+        reviewerQuestionSummaries: [{ overviewMarkdown: 'The limit resets in about 5 minutes.' }],
+      });
     });
   });
 

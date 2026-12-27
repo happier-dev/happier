@@ -119,7 +119,6 @@ import { logger } from '@/ui/logger';
 import { projectToolListForAgent } from '@/agent/permissions/toolListActions';
 import { createRefusedToolTurnEndReader } from './refusedToolTurnEnd';
 import { publishSkillLaunchNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
-import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunRejectedStartDiagnostic, sanitizeExecutionRunError as sanitizeThrownError, type ExecutionRunRejectedStartError } from './errors';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
@@ -1399,8 +1398,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     function settleEvent(normalizedEvent: Exclude<AgentExecutionRunEvent, { kind: 'usage-observed' }>, refusedTurn?: Error,
-        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
-        completedWithLimit?: PluginDiagnosticData): void {
+        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>): void {
         const message = toHostMessage(normalizedEvent, sanitizeProviderDiagnosticText);
         if (message) emit(message);
         if (normalizedEvent.kind === 'run-complete' || normalizedEvent.kind === 'run-cancelled') {
@@ -1418,8 +1416,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             }
             const settleTurn = () => {
                 if (refusedTurn) rejectTerminal(refusedTurn);
-                else resolveTerminal(completedWithLimit ? projectExecutionRunError(
-                    createExecutionRunDiagnosticError(completedWithLimit, normalizedEvent.emittedAtMs, params.lease.agentId), { runId },
+                else resolveTerminal(normalizedEvent.kind === 'run-complete' && normalizedEvent.diagnostic ? projectExecutionRunError(
+                    createExecutionRunDiagnosticError(normalizedEvent.diagnostic, normalizedEvent.emittedAtMs, params.lease.agentId), { runId },
                 ) : undefined);
             };
             if (normalizedEvent.kind === 'run-complete' && params.options.connectedServiceRuntimeTurnCompleted) {
@@ -1538,8 +1536,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     function handleEvent(event: AgentExecutionRunEvent, allowRecovery = true, refusedTurn?: Error,
-        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
-        completedWithLimit?: PluginDiagnosticData): void {
+        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>): void {
         const parsed = AgentExecutionRunEventSchema.safeParse(event);
         if (!parsed.success) {
             failRuntime(`Native Agent execution run '${runId}' emitted an invalid runtime event`);
@@ -1604,7 +1601,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             recoverySettled = recoverNativeFailure(normalizedEvent, checkpointId, attempt, failedTurn);
             return;
         }
-        settleEvent(normalizedEvent, refusedTurn, failedTurn, completedWithLimit);
+        settleEvent(normalizedEvent, refusedTurn, failedTurn);
     }
 
     function handleConversationEvent(
@@ -1636,7 +1633,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 'stopped_by_person',
             ) : undefined);
             handleEvent({ ...value, runId, sequence: lastSequence + 1, emittedAtMs }, allowRecovery,
-                turnEndError, failedTurn, event.kind === 'turn-complete' ? event.lengthStop : undefined);
+                turnEndError, failedTurn);
         };
         if (event.kind === 'usage-observed') {
             emitRunEvent(event);
@@ -1718,7 +1715,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         ? { kind: 'run-failed', diagnostic: event.diagnostic }
                         : event.kind === 'turn-cancelled'
                             ? { kind: 'run-cancelled', ...(event.diagnostic ? { diagnostic: event.diagnostic } : {}) }
-                            : { kind: 'run-complete' }, true, event.kind === 'turn-failed'
+                            : { kind: 'run-complete', ...(event.lengthStop ? { diagnostic: event.lengthStop } : {}) }, true, event.kind === 'turn-failed'
                                 ? { ...event, sessionId: runId, sequence: lastSequence + 1, emittedAtMs: event.emittedAtMs ?? Date.now() }
                                 : undefined);
                 };

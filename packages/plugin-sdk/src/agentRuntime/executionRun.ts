@@ -227,7 +227,7 @@ export type AgentFiniteExecutionRunProgressEvent =
   | Extract<AgentExecutionRunEventInput, { kind: 'usage-observed' }>;
 
 export type AgentFiniteExecutionRunResult =
-  | Readonly<{ status: 'complete' }>
+  | Readonly<{ status: 'complete'; diagnostic?: PluginDiagnosticData }>
   | Readonly<{ status: 'failed'; diagnostic?: PluginDiagnosticData }>
   | Readonly<{ status: 'cancelled'; diagnostic?: PluginDiagnosticData }>;
 
@@ -422,7 +422,10 @@ export function createFiniteExecutionRunHostRuntime(
         : { status: 'failed', diagnostic: readPluginErrorDiagnostic(error) ?? options.mapFailure(error) };
     }
     if (result.status === 'complete') {
-      lifecycle.emit({ kind: 'run-complete' });
+      lifecycle.emit({
+        kind: 'run-complete',
+        ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
+      });
     } else if (result.status === 'failed') {
       lifecycle.emit({
         kind: 'run-failed',

@@ -190,7 +190,7 @@ export type ExecutionRunBackendController = {
    * retained record carries `state` meanwhile. Settles once the Run has ended or goes on with another turn.
    */
   finishedAnswer?: Readonly<{
-    state: Pick<ExecutionRunState, 'summary' | 'latestToolResult' | 'structuredMeta' | 'finishedAtMs'>;
+    state: Pick<ExecutionRunState, 'summary' | 'latestToolResult' | 'structuredMeta' | 'finishedAtMs' | 'error'>;
     settled: PromiseWithResolvers<void>;
   }>;
   /** Aborted when Stop or the daemon's end waits only until a finished answer is stored here. */

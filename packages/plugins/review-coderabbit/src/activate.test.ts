@@ -291,13 +291,23 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
   it.each([
     ['the CLI was killed', { records: [finding], processFailure: hostProcessDiagnostic }, 'did not provide valid terminal review evidence'],
     ['its last line was cut off', { records: [], raw: `${JSON.stringify(finding)}\n{"type":"complete"` }, 'did not provide valid terminal review evidence'],
-    ['the review limit was reached', { records: [finding, { type: 'error', errorType: 'rate_limit', metadata: { waitTime: '4 minutes' } }], exitCode: 1 }, 'The limit resets in about 4 minutes'],
     ['the connection was lost', { records: [finding, { type: 'error', errorType: 'connection', retryable: true }], exitCode: 1 }, 'temporary'],
   ] satisfies [string, Parameters<typeof runFixture>[0], string][])('keeps the findings reported before %s, as a partial review', async (_name, fixture, cause) => {
     const result = await runFixture(fixture);
     expect(result.events.at(-1)?.kind).toBe('run-complete');
     expect(result.output).toMatchObject({ reviewOutcome: 'partial', findings: [{ title: 'Validate redirect' }] });
     expect(result.output.overviewMarkdown).toContain(cause);
+  });
+
+  it('keeps the typed review limit and exact wait beside partial findings', async () => {
+    const result = await runFixture({ records: [finding, {
+      type: 'error', errorType: 'rate_limit', metadata: { waitTime: '4 minutes and 30 seconds' },
+    }], exitCode: 1 });
+    expect(result.output).toMatchObject({ reviewOutcome: 'partial', findings: [{ title: 'Validate redirect' }] });
+    expect(result.output.overviewMarkdown).toContain('The limit resets in about 5 minutes');
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete', diagnostic: {
+      code: 'coderabbit_rate_limit', details: { source: 'usage_limit', usageLimit: { retryAfterMs: 270_000 } },
+    } });
   });
 
   it.each([
