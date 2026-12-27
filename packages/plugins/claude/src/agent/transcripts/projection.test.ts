@@ -662,3 +662,23 @@ describe('Claude JSONL record disposition', () => {
         expect(JSON.stringify(projected.items)).not.toContain('do not disclose');
     });
 });
+
+it.each([
+    { mode: 'updates', model: 'claude-opus-5-6-20261201', visible: true },
+    { mode: 'summarized', model: 'claude-opus-5-6', visible: false },
+    { mode: undefined, model: 'claude-opus-5-6', visible: false },
+    { mode: 'updates', model: 'claude-sonnet-4-5-20250929', visible: false },
+    { mode: 'updates', model: 'claude-mythos-5-2', visible: false },
+])('reopens native thinking ($mode / $model) in its own display channel', ({ mode, model, visible }) => {
+    const [item] = projectClaudeJsonlLineToDirectMessages({
+        fileRelPath: 'session.jsonl', lineStartOffsetBytes: 40,
+        lineValue: {
+            type: 'assistant', uuid: 'progress', thinkingDisplay: mode,
+            message: { id: 'msg_1', role: 'assistant', model,
+                content: [{ type: 'thinking', thinking: 'Checking the configuration.', signature: '' }] },
+        },
+    });
+    expect(item?.raw).toMatchObject({ content: { data: visible
+        ? { type: 'message', message: 'Checking the configuration.' }
+        : { type: 'thinking', text: 'Checking the configuration.' } } });
+});

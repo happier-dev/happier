@@ -124,6 +124,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
     sidechainId: zOptional(providerIdentity()),
     turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
     delta: zUnknown(),
+    phase: zOptional(zLiteral('commentary')),
   }),
   zExtend(ProviderEventBaseSchema, {
     kind: zLiteral('tool-call'),
@@ -159,6 +160,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
     sidechainId: zOptional(providerIdentity()),
     turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
     agentId: zString().check(zTrim(), zMinLength(1)),
+    phase: zOptional(zLiteral('commentary')),
     localId: zString().check(zTrim(), zMinLength(1)),
     body: zUnknown(),
     meta: zOptional(zRecord(zString(), zUnknown())),

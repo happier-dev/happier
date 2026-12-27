@@ -460,6 +460,7 @@ export type AgentSessionRuntimeEvent =
       messageId: string;
       role: 'user' | 'assistant' | 'reasoning';
       text: string;
+      phase?: AssistantMessagePhaseV1;
       /** User-only opaque native content. Retained as data, never host authority or rendered markup. */
       nativeContent?: JsonValue[];
       /**

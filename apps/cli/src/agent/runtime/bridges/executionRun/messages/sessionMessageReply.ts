@@ -20,7 +20,7 @@ export function readExecutionRunReplyRefusal(value: unknown): ReplyRefusal | und
 }
 
 export function isExecutionRunCommittedAssistantResult(body: ACPMessageData, options: CommittedTranscriptMessageOptions): boolean {
-    if (body.type !== 'message') return false;
+    if (body.type !== 'message' || options.meta?.phase === 'commentary') return false;
     const segment = options.meta?.happierStreamSegmentV1;
     return options.meta?.runtimeEventKind === 'transcript-message-committed' || (segment !== null && typeof segment === 'object'
         && Reflect.get(segment, 'segmentKind') === 'assistant' && Reflect.get(segment, 'segmentState') === 'complete');

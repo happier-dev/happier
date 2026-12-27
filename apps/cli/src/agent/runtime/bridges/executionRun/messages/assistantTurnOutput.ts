@@ -11,15 +11,24 @@ export function createAssistantTurnOutput() {
   let currentMessageId: string | null = null;
   const committedMessageIds = new Set<string>();
   const withdrawnMessageIds = new Set<string>();
-  const earlierMessages: { id: string | null; text: string }[] = [];
+  const earlierMessages: { id: string | null; text: string; commentary: boolean }[] = [];
+  let earlierHasCommentary = false;
+  let currentIsCommentary = false;
   let retainedPrefix = '';
   let hasAnonymousDraft = false;
   let completedAssistantPrefix = '';
   let currentAssistantText = '';
   let transcriptText = '';
   return {
-    read: () => withdrawnMessageIds.size === 0 ? transcriptText
-      : joinAssistantMessages(retainedPrefix, currentMessageId && withdrawnMessageIds.has(currentMessageId) ? '' : currentAssistantText),
+    read() {
+      const current = isRetained(currentMessageId) ? currentAssistantText : '';
+      const transcript = withdrawnMessageIds.size === 0 ? transcriptText : joinAssistantMessages(retainedPrefix, current);
+      if (!currentIsCommentary && !earlierHasCommentary) return transcript;
+      const answers = earlierMessages
+        .filter(({ id, commentary, text }) => !commentary && text && isRetained(id))
+        .map(({ text }) => text).join(ASSISTANT_MESSAGE_GAP);
+      return joinAssistantMessages(answers, currentIsCommentary ? '' : current) || transcript;
+    },
     readFinal,
     retract(messageIds: readonly string[]) {
       for (const id of messageIds) withdrawnMessageIds.add(id);
@@ -38,7 +47,8 @@ export function createAssistantTurnOutput() {
       const startsMessage = Boolean(message.messageId && message.messageId !== currentMessageId && !hasAnonymousDraft)
         || (!message.messageId && typeof message.fullText !== 'string' && currentMessageId !== null);
       if (startsMessage) {
-        earlierMessages.push({ id: currentMessageId, text: currentAssistantText });
+        earlierMessages.push({ id: currentMessageId, text: currentAssistantText, commentary: currentIsCommentary });
+        earlierHasCommentary ||= currentIsCommentary && currentAssistantText.length > 0;
         completedAssistantPrefix = joinAssistantMessages(completedAssistantPrefix, currentAssistantText);
         if (withdrawnMessageIds.size > 0 && (!currentMessageId || !withdrawnMessageIds.has(currentMessageId))) {
           retainedPrefix = joinAssistantMessages(retainedPrefix, currentAssistantText);
@@ -46,17 +56,26 @@ export function createAssistantTurnOutput() {
       }
       currentAssistantText = typeof message.fullText === 'string'
         ? message.fullText : (startsMessage ? '' : currentAssistantText) + (message.textDelta ?? '');
+      // A completed snapshot with no phase can still finish a draft that
+      // already carried a phase. A distinct message always decides afresh.
+      if (startsMessage || message.phase !== undefined) currentIsCommentary = message.phase === 'commentary';
       currentMessageId = message.messageId ?? null;
       hasAnonymousDraft = !message.messageId && typeof message.fullText !== 'string';
       if (!message.messageId && typeof message.fullText === 'string') {
         earlierMessages.length = 0;
+        earlierHasCommentary = false;
+        currentIsCommentary = message.phase === 'commentary';
         completedAssistantPrefix = '';
         retainedPrefix = '';
       }
       transcriptText = joinAssistantMessages(completedAssistantPrefix, currentAssistantText);
-      return { startsMessage, transcriptText };
+      return { startsMessage, transcriptText, currentAssistantText, currentIsCommentary };
     },
   };
+
+  function isRetained(id: string | null): boolean {
+    return !id || !withdrawnMessageIds.has(id);
+  }
 
   function readFinal(): string {
     if (!currentMessageId || !withdrawnMessageIds.has(currentMessageId)) return currentAssistantText;

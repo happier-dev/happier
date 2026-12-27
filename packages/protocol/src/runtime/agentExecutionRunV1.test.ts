@@ -6,7 +6,7 @@ describe('AgentExecutionRunEventV1Schema', () => {
   it('preserves a keyed authoritative output snapshot and rejects an unkeyed replacement', () => {
     const snapshot = {
       sequence: 2, runId: 'run-1', emittedAtMs: 2,
-      kind: 'output-message-committed', channel: 'assistant', messageId: 'artifact', text: '',
+      kind: 'output-message-committed', channel: 'assistant', messageId: 'artifact', text: '', phase: 'commentary',
     };
     expect(AgentExecutionRunEventV1Schema.parse(snapshot)).toEqual(snapshot);
     expect(AgentExecutionRunEventV1Schema.safeParse({ ...snapshot, messageId: undefined }).success).toBe(false);

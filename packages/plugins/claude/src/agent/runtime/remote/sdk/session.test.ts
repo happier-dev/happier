@@ -1342,10 +1342,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
       kind: 'create', sessionId: 'sdk-thinking', cwd: '/tmp/claude-project',
     }, context);
-    const committed: AgentSessionRuntimeEvent[] = [];
-    const subscription = session.watch(event => {
-      if (event.kind === 'transcript-message-committed') committed.push(event);
-    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(event));
+    const committed = () => events.filter(event => event.kind === 'transcript-message-committed');
     const block = (uuid: string, content: unknown) => ({ type: 'assistant', uuid, session_id: 'native-thinking',
       parent_tool_use_id: null, message: { id: 'one-message', role: 'assistant', content: [content] } });
     const thinking = block('thinking-row', { type: 'thinking', thinking: 'Weigh both options', signature: 'signed' });
@@ -1353,12 +1352,19 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await operations.sendProviderTurnPrompt('think first');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
       await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-thinking' });
+      await exec.emit({ type: 'stream_event', session_id: 'native-thinking', parent_tool_use_id: null,
+        event: { type: 'message_start', message: { id: 'one-message', role: 'assistant', model: 'claude-opus-5-6', content: [] } } });
+      await exec.emit({ type: 'stream_event', session_id: 'native-thinking', parent_tool_use_id: null,
+        event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Unmarked draft' } } });
+      await exec.emit({ type: 'stream_event', session_id: 'native-thinking', parent_tool_use_id: null, thinking_display: 'summarized',
+        event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Summary draft' } } });
       await exec.emit(thinking);
       await exec.emit(block('answer-row', { type: 'text', text: 'The first one' }));
-      await vi.waitFor(() => expect(committed).toHaveLength(2));
+      await vi.waitFor(() => expect(committed()).toHaveLength(2));
       const fromFile = projectClaudeJsonlLineRecord({ fileRelPath: 'native-thinking.jsonl', lineStartOffsetBytes: 0,
         lineValue: { ...thinking, sessionId: 'native-thinking', timestamp: new Date().toISOString() } });
-      expect(committed).toEqual([
+      expect(events.filter(event => event.kind === 'message-delta')).toEqual([]);
+      expect(committed()).toEqual([
         expect.objectContaining({ role: 'reasoning', text: 'Weigh both options', messageId: fromFile.items[0]?.localId }),
         expect.objectContaining({ role: 'assistant', text: 'The first one' }),
       ]);

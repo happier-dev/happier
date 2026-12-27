@@ -9,6 +9,8 @@ import {
   normalizeAnthropicModelDisplayName,
   parseClaudeModelCatalog,
   resolveAnthropicDefaultEffortLevelForModelId,
+  resolveAnthropicEffortLevelsForModelId,
+  supportsAnthropicProgressUpdates,
 } from './catalog.js';
 
 describe('Anthropic Provider catalog', () => {
@@ -29,6 +31,15 @@ describe('Anthropic Provider catalog', () => {
         .toBe(effort?.currentValue ?? null);
     }
     expect(resolveAnthropicDefaultEffortLevelForModelId('unknown-model')).toBeNull();
+  });
+
+  it('recognizes dated progress models without enabling context or effort controls for the dated id', () => {
+    const dated = ' CLAUDE-OPUS-5-6-20261201[1m] ';
+    expect(supportsAnthropicProgressUpdates(dated)).toBe(true);
+    expect(isAnthropic1mAlwaysOnModelId(dated)).toBe(false);
+    expect(isAnthropic1mContextOptInModelId(dated)).toBe(false);
+    expect(resolveAnthropicEffortLevelsForModelId(dated)).toEqual([]);
+    expect(resolveAnthropicDefaultEffortLevelForModelId(dated)).toBeNull();
   });
 
   it('publishes low-cost model tier through the strict model descriptor consumed by model admission', () => {

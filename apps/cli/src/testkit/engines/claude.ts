@@ -3,6 +3,9 @@ import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, vi } from 'vitest';
 
+import { buildActivationPolicy } from '@/plugins/runtime/lifecycle/activation/policy';
+import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/claude/src/manifest';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol';
 import { createClaudeAgentRuntime } from '../../../../../packages/plugins/claude/src/agent/runtime/factory';
 import { createDetachedClaudeExec, createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
@@ -156,7 +159,9 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
   };
   if (!runtime.sessions) throw new Error('The Claude fixture expects a Session runtime');
   const sessions = runtime.sessions;
-  await run({ agentId: 'claude', cwd, runtime: { ...runtime, sessions: { ...sessions, async open(request, context) {
+  const registered = ingestPluginManifestV2(PLUGIN_MANIFEST);
+  if (!registered.ok) throw new Error('Expected the shipped Claude declaration');
+  await run({ agentId: 'claude', cwd, runtimeAuthority: buildActivationPolicy(registered.manifest), runtime: { ...runtime, sessions: { ...sessions, async open(request, context) {
     if (!context.session || terminal) return sessions.open(request, context);
     // The simulated process delivers its startup hook and writes its native transcript to these fixtures.
     const host = context.session.services;

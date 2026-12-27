@@ -70,6 +70,7 @@ export interface SimulatedVendor {
 }
 
 export type SimulatedEngine = Readonly<{
+  runtimeAuthority?: import('@/plugins/runtime/lifecycle/activation/runtimeAuthority').PluginRuntimeAuthoritySnapshotV1;
   /** The Agent's id in the catalog; its declaration there says which scenarios apply. */
   agentId: string;
   runtime: AgentRuntime;

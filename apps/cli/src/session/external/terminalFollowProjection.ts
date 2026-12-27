@@ -184,6 +184,7 @@ function toRuntimeTranscriptEvent(params: Readonly<{
     messageId: params.item.localId ?? params.item.id,
     role: body.type === 'message' ? 'assistant' : 'reasoning',
     text,
+    ...(body.type === 'message' && body.phase === 'commentary' ? { phase: body.phase } : {}),
     ...(peer ? { peer } : {}),
     ...(effectiveSidechainId !== undefined
       ? { sidechainId: effectiveSidechainId }

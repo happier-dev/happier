@@ -487,7 +487,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     }
     const output = assistantOutput.push(msg);
     if (!output) return;
-    const { startsMessage, transcriptText } = output;
+    const { startsMessage, transcriptText, currentAssistantText, currentIsCommentary } = output;
     forwarder.forward(msg);
     if (startsMessage) {
       args.ctrl.streamWriter?.flushAll({ reason: 'tool-call-boundary' });
@@ -513,6 +513,28 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       const nextStreamText = args.computeSidechainStreamText(transcriptText,
         typeof msg.fullText === 'string' ? undefined : streamedSourceLength, contract);
       streamedSourceLength = transcriptText.length;
+      const meta = sideQuestionMeta || inputTurn || currentIsCommentary ? {
+        ...sideQuestionMeta,
+        ...(currentIsCommentary ? { phase: 'commentary' } : {}),
+        ...(inputTurn ? { runtimeTurnId: inputTurn.turnId,
+          happierExecutionRunInputTurnV1: projectExecutionRunInputTurn(inputTurn) } : {}),
+      } : undefined;
+      const finishedMessageId = typeof msg.fullText === 'string' ? msg.messageId : undefined;
+      // Progress remains visible when this profile reserves its answer row for structured completion.
+      if (nextStreamText === null && currentIsCommentary) {
+        const options = { sidechainId: args.sidechainId };
+        if (typeof msg.fullText !== 'string') {
+          streamWriter.appendAssistantDelta(msg.textDelta ?? '', { ...options, meta });
+        } else {
+          if (!streamWriter.overrideAssistantText(currentAssistantText, options)) {
+            streamWriter.appendAssistantDelta(currentAssistantText, { ...options, meta });
+          }
+          if (finishedMessageId) {
+            void streamWriter.finalizeSegment({ ...options, kind: 'assistant', sourceMessageId: finishedMessageId,
+              text: currentAssistantText, retainForTurnEnd: true }).catch(() => undefined);
+          }
+        }
+      }
       // The gap belongs to the whole result, not to the row the new message is written in.
       if (messageGapUnstreamed && completedStreamPrefix && nextStreamText?.startsWith(completedStreamPrefix + ASSISTANT_MESSAGE_GAP)) {
         completedStreamPrefix += ASSISTANT_MESSAGE_GAP;
@@ -520,7 +542,6 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         messageGapUnstreamed = false;
       }
       const messageHasGrown = args.ctrl.sidechainStreamBuffer.length > completedStreamPrefix.length;
-      const finishedMessageId = typeof msg.fullText === 'string' ? msg.messageId : undefined;
       if (typeof nextStreamText === 'string' && nextStreamText !== args.ctrl.sidechainStreamBuffer
         && !(finishedMessageId && messageHasGrown)) {
         const prevStreamText = args.ctrl.sidechainStreamBuffer;
@@ -528,13 +549,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         if (nextStreamText.startsWith(prevStreamText)) {
           const delta = nextStreamText.slice(prevStreamText.length);
           if (delta.length > 0) {
-            streamWriter.appendAssistantDelta(delta, { sidechainId: args.sidechainId,
-              ...(sideQuestionMeta || inputTurn ? { meta: {
-                ...sideQuestionMeta,
-                ...(inputTurn ? { runtimeTurnId: inputTurn.turnId,
-                  happierExecutionRunInputTurnV1: projectExecutionRunInputTurn(inputTurn) } : {}),
-              } } : {}),
-            });
+            streamWriter.appendAssistantDelta(delta, { sidechainId: args.sidechainId, ...(meta ? { meta } : {}) });
           }
         } else {
           streamWriter.overrideAssistantText(nextStreamText.slice(completedStreamPrefix.length), { sidechainId: args.sidechainId });

@@ -51,6 +51,7 @@ export type AgentExecutionRunEventV1 =
       channel: 'assistant';
       messageId: string;
       text: string;
+      phase?: AssistantMessagePhaseV1;
     }>
   | Readonly<{
       sequence: number;
@@ -92,6 +93,7 @@ export const AgentExecutionRunEventV1Schema: z.ZodMiniType<AgentExecutionRunEven
     channel: z.literal('assistant'),
     messageId: MessageIdSchema,
     text: z.string(),
+    phase: z.optional(AssistantMessagePhaseV1Schema),
   }),
   z.object({
     ...BaseShape,

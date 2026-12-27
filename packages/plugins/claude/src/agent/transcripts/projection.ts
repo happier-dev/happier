@@ -1,3 +1,4 @@
+import { isClaudeProgressUpdate } from './thinkingDisplay.js';
 import { projectClaudeTaskLifecycleToolResult } from './taskNotification.js';
 
 import {
@@ -374,6 +375,9 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
     }
 
     const items: AgentExternalSessionTranscriptItem[] = [];
+    const row = classification.row;
+    const response = isRecord(row.message) ? row.message : null;
+    const progress = classification.rawType === 'assistant' && isClaudeProgressUpdate(row.thinkingDisplay, response?.model);
     let countedEventIndices: number[] | undefined;
     let preservedTextIdentity = false;
     let withheldPart = false;
@@ -421,6 +425,12 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
 
         if (part.kind === 'thinking' && part.text.trim().length === 0) {
             withheldPart = true;
+            continue;
+        }
+
+        if (part.kind === 'thinking' && progress) {
+            const raw = createClaudeAgentSemanticRaw({ type: 'message', message: part.text, phase: 'commentary' });
+            if (raw) items.push({ ...identity, createdAtMs, messageRole: 'agent', raw });
             continue;
         }
 

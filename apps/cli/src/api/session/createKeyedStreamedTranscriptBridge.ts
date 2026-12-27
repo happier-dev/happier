@@ -18,6 +18,7 @@ type KeyedStreamArgs = Readonly<{
   sidechainId: string | null;
   messageId?: string;
   foregroundTurnId?: string;
+  phase?: 'commentary';
 }>;
 
 export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArgs>(params: Readonly<{
@@ -63,6 +64,7 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
     const write = (metadata?: CommittedHolderMetadata) => {
       getOrCreateWriter(args, metadata)[kind](args.deltaText, {
         sidechainId: args.sidechainId,
+        ...(kind === 'appendAssistantDelta' && args.phase === 'commentary' ? { meta: { phase: args.phase } } : {}),
         ...(args.holderReplay ? { holderReplay: args.holderReplay } : {}),
       });
     };

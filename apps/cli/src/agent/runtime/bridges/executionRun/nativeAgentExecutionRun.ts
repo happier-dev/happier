@@ -840,7 +840,8 @@ function toHostMessage(
                     ...(event.phase ? { phase: event.phase } : {}) }
                 : { type: 'event', name: 'thinking', payload: { textDelta: event.text } };
         case 'output-message-committed':
-            return { type: 'model-output', messageId: event.messageId, fullText: event.text };
+            return { type: 'model-output', messageId: event.messageId, fullText: event.text,
+                ...(event.phase ? { phase: event.phase } : {}) };
         case 'checkpoint':
             return {
                 type: 'event',
@@ -886,7 +887,8 @@ function sessionEventToHostMessage(
                 : { type: 'event', name: 'thinking', payload: { textDelta: event.text } };
         case 'transcript-message-committed':
             return event.role === 'assistant' && event.turnId !== undefined && event.sidechainId === undefined
-                ? { type: 'model-output', messageId: event.messageId, fullText: event.text }
+                ? { type: 'model-output', messageId: event.messageId, fullText: event.text,
+                    ...(event.phase ? { phase: event.phase } : {}) }
                 : null;
         case 'transcript-message-retracted':
             return { type: 'model-output-retracted', messageIds: event.messageIds };
@@ -1689,7 +1691,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 return;
             case 'transcript-message-committed':
                 if (event.sidechainId !== undefined || event.role !== 'assistant') return;
-                emitRunEvent({ kind: 'output-message-committed', channel: 'assistant', text: event.text, messageId: event.messageId });
+                emitRunEvent({ kind: 'output-message-committed', channel: 'assistant', text: event.text, messageId: event.messageId,
+                    ...(event.phase ? { phase: event.phase } : {}) });
                 return;
             case 'turn-start': {
                 const autonomous = event.startedBy === 'provider';

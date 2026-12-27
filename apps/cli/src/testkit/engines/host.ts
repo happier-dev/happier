@@ -261,6 +261,25 @@ const options = ({ effort, effortOption, configOptions }: SimulatedEngine) => ({
   },
 });
 
+// The transcript consumer replaces live snapshots by durable rows with the same local id.
+const readEngineRowLocalId = (row: unknown): string | null =>
+  Array.isArray(row) && typeof row[2]?.localId === 'string' ? row[2].localId : null;
+
+function readEngineTranscriptRows(written: readonly unknown[], drafts: ReadonlyMap<string, unknown> = new Map()): NormalizedMessage[] {
+  const durable = new Map<string, unknown>();
+  for (const row of written) {
+    const localId = readEngineRowLocalId(row);
+    if (localId) durable.set(localId, row);
+  }
+  return [
+    ...written.filter(row => {
+      const localId = readEngineRowLocalId(row);
+      return localId === null || durable.get(localId) === row;
+    }),
+    ...[...drafts].flatMap(([localId, row]) => durable.has(localId) ? [] : [row]),
+  ].flatMap(normalizeEngineTranscriptRow);
+}
+
 function normalizeEngineTranscriptRow(row: unknown, index: number): NormalizedMessage[] {
   if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return [];
   const body: Record<string, unknown> = row[1];
@@ -343,15 +362,23 @@ export async function openSession(
   const credentials = homeSession?.credentials ?? { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
   const rpc = new ServerBoundPermissionRpcHandlerManager('engine-session');
   const written: unknown[] = [];
+  const committedAgentRowIndices = new Map<string, number>();
+  const drafts = new Map<string, unknown>();
   let receive: ((message: UserMessage) => void) | undefined;
   let answered = 0;
   const outcomes: Awaited<ReturnType<EngineConversation['outcome']>>[] = [];
   let lastMessage = '';
   let turnOpen = false;
   const writeAgentRow = async (
-    provider: unknown, body: { type?: unknown; message?: unknown }, options?: { meta?: { runtimeIssueV1?: { inputRejected?: true } } },
+    provider: unknown, body: { type?: unknown; message?: unknown }, options?: { localId?: string; meta?: { runtimeIssueV1?: { inputRejected?: true } } },
   ) => {
-    const receipt = await write(provider, body, options);
+    if (options?.localId) drafts.delete(options.localId);
+    // A streaming snapshot and its completed revision occupy one Home row.
+    const localId = options?.localId;
+    const previousIndex = localId ? committedAgentRowIndices.get(localId) : undefined;
+    const index = previousIndex ?? written.length;
+    written[index] = [provider, body, options];
+    if (localId && previousIndex === undefined) committedAgentRowIndices.set(localId, index);
     if (body.type === 'message') {
       lastMessage = String(body.message);
       if (options?.meta?.runtimeIssueV1?.inputRejected) outcomes.push({ status: 'failed', reason: lastMessage });
@@ -374,6 +401,10 @@ export async function openSession(
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0,
       ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
+      sendAgentMessageEphemeral: async (provider, body, opts) => {
+        drafts.set(opts.localId, [provider, body, opts]);
+        return { accepted: true, epoch: 0 };
+      },
       settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
       ...(engine.sessionPlan?.externalSessionHostOperations ? {
         // Home reports the committed rows from both the previous and current host.
@@ -505,7 +536,7 @@ export async function openSession(
     restoreHttp();
   };
   if (text !== null) await send(text);
-  const readTranscriptSources = () => ({ agentState: structuredClone(readState()), rows: written.flatMap(normalizeEngineTranscriptRow) });
+  const readTranscriptSources = () => ({ agentState: structuredClone(readState()), rows: readEngineTranscriptRows([...closedTranscript, ...written], drafts) });
   return {
     send, sendWhileBusy,
     async answer(answer, feedback) {
@@ -524,10 +555,7 @@ export async function openSession(
     async reopen(message) {
       await close();
       const metadata = session.getMetadataSnapshot() as Metadata;
-      if (engine.sessionPlan?.externalSessionHostOperations) {
-        return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written]);
-      }
-      return await openSession(engine, message, metadata);
+      return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written]);
     },
     shown: () => JSON.stringify(written),
     readOutcomes: () => outcomes.slice(),
@@ -569,7 +597,8 @@ export async function openSession(
 /** What the host resolves for a Run of this Agent; plugin discovery on disk is the one step a simulated engine skips. */
 export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessage?: ExecutionRunHostRuntimeMessageHandler) {
   const { agent, pluginId, backend } = readAgent(engine);
-  const runtimeAuthority = snapshotActivatedPluginRuntimeAuthority(pluginReloadController.getState().activeRegistry, pluginId);
+  const runtimeAuthority = snapshotActivatedPluginRuntimeAuthority(pluginReloadController.getState().activeRegistry, pluginId)
+    ?? engine.runtimeAuthority;
   const runtimeOwner = resolveBackendRuntimeOwner({ backend, agent, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false });
   const executionSurfaces = createEmptyBackendExecutionSurfaces();
   const configured = await readConfigured(engine);
@@ -628,7 +657,8 @@ export async function startRun(
     requesterAccountId?: string;
     machineId?: string;
     sessionTitle?: true;
-    attached?: ReturnType<typeof createRunParentSession> }>,
+    attached?: ReturnType<typeof createRunParentSession>;
+    exposeDrafts?: true }>,
 ) {
   const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine, runOptions?.observeMessage);
   const asks = createAskStore();
@@ -672,8 +702,19 @@ export async function startRun(
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: homeUrl, isCurrent: async () => true });
     return { resolveAccountSettingsSnapshot: Object.assign(async () => snapshot, { readOperationContext: () => operation }) };
   })(makeCredentials(accountId)) : {};
+  const drafts = new Map<string, unknown>();
   const openHost = (written: unknown[]) => new ExecutionRunHostBridge({ ...signIn, parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
     sendAcp: async (...row) => { written.push(row); },
+    ...(runOptions?.exposeDrafts ? { streamedTranscriptSession: {
+      sendAgentMessageEphemeral: async (provider, body, opts) => {
+        drafts.set(opts.localId, [provider, body, opts]);
+        return { accepted: true as const, epoch: 0 };
+      },
+      enqueueAgentMessageCommitted: async (provider, body, opts) => {
+        if (opts?.localId) drafts.delete(opts.localId);
+        return { persisted: true, delivered: true, committedSequence: written.push([provider, body, opts]) };
+      },
+    } } : {}),
     ...(session && permissionHandler ? { getPermissionRequestStore: readAskStore, sessionInteractionHost: {
       session, machineId, permissionHandler, readAppliedChildSelection: async () => ({ status: 'applied' as const,
         backendTarget: { kind: 'builtInAgent' as const, agentId: agent.id }, modelId: engine.model, connectedServices: null }),
@@ -777,7 +818,7 @@ export async function startRun(
     },
   });
 
-  function converse(host: ExecutionRunHostBridge, written: readonly unknown[]): EngineConversation {
+  function converse(host: ExecutionRunHostBridge, written: readonly unknown[], retainedRows: readonly unknown[] = []): EngineConversation {
     const send = async (message: string, options: Partial<Parameters<typeof host.send>[1]> = { localInputId: nextInput() }) => {
       const result = await host.send(runId, { message, ...options });
       if (!result.ok) throw new Error(`${result.errorCode}: ${result.error}`, { cause: result.failureCause });
@@ -833,13 +874,13 @@ export async function startRun(
         const rows: unknown[] = [];
         const next = openHost(rows);
         await next.recoverRetainedRuns();
-        const reopened = converse(next, rows);
+        const reopened = converse(next, rows, [...retainedRows, ...written]);
         await reopened.send(text);
         return reopened;
       },
       shown: () => JSON.stringify([written, host.getPublic(runId)]),
       readAppTranscriptSources: () => ({
-        rows: written.flatMap(normalizeEngineTranscriptRow), agentState: readAskState(), sidechainId: host.getPublic(runId)?.sidechainId,
+        rows: readEngineTranscriptRows([...retainedRows, ...written], drafts), agentState: readAskState(), sidechainId: host.getPublic(runId)?.sidechainId,
       }),
       shownChoice() {
         // As the App names them: the model the Run was launched with before the one asked for, and the effort it was started with.

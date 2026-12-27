@@ -335,6 +335,7 @@ const OutputSchemas = [
     messageId: ProviderIdSchema,
     role: z.enum(['user', 'assistant', 'reasoning']),
     text: z.string(),
+    phase: z.optional(AssistantMessagePhaseV1Schema),
     turnId: z.optional(HostIdSchema),
     sidechainId: z.optional(HostIdSchema),
     /** Model observed in a native child assistant record. */

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { expect, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import {
   createEventsFixture, createManualTranscriptFollowFixture, createPluginContextFixture, createTerminalHostFixture,
@@ -16,6 +16,7 @@ import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginEx
 import type { ExternalSessionHostOperationPort } from '@/session/external/hostOperationOwner';
 import { pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTranscript } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
 import { withClaudeEngine } from './claude';
+import { openSession, type EngineConversation } from './host';
 import { describeEngine } from './engineContract';
 import type { VendorPrompt, WithSimulatedEngine } from './types';
 
@@ -131,6 +132,13 @@ const withTerminal: WithSimulatedEngine = run => withClaudeEngine(async engine =
     },
     vendor: {
       ...engine.vendor, prompts, get running() { return running; }, get stops() { return stops; },
+      async replay(frames) {
+        await input;
+        for (const frame of frames) {
+          if (!frame || typeof frame !== 'object') throw new Error('Expected a Claude terminal JSONL row');
+          await row(frame);
+        }
+      },
       async say(text) {
         await input;
         await row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' } });
@@ -186,3 +194,37 @@ describeEngine('Claude unified terminal', withTerminal, undefined, withTerminal,
     }
   },
 });
+
+it('shows Claude terminal progress once with Thinking hidden, in the same order after reopening', () =>
+  withTerminal(async engine => {
+    let active: EngineConversation = await openSession(engine, 'Check the terminal configuration');
+    const visible = () => active.readAppTranscriptSources().rows.flatMap(row =>
+      row.role === 'agent' ? row.content.flatMap(part =>
+        part.type === 'text' ? [part.text] : part.type === 'tool-call' ? [part.name] : []) : []);
+    const progress = 'Checking the terminal configuration.';
+    const answer = 'The terminal configuration is valid.';
+    const thinking = (text: string, extra: object) => ({ type: 'assistant', ...extra,
+      message: { role: 'assistant', model: 'claude-opus-5-6', content: [{ type: 'thinking', thinking: text, signature: '' }] } });
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.replay!([
+        thinking(progress, { thinkingDisplay: 'updates' }),
+        thinking('Private fixture thought.', { thinkingDisplay: 'summarized' }),
+      ]);
+      await vi.waitFor(() => expect(visible()).toEqual([progress]));
+      await engine.vendor.replay!([
+        { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'terminal-read', name: 'Read', input: { file_path: '/fixture' } }] } },
+        { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'terminal-read', content: 'configuration' }] } },
+      ]);
+      await engine.vendor.say(answer);
+      await engine.vendor.finishTurn();
+      expect(await active.outcome()).toMatchObject({ status: 'completed' });
+      expect(visible()).toEqual([progress, 'Read', answer]);
+      active = await active.reopen('Continue from the same terminal transcript');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      expect(visible()).toEqual([progress, 'Read', answer]);
+      await engine.vendor.say('The terminal still works.');
+      await engine.vendor.finishTurn();
+      expect(await active.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await active.dispose(); }
+  }));

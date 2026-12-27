@@ -12,6 +12,8 @@ import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import type { CommittedTranscriptMessageOptions } from '@/api/session/transcriptPort';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
+import { createExecutionRunSidechainStreamText } from '../sidechainStreamText';
+import { AgentProfile } from '@/agent/executionRuns/profiles/agent/AgentProfile';
 import { DelegateProfile } from '@/agent/executionRuns/profiles/delegate/DelegateProfile';
 import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
 import { projectWalkthroughStopExchanges } from '../../../../../../../ui/sources/components/sessions/files/walkthrough/walkthroughStopExchangesModel';
@@ -420,14 +422,14 @@ describe('createExecutionRunControllerMessageHandler', () => {
       } },
     });
     const handler = createExecutionRunControllerMessageHandler({
-      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', ioMode,
-      computeSidechainStreamText: text => text, sendAcp: async () => {}, parentProvider: 'codex',
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1',
+      computeSidechainStreamText: createExecutionRunSidechainStreamText(AgentProfile), sendAcp: async () => {}, parentProvider: 'codex',
       runs: new Map([['run_1', createRunningRun()]]), backendSupportsResume: true,
       writeActivityMarker: async () => {}, getNowMs: () => 123,
     });
     const commentary = 'I will inspect the changes and report.';
     const final = '{"summary":"Reviewed","deliverables":[]}';
-    handler({ type: 'model-output', messageId: 'commentary', fullText: commentary });
+    handler({ type: 'model-output', messageId: 'commentary', fullText: commentary, phase: 'commentary' });
     if (ioMode === 'streaming') {
       handler({ type: 'model-output', messageId: 'final', textDelta: '{"summary":' });
     }
@@ -440,10 +442,12 @@ describe('createExecutionRunControllerMessageHandler', () => {
       }, additionalProperties: false },
     })).toEqual({ ok: true, value: { summary: 'Reviewed', deliverables: [] } });
     await ctrl.streamWriter?.flushAll({ reason: 'turn-end' });
-    if (ioMode === 'streaming') expect([...rows.values()]).toEqual([commentary, final]);
+    if (ioMode === 'streaming') expect([...rows.values()]).toEqual([commentary]);
     ctrl.turnEpoch += 1;
     ctrl.turnResultContract = { kind: 'text' };
     ctrl.buffer = '';
+    handler({ type: 'model-output', messageId: 'progress', fullText: commentary, phase: 'commentary' });
+    expect(decodeExecutionRunProfileResult(ctrl.buffer, { kind: 'text' })).toEqual({ ok: true, value: commentary });
     handler({ type: 'model-output', messageId: 'commentary', fullText: 'Earlier artifact. ' });
     handler({ type: 'model-output', messageId: 'final', fullText: 'Final answer.' });
     expect(decodeExecutionRunProfileResult(ctrl.buffer, { kind: 'text' })).toEqual({

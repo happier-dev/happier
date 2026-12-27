@@ -5,7 +5,7 @@ import { createExecutionRunRefusedToolDiagnostic } from './errors';
 
 type RefusedToolTurnEnd = Readonly<{ kind: 'stopped_by_person' } | { kind: 'failed'; diagnostic: AgentRuntimeDiagnosticDataV1 }>;
 
-/** Interpret a silent end in the context of the turn's last refused tool. */
+/** Interpret an unanswered end in the context of the turn's last refused tool. */
 export function createRefusedToolTurnEndReader(params: Readonly<{
     readRefusedTool: (() => RefusedRunTool | null) | undefined;
     readOnly: boolean;
@@ -21,6 +21,8 @@ export function createRefusedToolTurnEndReader(params: Readonly<{
     /** The refusal after which another tool still worked. */
     let passedRefusal: RefusedRunTool | null = null;
     return (event) => {
+        if ((event.kind === 'message-delta' || event.kind === 'transcript-message-committed')
+            && event.phase === 'commentary') return null;
         switch (event.kind) {
             case 'message-delta':
                 if (event.sidechainId === undefined && event.channel === 'assistant') noteAssistantText(event.text);

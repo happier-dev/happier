@@ -83,6 +83,7 @@ type AnthropicModelDefinition = Readonly<
     defaultEffort?: AnthropicEffortLevel;
     claudeCodeDefaultEffort?: AnthropicEffortLevel;
     oneMillionContext?: 'always' | 'optIn';
+    progressUpdates?: true;
   }
 >;
 
@@ -91,15 +92,15 @@ const MAX_WITHOUT_XHIGH = ['low', 'medium', 'high', 'max'] as const;
 const LEGACY_EFFORT_LEVELS = ['low', 'medium', 'high'] as const;
 
 const ANTHROPIC_MODEL_DEFINITIONS = [
-  { id: 'claude-fable-5-2', name: 'Fable 5.2', effortLevels: ALL_EFFORT_LEVELS, claudeCodeDefaultEffort: 'medium', oneMillionContext: 'always' },
-  { id: 'claude-fable-5-1', name: 'Fable 5.1', description: 'Claude model for demanding reasoning and long-running agentic work.', effortLevels: ALL_EFFORT_LEVELS, oneMillionContext: 'always' },
-  { id: 'claude-opus-5-6', name: 'Opus 5.6', effortLevels: ALL_EFFORT_LEVELS, defaultEffort: 'medium', oneMillionContext: 'always' },
-  { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'Opus model for long-running agentic coding and knowledge work.', effortLevels: ALL_EFFORT_LEVELS, defaultEffort: 'medium', oneMillionContext: 'always' },
+  { id: 'claude-fable-5-2', progressUpdates: true, name: 'Fable 5.2', effortLevels: ALL_EFFORT_LEVELS, claudeCodeDefaultEffort: 'medium', oneMillionContext: 'always' },
+  { id: 'claude-fable-5-1', progressUpdates: true, name: 'Fable 5.1', description: 'Claude model for demanding reasoning and long-running agentic work.', effortLevels: ALL_EFFORT_LEVELS, oneMillionContext: 'always' },
+  { id: 'claude-opus-5-6', progressUpdates: true, name: 'Opus 5.6', effortLevels: ALL_EFFORT_LEVELS, defaultEffort: 'medium', oneMillionContext: 'always' },
+  { id: 'claude-opus-5-5', progressUpdates: true, name: 'Opus 5.5', description: 'Opus model for long-running agentic coding and knowledge work.', effortLevels: ALL_EFFORT_LEVELS, defaultEffort: 'medium', oneMillionContext: 'always' },
   { id: 'claude-opus-5', name: 'Opus 5', description: 'Prior Opus model for complex coding and reasoning tasks.', effortLevels: ALL_EFFORT_LEVELS, oneMillionContext: 'always' },
-  { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', effortLevels: ALL_EFFORT_LEVELS, defaultEffort: 'medium', oneMillionContext: 'always' },
-  { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', effortLevels: ALL_EFFORT_LEVELS, claudeCodeDefaultEffort: 'medium', oneMillionContext: 'always' },
+  { id: 'claude-sonnet-5-6', progressUpdates: true, name: 'Sonnet 5.6', effortLevels: ALL_EFFORT_LEVELS, defaultEffort: 'medium', oneMillionContext: 'always' },
+  { id: 'claude-sonnet-5-5', progressUpdates: true, name: 'Sonnet 5.5', effortLevels: ALL_EFFORT_LEVELS, claudeCodeDefaultEffort: 'medium', oneMillionContext: 'always' },
   { id: 'claude-sonnet-5', name: 'Sonnet 5', description: 'Balanced Claude model for coding, agentic work, editing, and analysis.', effortLevels: ALL_EFFORT_LEVELS, oneMillionContext: 'always' },
-  { id: 'claude-fable-5', name: 'Fable 5', description: 'Prior Fable model for demanding coding and reasoning tasks.', effortLevels: ALL_EFFORT_LEVELS, oneMillionContext: 'always' },
+  { id: 'claude-fable-5', progressUpdates: true, name: 'Fable 5', description: 'Prior Fable model for demanding coding and reasoning tasks.', effortLevels: ALL_EFFORT_LEVELS, oneMillionContext: 'always' },
   { id: 'claude-mythos-5', name: 'Mythos 5', description: 'Limited-availability Claude model for approved Project Glasswing customers.', effortLevels: ALL_EFFORT_LEVELS, oneMillionContext: 'always' },
   { id: 'claude-opus-4-8', name: 'Opus 4.8', description: 'Earlier Opus model for complex coding and reasoning tasks.', effortLevels: ALL_EFFORT_LEVELS, oneMillionContext: 'always' },
   { id: 'claude-opus-4-7', name: 'Opus 4.7', description: 'Prior highest-capability Claude model for hard coding and reasoning tasks.', effortLevels: ALL_EFFORT_LEVELS, claudeCodeDefaultEffort: 'xhigh', oneMillionContext: 'always' },
@@ -119,6 +120,11 @@ function normalizeModelId(raw: unknown): string {
 function readAnthropicModelDefinition(modelIdRaw: unknown): AnthropicModelDefinition | undefined {
   const modelId = normalizeModelId(modelIdRaw);
   return ANTHROPIC_MODEL_DEFINITIONS.find((definition) => definition.id === modelId);
+}
+
+export function supportsAnthropicProgressUpdates(modelId: unknown): boolean {
+  const undatedId = normalizeModelId(modelId).replace(/-[0-9]{8}$/u, '');
+  return readAnthropicModelDefinition(undatedId)?.progressUpdates === true;
 }
 
 export function isAnthropic1mContextSupportedModelId(modelIdRaw: unknown): boolean {
@@ -156,7 +162,8 @@ function projectAnthropicModelDefinition(
   definition: AnthropicModelDefinition,
   surface: 'api' | 'claude-code',
 ): AnthropicStaticModel {
-  const { effortLevels = [], claudeCodeDefaultEffort, defaultEffort, oneMillionContext, ...model } = definition;
+  const { effortLevels = [], claudeCodeDefaultEffort, defaultEffort, oneMillionContext,
+    progressUpdates: _progressUpdates, ...model } = definition;
   const modelOptions = buildAnthropicModelOptions({
     supportedLevels: effortLevels,
     defaultEffort: surface === 'claude-code' ? claudeCodeDefaultEffort ?? defaultEffort : defaultEffort,

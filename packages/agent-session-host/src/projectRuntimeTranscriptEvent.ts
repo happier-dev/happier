@@ -44,6 +44,7 @@ type RuntimeMessageStreamArgs = Readonly<{
   sidechainId: string | null;
   messageId?: string;
   foregroundTurnId?: string;
+  phase?: 'commentary';
 }>;
 
 type RuntimeMessageDeltaBridge = Readonly<{
@@ -171,6 +172,7 @@ function buildRuntimeMessageStreamArgs(
         ? JSON.stringify([event.turnId, channel, null])
         : JSON.stringify([event.sessionId, event.sidechainId ?? null, event.turnId ?? null, channel, null]),
     sidechainId: event.sidechainId ?? null,
+    ...('phase' in event && event.phase === 'commentary' ? { phase: event.phase } : {}),
     ...(messageId ? { messageId } : {}),
     ...(foreground ? { foregroundTurnId: event.turnId } : {}),
   };
@@ -181,7 +183,7 @@ function projectCommittedAssistantReceipt(
   result: TranscriptMessageCommitResult,
   hasText = event.text.trim().length > 0,
 ): Readonly<{ finalAssistantMessageSeq?: number }> {
-  return isForegroundTurnRuntimeTranscriptEvent(event)
+  return isForegroundTurnRuntimeTranscriptEvent(event) && (!('phase' in event) || event.phase !== 'commentary')
     && (event.kind === 'message-delta' ? event.channel === 'assistant' : event.role === 'assistant') && hasText
     && result.delivered && typeof result.committedSequence === 'number'
     && Number.isSafeInteger(result.committedSequence) && result.committedSequence >= 0
@@ -534,7 +536,7 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
 function keepStoppedAnswer(session: RuntimeTranscriptProjectionSession, summaries: readonly StreamedTranscriptFlushSummary[],
   sidechainId: string | null): void {
   getSessionTranscriptProjection(session).stoppedAnswer = summaries.flatMap((summary) => summary.segments)
-    .filter((segment) => segment.kind === 'assistant' && segment.sidechainId === sidechainId).at(-1)?.interrupted;
+    .filter((segment) => segment.kind === 'assistant' && segment.meta?.phase !== 'commentary' && segment.sidechainId === sidechainId).at(-1)?.interrupted;
 }
 
 function readFinishedMessageReceipt(summary: StreamedTranscriptFlushSummary, eventKind: 'transcript-message-committed',
@@ -590,7 +592,7 @@ function readFlushedAssistantReceipt(
 ): Readonly<{ finalAssistantMessageSeq?: number }> {
   let finalAssistantMessageSeq: number | undefined;
   for (const summary of summaries) for (const segment of summary.segments) {
-    if (segment.kind === 'assistant' && segment.sidechainId === null && segment.didDeliver
+    if (segment.kind === 'assistant' && segment.meta?.phase !== 'commentary' && segment.sidechainId === null && segment.didDeliver
       && typeof segment.committedSequence === 'number' && Number.isSafeInteger(segment.committedSequence)
       && segment.committedSequence >= 0) {
       finalAssistantMessageSeq = Math.max(finalAssistantMessageSeq ?? 0, segment.committedSequence);
@@ -837,7 +839,7 @@ async function projectRuntimeTranscriptEventContent(
     if (!params.runtimeMessageDeltaBridge) {
       return { projected: false, reason: 'unsupported_event' };
     }
-    if (event.channel === 'assistant' && !event.messageId && !event.sidechainId && event.turnId && deltaText) {
+    if (event.channel === 'assistant' && event.phase !== 'commentary' && !event.messageId && !event.sidechainId && event.turnId && deltaText) {
       const boundary = readSteerReplyBoundary(params.provider, params.session, event.turnId);
       if (boundary) {
         boundary.replyStreamingSinceUsageReport = true;
@@ -866,7 +868,7 @@ async function projectRuntimeTranscriptEventContent(
       } } : {}),
     });
     return { projected: true, kind: event.kind, ...closedReply,
-      ...(reusedSequence !== undefined && event.channel === 'assistant' && isForegroundTurnRuntimeTranscriptEvent(event)
+      ...(reusedSequence !== undefined && event.channel === 'assistant' && event.phase !== 'commentary' && isForegroundTurnRuntimeTranscriptEvent(event)
         ? { finalAssistantMessageSeq: reusedSequence } : {}),
     };
   }
@@ -1232,10 +1234,10 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result) };
   }
   if (committedLocalIds.has(event.messageId)) return { projected: true, kind: event.kind };
-  if (projection.hostWritesAnswer && event.role === 'assistant' && !event.sidechainId && !event.peer) {
+  if (projection.hostWritesAnswer && event.role === 'assistant' && event.phase !== 'commentary' && !event.sidechainId && !event.peer) {
     return { projected: true, kind: event.kind };
   }
-  if (event.role === 'assistant' && !event.turnId && !event.sidechainId && !event.peer
+  if (event.role === 'assistant' && event.phase !== 'commentary' && !event.turnId && !event.sidechainId && !event.peer
     && projection.stoppedAnswer?.text.trim() && event.text.trim() === projection.stoppedAnswer.text.trim()) {
     // The stopped turn's row already holds this text; the Agent only names it now. The row keeps that name, so
     // a later start that reads the Agent's own record finds the answer already told.
@@ -1307,6 +1309,7 @@ async function projectRuntimeTranscriptEventContent(
         source: 'runtime',
         runtimeEventKind: event.kind,
         ...(event.turnId ? { runtimeTurnId: event.turnId } : {}),
+        ...(event.phase === 'commentary' ? { phase: event.phase } : {}),
         ...(event.sidechainAssistantModelId ? { sidechainAssistantModelId: event.sidechainAssistantModelId } : {}),
       },
       ...observation,
