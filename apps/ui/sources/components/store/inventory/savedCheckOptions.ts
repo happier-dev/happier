@@ -88,6 +88,7 @@ export async function readSavedCheckPresence(lifetime: ServerAccountScopeLifetim
 type SavedServiceCheck = Readonly<{
   automationId: string;
   triggerId: string;
+  checkId?: string;
   sourceInstanceId?: string;
   automationName: string;
   savedName?: string;
@@ -109,16 +110,17 @@ function readSavedServiceChecks(
       const detail = privateDetails[configuredCheckDefinitionKey(native.id, trigger.id)];
       const definitions = placement?.placement === 'home' ? [projectHomeServiceCheckDefinition(placement)]
         : detail ? readServiceCheckDefinitions(detail.storedDefinition) : null;
-      if (definitions?.length === 0) return [];
-      return [{
+      const multiple = (definitions?.length ?? 0) > 1;
+      return (definitions ?? [null]).map(definition => ({
         automationId: native.id,
         triggerId: trigger.id,
+        ...(multiple && definition ? { checkId: definition.checkId } : {}),
         ...(detail ? { sourceInstanceId: detail.storedDefinition.sourceInstanceId } : {}),
         automationName: native.name,
         savedName: workflowTriggerDisplayNameV1(native),
-        definition: definitions?.[0] ?? null,
+        definition,
         watcherMachineId: 'watcher' in trigger.observation ? trigger.observation.watcher?.machineId ?? null : null,
-      }];
+      }));
     }),
   );
 }

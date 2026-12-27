@@ -33,7 +33,7 @@ import { SERVICES_ROUTE } from './deploymentNavigation';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import { ServiceCheckList } from './ServiceCheckList';
-import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
+import { serviceCheckRowForCheck, serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import {
   SERVICE_CHECK_ROW_BARS,
   readServiceCheckFacts,
@@ -69,7 +69,10 @@ export function ServiceCheckWidgetBody(props: Readonly<{ input: Readonly<Record<
   const lifetime = useActiveServerAccountScopeLifetime();
   const scope = lifetime && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, props.serverId) ? lifetime.scope : null;
   const checks = useAccountConfiguredChecks(scope, presented && (!selected || address !== null), address ?? undefined, !selected);
-  const row = selected ? checks.rows[0] : undefined;
+  const source = selected ? checks.rows[0] : undefined;
+  const checkId = address?.checkId;
+  const row = React.useMemo(() => source?.definitionFacts.kind === 'available' && checkId !== undefined
+    ? serviceCheckRowForCheck(source, checkId) : source, [source, checkId]);
   const head = row ? serviceCheckShownDefinition(row.definitionFacts, null) : null;
   const environment = presented && head?.kind === 'available' ? head.definition.keyFlowEnvironmentName ?? null : null;
   if (!selected) return <AllChecksWidget checks={checks} scope={scope} testID={props.testID} />;

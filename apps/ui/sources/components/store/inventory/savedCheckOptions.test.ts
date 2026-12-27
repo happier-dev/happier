@@ -65,6 +65,7 @@ async function savedCheck(
     config: JsonValue;
     watcherMachineId?: string;
   }>,
+  firstCheck?: Readonly<{ kind: { pluginId: string; localId: string }; config: JsonValue }>,
 ) {
   const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } =
     await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
@@ -131,16 +132,14 @@ async function savedCheck(
                   kind: 'environment',
                   environmentId: 'env-billing-prod',
                 },
-                checks: [
-                  {
-                    checkId: 'c',
-                    kind: check.kind,
+                checks: (firstCheck ? [firstCheck, check] : [check]).map((entry) => ({
+                    checkId: entry === firstCheck ? 'http' : 'c',
+                    kind: entry.kind,
                     binding: { kind: 'healthCheck' },
-                    config: check.config,
+                    config: entry.config,
                     periodMs: 60_000,
                     consecutiveFailuresBeforeAlerting: 1,
-                  },
-                ],
+                })),
               },
               filter: null,
               maximumObservationAgeMs: null,
@@ -332,6 +331,9 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
         localId: TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.localId,
       },
       config: checkout,
+    }, {
+      kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+      config: { endpoint: 'https://preview.acme.dev/health', expectStatus: 200 },
     }),
     savedCheck('2', 'Billing availability', {
       kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
@@ -390,6 +392,7 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
         automationId: 'automation-1',
         triggerId: automations[0]!.triggers[0]!.id,
         sourceInstanceId: 'health:billing:1',
+        checkId: 'c',
         label: 'Checkout',
         description: 'GET /api/cart, POST /checkout',
       },
@@ -399,6 +402,14 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
         sourceInstanceId: 'health:billing:2',
         label: 'HTTP · billing.acme.dev',
         description: 'billing.acme.dev/health',
+      },
+      {
+        automationId: 'automation-1',
+        triggerId: automations[0]!.triggers[0]!.id,
+        sourceInstanceId: 'health:billing:1',
+        checkId: 'http',
+        label: 'HTTP · preview.acme.dev',
+        description: 'preview.acme.dev/health',
       },
     ],
   });
@@ -434,7 +445,7 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
   const choice = await executor.execute('action.options.resolve',
     { ...setup.optionsContext!(setup.initial, checkWidget.inputs?.fields[0]), fieldPath: 'check' },
     { surface: 'ui', serverId: scope.serverId });
-  const address = { serverId: scope.serverId, automationId: 'automation-1', triggerId: automations[0]!.triggers[0]!.id };
+  const address = { serverId: scope.serverId, automationId: 'automation-1', triggerId: automations[0]!.triggers[0]!.id, checkId: 'c' };
   expect(choice).toMatchObject({ ok: true, result: { options: [{ value: address, label: 'Checkout' }] } });
   await expect(setup.submit({ ...setup.initial, bindings: { check: { kind: 'value', value: address } } }))
     .resolves.toEqual({ ok: true });
@@ -456,7 +467,9 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
     current: healthResultProjectionSchema.parse({ v: 1,
       members: [{ automationId: address.automationId, triggerId: address.triggerId,
         triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId }],
-      checks: [{ checkId: 'c', result: { status: 'degraded', observedAt, latencyMs: 1420,
+      checks: [{ checkId: 'http', result: { status: 'up', observedAt, latencyMs: 20,
+        evidence: { v: 1, items: [{ source: { kind: 'entry', label: 'HTTP' }, author: { kind: 'process' }, text: 'HTTP 200' }] } } },
+      { checkId: 'c', result: { status: 'degraded', observedAt, latencyMs: 1420,
         measurements: { measure: 'p95', value: 1420, unit: 'ms', basis: 'metric_points',
           producers: [{ serviceName: checkout.serviceName }], window: { since: observedAt - checkout.windowMs, until: observedAt },
           completeness: 'complete', reasons: [] },
