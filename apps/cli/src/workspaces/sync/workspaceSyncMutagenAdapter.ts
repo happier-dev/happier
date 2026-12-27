@@ -764,7 +764,8 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
       const id = generic.labels['external.relationship_id'];
       const definition = id ? this.definitions.get(id) : undefined;
       if (!definition && this.waitingSessionIds.has(generic.identifier)) continue;
-      if (!definition || !('relationshipId' in definition)) throw definitionConflict('Mutagen session has no exact workspace sync settings owner');
+      if (!definition) throw definitionConflict('Mutagen session has no exact workspace sync settings owner');
+      if (!('relationshipId' in definition)) continue;
       results.push(await this.project(item.raw, definition, 'none'));
     }
     return results;
