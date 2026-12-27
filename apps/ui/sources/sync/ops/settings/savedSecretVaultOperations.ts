@@ -1,5 +1,5 @@
 import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1, PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
-    SavedSecretVaultInvocationV1Schema, createSavedSecretVaultLinkDraftV1, selectSavedSecretSourceForVerification,
+    SavedSecretVaultInvocationV1Schema, createSavedSecretVaultLinkDraftV1, selectSavedSecretSourceForVerification, selectSavedSecretVaultLinkFieldsV1,
     type SavedSecretSourceVerifyInputV1, type SavedSecretSourceVerifyTargetV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, PluginSecretSourceVerifyResultV1Schema,
     PluginSecretSourceFailureV1Schema, type PluginSecretSourceFailureV1, type PluginSecretSourceVerifyResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -105,8 +105,9 @@ export async function linkSavedSecretVaultItemsInContext(account: LazyActionAcco
     input: ReturnType<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.link']['parse']>,
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute, signal?: AbortSignal) {
     const { fields } = await listSavedSecretVaultFieldsInContext(account, input.source, signal);
-    const selected = input.itemIds === undefined ? null : new Set(input.itemIds);
-    const resources = fields.filter(field => !selected || selected.has(field.item.id)).map(field => ({
+    const selected = selectSavedSecretVaultLinkFieldsV1(fields, input.itemIds);
+    if (!selected) refuseSavedSecretVaultOperation('not_found');
+    const resources = selected.map(field => ({
         id: randomUUID(), ...createSavedSecretVaultLinkDraftV1(input.source.contribution, field),
     }));
     if (!resources.length) return { secrets: [] };
@@ -125,6 +126,7 @@ export async function exportSavedSecretsToVaultInContext(account: LazyActionAcco
     const results: ExportOutput['results'] = [];
     for (const selected of input.secrets) {
         const identity = { secretId: selected.secretId, secretRef: formatSharedSavedSecretRefV1(selected.secretId) };
+        let storedSource: Awaited<ReturnType<typeof storeSavedSecretValueInVaultInContext>> | undefined;
         try {
             signal?.throwIfAborted();
             const opened = await readSavedSecretContentsInContext(account, [identity.secretRef], signal,
@@ -134,11 +136,15 @@ export async function exportSavedSecretsToVaultInContext(account: LazyActionAcco
             const resource = opened.contents.get(identity.secretRef)!;
             if (resource.entry.relationship !== 'owner') refuseSavedSecretVaultOperation('not_found');
             if (resource.content.v !== 1) refuseSavedSecretVaultOperation('unsupported_source');
-            const source = await storeSavedSecretValueInVaultInContext(account, input.target, resource.content.name, resource.content.value, signal);
+            storedSource = await storeSavedSecretValueInVaultInContext(account, input.target, resource.content.name, resource.content.value, signal);
             const converted = await updateSavedSecretResourceInContext(account, { resourceId: selected.secretId,
-                expectedRevision: selected.expectedUpdatedAt, nextSource: source,
+                expectedRevision: selected.expectedUpdatedAt, nextSource: storedSource,
                 ...(executeAdmittedMutation ? { executeAdmittedMutation } : {}) });
-            if (!converted.ok) refuseSavedSecretVaultOperation(converted.reason === 'changed' ? 'revision_conflict' : converted.reason);
+            if (!converted.ok) {
+                const code = converted.failure?.code;
+                refuseSavedSecretVaultOperation(code === 'resource_changed' || converted.reason === 'changed' ? 'revision_conflict'
+                    : code === 'resource_not_found' ? 'not_found' : code ?? converted.reason);
+            }
             results.push({ ...identity, status: 'exported', updatedAt: selected.expectedUpdatedAt + 1,
                 ...(converted.preparation ? { preparation: { status: converted.preparation.status } } : {}) });
         } catch (error) {
@@ -146,7 +152,7 @@ export async function exportSavedSecretsToVaultInContext(account: LazyActionAcco
                 : signal?.aborted ? 'cancelled' : 'source_unavailable';
             const repair = PluginSecretSourceFailureV1Schema.shape.repair.safeParse(error instanceof Error && 'details' in error && error.details !== null && typeof error.details === 'object'
                 && 'repair' in error.details ? error.details.repair : undefined);
-            results.push({ ...identity, status: 'failed', code,
+            results.push({ ...identity, status: 'failed', code, ...(storedSource ? { storedSource } : {}),
                 ...(repair.success && repair.data ? { repair: repair.data } : {}) });
         }
     }

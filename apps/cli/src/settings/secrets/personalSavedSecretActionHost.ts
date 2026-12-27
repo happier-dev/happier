@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createPersonalSavedSecretActionExecuteV1, createSavedSecretVaultLinkDraftV1, resolvePersonalSavedSecretStorageV1, selectSavedSecretSourceForVerification, type PersonalSavedSecretActionPortV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { createPersonalSavedSecretActionExecuteV1, createSavedSecretVaultLinkDraftV1, resolvePersonalSavedSecretStorageV1, selectSavedSecretSourceForVerification, selectSavedSecretVaultLinkFieldsV1, type PersonalSavedSecretActionPortV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { formatSharedSavedSecretRefV1, projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1, type SavedSecretExternalSourceV1, type SavedSecretStorageRefusalV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -382,9 +382,9 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
             },
             link: async args => {
                 const { fields } = await browse(args.source);
-                const selected = args.itemIds ? new Set(args.itemIds) : null;
-                const drafts = fields.filter(field => !selected || selected.has(field.item.id))
-                    .map(field => createSavedSecretVaultLinkDraftV1(args.source.contribution, field));
+                const selected = selectSavedSecretVaultLinkFieldsV1(fields, args.itemIds);
+                if (!selected) refusal('not_found');
+                const drafts = selected.map(field => createSavedSecretVaultLinkDraftV1(args.source.contribution, field));
                 if (!drafts.length) return { secrets: [] };
                 const storage = await resolveCliAccountContentStorageContext({ credentials: params.credentials, signal: context.signal });
                 const { prepareSavedSecretResourceCreateForOperation } = await import('./hydrateSavedSecretCatalog');
@@ -400,26 +400,27 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const results: Awaited<ReturnType<NonNullable<PersonalSavedSecretActionPortV1['export']>>>['results'] = [];
                 for (const selected of args.secrets) {
                     const identity = { secretId: selected.secretId, secretRef: formatSharedSavedSecretRefV1(selected.secretId) };
+                    let storedSource: SavedSecretExternalSourceV1 | undefined;
                     try {
                         const resource = await findOwned(selected.secretId, selected.expectedUpdatedAt);
                         const opened = materializer().resolveContent(identity.secretRef);
                         if (opened.status !== 'ready') refusal('secret_unavailable');
                         if (opened.content.v !== 1) refusal('unsupported_source');
-                        const nextSource = await store(args.target, opened.content.name, opened.content.value);
+                        storedSource = await store(args.target, opened.content.name, opened.content.value);
                         const receipt = await updateOwnedSavedSecretResource(owner, await findOwned(resource.resourceId, resource.revision), { ...params, resourceId: resource.resourceId,
-                            expectedRevision: resource.revision, nextSource, signal: context.signal,
+                            expectedRevision: resource.revision, nextSource: storedSource, signal: context.signal,
                             executeMutation: mutate });
                         results.push({ ...identity, status: 'exported', updatedAt: receipt.revision,
                             ...(receipt.preparation ? { preparation: receipt.preparation } : {}) });
                     } catch (error) {
-                        if (error instanceof Error && error.name === 'AbortError') throw error;
+                        if (!storedSource && error instanceof Error && error.name === 'AbortError') throw error;
                         const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'secret_unavailable';
                         const failure = error instanceof Error && 'details' in error && error.details && typeof error.details === 'object'
                             && 'sourceFailure' in error.details ? error.details.sourceFailure : null;
                         const parsedFailure = failure && typeof failure === 'object'
                             ? PluginSecretSourceStoreResultV1Schema.safeParse({ ...failure, ok: false }) : null;
                         const repair = parsedFailure?.success && !parsedFailure.data.ok && 'repair' in parsedFailure.data ? parsedFailure.data.repair : undefined;
-                        results.push({ ...identity, status: 'failed', code,
+                        results.push({ ...identity, status: 'failed', code, ...(storedSource ? { storedSource } : {}),
                             ...(repair ? { repair } : {}) });
                     }
                 }
@@ -430,11 +431,18 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const storage = await resolveCliAccountContentStorageContext({ credentials: params.credentials, signal: context.signal });
                 await assertCurrent();
                 const secretId = randomUUID();
-                const source = args.storeIn ? await store(args.storeIn, args.name, args.value!) : args.source;
-                const request = await prepareSavedSecretResourceCreateForOperation({ credentials: params.credentials, accountId,
-                    accountMode: storage.mode, resourceId: secretId, displayName: args.name,
-                    kind: source?.kind === 'passkey' ? 'other' : args.kind ?? 'apiKey', value: source ? undefined : args.value, source, signal: context.signal });
-                SharedSavedSecretMutationOutputV1Schema.parse(await mutate(request));
+                const storedSource = args.storeIn ? await store(args.storeIn, args.name, args.value!) : undefined;
+                const source = storedSource ?? args.source;
+                try {
+                    const request = await prepareSavedSecretResourceCreateForOperation({ credentials: params.credentials, accountId,
+                        accountMode: storage.mode, resourceId: secretId, displayName: args.name,
+                        kind: source?.kind === 'passkey' ? 'other' : args.kind ?? 'apiKey', value: source ? undefined : args.value, source, signal: context.signal });
+                    SharedSavedSecretMutationOutputV1Schema.parse(await mutate(request));
+                } catch (error) {
+                    if (!storedSource) throw error;
+                    const { normalizeActionExecutorThrownError } = await import('@happier-dev/protocol/actions/executor/resultProjection');
+                    refusal(normalizeActionExecutorThrownError(error).errorCode, { storedSource });
+                }
                 return { secretId, secretRef: formatSharedSavedSecretRefV1(secretId) };
             },
             update: async args => {

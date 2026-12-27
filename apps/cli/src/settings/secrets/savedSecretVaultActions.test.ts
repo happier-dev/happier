@@ -191,6 +191,9 @@ describe('Saved Secret vault Actions', () => {
             const query = { contribution: source.contribution, account: 'selected-account', vaultId: 'vault' };
             await expect(execute({ actionId: 'secrets.list', input: { source: query }, context: { surface: 'cli' } }))
                 .resolves.toMatchObject({ fields: [...fields, expect.objectContaining({ item: { id: 'other', title: 'Other' } })] });
+            await expect(execute({ actionId: 'secrets.link', input: { source: query, itemIds: ['item', 'removed'] },
+                context: { surface: 'cli' } })).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
+            expect(submitted).toHaveLength(0);
             const result = await execute({ actionId: 'secrets.link', input: { source: query, itemIds: ['item'] }, context: { surface: 'cli' } });
             expect(result).toMatchObject({ secrets: [{ secretId: expect.any(String), secretRef: expect.any(String) },
                 { secretId: expect.any(String), secretRef: expect.any(String) }] });
@@ -216,7 +219,7 @@ describe('Saved Secret vault Actions', () => {
         } finally { await source.dispose(); }
     });
 
-    it('stores new material in the native vault and persists only its external locator', async () => {
+    it('resumes Store-in after a refused Happier write using only its external locator', async () => {
         boundary();
         const stored: unknown[] = [];
         const source = await createSecretSourceHostFixture({ runtime: {
@@ -230,11 +233,17 @@ describe('Saved Secret vault Actions', () => {
             const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext, home: async ({ actionId, input }) => {
                 expect(actionId).toBe('secrets.shared.create');
                 const request = SharedSavedSecretCreateInputV1Schema.parse(input); submitted.push(request);
+                if (submitted.length === 1) return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
                 return { resourceId: request.resourceId, revision: 1 };
             } });
-            await expect(execute({ actionId: 'secrets.create', input: { name: 'Cloud token', kind: 'token', value: 'new-private-token',
-                storeIn: { contribution: source.contribution, account: 'chosen-account', vaultId: 'vault' } }, context: { surface: 'cli' } }))
-                .resolves.toMatchObject({ secretRef: expect.any(String) });
+            const storedSource = { kind: 'external', contribution: source.contribution,
+                account: 'chosen-account', reference: 'op://vault/created/token' };
+            const failed = await execute({ actionId: 'secrets.create', input: { name: 'Cloud token', kind: 'token', value: 'new-private-token',
+                storeIn: { contribution: source.contribution, account: 'chosen-account', vaultId: 'vault' } }, context: { surface: 'cli' } });
+            expect(failed).toMatchObject({ ok: false, errorCode: 'forbidden', details: { storedSource } });
+            expect(JSON.stringify(failed)).not.toContain('new-private-token');
+            await expect(execute({ actionId: 'secrets.create', input: { name: 'Cloud token', kind: 'token',
+                source: storedSource }, context: { surface: 'cli' } })).resolves.toMatchObject({ secretRef: expect.any(String) });
             expect(stored).toEqual([{ account: 'chosen-account', vaultId: 'vault', title: 'Cloud token', value: 'new-private-token' }]);
             expect(SharedSavedSecretCreateInputV1Schema.parse(submitted[0]).storedContent).toMatchObject({ t: 'plain', v: {
                 v: 2, name: 'Cloud token', kind: 'token', source: { kind: 'external', contribution: source.contribution,
@@ -243,7 +252,7 @@ describe('Saved Secret vault Actions', () => {
         } finally { await source.dispose(); }
     });
 
-    it('refuses an export of an older revision before any native vault write', async () => {
+    it.each([1, 2])('resumes export after a refused Happier write or refuses an older revision (%i)', async revision => {
         let writes = 0;
         const source = await createSecretSourceHostFixture({ runtime: {
             async acquire() { return { ok: true, value: 'private' }; },
@@ -260,15 +269,32 @@ describe('Saved Secret vault Actions', () => {
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }) }]);
             const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: snapshot(),
                 serverHttpBaseUrl: 'https://vault.example.test', isCurrent: async () => true, secretSources: source.host });
-            const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext,
-                home: async () => { throw new Error('Rejected exports must not mutate'); } });
             const target = { contribution: source.contribution, account: 'chosen-account', vaultId: 'vault' };
-            await expect(execute({ actionId: 'secrets.export', input: { target, secrets: [
-                { secretId: resourceId, expectedUpdatedAt: 1 },
-            ] }, context: { surface: 'cli' } })).resolves.toMatchObject({ results: [
-                { status: 'failed', code: 'revision_conflict' },
-            ] });
-            expect(writes).toBe(0);
+            const storedSource = { kind: 'external', contribution: source.contribution,
+                account: target.account, reference: 'op://vault/created/token' };
+            let attempts = 0;
+            const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext, home: async ({ actionId, input }) => {
+                expect(actionId).toBe('secrets.shared.update');
+                const update = SharedSavedSecretUpdateInputV1Schema.parse(input);
+                expect(update.storedContent).toMatchObject({ t: 'plain', v: { v: 2, source: storedSource } });
+                if (++attempts === 1) return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
+                return { resourceId, revision: 3 };
+            } });
+            const result = await execute({ actionId: 'secrets.export', input: { target, secrets: [
+                { secretId: resourceId, expectedUpdatedAt: revision },
+            ] }, context: { surface: 'cli' } });
+            if (revision === 1) {
+                expect(result).toMatchObject({ results: [{ status: 'failed', code: 'revision_conflict' }] });
+                expect(attempts).toBe(0);
+                expect(writes).toBe(0);
+            } else {
+                expect(result).toMatchObject({ results: [{ status: 'failed', code: 'forbidden', storedSource }] });
+                expect(JSON.stringify(result)).not.toContain('"value"');
+                await expect(execute({ actionId: 'secrets.update', input: {
+                    secretId: resourceId, expectedUpdatedAt: revision, source: storedSource,
+                }, context: { surface: 'cli' } })).resolves.toMatchObject({ secretId: resourceId, updatedAt: 3 });
+                expect(writes).toBe(1);
+            }
         } finally { await source.dispose(); }
     });
 

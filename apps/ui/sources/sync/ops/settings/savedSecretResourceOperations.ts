@@ -1185,7 +1185,7 @@ export async function createSavedSecretResource(params: Readonly<{
             const publishReceipt = (revision: number) => applySavedSecretCatalogEntryAcknowledgement(params.scope,
                 SavedSecretCatalogEntryV1Schema.parse({ ref: resourceRef, source: 'shared_resource', relationship: 'owner',
                     ownerAccountId: params.scope.accountId, name: prepared.input.displayName, kind: prepared.input.kind,
-                    encryptionMode: prepared.input.encryptionMode, revision, materialStatus: 'ready',
+                    encryptionMode: prepared.input.encryptionMode, revision, materialStatus: 'ready', storage: prepared.input.storedContent.storage,
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
                 context.accountLifetime.isCurrent());
             const finishCreated = async (revision: number): Promise<Extract<SavedSecretCreationResult, { ok: true }>> => {
@@ -1467,7 +1467,8 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
         // An approved-later conversion re-derives its data key from the
         // committed resource, since this call's copy is zeroed on return.
         const publishReceipt = (value: SavedSecretMutationOutput) => applySavedSecretCatalogEntryAcknowledgement(scope,
-            { ...entry, name: content.name, kind: content.kind, encryptionMode: nextMode, revision: value.revision },
+            { ...entry, name: content.name, kind: content.kind, encryptionMode: nextMode, revision: value.revision,
+                storage: prepared.input.storedContent.storage },
             context!.accountLifetime.isCurrent());
         const onApprovalSucceeded = async (value: SavedSecretMutationOutput) => {
             publishReceipt(value);

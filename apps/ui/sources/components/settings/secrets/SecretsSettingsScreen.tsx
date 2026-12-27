@@ -142,7 +142,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
 
     const updateResource = React.useCallback(async (
         entry: SavedSecretCatalogEntryV1,
-        update: Readonly<{ nextName?: string; nextValue?: string; toMode?: 'plain' | 'e2ee' }>,
+        update: Pick<Parameters<typeof catalog.updateResource>[0], 'nextName' | 'nextValue' | 'nextSource' | 'toMode'>,
     ) => {
         const parsed = parseSavedSecretCatalogReferenceV1(entry.ref);
         if (!scope || parsed?.kind !== 'shared_resource' || entry.revision === null) return;
@@ -281,6 +281,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         /** The secret's name, or null when the Home cannot read it. */
         name: string | null;
         shared: boolean;
+        external?: boolean;
     }>) => {
         if (!scope) return;
         if (sharedMutationPending || approval.approvalPending) return;
@@ -309,7 +310,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                     [...(cloudRunsPresets.length ? [t('secretsSettings.deleteStopsCloudRuns', { presets: joinList(cloudRunsPresets.map(preset => preset.name)) })] : []),
                         warning ? t('secretsSettings.deleteUnreadableReferencesBody', { count: warning.count })
                         // The one destructive wording; a shared Secret also says who else loses it, which the page note told before.
-                        : confirmation.shared ? t('secretsSettings.deleteNoteShared') : t('approvals.irreversibleNote')].join('\n\n'),
+                        : confirmation.shared ? t('secretsSettings.deleteNoteShared') : t('approvals.irreversibleNote'),
+                        ...(confirmation.external ? [t('secretsSettings.deleteVaultItemStays')] : [])].join('\n\n'),
                     { cancelText: t('common.cancel'), confirmText: t('common.delete'), destructive: true },
                 ),
                 onApprovalSucceeded: () => {
@@ -358,7 +360,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         const parsed = parseSavedSecretCatalogReferenceV1(entry.ref);
         if (parsed?.kind !== 'shared_resource' || entry.revision === null) return;
         const audience = entry.audience;
-        await removeSharedResource(parsed.id, entry.revision, { name: entry.name,
+        await removeSharedResource(parsed.id, entry.revision, { name: entry.name, external: entry.storage?.kind === 'external',
             shared: Boolean(audience && audience.accounts.length + audience.teams.length + audience.groups.length > 0) });
     }, [removeSharedResource]);
 
@@ -483,6 +485,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             onOpenApproval={catalog.sharedEnabled ? openApproval : undefined}
             onRenameShared={catalog.sharedEnabled ? renameShared : undefined}
             onRotateShared={catalog.sharedEnabled ? rotateShared : undefined}
+            onRelinkShared={catalog.sharedEnabled ? (entry, nextSource) => updateResource(entry, { nextSource }) : undefined}
+            onVaultApprovalPending={approval.requestApproval}
             onMakeSharedHomeManaged={catalog.sharedEnabled && plaintextStorageEnabled
                 ? (entry) => { void convertSharedMode(entry, 'plain'); }
                 : undefined}

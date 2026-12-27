@@ -6,6 +6,9 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SavedSecretCatalogCorruptEntryV1, SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { parseSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
+import { SavedSecretVaultFields, SavedSecretVaultFieldChoice, useSavedSecretVaultChoice } from '@/components/secrets/vault/SavedSecretVaultFields';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
@@ -107,6 +110,8 @@ export type SecretsSettingsPageProps = Readonly<{
 
     onRenameShared?: (entry: SavedSecretCatalogEntryV1, name: string) => boolean | void | Promise<boolean | void>;
     onRotateShared?: (entry: SavedSecretCatalogEntryV1, value: string) => boolean | void | Promise<boolean | void>;
+    onRelinkShared?: (entry: SavedSecretCatalogEntryV1, source: SavedSecretExternalSourceV1) => boolean | void | Promise<boolean | void>;
+    onVaultApprovalPending?: (registration: ActionApprovalRegistration) => void;
     /** Converts an owned end-to-end encrypted resource to Home-managed storage; absent where not allowed. */
     onMakeSharedHomeManaged?: (entry: SavedSecretCatalogEntryV1) => void;
     /** Converts an owned Home-managed resource to end-to-end encrypted storage; absent where not allowed. */
@@ -298,6 +303,8 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                     disabled={props.sharedMutationsDisabled}
                     onRename={props.onRenameShared}
                     onRotate={props.onRotateShared}
+                    onRelink={props.onRelinkShared}
+                    onVaultApprovalPending={props.onVaultApprovalPending}
                     onBeginEdit={props.onBeginEdit}
                     onMakeHomeManaged={props.onMakeSharedHomeManaged}
                     onEncrypt={props.onEncryptShared}
@@ -534,6 +541,37 @@ function SecretFieldEditor(props: Readonly<{
     </>;
 }
 
+function LinkedVaultFieldEditor(props: Readonly<{
+    scope: ServerAccountScope;
+    source: SavedSecretSourceOption;
+    disabled: boolean;
+    testID: string;
+    onApprovalPending?: (registration: ActionApprovalRegistration) => void;
+    onSave: (source: SavedSecretExternalSourceV1) => boolean | void | Promise<boolean | void>;
+    onCancel: () => void;
+}>) {
+    const navigation = useNavigation();
+    const choice = useSavedSecretVaultChoice({ scope: props.scope, source: props.source, onApprovalPending: props.onApprovalPending });
+    const [selected, setSelected] = React.useState<(typeof choice.fields)[number] | null>(null);
+    const field = choice.target && selected && choice.fields.includes(selected) ? selected : null;
+    useUnsavedDraftNavigationGuard({ navigation, isDirty: choice.dirty, onDiscard: props.onCancel, tag: 'saved-secret-vault-field-draft' });
+    return <>
+        <SavedSecretVaultFields choice={choice} provider={props.source.title} disabled={props.disabled} testID={`${props.testID}:relink-vault`} />
+        <SavedSecretVaultFieldChoice fields={choice.target ? choice.fields : []} reference={field?.reference ?? ''}
+            onChange={(reference) => setSelected(choice.fields.find(candidate => candidate.reference === reference) ?? null)}
+            disabled={props.disabled} testID={`${props.testID}:relink-field`} />
+        <SectionContentRow><SectionButtonRow>
+            <RoundButton testID={`${props.testID}:relink-save`} title={t('common.save')} size="small" disabled={props.disabled || !field}
+                action={async () => {
+                    if (field && await props.onSave({ kind: 'external', contribution: props.source.contribution,
+                        account: field.account, reference: field.reference })) props.onCancel();
+                }} />
+            <RoundButton testID={`${props.testID}:relink-cancel`} title={t('common.cancel')} size="small" display="secondary"
+                disabled={props.disabled} onPress={props.onCancel} />
+        </SectionButtonRow></SectionContentRow>
+    </>;
+}
+
 /** Rare operations close the expanded row: quiet ones first, the irreversible delete at the end. */
 function SecretActionsRow(props: Readonly<{ children: React.ReactNode; destructive?: React.ReactNode }>) {
     const styles = stylesheet;
@@ -756,6 +794,8 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
     disabled: boolean;
     onRename?: (entry: SavedSecretCatalogEntryV1, name: string) => boolean | void | Promise<boolean | void>;
     onRotate?: (entry: SavedSecretCatalogEntryV1, value: string) => boolean | void | Promise<boolean | void>;
+    onRelink?: (entry: SavedSecretCatalogEntryV1, source: SavedSecretExternalSourceV1) => boolean | void | Promise<boolean | void>;
+    onVaultApprovalPending?: (registration: ActionApprovalRegistration) => void;
     onBeginEdit?: () => void;
     onMakeHomeManaged?: (entry: SavedSecretCatalogEntryV1) => void;
     onEncrypt?: (entry: SavedSecretCatalogEntryV1) => void;
@@ -770,9 +810,9 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
     useSavedSecretUsedBySourcesDemand(props.scope);
     const usedBy = useSavedSecretUsedBy(props.scope, entry.ref);
     const inUse = usedBy !== null && usedBy.some(reference => !reference.endsOnDeletion);
-    const [editing, setEditing] = React.useState<'rename' | 'rotate' | null>(null);
+    const [editing, setEditing] = React.useState<'rename' | 'rotate' | 'relink' | null>(null);
     React.useEffect(() => { if (props.accessEditor) setEditing(null); }, [props.accessEditor]);
-    const beginEdit = (mode: 'rename' | 'rotate') => { void runGuardedNavigation(() => { props.onBeginEdit?.(); setEditing(mode); }); };
+    const beginEdit = (mode: 'rename' | 'rotate' | 'relink') => { void runGuardedNavigation(() => { props.onBeginEdit?.(); setEditing(mode); }); };
     const name = entry.name ?? t('secrets.catalog.unavailableName');
     const passkey = entry.storage?.kind === 'passkey';
     const linked = entry.storage?.kind === 'external';
@@ -792,6 +832,8 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
     const parsedRef = parseSavedSecretCatalogReferenceV1(entry.ref);
     const resourceId = parsedRef?.kind === 'shared_resource' ? parsedRef.id : null;
     const sourceKey = entry.storage?.kind === 'external' ? buildQualifiedPluginContributionKey(entry.storage.provider) : null;
+    const vaultSource = sourceKey ? props.vaultSources?.find(source => source.key === sourceKey) : undefined;
+    const canRelink = entry.capabilities.rotate && vaultSource?.capabilities?.list && props.onRelink;
     const onReplace = !passkey && entry.capabilities.rotate && props.onRotate ? () => beginEdit('rotate') : undefined;
 
     // Who it is, on one line: its type and where it is kept; a secret in trouble says so once, here.
@@ -896,12 +938,18 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
                         onSave={(value) => props.onRotate?.(entry, value)}
                         onCancel={() => setEditing(null)} />
                 ) : null}
+                {canRelink && props.scope && vaultSource ? editing === 'relink' ? (
+                    <LinkedVaultFieldEditor scope={props.scope} source={vaultSource} disabled={props.disabled} testID={testID}
+                        onApprovalPending={props.onVaultApprovalPending} onSave={source => props.onRelink?.(entry, source)}
+                        onCancel={() => setEditing(null)} />
+                ) : <Item testID={`${testID}:relink`} title={t('secretsSettings.vaultRelink')} disabled={props.disabled}
+                    onPress={() => beginEdit('relink')} /> : null}
                 {sourceKey && props.vaultSources && props.scope && resourceId && entry.capabilities.use && entry.revision !== null ? (
                     <SavedSecretConnectionTest
                         key={JSON.stringify([sourceKey, entry.revision])}
                         scope={props.scope}
                         subject={{ kind: 'saved', secretId: resourceId, revision: entry.revision }}
-                        source={props.vaultSources.find(source => source.key === sourceKey)}
+                        source={vaultSource}
                         testID={`${testID}:test-connection`}
                     />
                 ) : null}

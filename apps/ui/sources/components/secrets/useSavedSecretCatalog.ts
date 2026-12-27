@@ -533,7 +533,8 @@ export function useSavedSecretCatalog(
         if (result.kind === 'failed') noteDeclinedApproval(result.failure.code);
         return result.kind === 'succeeded'
           ? { ok: true, resourceRef: result.value.secretRef, revision: 1 }
-          : projectSavedSecretResourceOperationFailure(result.failure);
+          : projectSavedSecretResourceOperationFailure(result.failure,
+              homeDomainActionFailureFromDomainFailure('secrets.create', result.failure));
       };
       const result = approval
         ? await awaitActionApprovalResult<

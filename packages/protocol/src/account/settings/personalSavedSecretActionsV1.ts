@@ -25,6 +25,14 @@ export function savedSecretVaultFieldName(field: PluginSecretSourceFieldV1): str
   return name === item ? item : `${item} / ${name}`;
 }
 /** Native kinds remain metadata; only established Saved Secret kinds select scalar behavior. */
+export function selectSavedSecretVaultLinkFieldsV1(fields: readonly PluginSecretSourceFieldV1[], itemIds?: readonly string[]) {
+  if (!itemIds) return fields;
+  const selected = new Set(itemIds);
+  const matching = fields.filter(field => selected.has(field.item.id));
+  for (const field of matching) selected.delete(field.item.id);
+  return selected.size === 0 ? matching : null;
+}
+
 export function createSavedSecretVaultLinkDraftV1(contribution: PluginContributionIdentityV1, field: PluginSecretSourceFieldV1) {
   const parsedKind = kind().safeParse(field.field.kind);
   return { name: savedSecretVaultFieldName(field).trim().slice(0, SAVED_SECRET_NAME_MAX_LENGTH),
@@ -119,6 +127,10 @@ export const PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
   'secrets.export': lazyZodSchema(() => z.strictObject({ target: SavedSecretVaultTargetV1Schema,
     secrets: z.array(z.strictObject({ secretId: identity(), expectedUpdatedAt: revision() })).check(z.minLength(1)) })),
 };
+/** A completed store can be linked even when the subsequent Happier write fails. */
+export const SavedSecretVaultStoreContinuationV1Schema = lazyZodSchema(() => z.strictObject({
+  storedSource: SavedSecretExternalSourceV1Schema,
+}));
 export const PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
   'secrets.usedBy': lazyZodSchema(() => z.strictObject({ references: z.nullable(z.array(AccountSettingsSavedSecretReferenceSchema)) })),
   [VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1]: PluginSecretSourceVerifyResultV1Schema,
@@ -138,7 +150,7 @@ export const PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
   'secrets.link': lazyZodSchema(() => z.strictObject({ secrets: z.array(linkedSecret()) })),
   'secrets.export': lazyZodSchema(() => z.strictObject({ results: z.array(z.discriminatedUnion('status', [
     z.strictObject({ ...linkedSecret().shape, status: z.literal('exported'), updatedAt: revision(), preparation: z.optional(SavedSecretRecipientPreparationV1Schema) }),
-    z.strictObject({ ...linkedSecret().shape, status: z.literal('failed'), code: identity(), repair: z.optional(z.enum(['install', 'unlock', 'configure', 'retry'])) }),
+    z.strictObject({ ...linkedSecret().shape, status: z.literal('failed'), code: identity(), storedSource: z.optional(SavedSecretVaultStoreContinuationV1Schema.shape.storedSource), repair: z.optional(z.enum(['install', 'unlock', 'configure', 'retry'])) }),
   ])) })),
 };
 

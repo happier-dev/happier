@@ -6,6 +6,11 @@ import {
   type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
+import {
+  PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
+  type SavedSecretVaultTargetV1,
+} from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import {
@@ -27,7 +32,8 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { SavedSecretSourceOption } from '@/sync/api/account/savedSecretCatalogPresentation';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import { isTeamActionApprovalPendingError, runTeamAction } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
 
 import type { SavedSecretCatalogProjection } from '../useSavedSecretCatalog';
@@ -46,7 +52,7 @@ type Phase = Readonly<
   | { kind: 'editing'; notice?: string }
   | { kind: 'moving' }
   | { kind: 'approval' }
-  | { kind: 'settled'; vault: string; results: readonly ExportResult[] }
+  | { kind: 'settled'; vault: string; target: SavedSecretVaultTargetV1; results: readonly ExportResult[]; retrying?: boolean }
 >;
 
 /** A secret whose value Happier keeps, owned by and private to this person: the ones that can move. */
@@ -166,6 +172,7 @@ function SavedSecretVaultExportSheet(
         setPhase({
           kind: 'settled',
           vault: vaultName,
+          target,
           results: outcome.value.results,
         });
       else
@@ -192,13 +199,69 @@ function SavedSecretVaultExportSheet(
           .map((result) => result.secretRef),
       )
     : null;
-  const onRetryFailed = useEventCallback(() => {
-    if (!failedRefs) return;
-    const remaining = props.candidates
-      .filter((entry) => failedRefs.has(entry.ref))
-      .map((entry) => entry.ref);
-    setChosen(new Set(remaining));
-    setPhase({ kind: 'editing' });
+  const onRetryFailed = useEventCallback(async () => {
+    if (!settled || settled.retrying || !failedRefs) return;
+    if (!settled.results.some((row) => row.status === 'failed' && row.storedSource)) {
+      setChosen(failedRefs);
+      setPhase({ kind: 'editing' });
+      return;
+    }
+
+    lifetime.current?.abort();
+    const controller = new AbortController();
+    lifetime.current = controller;
+    setPhase({ ...settled, retrying: true });
+    const results: ExportResult[] = [];
+    const originals = new Map(props.candidates.map((entry) => [entry.ref, entry.revision]));
+    for (const row of settled.results) {
+      if (controller.signal.aborted) return;
+      const expectedUpdatedAt = originals.get(row.secretRef);
+      if (row.status !== 'failed' || !row.storedSource || expectedUpdatedAt == null) {
+        results.push(row);
+        continue;
+      }
+      try {
+        const outcome = await runTeamAction({
+          scope: props.scope,
+          actionId: 'secrets.update',
+          input: { secretId: row.secretId, expectedUpdatedAt, source: row.storedSource },
+          outputSchema: PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.update'],
+          signal: controller.signal,
+          executorOptions: {
+            onBlockingApprovalPending: ({ artifactId }) => props.requestApproval(artifactId),
+          },
+        });
+        if (outcome.kind === 'succeeded') {
+          results.push({ secretRef: row.secretRef, status: 'exported', ...outcome.value });
+        } else {
+          results.push({ ...row, code: homeDomainFailureCode(outcome.failure), repair: undefined });
+        }
+      } catch (cause) {
+        if (isTeamActionApprovalPendingError(cause)) props.requestApproval(cause.registration);
+        results.push(row);
+      }
+    }
+
+    // Only the rows whose store did not settle with a reference go through export.
+    const unlinked = settled.results.flatMap((row) => {
+      const expectedUpdatedAt = originals.get(row.secretRef);
+      return row.status === 'failed' && !row.storedSource && row.code !== 'outcome_unknown' && expectedUpdatedAt != null
+        ? [{ secretId: row.secretId, expectedUpdatedAt }] : [];
+    });
+    if (unlinked.length > 0 && !controller.signal.aborted) {
+      try {
+        const outcome = await props.exportResources({ target: settled.target, secrets: unlinked }, controller.signal);
+        if (outcome.kind === 'succeeded') {
+          const retried = new Map(outcome.value.results.map((row) => [row.secretRef, row]));
+          for (const [index, row] of results.entries()) results[index] = retried.get(row.secretRef) ?? row;
+        }
+      } catch (cause) {
+        if (isTeamActionApprovalPendingError(cause)) props.requestApproval(cause.registration);
+      }
+    }
+    if (controller.signal.aborted) return;
+    setPhase({ ...settled, retrying: false, results });
+    props.onSettled();
   });
   const onCancelExport = useEventCallback(() => {
     lifetime.current?.abort();
@@ -221,7 +284,9 @@ function SavedSecretVaultExportSheet(
                 testID="saved-secret-export:retry"
                 display="secondary"
                 title={t('secretsSettings.exportRetryFailed')}
-                onPress={onRetryFailed}
+                loading={settled?.retrying}
+                disabled={settled?.retrying}
+                onPress={() => { void onRetryFailed(); }}
               />
             ) : null}
             <RoundButton
@@ -251,7 +316,7 @@ function SavedSecretVaultExportSheet(
         )}
       </View>
     </RoundButtonSizeScope>
-  ), [styles.actions, isSettled, hasFailedRefs, onRetryFailed, props.onClose, onCancelExport, selectedCount, busy, confirmDisabled, onMove]);
+  ), [styles.actions, isSettled, settled?.retrying, hasFailedRefs, onRetryFailed, props.onClose, onCancelExport, selectedCount, busy, confirmDisabled, onMove]);
   const { setChrome } = props;
   const chrome = React.useMemo(() => ({
     kind: 'card' as const,

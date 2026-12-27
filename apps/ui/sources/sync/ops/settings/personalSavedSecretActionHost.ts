@@ -102,12 +102,13 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
             link: args => linkSavedSecretVaultItemsInContext(account, args, executeAdmittedMutation, context.signal),
             export: args => exportSavedSecretsToVaultInContext(account, args, executeAdmittedMutation, context.signal),
             create: async args => {
-                const source = args.storeIn && args.value !== undefined
-                    ? await storeSavedSecretValueInVaultInContext(account, args.storeIn, args.name, args.value, context.signal) : args.source;
+                const storedSource = args.storeIn && args.value !== undefined
+                    ? await storeSavedSecretValueInVaultInContext(account, args.storeIn, args.name, args.value, context.signal) : undefined;
+                const source = storedSource ?? args.source;
                 const result = await createSavedSecretResource({ scope, name: args.name, kind: source?.kind === 'passkey' ? 'other' : args.kind ?? 'apiKey',
                     ...(source ? { source } : { value: args.value }), signal: context.signal,
                     accountGrants: [], teamGrants: [], groupGrants: [], executeAdmittedMutation });
-                if (!result.ok) refusal(result.failure?.code ?? result.reason, result.failure?.context);
+                if (!result.ok) refusal(result.failure?.code ?? result.reason, storedSource ? { storedSource } : result.failure?.context);
                 const ref = parseSavedSecretRefV1(result.resourceRef);
                 if (ref.kind !== 'shared_resource') refusal('invalid_resource_reference');
                 return { secretId: ref.resourceId, secretRef: result.resourceRef };

@@ -13,6 +13,7 @@ import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/ext
 import { ManagedControllerRequestFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { AccountSettingsSavedSecretReferenceSchema, type AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SavedSecretVaultStoreContinuationV1Schema } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { SavedSecretResourceActionErrorV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PluginSecretSourceFailureV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
@@ -126,8 +127,10 @@ export function homeDomainFailureFromActionFailure(
     // was dispatched and the result could not be confirmed. Preserve that
     // uncertainty: presenting it as a definite offline refusal invites a
     // second, non-idempotent mutation.
+    const storedVaultSource = actionId === 'secrets.create' ? SavedSecretVaultStoreContinuationV1Schema.safeParse(failure.details) : null;
     if (code === 'outcome_unknown') {
-        return Object.freeze({ kind: 'outcome_unknown' as const, retryable: false, code, ...evidence });
+        return Object.freeze({ kind: 'outcome_unknown' as const, retryable: false, code, ...evidence,
+            ...(storedVaultSource?.success ? { details: storedVaultSource.data } : {}) });
     }
     const rawDetails = failure.details;
     const hasHttpDetails = typeof rawDetails === 'object' && rawDetails !== null && 'httpStatus' in rawDetails;
@@ -147,7 +150,7 @@ export function homeDomainFailureFromActionFailure(
     const sourceFailure = actionId?.startsWith('secrets.') && typeof domainDetails === 'object' && domainDetails !== null && 'repair' in domainDetails
         ? PluginSecretSourceFailureV1Schema.safeParse({ ok: false, code, repair: domainDetails.repair }) : null;
     const inUseReferences = readSavedSecretInUseReferences(code, domainDetails);
-    const details = parsedDetails?.code === code ? parsedDetails.details
+    const details = storedVaultSource?.success ? storedVaultSource.data : parsedDetails?.code === code ? parsedDetails.details
         : externalDetails.success && 'code' in externalDetails.data && externalDetails.data.code === code
             ? externalDetails.data : controllerDetails.success ? controllerDetails.data : availability?.success ? availability.data
                 : sourceFailure?.success ? { repair: sourceFailure.data.repair } : inUseReferences ? { references: inUseReferences } : undefined;
