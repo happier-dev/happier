@@ -771,23 +771,6 @@ export function createStopSession(params: Readonly<{
     }
 
     const runnersAlreadyExited = await observeStopPhase('runner_exit_probe', () => haveTrackedRunnersExited(pidsToStop));
-    const signalEligiblePids: number[] = [];
-    for (const pid of runnersAlreadyExited ? [] : pidsToStop) {
-      if (!isCapturedTrackedRunnerCurrent(pid)) continue;
-      if (
-        !hostedSessionForPid(pid)
-        && params.retireUpstreamAuthorityBeforeProcessStop
-        && !await observeStopPhase('upstream_authority_retirement', () =>
-          params.retireUpstreamAuthorityBeforeProcessStop!(expectedTrackedSessionsByPid.get(pid)!.trackingKey))
-      ) {
-        logWarning(
-          `[DAEMON RUN] Refusing to signal session ${normalizedSessionId} because upstream authority retirement was incomplete`,
-        );
-        return incompleteStopSession('runner_signal_incomplete');
-      }
-      if (!isCapturedTrackedRunnerCurrent(pid)) continue;
-      signalEligiblePids.push(pid);
-    }
     const remainderOwner = { kind: 'session', sessionId: normalizedSessionId } as const;
     const capturedRemainder = params.ownerRemainder && pidsToStop.length > 0
       ? await observeStopPhase('remainder_capture', () => params.ownerRemainder!.capture(remainderOwner))
@@ -803,7 +786,7 @@ export function createStopSession(params: Readonly<{
     const signaledPids: number[] = [];
     const hostedStopSignals = new Map<number, AbortSignal>();
     const confirmedExitedPids: number[] = runnersAlreadyExited ? [...pidsToStop] : [];
-    for (const pid of runnersAlreadyExited ? [] : signalEligiblePids) {
+    for (const pid of runnersAlreadyExited ? [] : pidsToStop) {
       const session = currentTrackedForCapturedPid(pid);
       if (!session || !isCapturedTrackedRunnerCurrent(pid)) continue;
       const isSignalAuthorityCurrent = (): boolean => isCapturedTrackedRunnerCurrent(pid);
@@ -838,6 +821,16 @@ export function createStopSession(params: Readonly<{
           hostedStopSignals.set(pid, signal);
           continue;
         }
+        if (params.retireUpstreamAuthorityBeforeProcessStop
+          && !await observeStopPhase('upstream_authority_retirement', () =>
+            params.retireUpstreamAuthorityBeforeProcessStop!(session.trackingKey))
+        ) {
+          logWarning(
+            `[DAEMON RUN] Refusing to signal session ${normalizedSessionId} because upstream authority retirement was incomplete`,
+          );
+          return incompleteStopSession('runner_signal_incomplete');
+        }
+        if (!isSignalAuthorityCurrent()) continue;
         const runner = expectedRunnerIdentities.get(pid);
         if (!runner) continue;
         const safe = await observeStopPhase('runner_identity', () => isPidSafeHappySessionProcess({

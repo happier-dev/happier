@@ -29,12 +29,14 @@ import { createInvocationSavedSecretOperationContextV1,
 import { deriveAgentIsolationMemberIdentity } from '../agentIsolation/provisioning';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker';
+import { readProcessIdentityByPid } from '../processIdentity';
 import { createConfidentialActionInputsExecutor } from '../surfaces/confidentialSecretFill';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import type { TrackedSession } from '../types';
 import { cleanupSessionResources, retireUpstreamAuthorityBeforeProcessStop, type SpawnResourceCleanupByKey } from './cleanupSessionResources';
 import { reattachTrackedSessionsFromMarkers } from './reattachFromMarkers';
 import { createRequesterSessionAccessLossEnd } from './requesterSessionAccessLossEnd';
+import { createSessionProcessActionLifecycle } from './sessionProcessActionLifecycle';
 import { adoptSessionSecretFiles, createSessionSecretRequestTargetResolver, projectSessionCommandSecretCustody } from './sessionSecretRequests';
 import { mintSessionTrackingKey, type SessionTrackingKey } from './sessionTrackingKey';
 import { createStopSession } from './stopSession';
@@ -287,6 +289,42 @@ async function deliverTo(session: TrackedSession): Promise<string> {
   expect(delivered).toMatchObject({ ok: true, result: { kind: 'delivered' } });
   return (delivered as { result: { locator: string } }).result.locator;
 }
+
+it('keeps command inputs available when the Home declines Stop', async () => {
+  const commandSecretCustody = projectSessionCommandSecretCustody({ accountId: 'person', daemonAccountId: 'person' });
+  await withLiveSession({ commandSecretCustody }, async ({ restart }) => {
+    const trackedSessionsByKey = await restart();
+    const [tracked] = trackedSessionsByKey.values();
+    expect(tracked?.processStartTimeMs).toEqual(expect.any(Number));
+    const cleanup: SpawnResourceCleanupByKey = new Map();
+    const delivered = await secretTargetOf(tracked!, cleanup).deliver({ variable: 'API_TOKEN', value: 'command-input' });
+    expect(delivered).toMatchObject({ ok: true, result: { kind: 'delivered' } });
+    const { locator } = (delivered as { result: { locator: string } }).result;
+    const stopSession = createStopSession({
+      trackedSessionsByKey,
+      readHostAttachmentState: async () => ({ status: 'absent' }),
+      retireUpstreamAuthorityBeforeProcessStop: trackingKey =>
+        retireUpstreamAuthorityBeforeProcessStop({ trackingKey, spawnResourceCleanupByKey: cleanup }),
+    });
+    const prepareStopIntent = vi.fn(async () => { throw new Error('Home unavailable'); });
+    const lifecycle = createSessionProcessActionLifecycle({
+      trackedSessionsByKey,
+      stopSession,
+      prepareStopIntent,
+      markStopRequested: () => {},
+      endWaitingStart: async () => {},
+      registerPhysicalStopEffect: () => {},
+    });
+    await expect(lifecycle.stopExactSession({
+      sessionId, pid: tracked!.pid, start: { startTimeMs: tracked!.processStartTimeMs! },
+    })).resolves.toMatchObject({ status: 'incomplete', reason: 'runner_signal_incomplete' });
+    expect(prepareStopIntent).toHaveBeenCalledOnce();
+    expect(await readProcessIdentityByPid(tracked!.pid)).toMatchObject({
+      processStartTimeMs: tracked!.processStartTimeMs,
+    });
+    expect(await readFile(locator, 'utf8')).toBe('command-input');
+  });
+}, 30_000);
 
 it.each(['the Session ends', "the guest's access ends"] as const)(
   'deletes the secrets an earlier daemon wrote when %s, and only those', async ending => {
