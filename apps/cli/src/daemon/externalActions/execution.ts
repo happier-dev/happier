@@ -722,15 +722,16 @@ resolveServerFeaturesSnapshot?: () =>
         // this executor. Resolve them at the effect, not from approval.request.decide.
         const authorization = context?.externalActionExecutionAuthorization ?? requesterAccountContext?.authorization;
         const requester = readRequesterAccountActionContext(authorization) ?? requesterAccountContext;
-        // Ordinary credentialed Session RPC already carries Home's verified
-        // Machine ingress. Preserve it for the installed requester/runtime
-        // owner; only that owner may select Account custody and assess readiness.
+        // The signed Session Action carries Home's Machine admission. Local
+        // receivers also need the live Session custody already held by this executor.
         if (!requester) {
           // A complete effect-context pair wins. Never combine half of it with
           // a different replay ingress, and never replace the Artifact's root.
           if (context?.machineAdmission !== undefined || context?.verifyMachineAdmissionCurrent !== undefined) {
             return context.machineAdmission && typeof context.verifyMachineAdmissionCurrent === 'function'
-              ? { ...context, signal: context.signal ?? new AbortController().signal } : undefined;
+              ? { ...(requesterRuntime ? { requesterSessionBootstrap: requesterRuntime.bootstrap } : {}),
+                ...context, signal: context.signal ?? new AbortController().signal }
+              : undefined;
           }
           if (replayIngress !== undefined) {
             const receivingAdmission = replayIngress.machineAdmission;

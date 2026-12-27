@@ -11,6 +11,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeSchema, projectExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -46,7 +47,7 @@ vi.mock('@/daemon/controlServer', async importOriginal => ({ ...await importOrig
   return { port: 43129, stop: async () => {} };
 } }));
 
-it.each(['declared Service', 'incomplete native declaration'] as const)('handles Session Agent Start for %s', async scenario => {
+it.each(['declared Service', 'guest declared Service', 'incomplete native declaration'] as const)('handles Session Agent Start for %s', async scenario => {
   expect(getActionSpec('localServices.launcher.start').surfaces.agent).toBe(true);
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null;
     resetServerFeaturesClientForTests(); withdrawActiveProjectAccountRowsSnapshot(); });
@@ -54,7 +55,8 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null,
     credentialProvenance: 'stored_session' as const };
-  const custodianAccountId = 'requester';
+  const guest = scenario === 'guest declared Service';
+  const custodianAccountId = guest ? 'custodian' : 'requester';
   const role = 'manage' as const;
   const personCredentials = { ...credentials, token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature` };
@@ -63,7 +65,8 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
     credentialProvenance: 'stored_session' as const };
   let runtimeActionExecute: ReturnType<ApiClient['createBrowserRuntimeActionExecutor']>;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
-    ordinaryAccountSession: true, credentials: custodianCredentials, externalActionAccountId: custodianAccountId,
+    ordinaryAccountSession: !guest, freshRequesterCustody: guest,
+    credentials: custodianCredentials, externalActionAccountId: custodianAccountId,
     accountActionCredentials: credentials, requesterCredentials: credentials,
     homeServerIdentityId: homeId, machineAccess: { custodianAccountId, role },
     runtimeActionExecute: request => runtimeActionExecute(request),
@@ -97,7 +100,7 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
   await updateMachineRegistration(registration => ({
     ...registration,
     machineId: 'machine',
-    accountId: 'requester',
+    accountId: custodianAccountId,
   }), serverId);
   reloadConfiguration();
   const owner = h.daemon.externalActionIngressOwner;
@@ -121,6 +124,7 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
   const mintFailures: string[] = [];
   const transportFailures: string[] = [];
   const rowResponses: unknown[] = [];
+  let guestWorkspaceConfigRead = false;
   const homeFetch = globalThis.fetch;
   vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
     const input = args[0];
@@ -160,7 +164,10 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
   vi.mocked(axios.post).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
     if (path === '/v1/artifacts/read') return artifactReadResponse(args[1], id => artifact?.id === id ? artifact : null);
-    if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) return { status: 200, data: { status: 'absent' } };
+    if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
+      if (guest) guestWorkspaceConfigRead = args[2]?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'project-agent-root';
+      return { status: 200, data: { status: 'absent' } };
+    }
     if (path === `/v2/sessions/${h.sessionId}/pending`) return { status: 200, data: { didWrite: true,
       message: { localId: args[1] && typeof args[1] === 'object' ? Reflect.get(args[1], 'localId') : undefined } } };
     if (path.startsWith(`/v2/sessions/${h.sessionId}/pending/`) && path.endsWith('/delivery/block'))
@@ -272,6 +279,13 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
   const approval = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: artifact.id }));
   expect(approval).toMatchObject({ status: 'open' });
   if (!approval.executionOriginV1?.externalActionExecutionAuthorization || !approval.executionOriginV1.target) throw new Error('Missing retained root');
+  if (guest) {
+    expect(approval.executionOriginV1.externalActionExecutionAuthorization.binding).toMatchObject({
+      accountId: 'requester', custodianAccountId, sessionActionOrigin: { caller: { kind: 'session', sessionId: h.sessionId } },
+    });
+    expect(guestWorkspaceConfigRead).toBe(true);
+    return;
+  }
   expect(await verifyExternalActionExecutionAuthorizationCurrent({ authorization: approval.executionOriginV1.externalActionExecutionAuthorization,
     effectActionId: 'localServices.launcher.start', target: approval.executionOriginV1.target, privateKey: h.f.installation.privateKey,
     installationId: h.f.installation.installationId, serverHttpBaseUrl: 'https://session-home.test' })).toBe(true);
