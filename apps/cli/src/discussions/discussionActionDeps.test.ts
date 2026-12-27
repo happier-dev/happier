@@ -2262,7 +2262,7 @@ describe('Home Discussion resource transport', () => {
     });
   });
 
-  it('signs exact-Home external reads with the admitted execution proof instead of the daemon bearer', async () => {
+  it.each([false, true])('uses the admitted execution proof and preserves a Home refusal (%s)', async refused => {
     const keyPair = tweetnacl.sign.keyPair();
     const target = { kind: 'session' as const, sessionId: 'executor-session' };
     const authorization = {
@@ -2272,6 +2272,10 @@ describe('Home Discussion resource transport', () => {
         custodianAccountId: 'account-1', installationId: 'installation-1', requestEnvelopeDigest: 'd'.repeat(43), target,
       },
     } satisfies ExternalActionExecutionAuthorizationV1;
+    if (refused) {
+      axiosRequest.mockResolvedValueOnce({ status: 403,
+        data: { error: 'action_forbidden', authorizationRefusal: 'verification_purpose' } });
+    }
     const result = await action({
       credentials: { token: 'daemon-token', encryption: null }, serverIdentityId: 'server-1',
       externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: 'installation-1',
@@ -2280,7 +2284,9 @@ describe('Home Discussion resource transport', () => {
       externalActionCredential: { accountId: 'account-1', principalId: 'principal-1', credentialId: 'credential-1', grant: authorization.binding.grant },
       externalActionExecutionAuthorization: authorization, externalActionTarget: target,
     } });
-    expect(result).toMatchObject({ discussions: [] });
+    expect(result).toMatchObject(refused ? { ok: false, errorCode: 'action_forbidden',
+      details: { requiredFact: 'verification_purpose' }, failureCause: { httpStatus: 403 },
+    } : { discussions: [] });
     const request = axiosRequest.mock.calls[0]![0];
     expect(request.headers.Authorization).toBeUndefined();
     expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('execution-proof');

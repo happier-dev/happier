@@ -9,6 +9,7 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import axios from '@/api/client/credentialAxios';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { type Method } from 'axios';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
@@ -109,6 +110,7 @@ class DiscussionRequestError extends Error {
 }
 
 function projectDiscussionActionFailure(error: unknown) {
+  if (error instanceof SignedHomeAuthorizationHttpError) return error.failure;
   if (error instanceof DiscussionRequestError) return failure(error.code);
   if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') return failure(error.code);
   return failure('outcome_unknown');
@@ -239,6 +241,7 @@ export function createDiscussionActionDeps(options: Readonly<{
           timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true, signal,
         });
       } catch (error) {
+        if (error instanceof SignedHomeAuthorizationHttpError) throw error;
         const code = method === 'GET' ? signal?.aborted ? 'cancelled' : 'discussions_unavailable' : 'outcome_unknown';
         if (code === 'discussions_unavailable') reportUnavailable(actionId, context, { stage,
           transport: classifyServerEndpointError(error).kind === 'timeout' ? 'timeout' : 'request_failed' });
