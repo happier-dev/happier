@@ -369,7 +369,9 @@ export function verifyHomeQrRequesterProofV2(input: Readonly<Omit<HomeQrBindingP
   const parsedStatus = HomeQrPairingStatusV2Schema.safeParse(input.status);
   if (!parsedStatus.success || parsedStatus.data.state !== 'requested') return null;
   if (!Number.isSafeInteger(input.issuedAtMs) || !Number.isSafeInteger(input.nowMs)) return null;
-  if (input.nowMs < input.issuedAtMs || input.nowMs >= input.expiresAtMs) return null;
+  // A code the requester displays carries that device's clock; its scanner already admitted the same difference.
+  const issuanceSkewMs = input.direction === 'requester_displays' ? HOME_QR_INVITE_V2_MAX_FUTURE_ISSUANCE_SKEW_MS : 0;
+  if (input.nowMs + issuanceSkewMs < input.issuedAtMs || input.nowMs >= input.expiresAtMs) return null;
   if (
     parsedStatus.data.pairId !== input.pairId
     || parsedStatus.data.homeServerIdentityId !== input.homeServerIdentityId
