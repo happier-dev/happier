@@ -9,6 +9,7 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactHeaderV1 } fr
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { deriveArtifactStoredKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { buildHomeGovernanceChangeHintV1, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, CommunityIndexListingReadV1Schema,
@@ -1038,8 +1039,16 @@ describe('Community Index through the server API', () => {
             const warmHeaders = { 'if-none-match': exact.headers.etag! };
             expect((await app.inject({ url: exactUrl, headers: warmHeaders })).statusCode).toBe(304);
 
+            const readQueueChanges = () => db.accountChange.findMany({ where: { entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+                select: { accountId: true, cursor: true, hint: true } });
+            const queueChangesBefore = await readQueueChanges();
             const report = await send('POST', `${path}/report`, undefined, { kind: 'abuse', details: 'Incorrect attribution' });
             expect(report.statusCode).toBe(201);
+            const queueChanges = (await readQueueChanges()).filter(change =>
+                !queueChangesBefore.some(before => before.accountId === change.accountId && before.cursor === change.cursor));
+            expect(queueChanges.find(change => change.accountId === operator.id)?.hint)
+                .toEqual(buildHomeGovernanceChangeHintV1('communityIndex'));
+            expect(queueChanges.map(change => change.accountId)).not.toContain(reader.id);
             expect((await send('POST', `${path}/report`, undefined, { kind: 'abuse', details: 'Duplicate report' })).statusCode)
                 .toBe(429);
             const notice = await db.artifact.findFirstOrThrow({ where: { accountId: operator.id,

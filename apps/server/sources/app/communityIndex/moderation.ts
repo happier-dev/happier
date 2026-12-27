@@ -48,6 +48,8 @@ export async function submitCommunityIndexReport(input: Readonly<{
             },
             select: { id: true },
         });
+        // An open report queue follows this change, also when the notice below cannot be written.
+        await publishHomeGovernanceChangedInTx(tx, { facet: 'communityIndex' });
         const operatorIds = await readHomeGovernanceChangeAccountIdsInTx(tx);
         return { status: 201, body: report, operatorIds } as const;
     }, { isolationLevel: 'ReadCommitted' });
