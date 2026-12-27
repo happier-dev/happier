@@ -48,6 +48,10 @@ export function expandEnvironmentVariables(
     const undefinedVars: string[] = [];
     const assignedEnv: Record<string, string> = {};
     const maxDepth = 5;
+    const windows = process.platform === 'win32';
+    const envKey = (name: string) => windows ? name.toUpperCase() : name;
+    const siblingKeys = windows ? new Map(Object.keys(envVars).map(key => [envKey(key), key])) : undefined;
+    let sourceKeys: Map<string, string> | undefined;
 
     const expanding = new Set<string>();
 
@@ -65,13 +69,18 @@ export function expandEnvironmentVariables(
     }
 
     function readEnv(varName: string, key: string): string | undefined {
-        if (Object.prototype.hasOwnProperty.call(assignedEnv, varName)) {
-            return assignedEnv[varName];
+        const identity = envKey(varName);
+        if (Object.hasOwn(assignedEnv, identity)) {
+            return assignedEnv[identity];
         }
-        if (varName !== key && Object.hasOwn(envVars, varName)) {
-            return expanding.has(varName) ? undefined : expandEntry(varName);
+        const sibling = siblingKeys?.get(identity) ?? varName;
+        if (identity !== envKey(key) && Object.hasOwn(envVars, sibling)) {
+            return expanding.has(sibling) ? undefined : expandEntry(sibling);
         }
-        return sourceEnv[varName];
+        if (!windows) return sourceEnv[varName];
+        // Spread copies of process.env lose Windows' case-insensitive lookup.
+        sourceKeys ??= new Map(Object.keys(sourceEnv).map(name => [envKey(name), name]));
+        return sourceEnv[sourceKeys.get(identity) ?? varName];
     }
 
     function findClosingBrace(value: string, startAfterOpeningBrace: number): number | null {
@@ -150,7 +159,7 @@ export function expandEnvironmentVariables(
                     logger.debug('[EXPAND ENV] Expanded one referenced value from daemon environment');
                 }
 
-                if (resolvedValue === '' && !Object.prototype.hasOwnProperty.call(assignedEnv, varName)) {
+                if (resolvedValue === '' && !Object.hasOwn(assignedEnv, envKey(varName))) {
                     logger.warn('[EXPAND ENV] Referenced daemon environment value is empty');
                 }
 
@@ -162,7 +171,7 @@ export function expandEnvironmentVariables(
 
                 const expandedDefault = expandValue(defaultValue, depth + 1, key);
                 if (operator === ':=') {
-                    assignedEnv[varName] = expandedDefault;
+                    assignedEnv[envKey(varName)] = expandedDefault;
                 }
                 out += expandedDefault;
             } else {

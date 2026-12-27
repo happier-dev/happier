@@ -136,6 +136,30 @@ describe('buildProfileEnvOverlay', () => {
     expect(result.permissionModeSeed).toBe('default');
   });
 
+  it.each([
+    { platform: 'win32', programs: 'machine-programs', setting: 'preset-setting' },
+    { platform: 'linux', programs: '${PROGRAMFILES}', setting: 'machine-setting' },
+  ] as const)('expands copied environment names using $platform lookup rules', async ({ platform, programs, setting }) => {
+    const { expandProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: platform });
+    try {
+      expect(expandProfileEnvOverlay({
+        profile: makeDeepSeekProfile(),
+        envOverlayRaw: {
+          DEEPSEEK_AUTH_TOKEN: 'fixture-token',
+          TOOLS_DIR: '${PROGRAMFILES}',
+          SETTING: '${PRESET_SETTING}',
+          Preset_Setting: 'preset-setting',
+        },
+        processEnv: { ProgramFiles: 'machine-programs', PRESET_SETTING: 'machine-setting' },
+        resolvedEnvironment: {},
+      })).toMatchObject({ TOOLS_DIR: programs, SETTING: setting });
+    } finally {
+      Object.defineProperty(process, 'platform', originalPlatform);
+    }
+  });
+
   it('preserves exact secret whitespace from environment and interactive entry', async () => {
     const { buildProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
     const profile = makeDeepSeekProfile();
