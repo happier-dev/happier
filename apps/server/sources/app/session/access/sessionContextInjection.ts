@@ -160,12 +160,19 @@ export async function evaluateCurrentResourceContextForSessionsInTx(tx: Tx, inpu
     if (destinations.length !== sessionIds.length) return { ok: false, reason: 'unavailable' };
 
     const audiences = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds, sessions: destinations });
+    const missingAccountIds = new Set<string>();
+    const broaderDestinationSessionIds: string[] = [];
     for (const destination of destinations) {
         const decision = evaluateResourceSourceDisclosure(source, audiences.get(destination.id) ?? [],
             isPublicSessionShareActive(destination.publicShare), destination.accountId);
-        if (!decision.ok) return decision;
+        if (decision.ok) continue;
+        if (decision.reason !== 'destination_audience_broader') return decision;
+        for (const accountId of decision.missingAccountIds ?? []) missingAccountIds.add(accountId);
+        broaderDestinationSessionIds.push(destination.id);
     }
-    return { ok: true };
+    return broaderDestinationSessionIds.length === 0 ? { ok: true } : {
+        ok: false, reason: 'destination_audience_broader', missingAccountIds: [...missingAccountIds].sort(), broaderDestinationSessionIds,
+    };
 }
 
 async function evaluateResourceDestinationInTx(tx: Tx, input: Readonly<{
@@ -212,8 +219,10 @@ function evaluateResourceSourceDisclosure(source: readonly string[], audience: r
     destinationPublic: boolean, runtimeAccountId?: string, ownersRead?: boolean): ResourceContextInjectionDecision {
     const sourceAudience = new Set(source);
     const canReadSource = (accountId: string) => sourceAudience.has(accountId);
-    return evaluateContextDisclosurePair({ runtimeMayReadSource: runtimeAccountId === undefined || canReadSource(runtimeAccountId),
+    const decision = evaluateContextDisclosurePair({ runtimeMayReadSource: runtimeAccountId === undefined || canReadSource(runtimeAccountId),
         destinationPublic, audienceMayReadSource: audience.every(canReadSource), ownersRead });
+    if (decision.ok || decision.reason !== 'destination_audience_broader') return decision;
+    return { ...decision, missingAccountIds: audience.filter(accountId => !canReadSource(accountId)) };
 }
 
 export type SessionContextInjectionDecision =
@@ -225,8 +234,13 @@ export type SessionContextInjectionDecision =
             | "same_session"
             | "configurer_not_allowed"
             | "destination_runtime_not_allowed"
-            | "destination_audience_broader"
             | "destination_public";
+    }>
+    | Readonly<{
+        ok: false;
+        reason: 'destination_audience_broader';
+        missingAccountIds?: readonly string[];
+        broaderDestinationSessionIds?: readonly string[];
     }>;
 
 type DestinationSession = Readonly<{
@@ -259,7 +273,7 @@ function isOwnersRead(input: Readonly<{ purpose?: 'read'; configuringAccountId: 
 }
 
 /** One disclosure policy for Session and resource adapters; content keys are checked separately. */
-function evaluateContextDisclosurePair(facts: Readonly<{
+export function evaluateContextDisclosurePair(facts: Readonly<{
     runtimeMayReadSource: boolean;
     audienceMayReadSource: boolean;
     destinationPublic: boolean;

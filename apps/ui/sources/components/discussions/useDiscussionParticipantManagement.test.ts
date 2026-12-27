@@ -221,6 +221,42 @@ it('names a saved model choice without treating an unwitnessed null binding as s
     await f.hook.unmount();
 });
 
+it('offers one share action for the missing Session reader and completes the retained invitation', async () => {
+    const f = await fixture();
+    const invitePath = `${f.path}/participants/invite`;
+    const sharePath = `${f.path}/access/grants`;
+    homes.answer(f.serverId, 'POST /v1/user/profiles', { body: { users: [{
+        id: 'cara', name: 'Cara Nguyen', firstName: 'Cara', lastName: 'Nguyen', username: 'cara',
+        avatar: null, bio: null, status: 'friend', publicKey: null,
+    }] } });
+    let shared = false;
+    homes.answer(f.serverId, `POST ${invitePath}`, { select: () => shared
+        ? { body: f.mutation() }
+        : { status: 403, body: { error: 'discussion_access_forbidden', missingAccountIds: ['cara'] } } });
+    homes.answer(f.serverId, sharePath, { body: { discussionId: f.path.split('/').at(-1), ownerAccountId: 'alice', access: 'owner', grants: [] } });
+    homes.answer(f.serverId, `PUT ${sharePath}`, { select: input => {
+        expect(input).toEqual({ principal: { kind: 'account', accountId: 'cara' }, accessLevel: 'view' });
+        shared = true;
+        return { body: f.mutation() };
+    } });
+    const { DiscussionParticipantOperationLine } = await import('./DiscussionInviteSheet');
+    await act(async () => { await f.hook.getCurrent().inviteExecutable({ kind: 'session', session: { serverId: f.serverId, sessionId: 'review-session' } }); });
+    expect(shared).toBe(false);
+    const management = f.hook.getCurrent();
+    expect(management.operation).toMatchObject({ kind: 'failed', missingAccountIds: ['cara'] });
+    const line = await renderScreen(createElement(DiscussionParticipantOperationLine, { management, serverId: f.serverId }));
+    try {
+        await vi.waitFor(() => expect(line.getTextContent()).toContain('Cara Nguyen'));
+        await line.pressByTestIdAsync('discussion-participants-retry');
+        expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'succeeded', action: 'invite' });
+        expect(homes.requestsFor(sharePath).filter(request => request.method === 'PUT')).toHaveLength(1);
+        expect(homes.requestsFor(invitePath).map(request => request.input)).toEqual([
+            { participant: { kind: 'session', sessionId: 'review-session' } },
+            { participant: { kind: 'session', sessionId: 'review-session' } },
+        ]);
+    } finally { await line.unmount(); await f.hook.unmount(); }
+});
+
 it('refreshes an uncertain reserved model and retries its exact row slot without pretending it started', async () => {
     const f = await fixture();
     const model = modelParticipant(f.serverId);

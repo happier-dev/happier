@@ -156,7 +156,7 @@ describe("ordinary authenticated Follow context admission", () => {
         await grant(destination, reader.id, 'view');
         expect(await invite()).toEqual({ ok: true });
         await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId: resourceRow.id, accountId: reader.id } });
-        expect(await invite()).toEqual({ ok: false, reason: 'destination_audience_broader' });
+        expect(await invite()).toEqual({ ok: false, reason: 'destination_audience_broader', missingAccountIds: [reader.id] });
         expect(await inviteOtherRuntime()).toEqual({ ok: false, reason: 'destination_runtime_not_allowed' });
         await db.artifact.delete({ where: { id: resourceRow.id } });
         expect(await quote()).toEqual({ ok: false, reason: 'unavailable' });

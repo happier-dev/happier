@@ -839,7 +839,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const mentionedAccountIdsKey = React.useMemo(() => JSON.stringify([...new Set([
         ...messages.flatMap(message => message.content ? readDiscussionMentionedParticipantIdsV1(message.content).mentionedAccountIds : []),
         // A message still waiting here may name somebody who isn't in the Discussion.
-        ...Object.values(snapshot.mutations).flatMap(item => item.discussionId === discussionId ? item.mentionedAccountIds ?? [] : []),
+        ...Object.values(snapshot.mutations).flatMap(item => item.discussionId === discussionId
+            ? [...(item.mentionedAccountIds ?? []), ...(item.missingAccountIds ?? [])] : []),
     ])].sort()), [discussionId, messages, snapshot.mutations]);
     const mentionedAccountIds = React.useMemo<readonly string[]>(() => JSON.parse(mentionedAccountIdsKey), [mentionedAccountIdsKey]);
     const participantProfiles = useDiscussionParticipantProfiles({ scope: props.scope, accountLifetime: props.accountLifetime,
@@ -1716,6 +1717,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     : null;
     const renderMessageRow = (item: Extract<DiscussionTimelineItem<DiscussionDisplayMessage>, { kind: 'human_message' }>) => {
         const pendingMutation = item.message.localId === mutation?.localId ? mutation : null;
+        const pendingMutationLabel = pendingMutation?.missingAccountIds
+            ? missingParticipantsLabel(pendingMutation.missingAccountIds, resolveAccountLabel)
+            : pendingMutation && mutationStatusLabel(pendingMutation, { plainItemReply, discussionInSession: anchorSessionId !== null });
         const parentMessage = item.message.replyTarget?.kind === 'message'
             ? messageById.get(item.message.replyTarget.messageId) : undefined;
         const quotedTask = item.message.replyTarget?.kind === 'task' ? taskSources.resolve(item.message.replyTarget.entry) : null;
@@ -1782,7 +1786,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             replySendShown={item.message.id === newestSendableAnswerId}
             replySendLabel={anchorTitle ? t('session.collaboration.discussion.secondOpinion.sendTo', { name: anchorTitle }) : t('session.collaboration.discussion.secondOpinion.sendToSession')}
             pendingMutation={pendingMutation}
-            pendingMutationLabel={pendingMutation ? mutationStatusLabel(pendingMutation, { plainItemReply, discussionInSession: anchorSessionId !== null }) : null}
+            pendingMutationLabel={pendingMutationLabel}
             onRetryMutation={repository.retry}
             onRetryDelivery={isCommittedDisplayMessage(item.message) && repository.canRetryDelivery(item.message)
                 ? repository.retryDelivery : undefined}
@@ -2388,8 +2392,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
             {props.requesterApprovals?.map((approval) => <ApprovalRequesterThreadCard
                 key={approval.artifact.id} approval={approval} serverId={props.serverId}
                 requesterAccountActor={message.requesterAccountActor} returnHref={props.returnHref} />)}
-            {pendingMutation && !isTransientMutationStatus(pendingMutation) && props.pendingMutationLabel ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={pendingMutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{pendingMutation.missingAccountIds
-                ? missingParticipantsLabel(pendingMutation.missingAccountIds, props.resolveAccountLabel) : props.pendingMutationLabel}</Text> : null}
+            {pendingMutation && !isTransientMutationStatus(pendingMutation) && props.pendingMutationLabel ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={pendingMutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{props.pendingMutationLabel}</Text> : null}
             {pendingMutation && props.onDismissMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation}
                 onInviteMissing={props.onInviteMissing && pendingMutation.missingAccountIds ? () => props.onInviteMissing!(pendingMutation.localId) : undefined} /> : null}
             {reactable && quickReactOpen ? <MessageQuickReactionPopover testID={`session-discussion-quick-react-${message.id}`} open
@@ -2448,7 +2451,9 @@ const DiscussionMessageTimestamp = React.memo(function DiscussionMessageTimestam
 function MutationRecovery(props: Readonly<{ mutation: DiscussionRepositoryMutation; onRetry: () => void; onDismiss: () => void;
     onInviteMissing?: () => void }>) {
     if (props.onInviteMissing) {
-        return <HappierPressable testID="session-discussion-mutation-invite" style={styles.retry} accessibilityRole="button" accessibilityLabel={t('session.collaboration.discussion.inviteAndSend')} onPress={props.onInviteMissing}><Text style={styles.retryText}>{t('session.collaboration.discussion.inviteAndSend')}</Text></HappierPressable>;
+        const label = props.mutation.errorCode === 'discussion_access_forbidden'
+            ? t('session.collaboration.discussion.secondOpinion.shareAndAsk') : t('session.collaboration.discussion.inviteAndSend');
+        return <HappierPressable testID="session-discussion-mutation-invite" style={styles.retry} accessibilityRole="button" accessibilityLabel={label} onPress={props.onInviteMissing}><Text style={styles.retryText}>{label}</Text></HappierPressable>;
     }
     const dismissable = props.mutation.status === 'failed' && props.mutation.recovery === 'dismiss';
     const retryable = props.mutation.status === 'outcome_unknown' || (props.mutation.status === 'failed' && !dismissable);

@@ -6,7 +6,8 @@ export type DiscussionFailureCode =
 
 /**
  * `signInTeamId` names the Team whose sign-in alone keeps this active member out;
- * `missingAccountIds` names the mentioned people who cannot read the Discussion.
+ * `missingAccountIds` names people who need access to the Discussion: an
+ * invalid mention needs a participant, and forbidden Session disclosure needs readers.
  */
 export type DiscussionFailure = Readonly<{ ok: false; error: DiscussionFailureCode; signInTeamId?: string; missingAccountIds?: readonly string[] }>;
 

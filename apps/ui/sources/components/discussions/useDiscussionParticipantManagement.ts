@@ -61,7 +61,7 @@ export type DiscussionParticipantManagementOperation =
     | Readonly<{ kind: 'succeeded'; action: Action; remainingAccess?: ResourceCallerAccessV1 | null }>
     | Readonly<{ kind: 'approval_pending'; action: Action; artifactId: string }>
     | Readonly<{ kind: 'checking'; action: Action; errorCode?: string }>
-    | Readonly<{ kind: 'failed'; action: Action; errorCode: string }>;
+    | Readonly<{ kind: 'failed'; action: Action; errorCode: string; missingAccountIds?: readonly string[] }>;
 const IDLE = Object.freeze({ kind: 'idle' } as const);
 export type DiscussionModelParticipantBirth =
     | Readonly<{ kind: 'starting' }>
@@ -204,7 +204,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     const publish = React.useCallback((next: DiscussionParticipantManagementOperation, modelAttempt?: ModelAttempt) => {
         if (discussionId !== null && isCurrent()) setResult({ accountLifetime, discussionId, operation: next, ...(modelAttempt ? { modelAttempt } : {}) });
     }, [accountLifetime, discussionId, isCurrent]);
-    const run = React.useCallback(async (intent: Intent): Promise<Outcome | undefined> => {
+    const run = React.useCallback(async (intent: Intent, missingReaders?: readonly string[]): Promise<Outcome | undefined> => {
         if (discussionId === null || !isCurrent() || !accountLifetime || busy.current?.accountLifetime === accountLifetime && busy.current.discussionId === discussionId) return;
         const attempt = { accountLifetime, discussionId, abort: new AbortController() };
         const signal = attempt.abort.signal;
@@ -233,7 +233,10 @@ export function useDiscussionParticipantManagement(input: Readonly<{
                     }
                 } else outcome = await repository.leave(discussionId, signal);
             } else if (intent.kind === 'invite') {
-                const invited = await repository.inviteExecutableParticipant(intent.input, signal);
+                const shareFailure = missingReaders
+                    ? await repository.shareMissingReaders(discussionId, missingReaders, signal) : null;
+                if (signal.aborted) return;
+                const invited = shareFailure ?? await repository.inviteExecutableParticipant(intent.input, signal);
                 const start = invited.kind === 'failed' ? invited.sessionStart : 'value' in invited ? invited.value?.sessionStart : undefined;
                 if (modelAttempt && start) modelAttempt = { ...modelAttempt, sessionStart: start };
                 outcome = invited;
@@ -251,7 +254,9 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             }
             if (outcome.kind === 'approval_request_created') publish({ kind: 'approval_pending', action, artifactId: outcome.artifactId }, modelAttempt);
             else if (outcome.kind === 'checking') publish({ kind: 'checking', action }, modelAttempt);
-            else if (outcome.kind === 'failed') publish({ kind: outcome.errorCode === 'outcome_unknown' ? 'checking' : 'failed', action, errorCode: outcome.errorCode }, modelAttempt);
+            else if (outcome.kind === 'failed') publish({ kind: outcome.errorCode === 'outcome_unknown' ? 'checking' : 'failed', action, errorCode: outcome.errorCode,
+                ...(action === 'invite' && outcome.errorCode === 'discussion_access_forbidden' && outcome.missingAccountIds
+                    ? { missingAccountIds: outcome.missingAccountIds } : {}) }, modelAttempt);
             else {
                 retained.current = null;
                 const access = 'access' in outcome.value ? outcome.value.access : undefined;
@@ -304,12 +309,13 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     }, [unresolvedOwnerEffect]);
     const lastStart = currentResult?.modelAttempt?.sessionStart;
     const canRetry = !(lastStart?.type === 'error' && lastStart.retryable === false);
+    const missingReaders = operation.kind === 'failed' ? operation.missingAccountIds : undefined;
     const retry = React.useCallback(() => {
         const attempt = retained.current;
         if ((operation.kind !== 'failed' && operation.kind !== 'checking') || attempt?.accountLifetime !== accountLifetime || attempt.discussionId !== discussionId) return;
         if (!canRetry) return;
-        return run(attempt.intent);
-    }, [accountLifetime, canRetry, discussionId, operation.kind, run]);
+        return run(attempt.intent, missingReaders);
+    }, [accountLifetime, canRetry, discussionId, missingReaders, operation.kind, run]);
     const sessionAddress = React.useCallback((participant: Participant) => {
         if (!accountLifetime?.isCurrent()) return null;
         const sessionId = participant.participant.kind === 'session' ? participant.participant.sessionId
@@ -344,6 +350,6 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     }, [accountLifetime, currentResult, input.summary?.capabilities.manageAccess, machines, operation, roster]);
     const currentLoad = load?.accountLifetime === accountLifetime && load.discussionId === discussionId && live ? load : null;
     return { roster, status: currentLoad?.status ?? 'idle', errorCode: currentLoad?.errorCode ?? null,
-        operation, modelParticipants, ownerLeave, refresh, ensureRoster, watchRoster, inviteExecutable, setPolicy, remove, sessionAddress,
+        operation, accountLifetime, modelParticipants, ownerLeave, refresh, ensureRoster, watchRoster, inviteExecutable, setPolicy, remove, sessionAddress,
         requestLeave, transferAndLeave, archiveInsteadOfLeave, cancelLeave, canRetry, retry };
 }

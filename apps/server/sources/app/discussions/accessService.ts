@@ -26,7 +26,8 @@ import { readAccountResourceRecipientAdmissionsInTx } from "@/app/encryption/acc
 import { readExplicitResourceRecipientAccountsInTx,
     readResourceRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { mayInjectResourceContextInTx } from "@/app/session/access/sessionContextInjection";
+import { resolveEffectiveSessionAccessForSessionsInTx } from "@/app/session/access/sessionAccess";
+import { mayInjectResourceContextInTx, type ResourceContextInjectionDecision } from "@/app/session/access/sessionContextInjection";
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceCensusAccount, projectResourceRecipientCensus,
     projectResourceGrantRecipientReadiness, validateResourceGrantAccountPrincipalsInTx, validateResourceGrantPrincipalInTx,
@@ -34,8 +35,8 @@ import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projec
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { acquireDiscussionMutationAccountsInTx, discussionContextStorageAdapter, discussionGrantStorageAdapter, isDiscussionAccountCredentialAdmittedInTx, resolveDiscussionAudienceInTx, resolveDiscussionAudiencesInTx,
-    resolveDiscussionContextInTx, type DiscussionStorageMode } from "./access";
-import { discussionFailure, discussionSuccess, type DiscussionResult } from "./serviceTypes";
+    resolveDiscussionContextInTx, type DiscussionContext, type DiscussionStorageMode } from "./access";
+import { discussionFailure, discussionSuccess, type DiscussionFailure, type DiscussionResult } from "./serviceTypes";
 import { initializeDiscussionCursorsOnGrantEntryInTx } from "./trackingEntry";
 import { markDiscussionAudiencesChangedInTx, markDiscussionReadersChangedInTx, scheduleDiscussionBadgeRefreshInTx } from "./changes";
 import { attachDiscussionFollowSourceInTx, detachDiscussionFollowSourceInTx } from "@/app/session/follow/sessionFollowEdgeService";
@@ -313,6 +314,31 @@ export async function inviteDiscussionParticipantInTx(tx: Tx, input: DiscussionA
     return result.ok ? discussionSuccess({ ...result.value, modelParticipant: projected.value }) : result;
 }
 
+/** Reveal the repair only to the same person who can see the target audience and grant Discussion access. */
+export async function describeDiscussionSessionDisclosureFailureInTx(tx: Tx, input: DiscussionActorInput & Readonly<{
+    context: Pick<DiscussionContext, 'access' | 'ownerAccountId'>;
+    disclosure: Extract<ResourceContextInjectionDecision, { ok: false }>;
+}>): Promise<DiscussionFailure> {
+    const { authentication, actorAccountId, discussionId, context, disclosure } = input;
+    const refusal = discussionFailure('discussion_access_forbidden');
+    if (!authentication.verifiedPresentAccountCredential || isManagedTaskDiscussionId(discussionId)
+        || !mayManageResourceGrants(context.access, 'view')
+        || disclosure.reason !== 'destination_audience_broader' || !disclosure.missingAccountIds?.length) return refusal;
+    const { broaderDestinationSessionIds, missingAccountIds } = disclosure;
+    // A new invitation already proved submit-input authority. Posting to an existing binding may be done by someone without it.
+    if (broaderDestinationSessionIds) {
+        const access = await resolveEffectiveSessionAccessForSessionsInTx(tx, {
+            accountId: actorAccountId, authentication, sessionIds: broaderDestinationSessionIds,
+        });
+        if (broaderDestinationSessionIds.some(id => access.get(id)?.capabilities.submitAgentInput !== true)) return refusal;
+    }
+    const eligibility = await validateResourceGrantAccountPrincipalsInTx(tx, {
+        actorAccountId, ownerAccountId: context.ownerAccountId, accountIds: missingAccountIds,
+    });
+    if (missingAccountIds.some(id => eligibility.get(id) !== null)) return refusal;
+    return { ...refusal, missingAccountIds };
+}
+
 /** Admit and bind a parsed executable participant, including its initial Follow attachment. */
 export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: DiscussionActorInput & Readonly<{
     participant: Exclude<DiscussionInviteRequestV1["participant"], { kind: "account" }>;
@@ -369,7 +395,9 @@ export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: Dis
     const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId, authentication: input.authentication,
         source: { kind: "resource", resourceId: input.discussionId, adapter: sourceAdapter },
         destination: { kind: "session", sessionId: participant.sessionId } });
-    if (!disclosure.ok) return discussionFailure("discussion_access_forbidden");
+    if (!disclosure.ok) return input.deferReaderPublicationUntilCreation
+        ? discussionFailure('discussion_access_forbidden')
+        : describeDiscussionSessionDisclosureFailureInTx(tx, { ...input, context, disclosure });
     const runtime = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: session.accountId,
         authentication: backgroundDeliveryAuthentication() });
     if (!runtime?.keyReadiness) return discussionFailure("discussion_content_unavailable");

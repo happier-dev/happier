@@ -9,7 +9,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { resolveEffectiveSessionAccess, resolveEffectiveSessionAccessForSessionsInTx, resolveStructuralSessionAccessForAccountsInTx } from '@/app/session/access/sessionAccess';
 import { resolveShareAccountSubjectsInTx, validateShareAccountSubjectIdentity } from '@/app/teams/shareEligibility';
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx, type CurrentSessionRecipientSessionRow } from '@/app/session/access/sessionRecipients';
-import { mayInjectResourceContextInTx, type ContextDisclosureResource, type ResourceContextInjectionDecision } from '@/app/session/access/sessionContextInjection';
+import { evaluateContextDisclosurePair, mayInjectResourceContextInTx, type ContextDisclosureResource, type ResourceContextInjectionDecision } from '@/app/session/access/sessionContextInjection';
 import { createSessionDataKeyEnvelopeViewerSelect, resolveViewerSessionContentReadAvailability } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
@@ -23,18 +23,6 @@ import { discussionContextStorageAdapter, discussionGrantStorageAdapter, isDiscu
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 
 type Actor = Readonly<{ actorAccountId: string; authentication: SessionAccessAuthentication }>;
-
-/** Same custody, public-link and audience order as `sessionContextInjection` over snapshot-preloaded facts. */
-function evaluatePreviewDisclosure(facts: Readonly<{
-    runtimeMayReadSource: boolean;
-    audienceMayReadSource: boolean;
-    destinationPublic: boolean;
-}>): ResourceContextInjectionDecision {
-    if (!facts.runtimeMayReadSource) return { ok: false, reason: 'destination_runtime_not_allowed' };
-    if (facts.destinationPublic) return { ok: false, reason: 'destination_public' };
-    if (!facts.audienceMayReadSource) return { ok: false, reason: 'destination_audience_broader' };
-    return { ok: true };
-}
 
 async function isQuotedSessionSourceReadyInTx(tx: Tx, input: Actor & Readonly<{ sessionId: string; messageId: string }>) {
     const sessionId = input.sessionId;
@@ -268,7 +256,7 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         );
     }
 
-    const discussionDisclosure = evaluatePreviewDisclosure({
+    const discussionDisclosure = evaluateContextDisclosurePair({
         runtimeMayReadSource: true,
         destinationPublic: false,
         audienceMayReadSource: discussionAudience.every(accountId => readableAccountIds.has(accountId)),
@@ -278,7 +266,7 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         const audience = sessionAudiences.get(request.publisherSessionId)!;
         publisher = { sessionId: request.publisherSessionId, answerPolicy: 'when_addressed',
             audienceAccountIds: audience.audienceAccountIds,
-            disclosure: evaluatePreviewDisclosure({
+            disclosure: evaluateContextDisclosurePair({
                 runtimeMayReadSource: readableAccountIds.has(audience.runtimeAccountId),
                 destinationPublic: audience.destinationPublic,
                 audienceMayReadSource: audience.rawRecipients.every(accountId => readableAccountIds.has(accountId)),

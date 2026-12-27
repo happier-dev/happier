@@ -1632,6 +1632,60 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await db.session.findUnique({ where: { id: session.id } })).not.toBeNull();
         expect(await db.discussionParticipant.count({ where: { discussionId } })).toBe(0);
     });
+    it('names the missing Session reader on Discussion invite and post refusals only for the authorized sharer', async () => {
+        const { owner, invitee, outsider, discussionId } = await fixture();
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const participant = { kind: 'session' as const, sessionId: session.id };
+        const grantReader = () => db.sessionGrant.create({ data: {
+            principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id, accountId: outsider.id, accessLevel: 'view',
+        } });
+        const question = { ...postRequest('Please review'),
+            content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant }] } },
+            mentionedSessionIds: [session.id] };
+        const refused = { error: 'discussion_access_forbidden', missingAccountIds: [outsider.id] };
+
+        await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
+            const send = (route: string, accountId: string, payload: object) => app.inject({
+                method: 'POST', url: route.replace(':discussionId', discussionId), headers: { 'x-test-user-id': accountId }, payload,
+            });
+            const invite = () => send(DISCUSSION_HTTP_PATHS_V1.invite, owner.id, { participant, answerPolicy: 'when_addressed' });
+            await grantReader();
+            const deniedInvite = await invite();
+            expect.soft(deniedInvite.statusCode).toBe(403);
+            expect.soft(deniedInvite.json()).toEqual(refused);
+            expect(await db.discussionParticipant.count({ where: { discussionId } })).toBe(0);
+            await db.sessionGrant.deleteMany({ where: { sessionId: session.id, accountId: outsider.id } });
+            expect((await invite()).statusCode).toBe(200);
+            await grantReader();
+            const deniedPost = await send(DISCUSSION_HTTP_PATHS_V1.messages, owner.id, question);
+            expect.soft(deniedPost.statusCode).toBe(403);
+            expect.soft(deniedPost.json()).toEqual(refused);
+            const editorPost = await send(DISCUSSION_HTTP_PATHS_V1.messages, invitee.id, question);
+            expect.soft(editorPost.statusCode).toBe(403);
+            expect(editorPost.json()).toEqual({ error: 'discussion_access_forbidden' });
+            expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(1);
+
+            const share = (accountId: string, accessLevel: 'admin' | 'view') => app.inject({
+                method: 'PUT', url: DISCUSSION_HTTP_PATHS_V1.grants.replace(':discussionId', discussionId),
+                headers: { 'x-test-user-id': owner.id },
+                payload: { principal: { kind: 'account', accountId }, accessLevel },
+            });
+            expect((await share(invitee.id, 'admin')).statusCode).toBe(200);
+            const adminPost = await send(DISCUSSION_HTTP_PATHS_V1.messages, invitee.id, question);
+            expect(adminPost.statusCode).toBe(403);
+            expect(adminPost.json()).toEqual({ error: 'discussion_access_forbidden' });
+
+            const shared = await share(outsider.id, 'view');
+            expect(shared.statusCode).toBe(200);
+            expect(shared.json().grants).toContainEqual(expect.objectContaining({
+                principal: { kind: 'account', accountId: outsider.id }, accessLevel: 'view',
+            }));
+            expect((await invite()).statusCode).toBe(200);
+            expect((await send(DISCUSSION_HTTP_PATHS_V1.messages, owner.id, question)).statusCode).toBe(200);
+            expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
+        });
+    });
+
     it('lets an invited human address the consenting participant without gaining Session control', async () => {
         const { owner, invitee, discussionId } = await fixture();
         const target = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });

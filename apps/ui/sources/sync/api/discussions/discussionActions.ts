@@ -789,7 +789,9 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 : preparingRecipients ? actionId === 'discussion.create' ? 'outcome_unknown' : projectDiscussionGrantRecipientPreparationFailureV1(error)
                 : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
                 : dispatched ? 'outcome_unknown' : signal?.aborted ? 'canceled' : 'discussion_invalid_content';
-            return { ...failure(code), ...(error instanceof Error && 'details' in error && (code === 'team_authentication_required' || code === 'discussion_invalid_mention') ? { details: error.details } : {}),
+            return { ...failure(code), ...(error instanceof Error && 'details' in error
+                && (code === 'team_authentication_required' || code === 'discussion_invalid_mention' || code === 'discussion_access_forbidden')
+                ? { details: error.details } : {}),
                 ...(preparingRecipients ? { effectAttempted: true } : {}), ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
                 failureCause: projectActionFailureCauseV1(error,
                     !dispatched && code === 'discussion_encryption_mode_mismatch' ? 'discussion.prepare' : actionId) };
@@ -889,7 +891,7 @@ export type DiscussionClientFailure = Readonly<{
     errorCode: string;
     /** With `team_authentication_required`: the Team whose sign-in opens the Discussion again. */
     signInTeamId?: string;
-    /** With `discussion_invalid_mention`: the people the message names who cannot read the Discussion. */
+    /** People who must be able to read the Discussion to complete this operation. */
     missingAccountIds?: readonly string[];
     requestId?: string;
     failureCause?: ActionFailureCauseV1;
@@ -1108,7 +1110,7 @@ function discussionClientFailure(
     const start = SessionSpawnNewResultV1Schema.safeParse(refusal?.details);
     const signInTeamId = errorCode === 'team_authentication_required' && refusal?.details && typeof refusal.details === 'object'
         ? Reflect.get(refusal.details, 'signInTeamId') : undefined;
-    const missing = errorCode === 'discussion_invalid_mention'
+    const missing = errorCode === 'discussion_invalid_mention' || errorCode === 'discussion_access_forbidden'
         ? DiscussionErrorResponseV1Schema.shape.missingAccountIds.safeParse(refusal?.details && typeof refusal.details === 'object'
             ? Reflect.get(refusal.details, 'missingAccountIds') : undefined).data : undefined;
     return { kind: 'failed', errorCode,

@@ -359,6 +359,7 @@ it('keeps a message that names somebody outside the Discussion, and sends it onc
     const scope = { serverId, accountId: 'alice' };
     const discussionId = 'discussion-a', invited: string[] = [];
     answerDiscussionRead(serverId);
+    homes.answer(serverId, `/v1/discussions/${discussionId}/access/grants`, { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [] } });
     homes.answer(serverId, `PUT /v1/discussions/${discussionId}/access/grants`, { select: input => {
         const { principal, accessLevel } = DiscussionAccessGrantSetRequestV1Schema.parse(input);
         if (principal.kind !== 'account' || accessLevel !== 'edit') throw new Error('Expected the invite sheet access');
@@ -384,6 +385,49 @@ it('keeps a message that names somebody outside the Discussion, and sends it onc
     expect(await repository.inviteMissingAndRetry('names-cara')).toMatchObject({ kind: 'succeeded', value: { message: { localId: 'names-cara' } } });
     expect(invited).toEqual(['cara']);
     expect(repository.getSnapshot().mutations['names-cara']).toMatchObject({ status: 'observed_success' });
+});
+
+it.each([
+    { reader: 'the missing Session reader', addedMeanwhile: false },
+    { reader: 'nobody whose access was already given meanwhile', addedMeanwhile: true },
+])('shares the Discussion with $reader and retries the same addressed message', async ({ addedMeanwhile }) => {
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://session-reader.test', accountId: 'alice', currentAccount: true });
+    const scope = { serverId, accountId: 'alice' };
+    const discussionId = 'discussion-a';
+    const participant = { kind: 'session' as const, sessionId: 'review-session' };
+    const path = `/v1/discussions/${discussionId}`;
+    let shared = false;
+    answerDiscussionRead(serverId);
+    homes.answer(serverId, `${path}/access/grants`, { select: () => ({ body: { discussionId, ownerAccountId: 'alice', access: 'owner',
+        grants: shared ? [{ principal: { kind: 'account', accountId: 'cara' }, accessLevel: 'edit',
+            createdByAccountId: 'alice', createdAt: 1, display: { name: 'Cara' } }] : [] } }) });
+    homes.answer(serverId, `${path}/participants`, { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [],
+        participants: [{ participant, answerPolicy: 'when_addressed', createdAt: 1 }] } });
+    homes.answer(serverId, `PUT ${path}/access/grants`, { select: input => {
+        expect(DiscussionAccessGrantSetRequestV1Schema.parse(input)).toEqual({ principal: { kind: 'account', accountId: 'cara' }, accessLevel: 'view' });
+        shared = true;
+        return { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], changed: true } };
+    } });
+    homes.answer(serverId, `POST ${path}/messages`, { select: input => {
+        const request = DiscussionPostRequestV1Schema.parse(input);
+        if (!shared) return { status: 403, body: { error: 'discussion_access_forbidden', missingAccountIds: ['cara'] } };
+        return { body: { messageSeq: 2, message: DiscussionMessageV1Schema.parse({ id: 'message-2', discussionId, seq: 2, localId: request.localId,
+            authorAccountId: 'alice', accountActor: { v: 1, accountId: 'alice', profile: null }, producerV1: null, content: request.content,
+            mentionedAccountIds: [], createdAt: 2 }) } };
+    } });
+    const repository = createDiscussionRepository({ scope, address: { serverId }, client: createDiscussionClient({ scope, availability: 'available' }) });
+    const address = { kind: 'discussion' as const, discussionId };
+    await repository.post({ discussionId, localId: 'addressed', content: { v: 1, parts: [{ t: 'mention', participant }] },
+        mentionedSessionIds: [participant.sessionId], draftSubmission: { scope, address, currentness: { address, mutationIds: {} } } });
+    expect(shared).toBe(false);
+    expect(repository.getSnapshot().mutations.addressed).toMatchObject({ status: 'failed',
+        errorCode: 'discussion_access_forbidden', missingAccountIds: ['cara'] });
+    // The person gave Cara "Can edit" by hand after the refusal; the offer must not lower it.
+    if (addedMeanwhile) shared = true;
+    expect(await repository.inviteMissingAndRetry('addressed')).toMatchObject({ kind: 'succeeded', value: { message: { localId: 'addressed' } } });
+    const attempts = homes.requestsFor(`${path}/messages`).filter(request => request.method === 'POST');
+    expect(attempts.map(request => request.input)).toEqual([attempts[0]?.input, attempts[0]?.input]);
+    expect(homes.requestsFor(`${path}/access/grants`).filter(request => request.method === 'PUT')).toHaveLength(addedMeanwhile ? 0 : 1);
 });
 
 it('invites an executable Session choice through the real captured-Home Action and HTTP owner', async () => {

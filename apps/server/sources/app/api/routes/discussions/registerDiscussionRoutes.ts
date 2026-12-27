@@ -473,7 +473,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionInviteRequestV1Schema, response: { 200: DiscussionInviteResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await inviteDiscussionParticipant({ actorAccountId: request.userId, discussionId: request.params.discussionId, request: request.body, authentication: readSessionAccessAuthenticationFromRequest(request) });
-        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send(discussionFailureBody(result));
         return reply.send(result.value);
     });
 

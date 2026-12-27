@@ -25,7 +25,7 @@ import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccount
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
-import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, bindDiscussionExecutableParticipantInTx } from './accessService';
+import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, bindDiscussionExecutableParticipantInTx, describeDiscussionSessionDisclosureFailureInTx } from './accessService';
 import { captureDiscussionReaderPublicationInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
 import { detachDiscussionFollowSourceInTx, attachDiscussionFollowSourceInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
@@ -680,6 +680,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     workflowQuestion?: boolean;
     canvasComment?: boolean;
     sourceAdapter?: ResourceContextStorageAdapter;
+    existingDiscussion?: Pick<DiscussionContext, 'access' | 'ownerAccountId'>;
 }>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[];
     informationalSessionIds: string[]; directlyAddressedByPersonSessionIds?: string[] }>> {
     const mentions = new Set(input.mentionedSessionIds);
@@ -731,7 +732,9 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
         source: { kind: 'resource', resourceId: input.discussionId, adapter: sourceAdapter },
         destinationSessionIds: addressed,
     });
-    if (!disclosure.ok) return discussionFailure('discussion_access_forbidden');
+    if (!disclosure.ok) return humanPost && input.existingDiscussion
+        ? describeDiscussionSessionDisclosureFailureInTx(tx, { ...input, context: input.existingDiscussion, disclosure })
+        : discussionFailure('discussion_access_forbidden');
     const watchers = eligible.filter(participant => participant.watcher).map(participant => participant.sessionId);
     const informationalSessionIds = eligible.filter(participant => participant.informational).map(participant => participant.sessionId).sort();
     const directlyAddressedByPersonSessionIds = humanPost && input.authentication.verifiedPresentAccountCredential
@@ -903,7 +906,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         workflowQuestion: isDiscussionWorkflowQuestionLocalId(intent.localId),
         informationalReturn: returnProgress !== null || input.workflowReturn !== undefined,
         canvasComment: intent.canvasComment,
-        sourceAdapter: postSourceAdapter });
+        sourceAdapter: postSourceAdapter, existingDiscussion: context });
     if (!addressed.ok) return addressed;
     // New addressed questions disclose the source again; ordinary chat and
     // historic reads retain the Discussion's independent lifecycle.

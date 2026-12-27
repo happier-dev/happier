@@ -3440,11 +3440,16 @@ describe('DiscussionDetailsView selection', () => {
     );
   });
 
-  it.each([true, false])('names who is missing and offers to invite them only to somebody who may (%s)', async (manageAccess) => {
-    failedPost('discussion_invalid_mention', 'dismiss');
+  it.each([
+    { manageAccess: true, sessionMention: false },
+    { manageAccess: false, sessionMention: false },
+    { manageAccess: true, sessionMention: true },
+  ])('names who is missing and offers to invite them only to somebody who may (%s)', async ({ manageAccess, sessionMention }) => {
+    failedPost(sessionMention ? 'discussion_access_forbidden' : 'discussion_invalid_mention', 'dismiss');
     const mutation = snapshot.mutations as Record<string, Record<string, unknown>>;
-    mutation['post-local-failed'] = { ...mutation['post-local-failed'], missingAccountIds: ['cara'], mentionedAccountIds: ['cara'],
-      content: { v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId: 'cara' } }, { t: 'text', text: ' look' }] } };
+    const participant = sessionMention ? { kind: 'session', sessionId: 'review-session' } : { kind: 'account', accountId: 'cara' };
+    mutation['post-local-failed'] = { ...mutation['post-local-failed'], missingAccountIds: ['cara'], mentionedAccountIds: sessionMention ? [] : ['cara'],
+      content: { v: 1, parts: [{ t: 'mention', participant }, { t: 'text', text: ' look' }] } };
     const { capabilities } = snapshot.threads['discussion-a'].summary;
     const before = capabilities.manageAccess;
     capabilities.manageAccess = manageAccess;
@@ -3467,6 +3472,8 @@ describe('DiscussionDetailsView selection', () => {
         return;
       }
       expect(screen.findByTestId('session-discussion-mutation-dismiss')).toBeNull();
+      expect(screen.findByTestId('session-discussion-mutation-invite')?.props.accessibilityLabel)
+        .toBe(sessionMention ? 'Share and ask' : 'Invite and send');
       await press(screen, 'session-discussion-mutation-invite');
       expect(repositoryInviteMissing).toHaveBeenCalledWith('post-local-failed');
     } finally {

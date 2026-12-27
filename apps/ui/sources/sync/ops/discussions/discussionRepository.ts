@@ -1600,11 +1600,12 @@ export function createDiscussionRepository(options: Readonly<{
             return { kind: 'checking' };
         }
         retainReconnectAttempt(intent, false);
-        // An invitation refusal denies the proposed participant, not the loaded
-        // thread. Retain the submitted draft and its definite failed attempt.
-        if (outcome.stage !== 'participant_invitation' && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
+        // A refused participant or a recoverable audience mismatch leaves the loaded thread readable.
+        const refusedDestination = outcome.stage === 'participant_invitation'
+            || (outcome.errorCode === 'discussion_access_forbidden' && outcome.missingAccountIds !== undefined);
+        if (!refusedDestination && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
         else {
-            if (outcome.stage !== 'participant_invitation') invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
+            if (!refusedDestination) invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
             recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode),
                 ...(outcome.missingAccountIds ? { missingAccountIds: outcome.missingAccountIds } : {}) });
         }
@@ -1622,17 +1623,30 @@ export function createDiscussionRepository(options: Readonly<{
         return intent.kind === 'create' ? executeCreate(intent, signal) : executePost(intent, signal);
     };
 
-    /** The person's yes to inviting exactly the people the Home reported missing; then the same message goes out. */
+    const grantMissingDiscussionReaders = async (discussionId: string, missing: readonly string[], accessLevel: 'view' | 'edit',
+        signal?: AbortSignal) => {
+        // Somebody added since the refusal keeps the access they were given; a grant sets exactly its level.
+        const listed = await applyAccessOutcome(discussionId, () => client.listGrants(discussionId, signal), signal);
+        if (listed.kind !== 'succeeded') return listed;
+        const held = new Set(listed.value.grants.flatMap(({ principal }) => principal.kind === 'account' ? [principal.accountId] : []));
+        for (const accountId of missing) {
+            if (held.has(accountId)) continue;
+            signal?.throwIfAborted();
+            const outcome = await applyAccessOutcome(discussionId, () => client.setGrant({ discussionId,
+                principal: { kind: 'account', accountId }, accessLevel }, signal), signal);
+            if (outcome.kind !== 'succeeded') return outcome;
+        }
+        return null;
+    };
+
+    /** An explicit share with the people the Home named, followed by the same message. */
     const inviteMissingAndRetry = async (localId: string) => {
         const intent = intents.get(localId);
-        const missing = snapshot.mutations[localId]?.missingAccountIds;
-        if (intent?.kind !== 'post' || !missing) return { kind: 'failed' as const, errorCode: 'discussion_retry_not_found' };
-        for (const accountId of missing) {
-            const outcome = await applyAccessOutcome(intent.discussionId, () => client.setGrant({ discussionId: intent.discussionId,
-                principal: { kind: 'account', accountId }, accessLevel: 'edit' }));
-            if (outcome.kind !== 'succeeded') return { kind: 'not_invited' as const, outcome };
-        }
-        return executePost(intent);
+        const mutation = snapshot.mutations[localId];
+        if (intent?.kind !== 'post' || !mutation?.missingAccountIds) return { kind: 'failed' as const, errorCode: 'discussion_retry_not_found' };
+        const outcome = await grantMissingDiscussionReaders(intent.discussionId, mutation.missingAccountIds,
+            mutation.errorCode === 'discussion_access_forbidden' ? 'view' : 'edit');
+        return outcome ? { kind: 'not_invited' as const, outcome } : executePost(intent);
     };
 
     const adoptPendingIntent = (intent: MutationIntent, retryOnReconnect?: true): void => {
@@ -2198,6 +2212,8 @@ export function createDiscussionRepository(options: Readonly<{
         },
         retry,
         inviteMissingAndRetry,
+        shareMissingReaders: (discussionId: string, missing: readonly string[], signal?: AbortSignal) =>
+            grantMissingDiscussionReaders(discussionId, missing, 'view', signal),
         adoptPendingIntent,
         acknowledgeObservedSuccess(localId: string) {
             if (snapshot.mutations[localId]?.status !== 'observed_success') return false;

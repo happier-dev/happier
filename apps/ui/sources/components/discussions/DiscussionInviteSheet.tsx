@@ -52,6 +52,9 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { useExecutableParticipantSections } from './useExecutableParticipantSections';
+import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
+import { missingParticipantsLabel } from './discussionFailureLabel';
+import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveAccountActorAvatar, resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -674,7 +677,10 @@ export function DiscussionParticipantOperationLine(
   }>,
 ) {
   const router = useRouter();
-  const { operation, canRetry, retry } = props.management;
+  const { operation, canRetry, retry, accountLifetime } = props.management;
+  if (operation.kind === 'failed' && operation.missingAccountIds && accountLifetime) {
+    return <DiscussionInviteMissingReaders accountLifetime={accountLifetime} missing={operation.missingAccountIds} retry={retry} />;
+  }
   if (operation.kind === 'idle' || operation.kind === 'succeeded') return null;
   if (operation.kind === 'approval_pending') {
     return (
@@ -713,6 +719,23 @@ export function DiscussionParticipantOperationLine(
         testID: 'discussion-participants-retry',
       } : undefined}
     />
+  );
+}
+
+function DiscussionInviteMissingReaders(props: Readonly<{
+  accountLifetime: ServerAccountScopeLifetime;
+  missing: readonly string[];
+  retry: DiscussionParticipantManagement['retry'];
+}>) {
+  const { accounts } = useDiscussionParticipantProfiles({ scope: props.accountLifetime.scope, accountLifetime: props.accountLifetime,
+    roster: null, accountIds: props.missing, enabled: true });
+  const title = missingParticipantsLabel(props.missing, accountId => {
+    const profile = accounts.get(accountId)?.profile;
+    return profile ? formatAccountDisplayName(profile) : null;
+  });
+  return (
+    <EmptyState testID="discussion-participants-operation" layout="line" lineDensity="menu" title={title}
+      primaryAction={{ label: t('common.share'), onPress: props.retry, testID: 'discussion-participants-retry' }} />
   );
 }
 
