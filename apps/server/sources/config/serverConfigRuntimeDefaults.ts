@@ -7,6 +7,7 @@ import { resolveGitHubAuthRestrictionsFromEnv, shouldStoreGithubAccessToken } fr
 import { readCloudRetentionDomainDefault, readRetentionSwitches } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { resolveSentryEnvironment } from '@/app/monitoring/sentryEnvironment';
 import { resolveLightDataDir, resolveLightDatabaseDir, resolveLightFilesDir, resolveLightPublicUrl } from '@/flavors/light/env';
+import { readS3StorageOptions } from '@/storage/blob/s3StorageOptions';
 import { getFilesBackendFromEnv, getSocketAdapterFromEnv, resolveDefaultFilesBackend, resolveDefaultSocketAdapter, resolveServerFlavorFromEnv, shouldApplyLightDefaultEnv } from './backends';
 import { getDbProviderFromEnv, resolveDefaultDbProvider } from './databaseProvider';
 import { readDatabaseTransactionConfigFromEnv } from './databaseTransactions';
@@ -29,6 +30,12 @@ export function readServerConfigRuntimeValue(entry: ServerConfigEntry, env: Serv
     switch (entry.key) {
         case 'HAPPIER_FILES_BACKEND':
             return getFilesBackendFromEnv(env, resolveDefaultFilesBackend(flavor));
+        case 'S3_PORT':
+            return readS3StorageOptions(env).port ?? undefined;
+        case 'S3_USE_SSL':
+            return readS3StorageOptions(env).useSSL;
+        case 'S3_PUBLIC_READ_ACL':
+            return readS3StorageOptions(env).publicReadAcl;
         case 'HAPPIER_SOCKET_ADAPTER':
             return getSocketAdapterFromEnv(env, resolveDefaultSocketAdapter(flavor));
         case 'HAPPIER_DB_PROVIDER':

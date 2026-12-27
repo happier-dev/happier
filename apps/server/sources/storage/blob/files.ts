@@ -12,6 +12,8 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 
+import { readS3StorageOptions } from './s3StorageOptions';
+
 export type ImageRef = {
     width: number;
     height: number;
@@ -162,6 +164,7 @@ async function refusesAnonymousRead(objects: PrivacyProbeObjects, objectUrl: (ke
 }
 
 export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+    const { port, useSSL, publicReadAcl } = readS3StorageOptions(env);
     const s3bucket = env.S3_BUCKET?.trim();
     const privateBucket = env.S3_PRIVATE_BUCKET?.trim();
     const s3public = env.S3_PUBLIC_URL?.trim();
@@ -177,11 +180,8 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
     try {
         if (privateBucket && privateBucket === s3bucket) throw invalidS3Setting('S3_PRIVATE_BUCKET');
         const endPoint = requiredEnv(env, 'S3_HOST');
-        const portRaw = env.S3_PORT?.trim();
-        const port = portRaw ? Number(portRaw) : undefined;
-        if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw invalidS3Setting('S3_PORT');
+        if (port === null) throw invalidS3Setting('S3_PORT');
         const credentials = resolveS3Credentials(env, Minio);
-        const useSSL = env.S3_USE_SSL ? env.S3_USE_SSL === 'true' : true;
         const origin = `${useSSL ? 'https' : 'http'}://${endPoint}${port === undefined ? '' : `:${port}`}`;
         anonymousObjectUrl = (bucket, key) => `${origin}/${encodeURIComponent(bucket)}/${key.split('/').map(encodeURIComponent).join('/')}`;
         try {
@@ -205,7 +205,7 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
     // Some S3 services (OVHcloud) have no bucket policies, so a public bucket cannot
     // grant anonymous reads; the operator opts in to per-object public-read ACLs.
     // Off by default: AWS buckets with ACLs disabled reject them.
-    const publicObjectMetadata = env.S3_PUBLIC_READ_ACL?.trim() === 'true' ? { 'x-amz-acl': 'public-read' } : undefined;
+    const publicObjectMetadata = publicReadAcl ? { 'x-amz-acl': 'public-read' } : undefined;
     if (!s3bucket || !s3public) {
         markPublicStorageUnavailable(invalidS3Setting(s3bucket ? 'S3_PUBLIC_URL' : 'S3_BUCKET'));
     } else backend = {

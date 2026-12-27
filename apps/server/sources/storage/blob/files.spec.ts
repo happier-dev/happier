@@ -248,18 +248,26 @@ describe('storage/files (S3 env parsing)', () => {
     vi.resetModules();
     const files = await import('./files');
 
-    await files.initFilesS3FromEnv({
+    const env = {
         S3_HOST: 'example.com',
         S3_BUCKET: 'bucket',
         S3_PUBLIC_URL: 'https://cdn.example.com',
         S3_ACCESS_KEY: 'access',
         S3_SECRET_KEY: 'secret',
-        [setting]: setting === 'S3_PORT' ? 'nope' : '',
-    });
+        [setting]: setting === 'S3_PORT' ? '9000.5' : '',
+    };
+    await files.initFilesS3FromEnv(env);
     await expect(files.loadFiles()).resolves.toBeUndefined();
     await expect(files.writePublicFile('logo', Uint8Array.of(1))).rejects.toMatchObject({
       code: 'public_storage_unavailable', reason: 's3_configuration_invalid', setting,
     });
+    if (setting === 'S3_PORT') {
+      const { resolveHomeSetting } = await import('@/app/home/settings/homeConfigOverlay');
+      const { SERVER_CONFIG_REGISTRY } = await import('@/config/serverConfigRegistry');
+      expect(resolveHomeSetting(SERVER_CONFIG_REGISTRY.S3_PORT, env, {})).toMatchObject({
+        source: 'deployment', value: null,
+      });
+    }
   });
 
   it('refuses public IO while keeping the separate private bucket available when the public bucket is missing', async () => {
@@ -299,22 +307,36 @@ describe('storage/files (S3 env parsing)', () => {
   });
 
   it.each([
-    [undefined, []],
-    ['true', [1, { 'x-amz-acl': 'public-read' }]],
-  ] as const)('marks public objects public-read only when S3_PUBLIC_READ_ACL=%s', async (flag, extra) => {
+    [undefined, undefined, true, false],
+    ['true', 'true', true, true],
+    ['on', 'TRUE', false, false],
+  ] as const)('reports and uses S3_PUBLIC_READ_ACL=%s and S3_USE_SSL=%s', async (acl, ssl, useSSL, publicRead) => {
     vi.resetModules();
     const putObject = vi.fn().mockResolvedValue(undefined);
-    vi.doMock('minio', () => ({ Client: minioClient(() => ({
+    const client = minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'), putObject,
-    })) }));
+    }));
+    vi.doMock('minio', () => ({ Client: client }));
     const files = await import('./files');
-    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
-      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret', S3_PUBLIC_READ_ACL: flag });
+    const { resolveHomeSetting } = await import('@/app/home/settings/homeConfigOverlay');
+    const { SERVER_CONFIG_REGISTRY } = await import('@/config/serverConfigRegistry');
+    const env = { S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret',
+      S3_PUBLIC_READ_ACL: acl, S3_USE_SSL: ssl, S3_PORT: '9000' };
+    await files.initFilesS3FromEnv(env);
     await files.loadFiles();
     await files.writePublicFile('logo', Uint8Array.of(7));
     await files.writePrivateFile('artifacts/a/b', Uint8Array.of(1));
+    expect(client).toHaveBeenCalledWith(expect.objectContaining({ useSSL, port: 9000 }));
+    const extra = publicRead ? [1, { 'x-amz-acl': 'public-read' }] : [];
     expect(putObject).toHaveBeenCalledWith('public', 'logo', Buffer.from([7]), ...extra);
     expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]), 1, { 'x-amz-acl': 'private' });
+
+    expect([
+      resolveHomeSetting(SERVER_CONFIG_REGISTRY.S3_PUBLIC_READ_ACL, env, {}).value,
+      resolveHomeSetting(SERVER_CONFIG_REGISTRY.S3_USE_SSL, env, {}).value,
+      resolveHomeSetting(SERVER_CONFIG_REGISTRY.S3_PORT, env, {}).value,
+    ]).toEqual([publicRead, useSSL, 9000]);
   });
 
   it('refuses the private bucket when the S3 service cannot report its bucket policy (NotImplemented)', async () => {
