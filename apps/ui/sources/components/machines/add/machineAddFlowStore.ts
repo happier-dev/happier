@@ -7,6 +7,8 @@ import type { MachineAddPathId } from './machineAddPaths';
 import type { MachineAddCommandOs } from './machineAddCommand';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ManagedControllerChoice } from '@/components/settings/machines/managed/useManagedControllerScope';
 
 export type MachineAddTaskHandle = Readonly<{
@@ -115,6 +117,13 @@ export function discardMachineAddFlowDraft(): void {
     cancelMachineAddFlowTasks();
     updateMachineAddFlowDraft(createDraft());
 }
+
+// The form holds a password or key: it never waits for the next person who signs in at this Home.
+subscribeHomeCredentialChange((event, { accountLeft }) => {
+    if (accountLeft && (draft.serverId === null || areServerProfileIdentifiersEquivalent(draft.serverId, event.serverId))) {
+        discardMachineAddFlowDraft();
+    }
+});
 
 function subscribe(listener: () => void): () => void {
     listeners.add(listener);

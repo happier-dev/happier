@@ -21,6 +21,8 @@ const { createActionExecutor } = await import('@happier-dev/protocol/actions/act
 const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
 const { createMachineAddSshTaskAction } = await import('./machineAddSshTaskAction');
 const { Modal } = await import('@/modal');
+const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { resolveRemoteSshBootstrapPrompt } = await import('@/components/systemTasks/remoteSshBootstrap/useRemoteSshBootstrapTask');
 const sshPolicy = { v: 1 as const, actions: {}, approvalWaivedSurfaces: {
     'machines.add.ssh.start': ['ui' as const], 'machines.add.ssh.respond': ['ui' as const] } };
 
@@ -62,6 +64,42 @@ describe('standalone SSH enrollment Actions', () => {
             expect(manual.bridge.start.mock.calls.at(-1)?.[0]).toMatchObject({ params: { enrollmentIdentity } });
             expect(readMachineAddFlowDraft().sshTask?.sshSubmission?.draft.enrollmentIdentity).toEqual(enrollmentIdentity);
         } finally { discardMachineAddFlowDraft(); storage.setState(previous); vi.unstubAllGlobals(); }
+    });
+
+    it.each(['signs out first', 'is replaced directly'] as const)('starts empty for the next person at the same Home when the earlier one %s', async departure => {
+        const previous = storage.getState();
+        const serverUrl = 'https://shared-computer.example.test';
+        const serverId = await harness.addHome({ serverUrl, name: 'Shared computer', accountId: 'alice' });
+        const manual = createManualSystemTaskRunner('native');
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            const target = { host: 'server', username: 'root', authMode: 'password' } as const;
+            updateMachineAddFlowDraft(draft => ({ ...draft, serverId, path: 'ssh', sshDraft: { ...draft.sshDraft, ...target, password: 'fixture-first-person-password' } }));
+            await harness.switchAccount(serverId, 'alice');
+            expect(readMachineAddFlowDraft().sshDraft).toMatchObject({ ...target, password: 'fixture-first-person-password' });
+
+            if (departure === 'signs out first') await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId });
+            await harness.switchAccount(serverId, 'bob');
+            await admitSsh(serverId, 'bob');
+            expect(readMachineAddFlowDraft()).toMatchObject({ serverId: null, path: null, sshDraft: { host: '', username: '', password: '' } });
+
+            vi.stubGlobal('isTauri', true);
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({ machineAddSshTaskAction: createMachineAddSshTaskAction(manual.runner) }));
+            const context = { surface: 'ui', authority: 'present_user', serverId, actionsSettings: normalizeActionsSettingsV1(sshPolicy) } as const;
+            expect(await executor.execute('machines.add.ssh.start', { serverId, ...target }, context)).toEqual({ ok: true, result: { taskId: 'personal-home-task-1' } });
+            manual.emitEvent('personal-home-task-1', { type: 'prompt', message: 'Password', data: { kind: 'ssh.password', promptId: 'password-1' } });
+            expect(resolveRemoteSshBootstrapPrompt(manual.runner.getSnapshot('personal-home-task-1'))?.kind).toBe('ssh.password');
+            expect(manual.bridge.respond).not.toHaveBeenCalled();
+        } finally { discardMachineAddFlowDraft(); storage.setState(previous); vi.unstubAllGlobals(); }
+    });
+
+    it('keeps the form when an Account leaves another Home', async () => {
+        const serverId = await harness.addHome({ serverUrl: 'https://form-home.example.test', name: 'Form Home', accountId: 'alice' });
+        const otherId = await harness.addHome({ serverUrl: 'https://other-home.example.test', name: 'Other Home', accountId: 'alice-elsewhere' });
+        updateMachineAddFlowDraft(draft => ({ ...draft, serverId, path: 'ssh', sshDraft: { ...draft.sshDraft, host: 'server' } }));
+        await harness.switchAccount(otherId, 'bob');
+        expect(readMachineAddFlowDraft()).toMatchObject({ serverId, sshDraft: { host: 'server' } });
     });
 
     it('retires aborted establishment without delivering its password and obtains a fresh answer from the same prompt', async () => {
