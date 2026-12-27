@@ -6,7 +6,7 @@ import {
 } from '@happier-dev/connection-supervisor';
 import type { FeaturesResponse, HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey, readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import {
   acquireHomeCarrierByPolicy,
   HomeCarrierPolicyError,
@@ -483,6 +483,7 @@ async function prepareDaemonHomeIrohTransportOnce(
       });
       if ((options.initialSelection || recoversSelectedPeer) && input.runtime?.ensureHomeTunnel
         && createServerAddressComparableKey(profile.serverUrl) === createServerAddressComparableKey(descriptor.canonicalServerUrl)
+        && readExplicitServerTlsOrigin(runtimeOrigin) === readExplicitServerTlsOrigin(applicationOrigin)
         && createServerAddressComparableKey(runtimeOrigin) === createServerAddressComparableKey(applicationOrigin)
         && isMissingDaemonHomeCertificate(failure)) {
         missingCertificate = failure;

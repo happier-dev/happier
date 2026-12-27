@@ -176,8 +176,10 @@ describe('prepareDaemonHomeIrohTransport', () => {
     { canonicalPath: '/a', localPath: '/a/', declaredAddress: true },
     { canonicalPath: '/a', localPath: '/b', declaredAddress: false },
     { canonicalPath: '/a', localPath: '/', declaredAddress: false },
-  ])('scopes the startup exception to the full declared address (%j)', async ({ canonicalPath, localPath, declaredAddress }) => {
-    const origin = descriptor.canonicalServerUrl;
+    { canonicalPath: '/a', localPath: '/a', declaredAddress: false, localAlias: 'https://127.0.0.1:48235' },
+  ])('scopes the startup exception to the full declared address (%j)', async ({ canonicalPath, localPath, declaredAddress, localAlias }) => {
+    const origin = localAlias ? 'https://localhost:48235' : descriptor.canonicalServerUrl;
+    const localServerUrl = (localAlias ?? origin) + localPath;
     const canonicalServerUrl = origin + canonicalPath;
     const bridge = 'http://127.0.0.1:48234';
     const contacted: string[] = [];
@@ -188,7 +190,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
       runtime: { ensureHomeTunnel },
       profile: {
         serverUrl: canonicalServerUrl,
-        localServerUrl: origin + localPath,
+        localServerUrl,
         homeConnectionDescriptor: { ...descriptor, canonicalServerUrl,
           endpoints: [{ kind: 'https', url: canonicalServerUrl }, ...descriptor.endpoints] },
       },
@@ -212,7 +214,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
       })).rejects.toMatchObject({ probe: { failure: { reason: 'missing' } } });
     }
     expect(ensureHomeTunnel).toHaveBeenCalledTimes(declaredAddress ? 1 : 0);
-    expect(contacted[0]?.replace(/\/$/u, '')).toBe((origin + localPath).replace(/\/$/u, ''));
+    expect(contacted[0]?.replace(/\/$/u, '')).toBe(localServerUrl.replace(/\/$/u, ''));
   });
 
   it('keeps certificate loss on the selected HTTPS route', async () => {
