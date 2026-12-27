@@ -32,7 +32,7 @@ describe('createTerminalAttachPlan', () => {
       agentManager: { sessionName: 'am_12345678', socketPath: '/tmp/agentmgr', paneId: '@7', terminalId: '12345678' },
     };
     const plan = createTerminalAttachPlan({ terminal, insideTmux: true, currentTmuxSocketPath: '/tmp/other' });
-    expect(plan).toMatchObject({ type: 'tmux', socketPath: '/tmp/agentmgr', target: '=am_12345678:@7', shouldAttach: true });
+    expect(plan).toMatchObject({ type: 'tmux', socketPath: '/tmp/agentmgr', target: '=am_12345678:@7' });
     expect(createTerminalAttachPlan({ terminal, insideTmux: true, currentTmuxSocketPath: '/tmp/agentmgr' })).toMatchObject({
       type: 'tmux', socketPath: '/tmp/agentmgr', attachSessionArgs: ['switch-client', '-t', '=am_12345678:@7'],
     });
@@ -137,7 +137,6 @@ describe('createTerminalAttachPlan', () => {
       type: 'tmux',
       sessionName: 'happy',
       target: '=happy:window-1',
-      shouldAttach: true,
       shouldUnsetTmuxEnv: false,
       tmuxCommandEnv: {},
       selectWindowArgs: ['select-window', '-t', '=happy:window-1'],
@@ -159,7 +158,7 @@ describe('createTerminalAttachPlan', () => {
     });
   });
 
-  it('plans select-window only when already in tmux shared server', () => {
+  it('switches clients when already inside the shared tmux server', () => {
     const terminal: NonNullable<Metadata['terminal']> = {
       mode: 'tmux',
       tmux: { target: 'happy:window-2' },
@@ -168,7 +167,7 @@ describe('createTerminalAttachPlan', () => {
     const plan = createTerminalAttachPlan({ terminal, insideTmux: true });
     expect(plan.type).toBe('tmux');
     if (plan.type !== 'tmux') throw new Error('expected tmux plan');
-    expect(plan.shouldAttach).toBe(false);
+    expect(plan.attachSessionArgs).toEqual(['switch-client', '-t', '=happy:window-2']);
   });
 
   it('forces attach when tmux uses a custom tmpDir (isolated server)', () => {
@@ -182,10 +181,10 @@ describe('createTerminalAttachPlan', () => {
     if (plan.type !== 'tmux') throw new Error('expected tmux plan');
     expect(plan.shouldUnsetTmuxEnv).toBe(true);
     expect(plan.tmuxCommandEnv).toEqual({ TMUX_TMPDIR: '/custom/tmux' });
-    expect(plan.shouldAttach).toBe(true);
+    expect(plan.attachSessionArgs).toEqual(['attach-session', '-t', '=happy']);
   });
 
-  it('does not force attach when already inside the same isolated tmux server', () => {
+  it('switches clients when already inside the same isolated tmux server', () => {
     const uid = 501;
     const tmpDir = '/custom/tmux';
     const socketPath = join(tmpDir, `tmux-${uid}`, 'default');
@@ -205,7 +204,7 @@ describe('createTerminalAttachPlan', () => {
     if (plan.type !== 'tmux') throw new Error('expected tmux plan');
     expect(plan.shouldUnsetTmuxEnv).toBe(false);
     expect(plan.tmuxCommandEnv).toEqual({});
-    expect(plan.shouldAttach).toBe(false);
+    expect(plan.attachSessionArgs).toEqual(['switch-client', '-t', '=happy:window-4']);
   });
 
   it('keeps attach flow when inside tmux but socket does not match isolated server', () => {
@@ -225,7 +224,7 @@ describe('createTerminalAttachPlan', () => {
     expect(plan.type).toBe('tmux');
     if (plan.type !== 'tmux') throw new Error('expected tmux plan');
     expect(plan.shouldUnsetTmuxEnv).toBe(true);
-    expect(plan.shouldAttach).toBe(true);
+    expect(plan.attachSessionArgs).toEqual(['attach-session', '-t', '=happy']);
     expect(plan.tmuxCommandEnv).toEqual({ TMUX_TMPDIR: '/custom/tmux' });
   });
 });

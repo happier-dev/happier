@@ -203,8 +203,7 @@ export async function runTmuxAttach(params: {
     });
   }
 
-  if (!plan.shouldAttach) return 0;
-  if (plan.socketPath) {
+  if (plan.socketPath || plan.attachSessionArgs[0] === 'switch-client') {
     return await spawnTmuxFn({ args: scopedArgs(plan.attachSessionArgs), env, stdio: 'inherit' });
   }
 

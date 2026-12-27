@@ -41,11 +41,6 @@ export type TerminalAttachPlan =
        * commands (e.g. isolated tmux server selected via TMUX_TMPDIR).
        */
       shouldUnsetTmuxEnv: boolean;
-      /**
-       * True when we should run `tmux attach-session ...` after selecting the window.
-       * When already inside a shared tmux server, selecting the window is sufficient.
-       */
-      shouldAttach: boolean;
     };
 
 export function createTerminalAttachPlan(params: {
@@ -130,7 +125,6 @@ export function createTerminalAttachPlan(params: {
       attachSessionArgs: [inOwningServer ? 'switch-client' : 'attach-session', '-t', target],
       tmuxCommandEnv: {},
       shouldUnsetTmuxEnv: !inOwningServer,
-      shouldAttach: true,
     };
   }
   if (params.terminal.mode === 'herdr') {
@@ -177,14 +171,6 @@ export function createTerminalAttachPlan(params: {
   const resolvedTarget = formatTmuxSessionIdentifier(parsed, { exactSession: true });
 
   let shouldUnsetTmuxEnv = hasTmpDir;
-  let shouldAttach = !params.insideTmux || shouldUnsetTmuxEnv;
-
-  // If the session was started in an isolated tmux server (TMUX_TMPDIR),
-  // we historically forced `tmux attach-session` even when already inside tmux.
-  //
-  // However, when the current process is already inside that *same* isolated server
-  // (TMUX socket path matches), selecting the window is sufficient and avoids
-  // unnecessary/interactive attach behavior.
   if (params.insideTmux && hasTmpDir && typeof params.currentTmuxSocketPath === 'string' && params.currentTmuxSocketPath.trim().length > 0) {
     const processUid = typeof process.getuid === 'function' ? process.getuid() : null;
     const uid = typeof params.currentUid === 'number' ? params.currentUid : processUid;
@@ -192,21 +178,22 @@ export function createTerminalAttachPlan(params: {
       const expectedSocketPath = join(tmpDir as string, `tmux-${uid}`, 'default');
       if (params.currentTmuxSocketPath === expectedSocketPath) {
         shouldUnsetTmuxEnv = false;
-        shouldAttach = false;
         // No need to force TMUX_TMPDIR for tmux commands; they can use the current tmux server via $TMUX.
         for (const k of Object.keys(tmuxCommandEnv)) delete tmuxCommandEnv[k];
       }
     }
   }
 
+  const inOwningServer = params.insideTmux && !shouldUnsetTmuxEnv;
   return {
     type: 'tmux',
     sessionName: parsed.session,
     target: resolvedTarget,
-    shouldAttach,
     shouldUnsetTmuxEnv,
     tmuxCommandEnv,
     selectWindowArgs: ['select-window', '-t', resolvedTarget],
-    attachSessionArgs: ['attach-session', '-t', formatTmuxSessionIdentifier({ session: parsed.session }, { exactSession: true })],
+    attachSessionArgs: inOwningServer
+      ? ['switch-client', '-t', resolvedTarget]
+      : ['attach-session', '-t', formatTmuxSessionIdentifier({ session: parsed.session }, { exactSession: true })],
   };
 }

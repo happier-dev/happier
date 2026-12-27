@@ -10,7 +10,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { TmuxUtilities } from './TmuxUtilities.js';
@@ -411,6 +414,54 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
         }
     });
 
+    it('switches the invoking tmux client to the managed window in another session on its server', async () => {
+        const { runTmuxAttach } = await import('@/cli/commands/attach');
+        const prefix = ['-L', `happier-attach-${randomUUID()}`];
+        const tmux = (...args: string[]) => runTmux([...prefix, ...args]);
+        try {
+            expect(tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'work').status).toBe(0);
+            const first = tmux('new-session', '-dP', '-F', '#{window_id}', '-s', 'happy').stdout.trim();
+            expect(first).toMatch(/^@\d+$/);
+            const target = tmux('new-window', '-dP', '-F', '#{window_id}', '-t', '=happy:').stdout.trim();
+            expect(target).toMatch(/^@\d+$/);
+
+            const client = spawn('tmux', [...prefix, '-C', 'attach-session', '-t', '=work'], {
+                env: isolatedTmuxEnvironment(),
+            });
+            const clientExit = once(client, 'close');
+            try {
+                const lines = createInterface({ input: client.stdout });
+                for await (const line of lines) {
+                    if (line.startsWith('%session-changed ')) break;
+                }
+                expect(tmux('list-clients', '-F', '#{session_name}').stdout.trim()).toBe('work');
+                for (const windowId of [target, first]) {
+                    const exit = await runTmuxAttach({
+                        sessionId: 'managed',
+                        terminal: { mode: 'tmux', tmux: { target: `happy:${windowId}` } },
+                    }, {
+                        insideTmux: true,
+                        isTmuxAvailableFn: async () => true,
+                        spawnTmuxFn: async ({ args }) => {
+                            const result = tmux(...args);
+                            if (result.status !== 0) throw new Error(result.stderr);
+                            return result.status;
+                        },
+                    });
+                    expect(exit).toBe(0);
+                    expect(tmux('list-clients', '-F', '#{session_name}:#{window_id}').stdout.trim())
+                        .toBe(`happy:${windowId}`);
+                }
+            } finally {
+                client.stdin.end();
+                tmux('kill-server');
+                await clientExit;
+            }
+        } finally {
+            tmux('kill-server');
+        }
+    });
+
     it('refuses stale foreground attach instead of linking another owners window', async () => {
         const dir = mkdtempSync(join('/tmp', 'hp-tmux-attach-'));
         const socketPath = join(dir, 'tmux.sock');
@@ -612,7 +663,7 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
             expect(runTmux(attach.selectWindowArgs, { env }).status).toBe(0);
             expect(runTmux(['display-message', '-p', '#{session_name}:#{window_name}'], { env }).stdout.trim()).toBe(target);
             await expect(utils.killWindow(target)).resolves.toBe(true);
-            expect(runTmux(['list-windows', '-t', attach.attachSessionArgs[2]!, '-F', '#{window_name}'], { env }).stdout.trim())
+            expect(runTmux(['list-windows', '-t', `=${attach.sessionName}`, '-F', '#{window_name}'], { env }).stdout.trim())
                 .toBe('initial');
         } finally {
             runTmux(['kill-server'], { env });
