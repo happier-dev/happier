@@ -1684,6 +1684,37 @@ describe('createZellijTerminalHostAdapter', () => {
     expect(liveness.paneScreenDumpError).not.toContain('provider-bearer-secret');
   });
 
+  it('disposes only the verified managed pane and leaves observation errors retryable', async () => {
+    const actions = createActions();
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions });
+    const handle = await adapter.createOrAttachHost({
+      sessionName: 'session-a',
+      workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node'],
+      spawnEnv: {},
+      isolatedEnv: true,
+    });
+
+    vi.mocked(actions.listPanes).mockResolvedValue([{ id: 42, is_plugin: false, terminal_command: '/bin/bash' }]);
+    await adapter.dispose(handle);
+    expect(actions.closePane).not.toHaveBeenCalled();
+
+    vi.mocked(actions.listPanes).mockResolvedValue([]);
+    await adapter.dispose(handle);
+    expect(actions.closePane).not.toHaveBeenCalled();
+
+    const observationError = new Error('list-panes unavailable');
+    vi.mocked(actions.listPanes).mockRejectedValue(observationError);
+    await expect(adapter.dispose(handle)).rejects.toBe(observationError);
+    expect(actions.closePane).not.toHaveBeenCalled();
+
+    vi.mocked(actions.listPanes).mockResolvedValue([
+      { id: 42, is_plugin: false, terminal_command: '/managed/node', is_held: true },
+    ]);
+    await adapter.dispose(handle);
+    expect(actions.closePane).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paneId: 'terminal_42' }));
+  });
+
   it('surfaces shared topology instead of closing leftover live panes', async () => {
     const actions = createActions({
       listPanes: vi.fn(async () => [

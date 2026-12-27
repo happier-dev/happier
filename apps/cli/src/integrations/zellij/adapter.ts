@@ -729,17 +729,17 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     captureInputState,
     createControlPort,
     async dispose(handle): Promise<void> {
-      if (!handle.paneId) return;
-      let paneId = handle.paneId;
-      try {
-        paneId = (await inspectLiveness(handle)).targetPaneId ?? paneId;
-      } catch {
-        // Best-effort cleanup should still try the originally tracked pane.
-      }
+      if (!handle.paneId || await socketProvesSessionGone(handle.sessionName)) return;
+      const target = resolveRuntimePaneTarget({
+        panes: await listSessionPanes(handle.sessionName),
+        paneId: handle.paneId,
+        expectedCommandFragments: readExpectedCommandFragments(handle),
+      });
+      if (!target) return;
       await actions.closePane({
         zellijBinary: params.zellijBinary,
         env: baseEnv(params.socketDir, handle.sessionName),
-        paneId,
+        paneId: target.paneId,
         timeoutMs: actionTimeoutMs,
       });
     },
