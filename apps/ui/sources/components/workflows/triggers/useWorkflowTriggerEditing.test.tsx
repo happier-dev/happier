@@ -752,6 +752,20 @@ describe('workflow trigger editing lifetime', () => {
         });
     });
 
+    it('names an unfinished trigger in the summary instead of claiming only Run now starts the workflow', async () => {
+        const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId: null, sourceKey: 'unfinished-summary', projectTarget }));
+        try {
+            const summaryOf = async (when: TriggerWhenValue) => {
+                await act(async () => hook.getCurrent().updateIncomplete(() => ({ pending: [{ clientId: 'unfinished', when }], edits: {} })));
+                return hook.getCurrent().summary;
+            };
+            const folder = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+            expect(await summaryOf({ kind: 'pluginEvent', value: null, eventRef: folder })).toBe('workflows.triggers.summary.eventClause.folderFileArrived');
+            expect(await summaryOf({ kind: 'schedule', schedule: null, expression: '', timezone: null })).toBe('workflows.triggers.summary.schedule');
+            // Nothing is chosen yet: the workflow still starts only by hand.
+            expect(await summaryOf({ kind: 'pluginEvent', value: null })).toBe('workflows.triggers.card.manualSentence');
+        } finally { await hook.unmount(); }
+    });
     it('shows a disabled schedule in the summary until its draft is switched back on', async () => {
         const { formatTriggerSetSummary } = await import('./formatTriggerSummary');
         seed(set);

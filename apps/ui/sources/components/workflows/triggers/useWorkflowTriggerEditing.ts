@@ -26,7 +26,7 @@ import {
 import { isExactTurnWorkflowTrigger } from './exactTurnWorkflowTrigger';
 import { readCurrentExactTurnWorkflowTrigger } from './readCurrentExactTurnWorkflowTrigger';
 import { formatTriggerSetSentence, formatTriggerSummary } from './formatTriggerSummary';
-import { readScheduleWhen } from './sessionTriggerForm';
+import { readScheduleWhen, readUnfinishedTriggerSummary } from './sessionTriggerForm';
 import { isSpentOnceSchedule, requiresFutureRetainedOnceTime, resolveOnceSchedule } from './triggerSchedule';
 import { EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, type WorkflowTriggerIncomplete } from './workflowTriggerStarts';
 import {
@@ -421,11 +421,16 @@ export function useWorkflowTriggerEditing(params: Readonly<{
 
     const summary = React.useMemo(
         () => {
-            const rows = projectWorkflowTriggerRows(set, draft);
-            return rows.length > 0 || status === 'ready' ? formatTriggerSetSentence(rows.map(row => ({ ...row.trigger, enabled: row.enabled })))
+            // A trigger still being set up is one of the ways the workflow starts, as its own row below says.
+            const triggers = [...projectWorkflowTriggerRows(set, draft).map(row => ({ ...row.trigger, enabled: row.enabled })),
+                ...incomplete.pending.flatMap(({ when, enabled }) => {
+                    const trigger = readUnfinishedTriggerSummary(when);
+                    return trigger === null ? [] : [{ ...trigger, enabled }];
+                })];
+            return triggers.length > 0 || status === 'ready' ? formatTriggerSetSentence(triggers)
                 : status === 'failed' ? t('workflows.triggers.section.loadFailed') : t('common.loading');
         },
-        [draft, set, status],
+        [draft, incomplete.pending, set, status],
     );
     const hasTriggerRow = React.useCallback((clientId: string) => {
         if (draft.adds.some((add) => add.clientId === clientId) || incomplete.pending.some((row) => row.clientId === clientId)) return true;

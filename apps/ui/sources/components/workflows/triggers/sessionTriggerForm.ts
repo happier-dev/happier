@@ -21,7 +21,7 @@ import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 
 import { readSessionAttentionKindFilter, readSessionLifecycleKind, SESSION_ATTENTION_KIND_FILTER_POINTER, SESSION_LEVEL_FIELDS,
-    type SessionNumericThresholdField } from './formatTriggerSummary';
+    type SessionNumericThresholdField, type TriggerSummarySource } from './formatTriggerSummary';
 import { buildSimpleScheduleCron, parseSimpleSchedule, resolveOnceSchedule, type OnceScheduleDraft, type SimpleSchedule, type TriggerIntervalUnit } from './triggerSchedule';
 import { toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
@@ -334,6 +334,18 @@ export function buildTriggerDefinition(params: Readonly<{
             ? { kind: 'currentTurn', sourceTurnId: when.sourceTurnId }
             : when.policy ?? (when.nextTimeOnly ? { kind: 'firstMatch' } : { kind: 'everyMatch' }),
     };
+}
+
+/** What an unfinished When already says about how the workflow starts, or null while no event is chosen. */
+export function readUnfinishedTriggerSummary(when: TriggerWhenValue): TriggerSummarySource | null {
+    if (when.kind === 'action' || when.kind === 'runLifecycle') return when;
+    if (when.kind === 'pluginEvent') {
+        const eventRef = when.value?.eventRef ?? when.eventRef;
+        return eventRef === undefined ? null : { ...when.value, kind: 'pluginEvent', eventRef };
+    }
+    if (when.kind === 'schedule') return { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs: null } };
+    if ('pullRequest' in when) return { kind: when.kind, ...(when.pullRequest === null ? {} : { pullRequest: when.pullRequest }) };
+    return { kind: 'sessionLifecycle', events: when.events ?? LIFECYCLE_EVENTS[when.kind] };
 }
 
 /** A creation draft leaves the lifecycle source to the session-birth owner. */
