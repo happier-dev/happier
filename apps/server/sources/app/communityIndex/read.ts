@@ -19,11 +19,11 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readCommunityIndexCatalogTagInTx, writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
 import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
 import {
-    listingFields, publishedVersionWhere, readLiveListingSummaries, summaryForVersion, versionOrder, versionSummaryFields,
+    listingFields, publishedVersionWhere, readLiveListingSummaries, readSelectedThemeMetadata, summaryForVersion, themeMetadataForPayload, versionOrder, versionSummaryFields,
 } from './listingSummaries';
 
 const versionFields = {
-    ...versionSummaryFields, id: true, changelog: true, createdAt: true,
+    ...versionSummaryFields, changelog: true, createdAt: true,
 } satisfies Prisma.CommunityIndexVersionSelect;
 
 const notFound = { status: 'not_found' } as const;
@@ -118,9 +118,10 @@ export async function readCommunityIndexListing(
         const creatorProfile = includeCreatorProfile && listing.publisherAccountId
             ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId)
             : undefined;
+        const themeMetadata = await readSelectedThemeMetadata(tx, [{ kind: listing.kind, versions: [latest] }]);
         return conditional({
             status: 'live' as const,
-            summary: summaryForVersion(listing, latest),
+            summary: summaryForVersion(listing, latest, themeMetadata.get(latest.id)),
             markdownDescription: listing.markdownDescription,
             ...(includeListingDetails ? { tags: CommunityIndexListingDetailsV1Schema.shape.tags.parse(listing.tags) } : {}),
             ...readListingGallerySelection(listing),
@@ -201,8 +202,10 @@ export async function readCommunityIndexVersion(
         const payloadBytes = eagerPayload
             ? exact.payloadBytes
             : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: exact.id }, select: { payloadBytes: true } })).payloadBytes;
+        const payload = decodeVersionPayload(payloadBytes);
+        const themeMetadata = themeMetadataForPayload(payload);
         return { status: 'ready', etag, value: {
-            summary, payload: decodeVersionPayload(payloadBytes), fetchedAt: exact.createdAt.getTime(),
+            summary: themeMetadata ? { ...summary, themeMetadata } : summary, payload, fetchedAt: exact.createdAt.getTime(),
             ...(creatorProfile ? { creatorProfile } : {}),
             ...(listingDetails ? { listingDetails } : {}),
         } };

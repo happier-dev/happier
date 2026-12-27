@@ -1,3 +1,4 @@
+import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { buildWorkBoardArtifactHeaderV1, freezeWorkBoardForStoreV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
@@ -112,6 +113,52 @@ describe('Community Index through the server API', () => {
                 payload: { kind: 'abuse', details: 'Listing unavailable' } });
             expect(disabledReport.statusCode).toBe(404);
             expect(disabledReport.json()).toEqual({ error: 'not_found' });
+        }, { authentication: 'real' });
+    });
+
+    it('publishes the live Theme face mode in discovery and preserves the mode of an exact older version', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const account = await db.account.create({ data: {
+            publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('hex'),
+            homeRole: 'owner', encryptionMode: 'plain',
+        } });
+        const token = await auth.createToken(account.id, undefined,
+            { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const parsed = parseThemeProfileDocument({
+            schemaVersion: 1, id: 'community_theme_mode', name: 'Community Theme mode',
+            createdAt: '2026-11-16T00:00:00Z', updatedAt: '2026-11-16T00:00:00Z',
+            base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} },
+        });
+        if (!parsed.ok) throw new Error(parsed.error);
+        const document = parsed.document;
+        const slug = 'community-theme-mode';
+        const listingUrl = `/v1/community-index/listings/${slug}`;
+        const revision = (version: string, mode: 'dark' | 'light') => {
+            const face = { key: 'main', label: 'Main', mode };
+            return { version, payload: { kind: 'theme', state: 'ready', version, listing: { includes: [face] },
+                themes: [{ ...face, document }], ref: { kind: 'version', version } } };
+        };
+        const modeSummary = (version: string, mode: 'dark' | 'light') => ({
+            itemId: slug, version, themeMetadata: { includes: [{ key: 'main', label: 'Main', mode }] },
+        });
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const published = await app.inject({ method: 'POST', url: '/v1/community-index/listings',
+                headers: bearer(token), payload: { slug, kind: 'theme', title: 'Community Theme mode',
+                    summary: 'A Theme with one face', markdownDescription: '', tags: [], galleryKeys: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Public author',
+                    ...revision('1.0.0', 'dark') } });
+            expect(published.statusCode, published.body).toBe(201);
+            const first = await app.inject(catalogPath);
+            expect(first.statusCode).toBe(200);
+            expect(first.json().items).toContainEqual({ summary: expect.objectContaining(modeSummary('1.0.0', 'dark')) });
+            const updated = await app.inject({ method: 'POST', url: `${listingUrl}/versions`,
+                headers: bearer(token), payload: revision('2.0.0', 'light') });
+            expect(updated.statusCode, updated.body).toBe(201);
+            const current = await app.inject({ url: catalogPath, headers: { 'if-none-match': first.headers.etag! } });
+            expect(current.statusCode).toBe(200);
+            expect(current.json().items).toContainEqual({ summary: expect.objectContaining(modeSummary('2.0.0', 'light')) });
+            expect((await app.inject({ url: catalogPath, headers: { 'if-none-match': current.headers.etag! } })).statusCode).toBe(304);
+            expect((await app.inject(listingUrl)).json().summary).toMatchObject(modeSummary('2.0.0', 'light'));
+            expect((await app.inject(`${listingUrl}/versions/1.0.0`)).json().summary).toMatchObject(modeSummary('1.0.0', 'dark'));
         }, { authentication: 'real' });
     });
 
