@@ -423,8 +423,11 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   if ((isUpload || isDownload) && !readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG)) invalidInvokeArguments(`${ACTION_CLI_MACHINE_ID_FLAG} is required for filesystem transfer.`, supportsWait);
 
   const requestedServerId = readActionCliServerId(args, true);
+  let sessionTargetFlag = localInvocation !== null && readsSessionTargetFlag(localInvocation.invokeFields);
   const placementFlag = sessionMcp ? [ACTION_CLI_SESSION_TARGET_FLAG, ...INVOKE_TRANSPORT_VALUE_FLAGS].find(flag =>
-    flag !== ACTION_CLI_REQUEST_ID_FLAG && readRawFlagValue(args, flag) !== null) : undefined;
+    flag !== ACTION_CLI_REQUEST_ID_FLAG
+    && (flag !== ACTION_CLI_SESSION_TARGET_FLAG || !localInvocation || sessionTargetFlag)
+    && readRawFlagValue(args, flag) !== null) : undefined;
   if (placementFlag) invalidInvokeArguments(sessionPlacementRefusal(placementFlag));
   if ((isUpload || isDownload) && requestedServerId === null) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);
   if (!sessionMcp && localInvocation?.requiresServerId && requestedServerId === null) {
@@ -571,7 +574,6 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     ...(fixedServer ? { serverId: fixedServer.serverId } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}) };
   let invocation: Readonly<{ actionId: SignedRootActionId; input: unknown; requestId: string }>;
-  let sessionTargetFlag = localInvocation !== null && readsSessionTargetFlag(localInvocation.invokeFields);
   if (contributed) {
     const discoveryContext = { ...context, actionRequestId: requestId };
     const discovery = await executeAction(
