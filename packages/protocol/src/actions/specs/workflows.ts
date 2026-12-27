@@ -5,7 +5,7 @@ import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './def
 import { phrase } from './approvalPhrase.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../approvalProfileIdV1.js';
+import { ApprovalProfileIdV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../approvalProfileIdV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -181,6 +181,12 @@ function removesWholeTriggerSet(input: unknown): boolean {
  */
 function workflowApprovalReferenceForField(actionId: WorkflowActionIdV1) {
   return (path: string, value: unknown): ApprovalActionReference | undefined => {
+    if (actionId === 'workflow.run.start' && (path === 'source.definition.defaults.approvalProfileId'
+      || (path.startsWith('source.definition.') && path.endsWith('.execution.approvalProfileId')))) {
+      if (value === null) return { kind: 'approvalProfile', id: null, unset: 'accountSettings' };
+      const profile = ApprovalProfileIdV1Schema.safeParse(value);
+      if (profile.success) return { kind: 'approvalProfile', id: profile.data };
+    }
     if (typeof value !== 'string' || !value.trim()) return undefined;
     if ((path === 'definitionId' && actionId !== 'workflow.definition.create')
       || path === 'source.definitionId' || path === 'workflow' || path === 'source.workflow') return { kind: 'workflow', id: value };

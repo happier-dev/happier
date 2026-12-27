@@ -13,6 +13,7 @@ import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/wor
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewRoundBindingV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { logger } from '@/ui/logger';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowCodeLeafV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
@@ -400,6 +401,8 @@ export type WorkflowActionExecutor = Readonly<{
     sessionStartup?: true;
     approvalProfileId?: string | null;
     workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
+    startReviewedProfiles?: ReadonlyMap<string, WorkflowStartReviewedProfile>;
+    actionStep?: Readonly<{ id: string; actionId: string }>;
     role?: WorkflowMaterializedLeafV1['role'];
     inputRoles?: WorkflowMaterializedLeafV1['inputRoles'];
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
@@ -1171,6 +1174,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     heldOrigin?: HeldOriginSession;
     origin?: WorkflowAcceptedOriginV1;
     automationCause?: AutomationRunCause;
+    approvedOperation?: WorkflowAcceptedSnapshotV1['approvedOperation'];
     hasApprovedOperation?: boolean;
     cancelCleanup?: true;
     /** Persisted observation fingerprint from the last succeeded Run's checkpoint. */
@@ -1201,7 +1205,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, automationCause, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
       const rootOwnerKey = deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const holds = new WorkflowReviewHolds(runId, publishActivity);
       activeHolds = holds;
@@ -1233,6 +1237,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
           seed,
           workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, automationCause,
+          startReviewedProfiles: readWorkflowStartReviewedProfiles(approvedOperation),
           ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
           rootOwnerKey: root.conversationOwnerKey,
           deps: { ...deps, store: trackedStore,
@@ -1425,6 +1430,7 @@ type ExecutionContext = Readonly<{
   heldOrigin?: HeldOriginSession;
   origin?: WorkflowAcceptedOriginV1;
   automationCause?: AutomationRunCause;
+  startReviewedProfiles?: ReadonlyMap<string, WorkflowStartReviewedProfile>;
   hasApprovedOperation?: boolean;
   signal?: AbortSignal;
   inCancelCleanup?: boolean;
@@ -3458,6 +3464,7 @@ async function executeActionBlock(
     const boardSourceReceipts: Promise<WorkflowPaidWorkSourceV1 | undefined>[] = [];
     const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
+      startReviewedProfiles: context.startReviewedProfiles, actionStep: leaf,
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
       ...(context.origin ? { origin: context.origin } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),

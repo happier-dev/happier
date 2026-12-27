@@ -17,6 +17,8 @@ import type { createWorkflowRunMachineTransport } from './workflowMachineTranspo
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
 
 /** Says which of the starting Run's limits a step works under, so a missing tool is no riddle. */
 export function describeWorkflowCallerLimits({ callerLimits }: Pick<WorkflowAcceptedAuthorizationV1, 'callerLimits'>): string | undefined {
@@ -42,6 +44,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
   sessionStartup?: true;
   approvalProfileId?: string | null;
   workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
+  startReviewedProfiles?: ReadonlyMap<string, WorkflowStartReviewedProfile>;
+  actionStep?: Readonly<{ id: string; actionId: string }>;
   workspace?: Readonly<{ machineId: string; workspaceRefId?: string }>;
   sessionAttentionProjectId?: string | null;
   signal?: AbortSignal;
@@ -73,10 +77,24 @@ export function buildWorkflowActionContext(execution: Readonly<{
     && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin }, execution.sourceKey, ownerAccountId, by);
   const stepSavedByOwner = savedByOwner();
   // The owner chose the profile when they saved it in the step or its Workflow. One their Agent saved is still a change.
+  const accountProfile = origin?.actionPolicy?.approvalProfileId ?? null;
+  const teamOrGroupProfile = origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true;
+  const selectedProfile = execution.approvalProfileId;
+  const requester = origin?.actionRequestAttributionV1;
+  // A start without a known person keeps the question.
+  const requesterAccountId = requester ? requester.requester?.accountId : ownerAccountId;
+  const restrictedAccountChoice = accountProfile === null && !teamOrGroupProfile
+    && (selectedProfile === READ_ONLY_APPROVAL_PROFILE_ID || selectedProfile === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)
+    && requesterAccountId !== undefined && source !== undefined
+    && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin }, execution.sourceKey, requesterAccountId);
+  const review = execution.sourceKey === '$root' && execution.actionStep
+    ? execution.startReviewedProfiles?.get(execution.actionStep.id) : undefined;
+  const shownAtStart = review !== undefined && review.actionId === execution.actionStep?.actionId
+    && review.accountId === startApprovedBy
+    && review.profileId === selectedProfile && review.from === approvalProfileSource;
   const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
     && !((approvalProfileSource === 'step' || approvalProfileSource === 'workflow') && savedByOwner('person'))
-    && (execution.approvalProfileId !== (origin?.actionPolicy?.approvalProfileId ?? null)
-      || origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true);
+    && !restrictedAccountChoice && !shownAtStart && (selectedProfile !== accountProfile || teamOrGroupProfile);
   const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
     ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
     : undefined);
@@ -216,6 +234,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
     ...(context.signal ? { signal: context.signal } : {}),
     ...(accepted.origin ? { origin: accepted.origin } : {}),
+    startReviewedProfiles: readWorkflowStartReviewedProfiles(accepted.approvedOperation), actionStep: structure.leaf,
     ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
     ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }) };
   const policy = input.phase === 'approval_replay'

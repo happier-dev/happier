@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionExecutor, describeApprovalRequestFields } from '@happier-dev/protocol/actions';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -11,7 +11,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
-import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
+import { createWorkflowApprovedOperationReader, prepareWorkflowApprovedOperationSnapshot } from './workflowApprovedOperation';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, type JsonValue } from '@happier-dev/protocol';
 import { formatWorkflowDefinitionRefV1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
@@ -21,7 +21,8 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
+import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 
 describe('workflow built-in Action approval holds', () => {
   it.each([
@@ -282,6 +283,121 @@ describe('workflow built-in Action approval holds', () => {
     expect(effects).toBe(held ? 0 : 1);
     expect(approval?.actionId).toBe(held ? 'machines.list' : undefined);
   });
+  it.each([
+    { choice: 'read_only', count: 1, questions: 0 },
+    { choice: 'read_only', count: 3, questions: 0 },
+    { choice: 'ask_me', count: 1, questions: 0 },
+    { choice: 'ask_me', count: 3, questions: 0 },
+    { choice: 'approved', count: 1, questions: 0 },
+    { choice: 'approved', count: 3, questions: 0 },
+    { choice: 'approved_workflow_default', count: 3, questions: 0 },
+    { choice: 'approved_different_profile', count: 1, questions: 1 },
+    { choice: 'approved_saved_reference', count: 1, questions: 1 },
+    { choice: 'approved_other_account', count: 1, questions: 1 },
+    { choice: 'other_person_saved', count: 1, questions: 1 },
+    { choice: 'team_settings', count: 1, questions: 1 },
+    { choice: 'agent_saved', count: 1, questions: 1 },
+    { choice: 'agent_saved', count: 3, questions: 3 },
+  ] as const)('counts profile-change questions for $count $choice Workflow Action steps', async ({ choice, count, questions }) => {
+    const runId = 'profile-count';
+    const accountId = 'account';
+    const usesAccountDefault = choice === 'read_only' || choice === 'ask_me' || choice === 'team_settings'
+      || choice === 'other_person_saved';
+    const profileId = choice === 'ask_me' ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
+      : usesAccountDefault ? READ_ONLY_APPROVAL_PROFILE_ID : 'builtin:full-trust';
+    const inlineReview = choice === 'approved' || choice === 'approved_workflow_default'
+      || choice === 'approved_different_profile' || choice === 'approved_other_account';
+    const setsWorkflowDefault = choice === 'approved_workflow_default';
+    const approvedBy = choice === 'approved_other_account' ? 'other-account'
+      : inlineReview || choice === 'approved_saved_reference' ? accountId : undefined;
+    const savedSource = { kind: 'saved' as const, definitionId: '11111111-1111-4111-8111-111111111111',
+      revision: { headerVersion: 1, bodyVersion: 1 } };
+    const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+    const effect = 'machines.list';
+    const approvals = new Map<string, ApprovalRequestV2>();
+    const person = { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId,
+      serverId: 'home', serverIdentityId: 'home' } as const;
+    const makeDefinition = (approvalProfileId: string) => WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      defaults: setsWorkflowDefault ? { approvalProfileId } : {},
+      blocks: Array.from({ length: count }, (_, index) => ({ kind: 'action', id: `list-${index}`, actionId: effect,
+        ...(setsWorkflowDefault ? {} : { execution: { approvalProfileId } }), input: {} })),
+    });
+    const definition = makeDefinition(profileId);
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+      context: { source: inlineReview ? { kind: 'inline' }
+        : { ...savedSource, savedBy: { kind: 'agent', accountId: choice === 'other_person_saved' ? 'other-account' : accountId,
+          sessionId: 'writer' } },
+        inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace },
+        origin: { kind: 'direct', originSessionId: 'origin',
+          actionRequestAttributionV1: { requestRef: 'request', requester: { serverId: 'home', accountId },
+            persona: { serverId: 'home', sessionId: 'origin' }, origin: null },
+          actionPolicy: { authority: 'account_automation', approvalProfileId: usesAccountDefault ? null : 'builtin:apply-safe',
+            ...(choice === 'team_settings' ? { approvalProfileTeamOrGroupDerived: true } : {}) },
+          ...(approvedBy === accountId ? { startApprovedBy: { accountId } } : {}) },
+        authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
+    if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+    const reviewedProfileId = choice === 'approved_different_profile' ? READ_ONLY_APPROVAL_PROFILE_ID : profileId;
+    const parent = { actionId: 'workflow.run.start' as const, input: getActionSpec('workflow.run.start').inputSchema.parse({
+      runId: '22222222-2222-4222-8222-222222222222',
+      source: choice === 'approved_saved_reference' ? savedSource : { kind: 'inline', definition: makeDefinition(reviewedProfileId) },
+    }) };
+    if (approvedBy) {
+      const { rows } = describeApprovalRequestFields({ actionId: parent.actionId, actionArgs: parent.input });
+      const shownProfiles = rows.flatMap(row => row.kind === 'value' && !row.technical
+        ? (row.entries ?? []).filter(entry => !entry.technical && entry.reference?.kind === 'approvalProfile') : []);
+      expect(shownProfiles.map(entry => entry.reference)).toEqual(inlineReview
+        ? Array.from({ length: setsWorkflowDefault ? 1 : count }, () => ({ kind: 'approvalProfile', id: reviewedProfileId })) : []);
+    }
+    const snapshot = approvedBy ? await prepareWorkflowApprovedOperationSnapshot({
+      snapshot: admitted.snapshot, parent, steps: admitted.snapshot.materializedLeaves.map(leaf => {
+        if (leaf.kind !== 'action' || leaf.actionInput === undefined) throw new Error('Expected the shown Action');
+        return { actionId: leaf.actionId, input: leaf.actionInput };
+      }), context: { actionRequestId: 'start', approvedActionReplay: { artifactId: 'start-approval' },
+        presentUserApproval: { artifactId: 'start-approval', actionId: parent.actionId, requestId: 'start',
+          inputDigest: computeActionInputApprovalDigestV1(parent.actionId, parent.input), decidingAccountId: approvedBy } },
+    }) : admitted.snapshot;
+    let effects = 0;
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      readApprovedOperation: async request => request.runId === runId ? snapshot.approvedOperation ?? null : null,
+      readApprovalProfile: id => bindApprovalProfileV1([], id),
+      machinesList: async () => { effects++; return { items: [] }; },
+      approvalsCreate: async ({ request }) => {
+        const artifactId = `approval-${approvals.size + 1}`;
+        approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
+        return { artifactId };
+      },
+      approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
+      approvalsUpdate: async ({ artifactId, request }) => {
+        approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const coordinator = createTestWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(),
+      executeStep: async () => { throw new Error('Listing has no Agent step'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async input => ({ ...buildWorkflowActionContext(input),
+        serverId: person.serverId, serverIdentityId: person.serverIdentityId, runtimeAccountId: accountId, defaultSessionId: 'origin' }),
+        observeRun: async () => { throw new Error('Listing has no execution Run'); } },
+    });
+    const accepted = { ...snapshot, runId, originSessionId: 'origin', hasApprovedOperation: Boolean(snapshot.approvedOperation) };
+    let result = await coordinator.run(accepted);
+    for (let index = 0; index < count && result.state === 'paused'; index++) {
+      const open = [...approvals].find(([, request]) => request.status === 'open');
+      expect(open?.[1]).toMatchObject({ actionId: effect, status: 'open' });
+      const decision = await executor.execute('approval.request.decide', { artifactId: open![0], decision: 'approve' }, person);
+      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+      result = await coordinator.run(accepted);
+    }
+    expect(result, JSON.stringify(result)).toMatchObject({ state: 'succeeded' });
+    expect(effects).toBe(count);
+    expect(approvals.size).toBe(questions);
+  });
+
   const alice = { kind: 'person' as const, accountId: 'alice' };
   const bob = { kind: 'person' as const, accountId: 'bob' };
   it.each([

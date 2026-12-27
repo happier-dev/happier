@@ -4042,6 +4042,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           workDepth: accepted.workDepth,
           authorization: accepted.authorization,
           source: accepted.source,
+          approvedOperation: accepted.approvedOperation,
           hasApprovedOperation: hasRunConsent,
           ...(accepted.origin ? { origin: accepted.origin } : {}),
           ...(initial.run.origin.kind === 'automation' && initial.run.origin.cause
