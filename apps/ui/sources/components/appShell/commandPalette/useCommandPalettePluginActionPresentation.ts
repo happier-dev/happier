@@ -122,8 +122,8 @@ const selectPaletteAppShellFacts = (value: AppShellPluginUiProjectionValue) => (
 });
 
 /**
- * `demanded`: the palette (or Search) is shown, or a plugin Action shortcut is bound. Otherwise nothing can run
- * a contributed Action, so the AppShell root neither follows the projection nor builds a presentation (X4).
+ * Search and bound shortcuts demand the list. An Action still preparing or showing its form
+ * keeps its selected Session projection current after that list closes.
  */
 export function useCommandPalettePluginActionPresentation(activeSessionId: string | null, presented: boolean,
     demanded: boolean): CommandPalettePluginActionPresentation | undefined {
@@ -131,6 +131,11 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
     const currentUiContextReader = useOptionalCurrentUiContextReader();
     const destinationNavigation = usePluginSurfaceDestinationNavigationBinding();
     const clientExecutableRegistrationRevision = usePluginUiClientExecutableRegistrationRevision();
+    const snapshotRef = React.useRef<PluginContributedActionCurrentSnapshot | null>(null);
+    const [openActions, setOpenActions] = React.useState(0);
+    const sessionActionOpen = activeSessionId !== null && openActions > 0
+        && snapshotRef.current?.host.sessionId === activeSessionId;
+    const sessionDemanded = demanded || sessionActionOpen;
     const sessionMachineTarget = useSessionMachineControlTarget(activeSessionId ?? '');
     const scope = activeSessionId ? 'session' as const : 'global' as const;
     const machineId = activeSessionId ? sessionMachineTarget?.machineId ?? null : null;
@@ -147,12 +152,12 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         machineId,
         serverId,
         sections: PRESENTED_PLUGIN_SLICE_SECTIONS,
-        enabled: demanded && activeSessionId !== null && machineId !== null,
-        load: presented,
+        enabled: sessionDemanded && activeSessionId !== null && machineId !== null,
+        load: presented || sessionActionOpen,
     });
-    const pluginUiProjection = !demanded ? null : activeSessionId
-        ? projection.phase === 'ready' ? projection.inputs?.pluginUiProjection ?? null : null
-        : appShellProjection.pluginUiProjection;
+    const pluginUiProjection = activeSessionId
+        ? sessionDemanded && projection.phase === 'ready' ? projection.inputs?.pluginUiProjection ?? null : null
+        : demanded ? appShellProjection.pluginUiProjection : null;
     // Keyed by the app projection alone: entering or leaving a Session does not change it, so it must not
     // rebuild (a full presentation/schema pass over every projected Action) on each Session switch.
     const appUiProjection = demanded ? appShellProjection.pluginUiProjection : null;
@@ -166,7 +171,6 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
     const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection });
     const appShellProjectionRef = React.useRef(appShellProjection);
     appShellProjectionRef.current = appShellProjection;
-    const snapshotRef = React.useRef<PluginContributedActionCurrentSnapshot | null>(null);
     // This scope follows authority identity, not catalog metadata. The shared
     // controller re-resolves metadata/availability at open time, while a
     // target or Account transition retires any live form/action.
@@ -179,7 +183,6 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
     ]);
     React.useEffect(() => () => actionScope.abort(), [actionScope]);
     const snapshot = React.useMemo<PluginContributedActionCurrentSnapshot | null>(() => {
-        if (!demanded) return null;
         const inputs = projection.inputs;
         const generation = inputs?.pluginProjectionV2?.generation;
         if (activeSessionId && (
@@ -238,7 +241,6 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         return current;
     }, [
         accountLifetime,
-        demanded,
         globalPluginProjectionById,
         actionScope,
         activeSessionId,
@@ -253,10 +255,7 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
     ]);
     // The chosen Action retains its presentation through Search's dismissal. The Account,
     // target and exact execution origin still own currentness until the Action or form ends.
-    const renderedSnapshotRef = React.useRef<PluginContributedActionCurrentSnapshot | null>(null);
-    const openActionsRef = React.useRef(0);
-    renderedSnapshotRef.current = snapshot;
-    if (snapshot || openActionsRef.current === 0) snapshotRef.current = snapshot;
+    if (snapshot || openActions === 0) snapshotRef.current = snapshot;
     const controller = React.useMemo(() => {
         const base = createPluginContributedActionController({
             resolveCurrent: identity => {
@@ -272,7 +271,7 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         return {
             ...base,
             async open(action, anchor, dismiss) {
-                openActionsRef.current += 1;
+                setOpenActions(count => count + 1);
                 const current = snapshotRef.current;
                 const projected = current?.resolveContributedAction?.(action.identity);
                 // Closing Search releases the list's origin demand. Keep only the selected
@@ -284,8 +283,7 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
                 const end = () => {
                     if (ended) return;
                     ended = true;
-                    openActionsRef.current -= 1;
-                    if (openActionsRef.current === 0) snapshotRef.current = renderedSnapshotRef.current;
+                    setOpenActions(count => count - 1);
                     releaseOrigin?.();
                 };
                 try {
@@ -313,11 +311,11 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
     }, [clientExecutableRegistrationRevision, manageAffordances]);
 
     return React.useMemo(() => {
-        if (!snapshot) return undefined;
+        if (!demanded || !snapshot) return undefined;
         // The modal's command publisher runs after commit. Resolve the visible
         // descriptors here so the translation owner sees demand in this render.
         const descriptors = presented ? controller.list({ placement: 'commandPalette', scope }) : undefined;
         return { controller, scope, descriptors, signal: actionScope.signal };
-    }, [actionScope.signal, controller, presented, scope, snapshot]);
+    }, [actionScope.signal, controller, demanded, presented, scope, snapshot]);
 }
 

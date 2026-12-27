@@ -8753,8 +8753,9 @@ UI uses admitted presentation/artifact facts without an execution resolver or pi
 descriptors and cached bytes alone never grant daemon authority. Session contribution
 families remain scoped to their exact Session host, not the app union.
 Home Search consumes those already-selected per-Action origins across Machines;
-it does not require a single Machine for the whole catalog. Each opened Action
-form retains its own origin, while Session Search retains its Session's Machine.
+it does not require a single Machine for the whole catalog. Each opened Home Action
+form retains its selected origin. A Session Action keeps reading its Machine's
+projection after Search closes until the invocation ends or the form closes.
 While Home Search is presented, its Action catalog requests the existing shared
 projection acquisition for installed Machines declaring global UI Actions with
 `commandPalette` placement. Source-bound installations whose declarations are
