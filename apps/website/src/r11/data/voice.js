@@ -804,6 +804,7 @@ export default {
           points: [
             '<strong>Priority-ordered by design.</strong> Waiting approvals and broken runs always come before routine finished status.',
             '<strong>Include in Voice.</strong> Turn it on for a session you follow, and Voice keeps that session in context while you talk.',
+            '<strong>Get an alert after you hang up.</strong> Ask Voice to notify you once when a Session or Run finishes or needs you, then end the call.',
             '<strong>Non-blocking awareness.</strong> Keep talking to Voice even while a coding Session is parked waiting on a permission prompt.',
           ],
           pic: { ...BRIEF_ME, crop: CROP_BRIEF_ME, alt: 'Home Brief me reading a prioritized spoken summary across running sessions: Needs you first, then Failed, then Ready.' },

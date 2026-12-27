@@ -357,9 +357,39 @@ describe("Home remote alert submission (SQLite)", () => {
         expect(follow).toMatchObject({ following: false, followPolicy: null });
     });
 
-    it('delivers the committed terminal one-shot winner without enrolling ongoing Follow or replaying it', async () => {
+    it('sends an answer-needed one-shot from the committed Agent-state update to both devices', async () => {
+        const { owner, session } = await fixture();
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode: 'plain', latestTurnId: 'question-turn', latestTurnStatus: 'in_progress' } });
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'question-turn', status: 'in_progress', startedAt: 1, updatedAt: 1 } });
+        const token = await enrollRemoteAlerts(owner.id, accountSettingsWithRemoteAlerts());
+        const otherToken = `ExponentPushToken[${owner.id}-other-device]`;
+        await db.accountPushToken.create({ data: { accountId: owner.id, token: otherToken,
+            remoteAlerts: { ...DEVICE_POLICY, nativeConsumer: 'android_native_v1' } } });
+        const key = { accountId: owner.id, sessionId: session.id };
+        const authentication = createPresentUserSessionAccessAuthentication();
+        await removeAccountSessionFollow({ ...key, authentication });
+        expect(await setAccountSessionFollow({ ...key, authentication, preferences: { once: { kind: 'first_needs_you' } } })).toMatchObject({ ok: true });
+        const occurredAt = Date.now();
+        expect(await updateSessionAgentState({ actorUserId: owner.id, sessionId: session.id,
+            expectedVersion: session.agentStateVersion, agentStateCiphertext: JSON.stringify({ requests: { question: {
+                kind: 'user_action', tool: 'AskUserQuestion', arguments: {}, createdAt: occurredAt,
+            } } }), pendingUserActionRequestCount: 1, pendingRequestNewestCreatedAt: occurredAt,
+            userActionRequiredOccurrences: [{ requestId: 'question', sourceTurnId: 'question-turn', requestKind: 'user_action', occurredAt }],
+        })).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(submittedAlertPayloads().map(payload => payload.to).sort()).toEqual([token, otherToken].sort()));
+        const follow = await db.accountSessionFollow.findUniqueOrThrow({ where: { accountId_sessionId: key } });
+        expect(follow).toMatchObject({ following: false, followPolicy: null });
+        expect(parsePersistedPersonalFollowOnceV1(follow.notifyOnce)).toMatchObject({ state: 'fulfilled', occurrence: { requestId: 'question' } });
+    });
+
+    it.each([['ready', 'completed'], ['failed', 'failed']] as const)(
+        'delivers the %s one-shot once per device without enrolling ongoing Follow', async (kind, status) => {
         const { follower, session } = await fixture();
         const token = await enrollRemoteAlerts(follower.id, accountSettingsWithRemoteAlerts());
+        const otherToken = `ExponentPushToken[${follower.id}-other-device]`;
+        await db.accountPushToken.create({ data: { accountId: follower.id, token: otherToken,
+            remoteAlerts: { ...DEVICE_POLICY, nativeConsumer: 'android_native_v1' } } });
         const key = { accountId: follower.id, sessionId: session.id };
         const authentication = createPresentUserSessionAccessAuthentication();
         await removeAccountSessionFollow({ ...key, authentication });
@@ -367,13 +397,14 @@ describe("Home remote alert submission (SQLite)", () => {
         await setAccountSessionFollow({ ...key, authentication, preferences: { once: { kind: 'turn_finished', sourceTurnId: 'once-turn' } } });
         const armed = await db.accountSessionFollow.findUniqueOrThrow({ where: { accountId_sessionId: key } });
         if (!armed.notifyOnce) throw new Error('Expected an armed one-shot');
-        await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'once-turn', status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2 } });
-        const onceOccurrence = { event: 'ready' as const, turnId: 'once-turn', agentStateVersion: 0, transcriptSeq: 1 };
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'once-turn', status, startedAt: 1, updatedAt: 2, terminalAt: 2 } });
+        const onceOccurrence = { event: kind, turnId: 'once-turn', agentStateVersion: 0, transcriptSeq: 1 };
         expect(await acceptAccountSessionFollowOnceDelivery({ ...key, expectedOnce: armed.notifyOnce, occurrence: onceOccurrence })).toBe(true);
-        const event = { sessionId: session.id, event: 'ready' as const, committedTurnId: 'once-turn',
-            committedMessage: { domain: 'session_transcript' as const, seq: 1 }, onceOccurrence, onceOnly: true };
+        const event = { sessionId: session.id, event: kind, committedTurnId: 'once-turn',
+            ...(kind === 'ready' ? { committedMessage: { domain: 'session_transcript' as const, seq: 1 } } : {}),
+            onceOccurrence, onceOnly: true };
         expect(await submitSessionActivityRemoteAlerts({ ...event, acceptedOnceAccountIds: [follower.id] })).toEqual([follower.id]);
-        expect(submittedAlertPayloads()).toEqual([expect.objectContaining({ to: token })]);
+        expect(submittedAlertPayloads().map(payload => payload.to).sort()).toEqual([token, otherToken].sort());
         expect(await db.accountSessionFollow.findUniqueOrThrow({ where: { accountId_sessionId: key } }))
             .toMatchObject({ following: false, followPolicy: null });
         sendPushNotificationsAsyncSpy.mockClear();

@@ -12,6 +12,8 @@ import { t } from '@/text';
 import { describeActionExecutionPrerequisite, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { splitVoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
+import { VoiceAfterCallNotificationSchema } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { summarizeReviewedForm } from '@/voice/visual/voiceReviewedForm';
 import type { LocalVoiceAgentToolResultEntry } from '@/voice/tools/localVoiceEffectOutcomeCustody';
@@ -41,15 +43,27 @@ export function resolveSessionMemoryOffSpokenOutcome(result: unknown): string | 
 /** These Actions have an owner-produced disposition, rather than a model-authored answer. */
 export function readSpokenActionOutcomeOwner(toolName: string, input: unknown) {
   const requestedActionId = resolveVoiceExecutionSpec(toolName, input)?.id;
+  const args = record(toolName === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(input)?.input : input);
+  if (requestedActionId === VOICE_WATCH_START_ACTION_ID_V1 && record(args?.target)?.afterCall) return requestedActionId;
   const owner = ([settingsSetActionId, approvalRequestDecideActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1,
     SESSION_SPAWN_NEW_ACTION_ID_V1, VOICE_BRIEF_REQUEST_ACTION_ID_V1] as const)
     .find(actionId => requestedActionId === actionId) ?? null;
   if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    const args = record(toolName === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(input)?.input : input);
     // An explicit answer belongs to the existing wait/return lifecycle.
     if (args?.reply === 'wait' || args?.reply === 'return' || args?.wait === true) return null;
   }
   return owner;
+}
+
+export function readVoiceAfterCallFollowText(notification: unknown, event: unknown): string | null {
+  switch (VoiceAfterCallNotificationSchema.safeParse(notification).data) {
+    case 'armed': return event === 'needs_you' ? t('voiceSurface.followAfterCallNeedsYou') : t('voiceSurface.followAfterCallFinished');
+    case 'already_finished': return t('voiceSurface.followAfterCallAlreadyFinished');
+    case 'notifications_off': return t('voiceSurface.followAfterCallOff');
+    case 'no_device': return t('voiceSurface.followAfterCallNoDevice');
+    case 'notifications_unavailable': return t('voiceSurface.followAfterCallUnavailable');
+    default: return null;
+  }
 }
 
 /** Direct tools flatten the envelope; action_execute retains it. Transport metadata and a previous presentation are not owner output. */
@@ -187,6 +201,11 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
   const openRequest = resolveOpenRequestOutcome(envelope);
   if (openRequest) return openRequest;
   const { body } = readOwnerOutput(envelope);
+  if (owner === VOICE_WATCH_START_ACTION_ID_V1) {
+    if (body.notificationTold === true) return { kind: 'delegated_reply' };
+    const args = record(entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(entry.args)?.input : entry.args);
+    return readVoiceAfterCallFollowText(body.notification, record(args?.target)?.afterCall);
+  }
   if (owner === VOICE_BRIEF_REQUEST_ACTION_ID_V1) {
     // Home may still be mounting Inbox. Its admitted delivery owns the answer;
     // a model tool-result follow-up would race that answer and speak twice.

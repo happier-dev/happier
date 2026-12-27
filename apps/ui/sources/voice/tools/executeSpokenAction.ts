@@ -1,4 +1,5 @@
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, APPROVAL_REQUEST_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -22,7 +23,7 @@ import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePriva
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { getRegisteredVoiceVisualFeature, getVoiceSessionSpokenActionConfirmation } from '@/voice/session/voiceSessionStore';
+import { getRegisteredVoiceVisualFeature, getVoiceSessionSnapshot, getVoiceSessionSpokenActionConfirmation } from '@/voice/session/voiceSessionStore';
 
 export type SpokenActionTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
 
@@ -130,7 +131,7 @@ export async function executeSpokenAction(
   // Agent, Workflow or watch by itself: these run without an approval, so Voice asks and the person's next words decide.
   // A plugin's Action says itself whether it asks, and may only open a page.
   const unasked = turnOrigin !== undefined && turnOrigin !== 'person' && decisionTurn?.personTurnSeq === undefined;
-  if (unasked && (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === 'ui.voice_global.watch.start'
+  if (unasked && (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === VOICE_WATCH_START_ACTION_ID_V1
     || (actionId !== ACTION_INVOKE_ACTION_ID_V1 && mayStartAgentOrChangeWorkflowV1(actionId, input)))) {
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input',
       details: { nextStep: 'Nothing was done, because the person did not ask for it now. If it fits what they wanted, ask them, for example "Shall I tell it to run the tests?", and call this again only after they say yes. Otherwise leave it.' } };
@@ -157,7 +158,27 @@ export async function executeSpokenAction(
       if (reviewed) return reviewed;
     }
   }
-  const recordResult = (result: ActionExecuteResult): ActionExecuteResult => {
+  const recordResult = async (result: ActionExecuteResult): Promise<ActionExecuteResult> => {
+    if (actionId === VOICE_WATCH_START_ACTION_ID_V1 && result.ok && playHostText) {
+      const body = readRecord(result.result);
+      const target = readRecord(readRecord(input).target);
+      if (body.notification === 'armed' && target.hangUp === true) {
+        const { voiceSessionManager } = await import('@/voice/session/voiceSession');
+        const { readVoiceAfterCallFollowText } = await import('@/voice/context/spokenActionOutcome');
+        const attemptId = readRecord(body.voice).attemptId;
+        const { sessionId } = getVoiceSessionSnapshot();
+        const text = readVoiceAfterCallFollowText(body.notification, target.afterCall);
+        if (text && typeof attemptId === 'string' && sessionId && voiceSessionManager.matchesAttempt(attemptId) && !context.signal?.aborted) {
+          const played = await playHostText({ text, signal: context.signal ?? new AbortController().signal }).catch(() => null);
+          if (played?.status === 'completed') {
+            if (voiceSessionManager.matchesAttempt(attemptId) && !context.signal?.aborted) {
+              fireAndForget(voiceSessionManager.stop(sessionId), { tag: 'voice.followHangUp' });
+            }
+            return { ...result, result: { ...body, notificationTold: true } };
+          }
+        }
+      }
+    }
     if (decisionTurn && !(decisionTurn.unasked && isVoiceActionApprovalPending(result.ok ? result.result : null))) {
       recordVoiceSpokenDecisionRequestsFromResult(decisionTurn.ledger, actionId, result);
     }

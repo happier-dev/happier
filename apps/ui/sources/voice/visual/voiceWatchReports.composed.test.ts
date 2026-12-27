@@ -26,6 +26,8 @@ vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import { createDeferred } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
 import '@/sync/syncEngine';
@@ -59,7 +61,7 @@ beforeEach(async () => {
     environment = await createOpenAiVoiceRuntimeEnvironment({ voiceRequest, sessionRpc });
     voiceRequest.mockImplementation(path => {
         if (path === '/v1/features' || path === '/v1/features/authenticated') {
-            return Response.json({ features: { voice: { enabled: true, happierVoice: { enabled: true } } }, capabilities: {} });
+            return Response.json({ features: { voice: { enabled: true, happierVoice: { enabled: true } }, sessions: { following: { enabled: true } } }, capabilities: {} });
         }
         if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-test-token',
             leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
@@ -434,7 +436,7 @@ describe('a Session watched by speaking', () => {
     const setStatus = (next: string) => {
         status = next;
         environment.sessionHttp.replaceSession(sessionId, { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true,
-            activeAt: Date.now(), metadata }), latestTurnStatus: next as never, pendingCount: 0, pendingPermissionRequestCount: 0,
+            activeAt: Date.now(), metadata }), latestTurnId: 'blue-turn', latestTurnStatus: next as never, pendingCount: 0, pendingPermissionRequestCount: 0,
             pendingUserActionRequestCount: 0 });
     };
     /** The Home pushes the end of the turn. */
@@ -451,10 +453,132 @@ describe('a Session watched by speaking', () => {
         storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: environment.accountConnection.home.id, active: true,
             encryptionMode: 'plain', metadata, latestTurnStatus: 'in_progress' as never })]);
         const answer = voiceRequest.getMockImplementation()!;
-        voiceRequest.mockImplementation(path => path === `/v1/sessions/${sessionId}/messages`
+        voiceRequest.mockImplementation((path, init) => path === `/v1/sessions/${sessionId}/messages`
             ? Response.json({ messages: [], hasMore: false, activity: { latestTurnStatus: status, pendingCount: 0, pendingBlockedCount: 0,
                 pendingBlockedNoEffectCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 } })
-            : answer(path));
+            : answer(path, init));
+    });
+
+    const afterCall = (event: 'finished' | 'needs_you', hangUp = true) => ({
+        target: { kind: 'session', sessionId, afterCall: event, hangUp },
+    });
+    const followPath = `/v2/sessions/${sessionId}/follow`;
+    const follow = { sessionId, following: true, notificationLevel: 'important', includeInVoice: false };
+    const followWrites = () => voiceRequest.mock.calls.filter(([path, init]) => path === followPath && init?.method === 'PUT');
+
+    async function setUpNotificationBoundary(disposition: 'enabled' | 'off' | 'no-device', write?: (request: RequestInit) => Promise<Response>) {
+        const features = createRootLayoutFeaturesResponse({ features: {
+            sessions: { enabled: true, following: { enabled: true } },
+            voice: { enabled: true, happierVoice: { enabled: true } },
+        } });
+        primeServerFeaturesSnapshot({ serverId: environment.accountConnection.home.id, snapshot: { status: 'ready', features } });
+        await environment.publishAccountSettings({ ...environment.persistedAccountSettings, sessionRemoteAlertsEnabled: disposition !== 'off' });
+        const answer = voiceRequest.getMockImplementation()!;
+        voiceRequest.mockImplementation((path, init) => {
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account) return Response.json({ scopes: [] });
+            if (path === '/v1/push-tokens') {
+                const device = { id: 'my-phone', token: 'ExponentPushToken[my-phone]', createdAt: 1, updatedAt: 1,
+                    remoteAlerts: { v: 1, enabled: true, nativeConsumer: 'android_native_v1',
+                        quietHoursOverride: { mode: 'account' }, foregroundBehavior: 'account', previewCeiling: 'account', soundVolume: 1 } };
+                return Response.json({ v: 2, accountRemoteAlerts: { settingsVersion: 1, status: disposition === 'off' ? 'disabled' : 'current' },
+                    tokens: disposition === 'no-device' ? [] : [device] });
+            }
+            if (path === followPath) {
+                if (init?.method === 'PUT' && write) return write(init);
+                return Response.json({ follow, isSessionOwner: true, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false });
+            }
+            return answer(path, init);
+        });
+    }
+
+    it.each([['off', 'notifications_off'], ['no-device', 'no_device']] as const)(
+        'reports %s and leaves the call open without changing Follow',
+        async (availability, notification) => {
+            await setUpNotificationBoundary(availability);
+            await withCall(async call => {
+                expect(await call.askFor('Notify me when Blue notes finishes and hang up', 'startVoiceWatch', afterCall('finished')))
+                    .toMatchObject({ ok: true, notification });
+                expect(followWrites()).toEqual([]);
+                expect(getVoiceSessionSnapshot().status).toBe('connected');
+            });
+        },
+    );
+
+    it('saves only the exact one-shot and hangs up after the confirmation plays', async () => {
+        const requested = createDeferred<void>();
+        const acknowledged = createDeferred<void>();
+        await setUpNotificationBoundary('enabled', async init => {
+            expect(JSON.parse(String(init.body))).toEqual({ once: { kind: 'turn_finished', sourceTurnId: 'blue-turn' } });
+            requested.resolve();
+            await acknowledged.promise;
+            return Response.json({ changed: true, follow, voiceInitialSnapshotPending: false });
+        });
+        await withCall(async call => {
+            const replies = call.replyRequests();
+            const id = call.personSays('Notify me when Blue notes finishes and hang up');
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(replies + 1));
+            call.beginReply(id);
+            call.endReply(id, [{ type: 'function_call', call_id: id + '_follow', name: 'startVoiceWatch',
+                arguments: JSON.stringify(afterCall('finished')) }]);
+            await vi.waitFor(() => expect(followWrites()).toHaveLength(1));
+            await requested.promise;
+            expect(call.forcedWords()).toEqual([]);
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+            acknowledged.resolve();
+            await vi.waitFor(() => expect(call.forcedWords()).toEqual([t('voiceSurface.followAfterCallFinished')]));
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+            await call.playForcedWords();
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().status).toBe('disconnected'));
+        });
+    });
+
+    it('leaves the call open when the one-shot write is refused', async () => {
+        await setUpNotificationBoundary('enabled', async () => Response.json({ error: 'invalid_parameters' }, { status: 400 }));
+        await withCall(async call => {
+            const result = await call.askFor('Notify me if Blue notes needs me and hang up', 'startVoiceWatch', afterCall('needs_you'));
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            expect(JSON.parse(String(followWrites()[0]?.[1]?.body))).toEqual({ once: { kind: 'first_needs_you' } });
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+        });
+    });
+
+    it('sets the one-time wish for the exact Run and retains its other wish', async () => {
+        const runId = 'blue-run';
+        const run = { runId, callId: 'blue-call', sidechainId: 'blue-side', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, status: 'running',
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
+        sessionRpc.mockImplementation(async (method, params) => method === `${sessionId}:execution.run.get`
+            && (params as { runId?: string }).runId === runId ? { run } : undefined);
+        await setUpNotificationBoundary('enabled');
+        const answer = voiceRequest.getMockImplementation()!;
+        const runPath = '/v2/account/follows/sources';
+        const previous = { source: { kind: 'execution_run', sessionId, runId }, following: true, persistent: false,
+            policy: { preset: 'quiet' }, once: [{ kind: 'first_needs_you' }] };
+        const once = [...previous.once, { kind: 'run_settled' }];
+        voiceRequest.mockImplementation((path, init) => path !== runPath ? answer(path, init)
+            : init?.method === 'PUT' ? Response.json({ changed: true, follow: { ...previous, once } })
+              : Response.json({ follow: previous }));
+        await withCall(async call => {
+            const result = await call.askFor('Notify me when the Blue notes Run finishes', 'startVoiceWatch', {
+                target: { kind: 'run', sessionId, runId, afterCall: 'finished' },
+            });
+            expect(result).toMatchObject({ ok: true, notification: 'armed' });
+            const write = voiceRequest.mock.calls.find(([path, init]) => path === runPath && init?.method === 'PUT');
+            expect(JSON.parse(String(write?.[1]?.body))).toEqual({ once });
+        });
+    });
+
+    it('says the Session already finished and leaves Follow untouched', async () => {
+        setStatus('completed');
+        await withCall(async call => {
+            const result = await call.askFor('Notify me when Blue notes finishes and hang up', 'startVoiceWatch', {
+                target: { kind: 'session', sessionId, afterCall: 'finished', hangUp: true },
+            });
+            expect(result).toMatchObject({ ok: true, notification: 'already_finished' });
+            expect(voiceRequest.mock.calls.some(([path, init]) => path.endsWith('/follow') && init?.method === 'PUT')).toBe(false);
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+        });
     });
 
     it.each([

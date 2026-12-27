@@ -1,5 +1,6 @@
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
-import { VoiceConversationActionInputSchemas, type VoiceConversationActionId, type VoiceConversationStatus } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+import { VoiceConversationActionInputSchemas, type VoiceAfterCallNotification, type VoiceConversationActionId, type VoiceConversationStatus } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { Platform } from 'react-native';
 import { readMicrophonePermissionState, requestMicrophonePermission, resolveMicrophoneSettingsOpener, type MicrophonePermissionState } from '@/utils/platform/microphonePermissions';
 import { storage } from '@/sync/domains/state/storage';
@@ -190,8 +191,8 @@ export async function executeVoiceConversationAction(
         run?: Readonly<{ scope: ServerAccountScope; sessionId: string | null }>;
         /** The person's controls decide whether to offer a hold, including a configured desktop shortcut. */
         presentUser?: boolean }>,
-): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState }>
-    | Readonly<{ status: 'unavailable'; code: string; voice: VoiceConversationStatus; permission?: MicrophonePermissionState }>> {
+): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; notification?: VoiceAfterCallNotification }>
+    | Readonly<{ status: 'unavailable'; code: string; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; failure?: ActionExecuteFailure }>> {
     const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
     const requested = parsed.success && 'target' in parsed.data ? parsed.data.target : undefined;
     // What to watch is not where a call starts.
@@ -246,6 +247,16 @@ export async function executeVoiceConversationAction(
         if (!('target' in value) || !value.target || !('kind' in value.target)) return unavailable('invalid_voice_action_input');
         const target = value.target;
         const { attemptId } = current.voice;
+        if ((target.kind === 'session' || target.kind === 'run') && target.afterCall) {
+            if (!attemptId || current.voice.status !== 'connected' || !voiceSessionManager.matchesAttempt(attemptId)) return unavailable('voice_watch_unavailable');
+            const sessionId = target.sessionId ?? deps.run?.sessionId;
+            if (!deps.run || !sessionId) return unavailable('session_unavailable');
+            const { armVoiceAfterCallFollow } = await import('@/voice/context/armVoiceAfterCallFollow');
+            const outcome = await armVoiceAfterCallFollow({ scope: deps.run.scope, sessionId,
+                runId: target.kind === 'run' ? target.runId : undefined, event: target.afterCall, signal: deps.signal });
+            return 'notification' in outcome ? { status: 'completed', voice: current.voice, notification: outcome.notification }
+                : { ...unavailable(outcome.errorCode), failure: outcome };
+        }
         const feature = attemptId && current.voice.status === 'connected' ? await getRegisteredVoiceVisualFeature(attemptId) : null;
         if (!voiceSessionManager.matchesAttempt(attemptId) || !feature?.available) return unavailable('voice_watch_unavailable');
         let refused: string | null = 'invalid_voice_action_input';

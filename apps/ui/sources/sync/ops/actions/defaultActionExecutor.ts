@@ -3659,7 +3659,7 @@ function deferActionPort<T>(create: () => T): () => T {
       } });
       // Nothing is watched after a refusal, so the caller gets it as one and promises nothing.
       return actionId === 'ui.voice_global.watch.start' && outcome.status === 'unavailable'
-        ? { ok: false, errorCode: outcome.code, error: outcome.code } : outcome;
+        ? outcome.failure ?? { ok: false, errorCode: outcome.code, error: outcome.code } : outcome;
     },
     executeOrdinaryChildAction: ({ actionId, input, context }) => {
       // Mounted commands can return before their modal reads start. Re-enter

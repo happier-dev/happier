@@ -2318,7 +2318,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Bind voice to one session and keep steering it',
-                detail: 'Keep talking to one session while you browse other screens. The transcript stays in Voice History with the Actions it ran.',
+                detail: 'Keep talking to one session while you browse other screens. If you need to leave, ask Voice to notify you once when the session finishes and to end the call.',
                 featureSlug: '/features/mobile',
                 featureLabel: 'Mobile & tablet',
                 shot: {

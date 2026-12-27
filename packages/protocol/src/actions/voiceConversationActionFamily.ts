@@ -63,10 +63,14 @@ export const VoiceDictationActionResultSchema = lazyZodSchema(() => z.discrimina
     'dictation_cancelled', 'dictation_failed']) }),
 ]));
 export type VoiceDictationActionResult = z.infer<typeof VoiceDictationActionResultSchema>;
+const AfterCallWatchInputFields = {
+  afterCall: z.optional(z.enum(['finished', 'needs_you'])),
+  hangUp: z.optional(z.boolean()),
+};
 const WatchInputSchema = lazyZodSchema(() => z.strictObject({ target: z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('session'), sessionId: IdSchema }),
+  z.strictObject({ kind: z.literal('session'), sessionId: IdSchema, ...AfterCallWatchInputFields }),
   /** Without a Session, the Run belongs to the Session this call acts in. */
-  z.strictObject({ kind: z.literal('run'), runId: IdSchema, sessionId: z.optional(IdSchema) }),
+  z.strictObject({ kind: z.literal('run'), runId: IdSchema, sessionId: z.optional(IdSchema), ...AfterCallWatchInputFields }),
   z.strictObject({ kind: z.literal('marked_region'), mode: z.optional(z.enum(['once', 'continuous'])) }),
   z.strictObject({ kind: z.literal('browser'), locator: voiceBrowserLocatorSchema(), mode: z.optional(z.enum(['once', 'continuous'])) }),
 ]) }));
@@ -143,6 +147,15 @@ export const VoiceConversationActionResultSchema = lazyZodSchema(() => z.discrim
   z.strictObject({ status: z.literal('completed'), voice: VoiceConversationStatusSchema }),
   z.strictObject({ status: z.literal('unavailable'), code: IdSchema, voice: VoiceConversationStatusSchema }),
 ]));
+export const VoiceAfterCallNotificationSchema = z.enum([
+  'armed', 'already_finished', 'notifications_off', 'no_device', 'notifications_unavailable',
+]);
+export type VoiceAfterCallNotification = z.infer<typeof VoiceAfterCallNotificationSchema>;
+const VoiceWatchResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('completed'), voice: VoiceConversationStatusSchema,
+    notification: z.optional(VoiceAfterCallNotificationSchema) }),
+  z.strictObject({ status: z.literal('unavailable'), code: IdSchema, voice: VoiceConversationStatusSchema }),
+]));
 export const VoiceSetupMicrophonePermissionActionResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('completed'), permission: z.literal('granted'), voice: VoiceConversationStatusSchema }),
   z.strictObject({ status: z.literal('unavailable'), code: IdSchema,
@@ -174,7 +187,7 @@ export const VoiceConversationActionOutputSchemas = {
   'ui.voice_global.hold_begin': VoiceConversationActionResultSchema,
   'ui.voice_global.hold_release': VoiceConversationActionResultSchema,
   'ui.voice_global.hold_cancel': VoiceConversationActionResultSchema,
-  'ui.voice_global.watch.start': VoiceConversationActionResultSchema,
+  'ui.voice_global.watch.start': VoiceWatchResultSchema,
   'ui.voice_global.brief.request': BriefResultSchema,
   'ui.voice_global.brief.retry': BriefResultSchema,
   'ui.voice_global.brief.stop': BriefResultSchema,
@@ -202,7 +215,7 @@ export const VoiceConversationActionOutputSchemas = {
 } as const;
 
 /** How Voice picks what to watch; every id is one a list gave it. */
-const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud when something ends or changes during this call. Use target.kind "session" when a Session finishes its work (sessionId from listSessions), "run" when one Run ends (runId and sessionId from listExecutionRuns), "browser" for changing text in the shared Browser tab, or "marked_region" for a change in the shared Computer picture. For "browser", read the tab with browser.automation.semanticSnapshot and use a stable locator for the element whose text changes, preferably its selector from that read. Do not locate it by the changing text. For "marked_region", use the marked part or the whole picture if no part was marked. Never draw a mark or invent an id. For either visual target, use "once" (the default) for "tell me when" or "continuous" for "keep telling me". If the answer is ok:false, tell the person. If started, confirm you are watching and let Voice report the changes automatically.';
+const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud when something ends or changes during this call. Use target.kind "session" when a Session finishes its work (sessionId from listSessions), "run" when one Run ends (runId and sessionId from listExecutionRuns), "browser" for changing text in the shared Browser tab, or "marked_region" for a change in the shared Computer picture. For "browser", read the tab with browser.automation.semanticSnapshot and use a stable locator for the element whose text changes, preferably its selector from that read. Do not locate it by the changing text. For "marked_region", use the marked part or the whole picture if no part was marked. Never draw a mark or invent an id. For either visual target, use "once" (the default) for "tell me when" or "continuous" for "keep telling me". For a Session or Run notification after the call, set target.afterCall to "finished" or "needs_you" and target.hangUp only if asked to hang up. For a watch in this call, omit both; once started, confirm and let Voice report by itself.';
 
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const VOICE_CONVERSATION_ACTION_SUMMARIES = {
