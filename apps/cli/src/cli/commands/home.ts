@@ -1063,6 +1063,10 @@ export async function handleHomeCommand(
     if (outcome.kind === 'expired') throw Object.assign(new Error('The pairing session expired. Run `happier home pair-device` to start a new session.'), { code: 'pairing_expired' });
     if (outcome.kind === 'update_required') throw Object.assign(new Error('This Home does not advertise the required bound-qr-v2 capability. Update the Home and retry.'), { code: 'update_required' });
     if (outcome.kind === 'invalid_request') throw Object.assign(new Error('The joining device request did not match this Home QR session.'), { code: 'invalid_pairing_request' });
+    if (outcome.kind === 're_link_required') {
+      const { CLI_HOME_QR_RELINK_REQUIRED_MESSAGE } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
+      throw Object.assign(new Error(CLI_HOME_QR_RELINK_REQUIRED_MESSAGE), { code: outcome.kind });
+    }
     if (outcome.kind === 'failed') throw Object.assign(new Error(`Device pairing failed (${outcome.status}).`), { code: 'pairing_failed' });
     throw Object.assign(new Error('Device pairing did not reach a terminal state.'), { code: 'pairing_failed' });
   }
@@ -1953,7 +1957,7 @@ async function parseRemotePersonalHomeCreateTaskData(
 function parseRemoteHomePairingResult(value: unknown): RemoteHomePairingResult | null {
   if (!isRecord(value) || typeof value.kind !== 'string') return null;
   if ((value.kind === 'not_requested' || value.kind === 'cancelled' || value.kind === 'expired'
-    || value.kind === 'invalid_request' || value.kind === 'update_required')
+    || value.kind === 'invalid_request' || value.kind === 'update_required' || value.kind === 're_link_required')
     && Object.keys(value).length === 1) {
     return { kind: value.kind };
   }

@@ -46,28 +46,28 @@ export async function fetchCliHomeAuthEntry(input: Readonly<{
       scope: { kind: 'home' },
       ...(input.purpose && input.purpose !== 'home' ? { purpose: input.purpose } : {}),
     });
-    const response = await withAbortTimeout(
-      input.timeoutMs ?? 6_000,
-      async (signal) => await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(input.serverUrl)}/v1/auth/entry`, {
+    return await withAbortTimeout(input.timeoutMs ?? 6_000, async (signal): Promise<CliAuthEntryFetchResult> => {
+      const response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(input.serverUrl)}/v1/auth/entry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal,
-      }, input.fetchImpl ?? fetchWithConfiguredHomeTransport),
-      input.signal,
-    );
-    if (isUnsupportedStatus(response.status)) return { kind: 'unsupported' };
-    if (!response.ok) return { kind: 'unavailable' };
-    const raw = await decodeBoundedJsonResponseBody(
-      response.body,
-      response.headers.get('content-length'),
-      AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1,
-    );
-    if (raw === null) return { kind: 'incompatible' };
-    const parsed = AuthEntryProjectionV1Schema.safeParse(raw);
-    return parsed.success && isCliHomeAuthEntryProjection(parsed.data)
-      ? { kind: 'ready', projection: parsed.data }
-      : { kind: 'incompatible' };
+      }, input.fetchImpl ?? fetchWithConfiguredHomeTransport);
+      if (isUnsupportedStatus(response.status)) return { kind: 'unsupported' };
+      if (!response.ok) return { kind: 'unavailable' };
+      const raw = await decodeBoundedJsonResponseBody(
+        response.body,
+        response.headers.get('content-length'),
+        AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1,
+      );
+      // The reader answers an interrupted body like an unreadable one.
+      signal.throwIfAborted();
+      if (raw === null) return { kind: 'incompatible' };
+      const parsed = AuthEntryProjectionV1Schema.safeParse(raw);
+      return parsed.success && isCliHomeAuthEntryProjection(parsed.data)
+        ? { kind: 'ready', projection: parsed.data }
+        : { kind: 'incompatible' };
+    }, input.signal);
   } catch (error) {
     if (error instanceof CredentialRequestRedirectError) throw error;
     if (input.signal?.aborted) input.signal.throwIfAborted();

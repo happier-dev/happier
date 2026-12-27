@@ -523,6 +523,15 @@ describe('handleHomeCommand', () => {
     expect(pairDevice).toHaveBeenCalledOnce();
   });
 
+  it('says how to recover when this CLI needs the current Account keys to pair a device', async () => {
+    const pairDevice = vi.fn(async () => ({ kind: 're_link_required' as const }));
+    const { deps } = createDeps([], { pairDevice, isInteractiveTerminal: () => true });
+
+    await expect(handleHomeCommand(['pair-device'], deps)).rejects.toMatchObject({
+      code: 're_link_required', message: expect.stringContaining('recovery key'),
+    });
+  });
+
   it('preserves explicit Account Service relink conflict semantics', async () => {
     const linkAccount = vi.fn(async (input: Readonly<{ relink: boolean }>) => input.relink
       ? ({ kind: 'linked' as const, homeServerIdentityId: 'srv_home' })

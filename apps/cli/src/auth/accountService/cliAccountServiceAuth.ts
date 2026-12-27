@@ -324,7 +324,9 @@ export async function authenticateCliAccountService(
       ? encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoveryKey).publicKey)
       : null;
     const expected = expectedBinding(input.service);
+    let callbackPort = '';
     const resolveAuthorizationUrl = async (callbackOrigin: string): Promise<string> => {
+      callbackPort = new URL(callbackOrigin).port;
       const query = new URLSearchParams({
         mode: admittedOAuthMode,
         ...(proofHash ? { proofHash } : {}),
@@ -372,7 +374,7 @@ export async function authenticateCliAccountService(
             // than reporting the reachable sign-in service as unavailable.
             if (await openBrowser(url)) return;
             const write = deps.write ?? ((line: string) => console.log(line));
-            for (const line of describeBrowserHandoffFallback(url)) write(line);
+            for (const line of describeBrowserHandoffFallback(url, callbackPort)) write(line);
           },
         }) as CallbackBinding;
     if (callback.endpointServerIdentityId !== expected.endpointServerIdentityId) return { kind: 'identity_mismatch' };

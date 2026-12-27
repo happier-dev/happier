@@ -635,6 +635,8 @@ describe('CLI Account Service authentication', () => {
 
     expect(result).toEqual({ kind: 'authenticated', credential: { token: 'headless-directory-token' } });
     expect(written).toContain('https://github.example.test/authorize?state=abc');
-    expect(written.some((line) => line.includes('Copy this link'))).toBe(true);
+    // The answer comes back to a port on this computer, so a browser elsewhere needs that port.
+    expect(written.join('\n')).toContain('34567');
+    expect(written.join('\n')).not.toContain('any browser');
   });
 });

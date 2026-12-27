@@ -45,7 +45,11 @@ export type CliDirectHomeQrResult =
   | Readonly<{ kind: 'expired' }>
   | Readonly<{ kind: 'invalid_request' }>
   | Readonly<{ kind: 'update_required' }>
+  | Readonly<{ kind: typeof PAIRING_CONTENT_RELINK_REQUIRED }>
   | Readonly<{ kind: 'failed'; status: number }>;
+
+export const CLI_HOME_QR_RELINK_REQUIRED_MESSAGE =
+  "This CLI hasn't finished the security upgrade. Open the Happier app to complete it, or sign this CLI in with the recovery key.";
 
 export type CliDirectHomeQrTaskStreamEvent =
   | Readonly<{ v: 1; kind: 'home_pair_device.invite'; link: string }>
@@ -111,7 +115,8 @@ export function parseCliDirectHomeQrTaskStreamEvent(
     && (result.requestedDeviceLabel === null || typeof result.requestedDeviceLabel === 'string')) {
     return { v: 1, kind: 'home_pair_device.result', result: { kind: 'completed', requestedDeviceLabel: result.requestedDeviceLabel } };
   }
-  if ((result.kind === 'cancelled' || result.kind === 'expired' || result.kind === 'invalid_request' || result.kind === 'update_required')
+  if ((result.kind === 'cancelled' || result.kind === 'expired' || result.kind === 'invalid_request' || result.kind === 'update_required'
+    || result.kind === PAIRING_CONTENT_RELINK_REQUIRED)
     && exactKeys(result, ['kind'])) {
     return { v: 1, kind: 'home_pair_device.result', result: { kind: result.kind } };
   }
@@ -355,8 +360,7 @@ function createCliHomeQrAdapters(runtime: CliHomeQrTarget):
         if (error instanceof AccountCompletionError) {
           throw new DirectHomeQrCompletionError(error.retryable ? 'retryable' : 'failed');
         }
-        if (error instanceof TerminalProvisioningMaterialInvalidError
-          || (context.direction === 'requester_displays' && error instanceof PairingContentRelinkRequiredError)) {
+        if (error instanceof TerminalProvisioningMaterialInvalidError || error instanceof PairingContentRelinkRequiredError) {
           throw new DirectHomeQrCompletionError('invalid', { cause: error });
         }
         throw error;
@@ -451,8 +455,7 @@ export async function approveCliDirectHomeQr(input: Readonly<{
   } catch (error) {
     if (error instanceof PresentUserApprovalRequiredError) return handOffToPhone();
     if (error instanceof PairingContentRelinkRequiredError) {
-      throw new CliHomeQrApprovalError(PAIRING_CONTENT_RELINK_REQUIRED,
-        "This CLI hasn't finished the security upgrade. Open the Happier app to complete it, or sign this CLI in with the recovery key.");
+      throw new CliHomeQrApprovalError(PAIRING_CONTENT_RELINK_REQUIRED, CLI_HOME_QR_RELINK_REQUIRED_MESSAGE);
     }
     throw error;
   } finally {
@@ -533,6 +536,7 @@ export async function runCliDirectHomeQr(input: Readonly<{
   } catch (error) {
     if (error instanceof TerminalProvisioningMaterialInvalidError) return { kind: 'invalid_request' };
     if (error instanceof PresentUserApprovalRequiredError) return { kind: 'failed', status: 403 };
+    if (error instanceof PairingContentRelinkRequiredError) return { kind: PAIRING_CONTENT_RELINK_REQUIRED };
     throw error;
   }
 }

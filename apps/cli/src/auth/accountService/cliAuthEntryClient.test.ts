@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
@@ -62,6 +64,35 @@ describe('fetchCliHomeAuthEntry', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['deadline', 'caller'] as const)('ends an answer that stalls in its body through the %s', async (endedBy) => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.write('{"v":1,');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing HTTP test address');
+    const caller = new AbortController();
+    const cancellation = new DOMException('Caller cancelled auth entry discovery', 'AbortError');
+    try {
+      const pending = fetchCliHomeAuthEntry({
+        serverUrl: `http://127.0.0.1:${address.port}`,
+        signal: caller.signal,
+        timeoutMs: endedBy === 'deadline' ? 1_000 : 60_000,
+        fetchImpl: async (...args) => {
+          const response = await fetch(...args);
+          if (endedBy === 'caller') setTimeout(() => caller.abort(cancellation), 50);
+          return response;
+        },
+      });
+      if (endedBy === 'caller') await expect(pending).rejects.toBe(cancellation);
+      else await expect(pending).resolves.toEqual({ kind: 'unavailable' });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 10_000);
 
   it('returns the complete contextual Home method projection', async () => {
     const request = vi.fn(async () => Response.json({

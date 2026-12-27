@@ -1,4 +1,5 @@
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import type { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
@@ -136,7 +137,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<Readonly<
     | { kind: 'completed'; requestedDeviceLabel: string | null }
-    | { kind: 'cancelled' | 'expired' | 'invalid_request' | 'update_required' }
+    | { kind: 'cancelled' | 'expired' | 'invalid_request' | 'update_required' | typeof PAIRING_CONTENT_RELINK_REQUIRED }
     | { kind: 'failed'; status: number }
   >>;
   enrollInvokingClient?: (params: Readonly<{
@@ -597,7 +598,7 @@ export function createRemoteSshManageHostTaskKind(
           const created = parseRemotePersonalHomeCreateResult(raw, { channel: runtimeChannel, mode: runtimeMode });
           let pairing: Readonly<
             | { kind: 'completed'; requestedDeviceLabel: string | null }
-            | { kind: 'cancelled' | 'expired' | 'invalid_request' | 'update_required' | 'not_requested' }
+            | { kind: 'cancelled' | 'expired' | 'invalid_request' | 'update_required' | 'not_requested' | typeof PAIRING_CONTENT_RELINK_REQUIRED }
             | { kind: 'failed'; status: number }
           > = { kind: 'not_requested' };
           if (parsed.pairDevice) {

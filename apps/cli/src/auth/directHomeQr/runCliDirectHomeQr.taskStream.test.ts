@@ -30,6 +30,11 @@ const link = `happier:///pair?v=2&payload=${encodeURIComponent(encodeHomeQrInvit
 afterEach(() => vi.restoreAllMocks());
 
 describe('remote direct-Home QR task stream presentation', () => {
+  it('carries the outdated-keys result through the stream', () => {
+    const event = { v: 1, kind: 'home_pair_device.result', result: { kind: 're_link_required' } } as const;
+    expect(parseCliDirectHomeQrTaskStreamEvent(encodeCliDirectHomeQrTaskStreamEvent(event), NOW_MS)).toEqual(event);
+  });
+
   it('strictly parses only a current protocol-owned V2 invite and typed result', () => {
     const inviteLine = encodeCliDirectHomeQrTaskStreamEvent({ v: 1, kind: 'home_pair_device.invite', link });
     const resultLine = encodeCliDirectHomeQrTaskStreamEvent({
