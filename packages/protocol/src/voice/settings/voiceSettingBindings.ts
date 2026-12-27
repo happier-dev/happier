@@ -348,7 +348,9 @@ function updateVoiceRoleModelChoice(voice: VoiceSettings, role: 'chat' | 'commit
     const cfg = readLocalConversationVoiceSettings(voice);
     const { source, model } = parsed.data;
     const otherRole = role === 'chat' ? 'commit' : 'chat';
-    const imported = cfg.agent.providerChat?.status === 'configured' ? cfg.agent.providerChat[otherRole] : null;
+    // A choice the other role already has of its own stays; only an imported one moves over.
+    const imported = cfg.agent.providerChat?.status === 'configured' && !cfg.agent[`${otherRole}ModelSelection`]
+        ? cfg.agent.providerChat[otherRole] : null;
     return writeLocalConversationVoiceSettings(voice, { ...cfg, agent: { ...cfg.agent,
         ...(imported ? {
             [`${otherRole}ModelSource`]: 'custom',
