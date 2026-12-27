@@ -226,9 +226,16 @@ see the result.
 
 **Approve permission requests** is a separate choice. It starts on with **Full
 access** and off with every other choice. With it on, the assistant can answer
-permission requests in your sessions. With it off,
-you answer them in Happier. Either way, the assistant's own calls can still ask
-for your approval.
+permission requests in your Sessions within its granted access. An assistant with
+**Full access** and **Approve permission requests** can also answer requests from
+your own background Runs. This includes only Runs that belong to your Account,
+even if you share the computer with someone else. With **Limited access**, you
+answer background Run requests in Happier. With **Approve permission requests**
+off, you answer all permission requests in Happier. The assistant's own calls can
+still ask for your approval, including when you set an Action to **Ask first**.
+When the connection allows the background Run list, get, or wait Action, the
+assistant can use it to inspect your own Runs and find their pending requests.
+These reads do not require **Approve permission requests**.
 
 Choose **Connect** to finish or **Don’t allow** to decline. Happier issues a connection when you choose **Connect**. If the request has expired, choose **Try again** to reopen it in
 Happier, or start again from the assistant.

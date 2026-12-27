@@ -1,5 +1,5 @@
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { isRefusedForAnotherPersonV1 } from './executor/accountChangeRefusal.js';
@@ -10,7 +10,7 @@ import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messa
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { choosesApprovalProfileV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1, getBuiltInApprovalProfileV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
-import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
+import { canCredentialAnswerDetachedRunV1, isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
 import { allowsBrowserStepsV1, isBrowserStepActionIdV1, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 
 const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
@@ -269,6 +269,10 @@ function defaultsPersonClassActionToAsk(
     && sharesAgentApprovalDefault(resolveApprovalSurface(ctx))) return false;
   // A step of the person's own Workflow whose Action says that this use reaches nobody else: their start answered it.
   if (isOwnWorkflowStepV1(ctx?.actionCaller) && spec.approvalPolicy?.ownWorkflowStepDirect?.(input) === true) return false;
+  const grant = ctx?.externalActionCredential?.grant;
+  // The connection's Approve choice answers the default for this Action. Saved Ask still applies.
+  if (spec.id === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && ctx?.surface === 'mcp'
+    && grant?.oauth && canCredentialAnswerDetachedRunV1(grant)) return false;
   return canRequestPresentUserApprovalForActionInputV1(spec, input)
     && isAutomationApprovalRequestSurface(ctx?.surface, spec, input);
 }

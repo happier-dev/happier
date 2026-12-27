@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { hasApiTokenGrantLimitsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
@@ -60,8 +60,7 @@ export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(p
             testID: 'settings-api-token-detail-approve',
             label: t('apiTokenRecord.requests'),
             value: grant.approve ? t('apiTokenRecord.itAnswers', { label: token.label }) : t('apiTokenRecord.youAnswer'),
-            // Only a token without limits answers background Runs (`resolveCredentialActionAdmissionV1`).
-            detail: t(!grant.approve ? 'apiTokenRecord.youAnswerDetail' : isApiTokenGrantRestrictedV1(grant)
+            detail: t(!grant.approve ? 'apiTokenRecord.youAnswerDetail' : hasApiTokenGrantLimitsV1(grant)
                 ? 'apiTokenRecord.itAnswersDetail' : 'apiTokenRecord.itAnswersDetailWithBackgroundRuns', { label: token.label }),
         },
         // An assistant's own switch beneath says this for a connection; a key carries the content key itself.

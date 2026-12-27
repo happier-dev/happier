@@ -591,7 +591,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             followUp = readOfferedPermissionFollowUp(occurrence?.nativeChoices ?? undefined, request.nativeChoice);
           }
           return await completeOfferedPermissionChoice(
-            completeActionResult(await deps.executionRunPermissionRespond(request, ctx)), followUp,
+            completeExecutionRunServiceActionResult(actionId, await deps.executionRunPermissionRespond(request, ctx)), followUp,
             (id, input) => inv.executeFollowUp(id, input, ctx),
           );
         }

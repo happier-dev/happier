@@ -24,6 +24,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     limited: { title: "制限付き", description: "選んだアクション、セッション、モデルのみ。" },
     profiles: { notOwnerExclusive: "ほかの人がこのプリセットを編集できるか、すでに編集しています。", profileUnavailable: "この接続ではこのプリセットを使用できません。" },
     approveOn: "{app} がセッション内で応答できます。",
+    approveOnWithBackgroundRuns: "{app} がセッションやバックグラウンド実行で応答できます。",
     encryptedAccount: "暗号化されたコンテンツを許可するまで、このアシスタントはプラグインのアクションを使えません。",
     summaryApprove: "権限リクエストに応答できます",
     summaryChoose: "アクション、セッション、モデルを選択",

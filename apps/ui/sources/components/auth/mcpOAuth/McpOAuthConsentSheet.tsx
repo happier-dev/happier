@@ -499,7 +499,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                         value={approveValue}
                         onChange={(next) => onDraft({ approve: next.approve })}
                         disabled={submitting}
-                        onDescription={t('mcpOAuthConsent.approveOn', { app })}
+                        onDescription={t(access === 'full' ? 'mcpOAuthConsent.approveOnWithBackgroundRuns' : 'mcpOAuthConsent.approveOn', { app })}
                         announceChange={false}
                     />
                 </HappierBodyEdgeContext.Provider>

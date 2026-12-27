@@ -41,7 +41,7 @@ vi.mock('@/components/ui/lists/Item', async (importOriginal) => {
     }) };
 });
 
-const { ApiTokenGrantEditor } = await import('./ApiTokenGrantEditor');
+const { ApiTokenGrantApproveRow, ApiTokenGrantEditor } = await import('./ApiTokenGrantEditor');
 
 afterEach(() => { standardCleanup(); });
 
@@ -373,6 +373,19 @@ describe('an Action’s details and the Show only filter', () => {
         await showOnly(picker, 'off');
         expect(picker.screen.findAll((node) => /^action-picker\.action:/.test(String(node.props?.testID ?? '')))).toHaveLength(0);
     });
+});
+
+it.each([
+    [true, null, 'onWithBackgroundRuns'],
+    [true, ['default'], 'on'],
+    [false, null, 'off'],
+] as const)('explains where a connected assistant can approve (%s, %j)', async (approve, permissionModes, message) => {
+    await preloadTranslations('en');
+    const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, approve,
+        permissionModes: permissionModes ? [...permissionModes] : null,
+        oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp:tools' } };
+    const screen = await renderScreen(<ApiTokenGrantApproveRow value={grant} onChange={() => {}} />);
+    expect(screen.getTextContent()).toContain(t(`settingsApiTokens.grant.approve.${message}`));
 });
 
 describe('choosing what a limited token may do', () => {

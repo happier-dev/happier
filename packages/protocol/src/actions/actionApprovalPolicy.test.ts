@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { isActionAllowedByProfileDefaultV1 } from './actionReadOnlyProfile.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
-import { ACTION_IDS } from './actionIds.js';
+import { ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from './actionIds.js';
 import type { ActionId } from './actionIds.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import type { AutomationDefinitionDetail } from '../automations/automationApiV3.js';
@@ -6166,6 +6166,24 @@ describe('a connected assistant, which the person connected themselves', () => {
     expect(required(actionId, 'agent')).toBe(agentAsked);
     const askFirst = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } });
     expect(required(actionId, 'mcp', askFirst)).toBe(true);
+  });
+
+  it('uses the assistant’s consent for a background Run answer unless the person saved Ask', () => {
+    const actionId = EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1;
+    const context = { surface: 'mcp', authority: 'account_automation' } as const;
+    const assistant = { ...context, externalActionCredential: {
+      accountId: 'owner', principalId: 'assistant', credentialId: 'credential',
+      grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp:tools' } },
+    } };
+    const route = (caller: typeof context | typeof assistant, settings = EMPTY_SETTINGS) =>
+      resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), context: caller, settings }).required;
+    const ask = normalizeActionsSettingsV1({ v: 1, actions: {
+      [actionId]: { approvalRequiredSurfaces: ['mcp'] },
+    } });
+
+    expect(route(assistant)).toBe(false);
+    expect(route(assistant, ask)).toBe(true);
+    expect(route(context)).toBe(true);
   });
 
   it('does not run a change where the saved choices can’t be read, and leaves it to the computer that can', () => {

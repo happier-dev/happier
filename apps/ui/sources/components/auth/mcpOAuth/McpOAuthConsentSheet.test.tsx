@@ -175,6 +175,17 @@ describe('consent sheet ways on', () => {
         },
     };
 
+    it('includes background Runs in the Full access consent when Approve is on', async () => {
+        const screen = await renderScreen(<Sheet state={review().state} context={context} draft={{ access: 'full', approve: true }} />);
+        expect(screen.getTextContent()).toContain('mcpOAuthConsent.approveOnWithBackgroundRuns');
+    });
+
+    it('keeps the existing session wording in the Limited consent when Approve is on', async () => {
+        const screen = await renderScreen(<Sheet state={review().state} context={context} draft={{ access: 'limited', approve: true }} />);
+        expect(screen.getTextContent()).toContain('mcpOAuthConsent.approveOn');
+        expect(screen.getTextContent()).not.toContain('mcpOAuthConsent.approveOnWithBackgroundRuns');
+    });
+
     it('offers Not you? under the person', async () => {
         const onNotYou = vi.fn();
         const screen = await renderScreen(<Sheet state={review().state} context={context} onNotYou={onNotYou} />);

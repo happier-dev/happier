@@ -1,4 +1,4 @@
-import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, isApiTokenGrantImplicitActionV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
+import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, hasApiTokenGrantLimitsV1, isApiTokenGrantImplicitActionV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import type { ActionRequiredAuthority } from './metadata.js';
 import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
@@ -133,6 +133,10 @@ export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly
     createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(preview ?? null))]);
 }
 
+export function canCredentialAnswerDetachedRunV1(grant: ApiTokenGrantV1 | null | undefined): boolean {
+  return grant?.approve === true && !hasApiTokenGrantLimitsV1(grant);
+}
+
 export function canCredentialDecideV1(input: Readonly<{ authority: ActionRequiredAuthority; grant: ApiTokenGrantV1 | null }>): boolean {
   return input.authority === 'present_user' || input.grant?.approve === true;
 }
@@ -196,9 +200,8 @@ export function resolveCredentialActionAdmissionV1(input: Readonly<{
   // Scoped external credentials (the API surface) are never a person.
   if (!input.hasExternalCredential && !input.grant && input.surface !== 'api') return { ok: true };
   if ((DECISION_ACTION_IDS as readonly string[]).includes(input.spec.id) && canCredentialDecideV1(input)) return { ok: true };
-  // The owner let this token approve, and set no limits: it answers their background Runs as it answers their Sessions.
-  if (input.spec.id === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && input.grant?.approve
-    && !isApiTokenGrantRestrictedV1(input.grant)) return { ok: true };
+  // A full grant with Approve can answer. The Run receiver checks which Account owns the Run.
+  if (input.spec.id === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && canCredentialAnswerDetachedRunV1(input.grant)) return { ok: true };
   if (input.grant && (TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS as readonly string[]).includes(input.spec.id)
     && evaluateApiTokenGrantV1({ grant: { ...input.grant, targets: null }, actionId: input.spec.id }).ok) return { ok: true };
   return { ok: false, errorCode: 'present_user_required' };

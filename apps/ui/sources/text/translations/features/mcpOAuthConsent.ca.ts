@@ -24,6 +24,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     limited: { title: "Limitat", description: "Només les accions, sessions i models que triïs." },
     profiles: { notOwnerExclusive: "Altres persones poden editar aquest preajust o ja l’han editat.", profileUnavailable: "El preajust no es pot utilitzar en aquesta connexió." },
     approveOn: "{app} les pot respondre a les teves sessions.",
+    approveOnWithBackgroundRuns: "{app} les pot respondre a les teves sessions i execucions en segon pla.",
     encryptedAccount: "Fins que no permetis el contingut xifrat, aquest assistent no podrà fer servir accions de connectors.",
     summaryApprove: "pot respondre sol·licituds de permís",
     summaryChoose: "tria’n les accions, sessions o models",

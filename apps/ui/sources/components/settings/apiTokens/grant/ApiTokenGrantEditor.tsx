@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { isApiTokenGrantRestrictedV1, readApiTokenDeployChoiceV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { hasApiTokenGrantLimitsV1, readApiTokenDeployChoiceV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { ActionPicker, ActionPickerFact } from '@/components/settings/actions/picker/ActionPicker';
 import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
@@ -401,7 +401,7 @@ export const ApiTokenGrantApproveRow = React.memo(function ApiTokenGrantApproveR
     announceChange?: boolean;
 }>) {
     // Only a token without limits answers background Runs (`resolveCredentialActionAdmissionV1`).
-    const onDescription = props.onDescription ?? (isApiTokenGrantRestrictedV1(props.value)
+    const onDescription = props.onDescription ?? (hasApiTokenGrantLimitsV1(props.value)
         ? t('settingsApiTokens.grant.approve.on')
         : t('settingsApiTokens.grant.approve.onWithBackgroundRuns'));
     return (

@@ -144,10 +144,12 @@ describe('a key’s record', () => {
     it.each([
         ['without limits', {}, 'apiTokenRecord.itAnswersDetailWithBackgroundRuns'],
         ['with limits', { targets: { sessions: [], machines: ['devbox'] } }, 'apiTokenRecord.itAnswersDetail'],
-    ] as const)('says where a key %s can answer', async (_kind, limits, detail) => {
-        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, approve: true, ...limits } as ApiTokenGrantV1);
-        expect(screen.findByTestId('settings-api-token-detail-approve')).not.toBeNull();
-        expect(screen.getTextContent().match(/apiTokenRecord\.itAnswersDetail\w*/g)).toEqual([detail]);
+        ['connected app with Full access and Approve', { oauth }, 'apiTokenRecord.itAnswersDetailWithBackgroundRuns'],
+        ['connected app with Limited access and Approve', { oauth, permissionModes: ['default'] }, 'apiTokenRecord.itAnswersDetail'],
+        ['connected app with Approve off', { oauth, approve: false }, 'apiTokenRecord.youAnswerDetail'],
+    ] as const)('explains who can answer for a credential %s', async (_kind, grant, detail) => {
+        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, approve: true, ...grant } as ApiTokenGrantV1);
+        expect(screen.getTextContent().match(/apiTokenRecord\.(?:itAnswersDetail|youAnswerDetail)\w*/g)).toEqual([detail]);
     });
 
     it('names a limited key’s Actions and shows a key’s own facts instead of a connection’s', async () => {

@@ -30,6 +30,7 @@ export type McpOAuthConsentCopy = Readonly<{
     /** Why the Home won't let a saved profile decide for this connection. */
     profiles: Readonly<{ notOwnerExclusive: string; profileUnavailable: string }>;
     approveOn: string;
+    approveOnWithBackgroundRuns: string;
     /** The one line beside Connect that restates the answer while the choices are scrolled away (lab r5 `a-phone-summary`). */
     summaryApprove: string;
     summaryChoose: string;
@@ -75,6 +76,7 @@ export function createMcpOAuthConsentTranslations(copy: McpOAuthConsentCopy) {
             accessLabel: app(copy.accessLabel),
             stepTitle: app(copy.stepTitle),
             approveOn: app(copy.approveOn),
+            approveOnWithBackgroundRuns: app(copy.approveOnWithBackgroundRuns),
             connect: app(copy.connect),
             refusals: { ...copy.refusals, chooseAccess: app(copy.refusals.chooseAccess), other: home(copy.refusals.other) },
             problems: {

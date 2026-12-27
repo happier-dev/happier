@@ -24,6 +24,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     limited: { title: "Ograniczony", description: "Tylko wybrane działania, sesje i modele." },
     profiles: { notOwnerExclusive: "Inne osoby mogą edytować to ustawienie wstępne lub już go edytowały.", profileUnavailable: "To ustawienie wstępne jest niedostępne dla tego połączenia." },
     approveOn: "{app} może na nie odpowiadać w Twoich sesjach.",
+    approveOnWithBackgroundRuns: "{app} może na nie odpowiadać w Twoich sesjach i uruchomieniach w tle.",
     encryptedAccount: "Dopóki nie zezwolisz na zaszyfrowane treści, ten asystent nie może używać akcji wtyczek.",
     summaryApprove: "może odpowiadać na prośby o uprawnienia",
     summaryChoose: "wybierz działania, sesje lub modele",

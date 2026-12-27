@@ -13,13 +13,14 @@ import { isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveTokenStartContext } from '../tokenStartContext';
-import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
 import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { cancelExecutionRunStream, ensureExecutionRun, ensureOrStartExecutionRun, executeExecutionRunAction, getExecutionRun, listExecutionRuns, readExecutionRunStream, startExecutionRun, startExecutionRunStream, stopExecutionRun, waitForExecutionRun } from '@/session/services/executionRuns';
@@ -497,7 +498,22 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         const hasRequesterCustody = binding?.machineId === direct.machineId
           && binding.installationId === params.externalActionMachineInstallationId;
         const hasWorkflowCustody = opts?.workflowRunId && direct.workflowRunId === opts.workflowRunId;
-        const localActionContext = hasRequesterCustody || hasWorkflowCustody
+        // Carry the verified requester for these admitted Run calls. A native permission reply also reads its Run.
+        const requesterActionId = method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST ? EXECUTION_RUN_LIST_ACTION_ID_V1
+          : method === SESSION_RPC_METHODS.EXECUTION_RUN_GET ? EXECUTION_RUN_GET_ACTION_ID_V1
+          : method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT ? EXECUTION_RUN_WAIT_ACTION_ID_V1
+          : method === RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND ? EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
+          : undefined;
+        const oauthAuthorization = requesterActionId && opts?.externalActionCredential?.grant.oauth
+          ? readRetainedVerifiedExternalActionRequester(opts.externalActionExecutionAuthorization)?.authorization
+          : undefined;
+        const oauthBinding = oauthAuthorization?.binding;
+        const admittedOAuthRequester = oauthBinding && oauthBinding.machineId === direct.machineId
+          && oauthBinding.installationId === params.externalActionMachineInstallationId
+          && (oauthBinding.actionId === requesterActionId
+            || (requesterActionId === EXECUTION_RUN_GET_ACTION_ID_V1 && oauthBinding.actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1))
+          ? oauthAuthorization : undefined;
+        const localActionContext = hasRequesterCustody || hasWorkflowCustody || admittedOAuthRequester
           ? projectExecutionRunContext(opts) : await admitExecutionRunContext(opts);
         // A Workflow caller's contextual Session is its accepted origin; it travels with that Run's identity.
         const workflowOriginSessionId = isStart && sessionId === null && opts?.workflowRunId
@@ -520,7 +536,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           ...(opts?.signal ? { signal: opts.signal } : {}),
           ...(ownAdmission ? { rpcContext: { callerAuthority: 'account_automation', machineAdmission: ownAdmission,
             ...(ownRequester ? { requesterSessionBootstrap: ownRequester.bootstrap,
-              verifyMachineAdmissionCurrent: ownRequester.bootstrap.isCurrent } : {}) } } : params.requesterSessionBootstrap
+              verifyMachineAdmissionCurrent: ownRequester.bootstrap.isCurrent } : {}) } } : admittedOAuthRequester
+            ? { rpcContext: { callerInputAuthorization: admittedOAuthRequester } } : params.requesterSessionBootstrap
             ? { rpcContext: { requesterSessionBootstrap: params.requesterSessionBootstrap } }
             : {}),
           localActionContext: {
