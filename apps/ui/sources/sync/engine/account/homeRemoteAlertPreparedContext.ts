@@ -265,6 +265,10 @@ subscribeLocalAttentionSettingsMutations(() => {
     clearActivityNotificationContext();
 });
 
-subscribeAccountEncryptionModeCacheInvalidation(() => {
-    clearActivityNotificationContext();
+subscribeAccountEncryptionModeCacheInvalidation(({ home }) => {
+    if (home) {
+        persistHomeRemoteAlertPreparedContext({ kind: 'remove_home', serverId: home.profileId });
+    } else {
+        clearActivityNotificationContext();
+    }
 });
