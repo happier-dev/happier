@@ -3524,7 +3524,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     { definitionId: 'beta', failure: null },
     { definitionId: 'claude-action', failure: null },
     { definitionId: 'claude-ui', failure: null },
-    { definitionId: 'alpha', failure: null, ordinaryPlacement: 'unassociated' },
+    { definitionId: 'alpha', failure: null, ordinaryPlacement: 'unassociated', withdrawCatalog: true },
     { definitionId: 'alpha', failure: null, ordinaryPlacement: 'associated' },
     { definitionId: 'alpha', failure: null, ordinaryPlacement: 'associated', secretPrecedence: 'project' },
     { definitionId: 'alpha', failure: null, ordinaryPlacement: 'associated', secretPrecedence: 'profile' },
@@ -3533,8 +3533,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
     { definitionId: 'alpha', failure: 'custody_mismatch' },
     { definitionId: 'alpha', failure: 'authority_refusal' },
     { definitionId: 'alpha', failure: null, earlyExit: true },
-  ] as const)('carries qualified $definitionId runner preparation through the real daemon route ($failure, $ordinaryPlacement; secret precedence: $secretPrecedence; early exit: $earlyExit)', async scenario => {
+  ] as const)('carries qualified $definitionId runner preparation through the real daemon route ($failure, $ordinaryPlacement; secret precedence: $secretPrecedence; early exit: $earlyExit; withdraw catalog: $withdrawCatalog)', async scenario => {
     const { definitionId, failure } = scenario;
+    let catalogWithdrawn = false;
     const lifecycleCase = 'earlyExit' in scenario;
     const earlyExit = lifecycleCase && scenario.earlyExit;
     const ordinaryPlacement = 'ordinaryPlacement' in scenario ? scenario.ordinaryPlacement : undefined;
@@ -3796,6 +3797,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
                 name: source, kind: 'token', revision: 1, materialStatus: 'ready',
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } })) }));
         }
+        if (catalogWithdrawn && path === '/v1/account/entity-rows/acp') {
+          throw new Error('Home ACP catalog unavailable after daemon admission');
+        }
         const catalog = readFixtureCatalogResponse(path);
         if (catalog) return catalog;
         if (path === '/v1/auth/ping') return homeResponse({ ok: true });
@@ -4030,6 +4034,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
                 } finally { lifetime.abort(); await source.retire?.(); }
                 return;
               }
+              if ('withdrawCatalog' in scenario) {
+                catalogWithdrawn = true;
+                const current = getActiveAccountSettingsSnapshot();
+                if (current) setActiveAccountSettingsSnapshot({ ...current, acpCatalog: { status: 'unavailable', reason: 'unreachable' } });
+              }
               runnerPublicationCurrent = pluginReloadController.isRuntimeRegistryCurrent(runtime.registry);
               const handler = await requireCatalogEntry(command).getCliCommandHandler!();
               fatal.mockClear();
@@ -4109,7 +4118,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
               bindings: { TOKEN: { ref: secretRef('invocation'), revision: 1 } } } } : {}),
             ...(builtInClaude ? { environmentVariables: spawnInput.options.environmentVariables } : {}),
           }), { surface: definitionId === 'claude-ui' ? 'rpc' : 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
-          expect(action, JSON.stringify(action)).toMatchObject({ ok: true });
+          expect(action, JSON.stringify({ action, runnerFailure: runnerFailure instanceof Error
+            ? runnerFailure.stack : runnerFailure, daemonServiceObservations })).toMatchObject({ ok: true });
           expect(result, JSON.stringify(action)).toBeDefined();
         }
         await runnerCompletion;

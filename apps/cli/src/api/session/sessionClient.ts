@@ -69,7 +69,7 @@ import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActi
 import { createHash, randomUUID } from 'node:crypto'
 import {
     createSessionActionConfirmationAdapter,
-    retireRecoveredSessionActionConfirmations,
+    createSessionActionConfirmationRecovery,
     type SessionActionConfirmationRuntimeBinding,
 } from '@/session/actions/approvals/sessionActionConfirmation';
 import { EventEmitter } from 'node:events'
@@ -896,7 +896,7 @@ export class ApiSessionClient extends EventEmitter {
     /** Existing native runtime accessor installed by applyRunnerMcpSessionContext. */
     declare getBackendTarget?: import('@/mcp/startHappyServer').HappyMcpSessionClient['getBackendTarget'];
     private sessionActionConfirmationAdapter: ReturnType<typeof createSessionActionConfirmationAdapter> | null = null;
-    private sessionActionConfirmationRecovery: Promise<void> | null = null;
+    private sessionActionConfirmationRecovery: (() => Promise<void>) | null = null;
     private archivedAt: number | null | undefined;
     private disposeSessionFollowWakeReceiver: (() => void) | null = null;
     private releaseAccountWakeConsumer: (() => void) | null = null;
@@ -1136,7 +1136,6 @@ export class ApiSessionClient extends EventEmitter {
         request: Parameters<ReturnType<typeof createSessionActionConfirmationAdapter>['confirm']>[0],
         binding: SessionActionConfirmationRuntimeBinding | null,
     ) {
-        await this.sessionActionConfirmationRecovery;
         const adapter = this.initializeSessionActionConfirmation();
         return adapter ? await adapter.confirm(request, binding) : null;
     }
@@ -1151,6 +1150,7 @@ export class ApiSessionClient extends EventEmitter {
             store,
             sessionSignal: this.terminalPendingSettlementOperationAbortController.signal,
             getAuthenticatedAccountId: () => this.getAuthenticatedAccountId(),
+            recover: this.sessionActionConfirmationRecovery ?? undefined,
         });
         return this.sessionActionConfirmationAdapter;
     }
@@ -2688,12 +2688,7 @@ export class ApiSessionClient extends EventEmitter {
     private recoverSessionActionConfirmations(store: AgentStateRequestStore | null): void {
         // Recovered requests have no in-process Action continuation.
         if (!store?.listOutstandingRequests().some((request) => request.source === HAPPIER_ACTION_REQUEST_SOURCE)) return;
-        this.sessionActionConfirmationRecovery = retireRecoveredSessionActionConfirmations(store);
-        void this.sessionActionConfirmationRecovery.catch((error) => {
-            logger.debug('[API] Failed to retire recovered Action confirmations', {
-                error: serializeAxiosErrorForLog(error),
-            });
-        });
+        this.sessionActionConfirmationRecovery = createSessionActionConfirmationRecovery(store);
     }
 
     /** The Account socket already pushes identity changes; snapshot reads share its one fresh read. */
@@ -6515,8 +6510,12 @@ export class ApiSessionClient extends EventEmitter {
             const disposeSessionFollowWakeReceiver = this.disposeSessionFollowWakeReceiver;
             this.disposeSessionFollowWakeReceiver = null;
             disposeSessionFollowWakeReceiver?.();
-            await this.sessionActionConfirmationRecovery;
-            await this.sessionActionConfirmationAdapter?.dispose();
+            const retireActionConfirmations = this.sessionActionConfirmationAdapter
+                ? this.sessionActionConfirmationAdapter.dispose()
+                : this.sessionActionConfirmationRecovery?.();
+            await retireActionConfirmations?.catch(error => {
+                logger.debug('[API] Failed to close Action confirmations', { error: serializeAxiosErrorForLog(error) });
+            });
             this.agentStateResponseTargetDispatcher.dispose();
             this.committedUserMessageSeqTracker.clear();
             this.executionRunPendingTargetListeners.clear();

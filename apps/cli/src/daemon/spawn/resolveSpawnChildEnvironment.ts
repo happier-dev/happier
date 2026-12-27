@@ -31,6 +31,7 @@ import {
 } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import {
   HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
+  HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY,
   serializeSessionConnectedServicesBindingsForEnv,
 } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import {
@@ -1080,6 +1081,9 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   );
   if (connectedServicesBindingsJson) {
     extraEnvForChild[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] = connectedServicesBindingsJson;
+    if (params.options.connectedServicesUpdatedAt !== undefined) {
+      extraEnvForChild[HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY] = String(params.options.connectedServicesUpdatedAt);
+    }
   }
   const connectedServiceMaterializationIdentityJson =
     serializeSessionConnectedServiceMaterializationIdentityForEnv(
