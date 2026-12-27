@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
+import * as React from 'react';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -11,22 +11,22 @@ export function useApiTokenExpiryRefresh(
     tokens: readonly ApiTokenSettingsToken[],
     active: boolean,
     controller: ApiTokenSettingsController,
-    setPendingExpiry?: Dispatch<SetStateAction<string | null>>,
 ): number {
+    const [pendingNowMs, setPendingNowMs] = React.useState<number | null>(null);
     const onTick = useEventCallback((previousNowMs: number, nowMs: number) => {
-        const expiresAt = tokens.find(token => {
+        const crossedExpiry = tokens.some(token => {
             if (token.expiresAt === null) return false;
             const expiryMs = Date.parse(token.expiresAt);
             return previousNowMs < expiryMs && expiryMs <= nowMs;
-        })?.expiresAt;
-        if (!expiresAt) return;
+        });
+        if (!crossedExpiry) return;
 
-        setPendingExpiry?.(expiresAt);
-        const refresh = controller.refreshAfterChange();
-        fireAndForget(setPendingExpiry
-            ? refresh.finally(() => setPendingExpiry(pending => pending === expiresAt ? null : pending))
-            : refresh, { tag: 'ApiTokenExpiryRefresh' });
+        setPendingNowMs(previousNowMs);
+        fireAndForget(controller.refreshAfterChange().finally(() => {
+            setPendingNowMs(pending => pending === previousNowMs ? null : pending);
+        }), { tag: 'ApiTokenExpiryRefresh' });
     });
 
-    return useApiTokenSettingsClock(tokens, active, onTick);
+    const nowMs = useApiTokenSettingsClock(tokens, active, onTick);
+    return pendingNowMs ?? nowMs;
 }

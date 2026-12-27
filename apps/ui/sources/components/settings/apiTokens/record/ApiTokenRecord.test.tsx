@@ -204,6 +204,7 @@ describe('a key’s record', () => {
             expect(screen.findByTestId('settings-api-token-detail-expired')).toBeNull();
             expect(screen.findByTestId('settings-api-token-detail-reconnect')).toBeNull();
             await vi.waitFor(() => expect(reads()).toHaveLength(2));
+            if (surface !== 'detail') expect(status()).not.toBe('settingsApiTokens.status.expired');
             refreshReply.resolve();
             vi.useRealTimers();
             await vi.waitFor(() => expect(home.controller.getState().tokens[0]?.expiresAt)
@@ -216,8 +217,7 @@ describe('a key’s record', () => {
                     day: 'numeric', month: 'short', year: 'numeric',
                 }));
             }
-            if (surface === 'rail-and-detail') expect([2, 3]).toContain(reads().length);
-            else expect(reads()).toHaveLength(2);
+            expect(reads()).toHaveLength(2);
         } finally {
             refreshReply.resolve();
             vi.useRealTimers();

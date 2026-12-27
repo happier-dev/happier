@@ -12,7 +12,6 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { t } from '@/text';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -20,10 +19,9 @@ import { ApiTokenRow } from '../ApiTokenRow';
 import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
 import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from '../grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from '../useApiTokenOperations';
-import { useApiTokenExpiryRefresh } from '../useApiTokenExpiryRefresh';
 import { useApiTokenSettingsControllerState } from '../useApiTokenSettingsControllerState';
 import { API_TOKENS_CONNECT_PATH, apiTokenRowHref, resolveSelectedApiTokenId } from './apiTokensCollection';
-import { useApiTokenSettingsScopeController } from './ApiTokenSettingsScope';
+import { useApiTokenSettingsNow, useApiTokenSettingsScopeController } from './ApiTokenSettingsScope';
 
 /**
  * The API tokens rail beside a token's detail: Connect an assistant, then every root token with its access line, "+" to create
@@ -40,7 +38,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
     const selectedId = resolveSelectedApiTokenId(pathname);
     const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
     const profileNameOf = useApiTokenGrantProfileNames(state.tokens.map(token => token.grant));
-    const nowMs = useApiTokenExpiryRefresh(state.tokens, useHostActivelyViewed(), controller);
+    const nowMs = useApiTokenSettingsNow();
     const operations = useApiTokenOperations(controller);
     const busy = state.phase === 'loading' || state.createPending || state.operation !== null;
 

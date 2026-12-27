@@ -21,13 +21,12 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 
 import { apiTokenDisplayName, buildApiTokenRowPresentation, resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
 import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 import { API_TOKENS_COLLECTION_ROOT, API_TOKENS_CONNECT_PATH, apiTokenEmbedDetailPath } from './collection/apiTokensCollection';
-import { useApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
+import { useApiTokenSettingsNow, useApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
 import { useApiTokenOperations } from './useApiTokenOperations';
 import { readApiTokenGrantComputerReach } from './grant/apiTokenGrantComputerReach';
 import { EncryptedContentRow, readEncryptedContentConsentConnection } from './encryptedContent/EncryptedContentRow';
@@ -35,7 +34,6 @@ import { useEncryptedContentConsentWrite } from './encryptedContent/useEncrypted
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { useApiTokenExpiryRefresh } from './useApiTokenExpiryRefresh';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 
 type RouteParam = string | string[] | undefined;
@@ -97,9 +95,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     const operations = useApiTokenOperations(controller);
     const token = props.token;
     const grant = token.grant;
-    const active = useHostActivelyViewed();
-    const [pendingExpiry, setPendingExpiry] = React.useState<string | null>(null);
-    const nowMs = useApiTokenExpiryRefresh([token], active, controller, setPendingExpiry);
+    const nowMs = useApiTokenSettingsNow();
     const presentation = buildApiTokenRowPresentation({ token, nowMs });
     const busy = state.operation !== null || state.createPending || state.accessEdit?.pending === true;
 
@@ -110,7 +106,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     }, [operations, router, token]);
 
     const connection = grant.oauth ?? null;
-    const expired = presentation.status === 'expired' && token.expiresAt !== pendingExpiry;
+    const expired = presentation.status === 'expired';
     const expiry = token.expiresAt === null ? null : formatInstant(token.expiresAt);
     const serverId = useActiveServerAccountScope()?.serverId ?? '';
     const home = resolveHomeSentenceLabel(serverId ? getServerProfileById(serverId) : null, serverId);

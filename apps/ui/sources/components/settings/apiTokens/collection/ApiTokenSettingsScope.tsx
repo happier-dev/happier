@@ -6,6 +6,7 @@ import { ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/pro
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import {
     API_TOKEN_CREATE_RESUME_CLEARED_PARAMS,
@@ -14,8 +15,10 @@ import {
 } from '../apiTokenCreateResume';
 import { createApiTokenSettingsController, type ApiTokenSettingsController } from '../apiTokenSettingsController';
 import { showApiTokenCreateModal } from '../showApiTokenCreateModal';
+import { useApiTokenExpiryRefresh } from '../useApiTokenExpiryRefresh';
 
 const ApiTokenSettingsControllerContext = React.createContext<ApiTokenSettingsController | null>(null);
+const ApiTokenSettingsNowContext = React.createContext<number | null>(null);
 
 /**
  * One API token controller for the whole collection: the rail, the list page and every token detail
@@ -30,6 +33,9 @@ export const ApiTokenSettingsScope = React.memo(function ApiTokenSettingsScope(p
     const ownedRef = React.useRef<ApiTokenSettingsController | null>(null);
     if (!props.controller && !ownedRef.current) ownedRef.current = createApiTokenSettingsController();
     const controller = props.controller ?? ownedRef.current!;
+    const readTokens = React.useCallback(() => controller.getState().tokens, [controller]);
+    const tokens = React.useSyncExternalStore(controller.subscribe, readTokens, readTokens);
+    const nowMs = useApiTokenExpiryRefresh(tokens, useHostActivelyViewed(), controller);
     const activeServerAccountScope = useActiveServerAccountScope();
 
     React.useEffect(() => {
@@ -54,7 +60,9 @@ export const ApiTokenSettingsScope = React.memo(function ApiTokenSettingsScope(p
 
     return (
         <ApiTokenSettingsControllerContext.Provider value={controller}>
-            {props.children}
+            <ApiTokenSettingsNowContext.Provider value={nowMs}>
+                {props.children}
+            </ApiTokenSettingsNowContext.Provider>
         </ApiTokenSettingsControllerContext.Provider>
     );
 });
@@ -64,6 +72,12 @@ export function useApiTokenSettingsScopeController(): ApiTokenSettingsController
     const controller = React.useContext(ApiTokenSettingsControllerContext);
     if (!controller) throw new Error('useApiTokenSettingsScopeController requires ApiTokenSettingsScope');
     return controller;
+}
+
+export function useApiTokenSettingsNow(): number {
+    const nowMs = React.useContext(ApiTokenSettingsNowContext);
+    if (nowMs === null) throw new Error('useApiTokenSettingsNow requires ApiTokenSettingsScope');
+    return nowMs;
 }
 
 /** The enclosing collection's controller, or null for a page mounted on its own. */

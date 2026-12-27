@@ -21,7 +21,6 @@ import { StepTransitionFrame } from '@/components/ui/motion';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 
 import type { ApiTokenSettingsController, ApiTokenSettingsErrorCode, ApiTokenSettingsToken } from './apiTokenSettingsController';
@@ -31,10 +30,9 @@ import {
 } from './apiTokenSettingsPresentation';
 import { ApiTokenRow } from './ApiTokenRow';
 import { API_TOKENS_CONNECT_PATH, apiTokenRowHref } from './collection/apiTokensCollection';
-import { ApiTokenSettingsScope, useOptionalApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
+import { ApiTokenSettingsScope, useApiTokenSettingsNow, useOptionalApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
 import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from './grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from './useApiTokenOperations';
-import { useApiTokenExpiryRefresh } from './useApiTokenExpiryRefresh';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
@@ -156,7 +154,6 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     const state = useApiTokenSettingsControllerState(controller);
     const selection = useApiTokenListSelection(state.tokens);
     const presentation = resolveApiTokenListPresentation(state);
-    const hostActivelyViewed = useHostActivelyViewed();
     const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
     const profileNameOf = useApiTokenGrantProfileNames(state.tokens.map(token => token.grant));
     const operations = useApiTokenOperations(controller);
@@ -164,7 +161,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     const showsTokenList = presentation === 'list' || presentation === 'listWithRetry';
     const showsEmptyState = presentation === 'empty' || presentation === 'emptyWithRetry';
     const showsRefreshRetry = presentation === 'listWithRetry' || presentation === 'emptyWithRetry';
-    const nowMs = useApiTokenExpiryRefresh(state.tokens, hostActivelyViewed && showsTokenList, controller);
+    const nowMs = useApiTokenSettingsNow();
     const actionsPending = state.phase === 'loading'
         || state.isRefreshing
         || state.createPending
