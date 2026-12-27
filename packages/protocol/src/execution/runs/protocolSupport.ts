@@ -1,6 +1,18 @@
+import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import type { ExecutionRunProtocolV2Requirement } from '../../actions/executor/types.js';
 import { parseCapabilityProtocol } from '../../capabilities/index.js';
-import { isRpcMethodNotFoundError, isRpcMethodNotFoundResult, RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { MachineAvailabilityDiagnosticV1Schema } from '../../machines/machineAccessV1.js';
+import { isRpcMachineAdmissionUnavailable, isRpcMethodNotFoundError, isRpcMethodNotFoundResult, RPC_ERROR_CODES } from '../../rpc/errors.js';
+
+/** Project Home's Machine admission result into the Run command's public failure. */
+export function projectExecutionRunMachineAdmissionFailure<T extends ActionExecuteFailure>(
+  failure: T,
+): Omit<T, 'errorCode' | 'error'> & Pick<ActionExecuteFailure, 'errorCode' | 'error'> {
+  const unavailableAtHome = failure.errorCode === 'target_unavailable'
+    && MachineAvailabilityDiagnosticV1Schema.safeParse(failure.details).data?.reason === 'machine_offline';
+  if (!unavailableAtHome && !isRpcMachineAdmissionUnavailable(failure.errorCode, failure.failureCause)) return failure;
+  return { ...failure, errorCode: 'execution_run_target_unavailable', error: 'Machine offline' };
+}
 
 export const EXECUTION_RUN_CAPABILITY_ID: 'tool.executionRuns' = 'tool.executionRuns';
 

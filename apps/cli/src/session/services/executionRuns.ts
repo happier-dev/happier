@@ -1,10 +1,11 @@
-import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
+import { projectExecutionRunMachineAdmissionFailure, readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunListResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { ActionFailureCauseV1Schema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -441,7 +442,8 @@ function normalizeExecutionRunFailureDetails(
 }
 
 function projectExecutionRunStartRpcRefusal(failure: ActionExecuteFailure): ExecutionRunServiceFailure {
-    const { errorCode: code, error: message, details, requestId, failureCause, effectAttempted } = failure;
+    const { errorCode: code, error: message, details, requestId, failureCause, effectAttempted } =
+        projectExecutionRunMachineAdmissionFailure(failure);
     return {
         ok: false,
         code,
@@ -495,26 +497,20 @@ export function normalizeExecutionRunRpcPayload<T>(
 
     if (payload.ok === false) {
         const details = normalizeExecutionRunFailureDetails(payload.details, options.executionRunStart === true);
-        // The runner's typed refusal passes through unchanged, as a confirmed forbidden reply does above.
-        const failureCause = ActionFailureCauseV1Schema.safeParse(payload.failureCause);
-        return {
-            ok: false,
-            code:
-                typeof payload.errorCode === 'string' && payload.errorCode.trim().length > 0
-                    ? payload.errorCode
-                    : typeof payload.code === 'string' && payload.code.trim().length > 0
-                      ? payload.code
-                      : 'execution_run_failed',
-            ...(typeof payload.error === 'string' && payload.error.trim().length > 0
-                ? { message: payload.error }
-                : typeof payload.message === 'string' && payload.message.trim().length > 0
-                  ? { message: payload.message }
-                  : {}),
+        const failureCause = ActionFailureCauseV1Schema.safeParse(payload.failureCause).data;
+        const errorCode = typeof payload.errorCode === 'string' && payload.errorCode.trim().length > 0
+            ? payload.errorCode
+            : typeof payload.code === 'string' && payload.code.trim().length > 0 ? payload.code : 'execution_run_failed';
+        const message = typeof payload.error === 'string' && payload.error.trim().length > 0
+            ? payload.error : typeof payload.message === 'string' && payload.message.trim().length > 0 ? payload.message : undefined;
+        const { errorCode: code, error, ...failure } = projectExecutionRunMachineAdmissionFailure({
+            ok: false, errorCode, error: message ?? errorCode,
             ...(details ? { details } : {}),
             ...(typeof payload.requestId === 'string' ? { requestId: payload.requestId } : {}),
-            ...(failureCause.success ? { failureCause: failureCause.data } : {}),
+            ...(failureCause ? { failureCause } : {}),
             ...(typeof payload.effectAttempted === 'boolean' ? { effectAttempted: payload.effectAttempted } : {}),
-        };
+        });
+        return { ...failure, code, ...(message !== undefined || code !== errorCode ? { message: error } : {}) };
     }
 
     if (Object.prototype.hasOwnProperty.call(payload, 'data')) {
@@ -1032,6 +1028,9 @@ export async function waitForExecutionRun(
                     request, timeoutMs: null, reattachOnReconnect });
         } catch (error) {
             signal?.throwIfAborted();
+            if ('machineId' in observedParams && readRpcErrorCode(error) === RPC_ERROR_CODES.FORBIDDEN) {
+                return normalizeExecutionRunRpcPayload({ ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.wait') });
+            }
             const fallbackCode = classifyExecutionRunRpcFallback(error);
             if (!fallbackCode) throw error;
             if ((params.condition && params.condition !== 'terminal') || params.onSnapshot) return { ok: false, code: fallbackCode };

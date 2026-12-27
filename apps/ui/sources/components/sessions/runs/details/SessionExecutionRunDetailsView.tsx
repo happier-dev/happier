@@ -408,7 +408,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         if (!isCurrentRequest()) return;
         if (result.ok === false) {
             if (props.sessionId === null) {
-                if (retainedDraftAddressRef.current === runAddressKey) return;
+                // An unavailable refresh leaves the open Run and its controls in place.
+                if (retainedDraftAddressRef.current === runAddressKey || (
+                    loadedRunAddressRef.current === runAddressKey && result.errorCode === 'execution_run_target_unavailable'
+                )) return;
                 loadedRunAddressRef.current = null;
                 setState(result.errorCode === 'execution_run_not_found' ? { status: 'gone' }
                     : { status: 'error', error: String(result.error ?? t('runs.runDetails.failedToLoad')) });

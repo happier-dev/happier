@@ -825,6 +825,7 @@ describe('session resume and fork routing through the Home and Account boundary'
         if (kind === 'describe') {
             expect(result).toEqual({ supported: false, reason: 'error', error: {
                 name: 'RpcError', rpcErrorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
+                failureCause: expect.objectContaining({ phase: 'dispatch' }),
             } });
         } else {
             const { SessionForkRpcResultSchema } = await import('@happier-dev/protocol/sessions/fork');

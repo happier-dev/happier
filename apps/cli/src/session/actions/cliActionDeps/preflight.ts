@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_CAPABILITY_ID, readExecutionRunProtocolV2Support,
+import { EXECUTION_RUN_CAPABILITY_ID, projectExecutionRunMachineAdmissionFailure, readExecutionRunProtocolV2Support,
   type ExecutionRunCapabilityObservation } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import type { CapabilitiesDescribeRequest } from '@happier-dev/protocol/capabilities';
 import { parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1,
@@ -71,7 +71,9 @@ export async function describeExecutionRunProtocolV2(
   if (observation.supported) return support;
   const errorCode = support.errorCode === 'execution_run_target_unavailable' && refusalCode
     ? refusalCode : support.errorCode;
-  return { ok: false, errorCode, error: answered?.errorCode === errorCode ? answered.error : errorCode,
+  return projectExecutionRunMachineAdmissionFailure({
+    ok: false, errorCode, error: answered?.errorCode === errorCode ? answered.error : errorCode,
     failureCause,
-    details: { executionRunPreflight: { phase: 'capabilities.describe', cause: { code: causeCode } } } };
+    details: { executionRunPreflight: { phase: 'capabilities.describe', cause: { code: causeCode } } },
+  });
 }

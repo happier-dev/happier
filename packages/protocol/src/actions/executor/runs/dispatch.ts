@@ -22,6 +22,7 @@ import type { CoreInvocation, PreparedCoreAdmission } from '../coreInvocation.js
 import type { ActionId } from '../../actionIds.js';
 import { readOfferedPermissionFollowUp, completeOfferedPermissionChoice } from '../session/controls.js';
 import { projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
+import { RPC_ERROR_CODES } from '../../../rpc/errors.js';
 
 
 
@@ -660,9 +661,16 @@ export async function dispatchRunsDispatch2(inv: Pick<CoreInvocation, 'actionId'
               ...(data.condition ? { condition: ExecutionRunWaitConditionSchema.parse(data.condition) } : {}),
               ...(data.after ? { after: ExecutionRunGetResponseSchema.parse(data.after) } : {}),
             }, { ...opts, ...(ctx.onWaitSnapshot ? { onSnapshot: ctx.onWaitSnapshot } : {}) });
+            // Keep the cause of a detached Machine refusal outside the code-only observation result.
+            const reply = readRecord(res);
+            const code = reply.errorCode ?? reply.code;
+            if (sessionId === null && reply.ok === false && reply.failureCause !== undefined
+                && (code === 'execution_run_target_unavailable' || code === RPC_ERROR_CODES.FORBIDDEN)) {
+              return completeExecutionRunRead(actionId, sessionId, res);
+            }
             const wait = parseExecutionRunWaitResult(res);
             if (wait.success) return { ok: true, result: wait.data };
-            if (readRecord(res).ok === true) {
+            if (reply.ok === true) {
               return {
                 ok: false,
                 errorCode: 'action_failed',

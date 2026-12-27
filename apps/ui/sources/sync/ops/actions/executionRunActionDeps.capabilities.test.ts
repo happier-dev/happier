@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionRunProtocolV2Requirement } from '@happier-dev/protocol/actions/executor/types';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { machineCapabilitiesDescribe } from '@/sync/ops/capabilities';
 import { ServerFetchAbortedForServerSwitchError } from '@/sync/http/client';
@@ -32,6 +33,19 @@ describe('UI execution-run preflight through real capability observation', () =>
             { targetMachineId: 'machine-1' })).toMatchObject({ ok: false, errorCode });
         expect(await detectDetachedExecutionRunSupport({ machineId: 'machine-1' }))
             .toBe(errorCode === 'execution_run_protocol_unsupported' ? 'unsupported' : 'unknown');
+    });
+    it.each([
+        ['machine_unavailable', 'execution_run_target_unavailable'],
+        ['access_denied', RPC_ERROR_CODES.FORBIDDEN],
+    ])('carries a Machine admission cause through preflight and a Stop after preflight (%s)', async (reason, errorCode) => {
+        const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: reason, httpStatus: 403 };
+        rpc.mockRejectedValue(createRpcCallError({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN, failureCause }));
+        const deps = createUiExecutionRunActionDeps();
+        const opts = { targetMachineId: 'machine-1', surface: 'ui' } as const;
+        const expected = { ok: false, errorCode, failureCause };
+        const preflight = await deps.executionRunCheckProtocolV2(null, requirement, opts);
+        const stop = await deps.executionRunStop(null, { runId: 'run-1' }, opts);
+        expect({ preflight, stop }).toMatchObject({ preflight: expected, stop: expected });
     });
     it.each([
         undefined,

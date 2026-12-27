@@ -3,10 +3,10 @@
  */
 
 import { isPlainObject } from './_shared';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { RPC_METHODS, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpc';
-import { isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotFoundError, readMachineRpcFailureReply, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import {
     parseCapabilitiesDescribeResponse,
     parseCapabilitiesDetectResponse,
@@ -56,16 +56,21 @@ function capabilityReadAdmission(method: string, machineId: string, serverId: st
 type CapabilityProbeError = Readonly<{
     name?: string;
     rpcErrorCode?: string;
+    failureCause?: ActionFailureCauseV1;
     connectionPhase?: ScopedRpcSocketConnectionTimeoutError['connectionPhase'];
 }>;
 
 function describeCapabilityProbeError(error: unknown): CapabilityProbeError {
-    const rpcErrorCode = readRpcErrorCode(error);
+    const refusal = readActionFailureEnvelope(error);
+    const rpcErrorCode = readRpcErrorCode(error) ?? refusal?.errorCode;
+    const failureCause = error !== null && typeof error === 'object' && 'failureCause' in error
+        ? readActionFailureCauseV1(error.failureCause) : undefined;
     // Retain classification without transport messages, request configuration,
     // credentials or stacks. The pool alone identifies its connection phase.
     return {
         ...(error instanceof Error ? { name: error.name } : {}),
         ...(rpcErrorCode ? { rpcErrorCode } : {}),
+        ...(failureCause ? { failureCause } : {}),
         ...(error instanceof ScopedRpcSocketConnectionTimeoutError ? { connectionPhase: error.connectionPhase } : {}),
     };
 }
@@ -89,7 +94,9 @@ export async function machineCapabilitiesDescribe(
             readAdmission: capabilityReadAdmission(RPC_METHODS.CAPABILITIES_DESCRIBE, machineId, options?.serverId),
         });
         if (isRpcMethodNotFoundResult(result)) return { supported: false, reason: 'not-supported' };
-        if (isPlainObject(result) && typeof result.error === 'string') return { supported: false, reason: 'error' };
+        if (isPlainObject(result) && typeof result.error === 'string') {
+            return { supported: false, reason: 'error', error: describeCapabilityProbeError(readMachineRpcFailureReply(result) ?? result) };
+        }
         const parsed = parseCapabilitiesDescribeResponse(result);
         if (!parsed) return { supported: false, reason: 'error' };
         return { supported: true, response: parsed };

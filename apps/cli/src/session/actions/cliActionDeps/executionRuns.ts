@@ -36,8 +36,10 @@ import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/c
 import { isSessionMachineNotSharedV1, readSessionAccessProjectionRoleV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readBackgroundRunAccountsV1, selectRunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
+import { projectExecutionRunMachineAdmissionFailure, readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { describeExecutionRunProtocolV2 } from './preflight';
+import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { buildExecutionRunCallOptions } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -360,8 +362,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       || !readReviewRunRequestV1(actionId, input) && !startsSessionRunOnPersonsAccountV1(actionId, input)) return null;
     const sent = await host.dispatchOriginalAccountMachineAction({ actionId, machineId, input, context: opts.runtimeAccountContext,
       foreignTargetOnly: 'run_content', ...(opts.signal ? { signal: opts.signal } : {}) });
-    if (!sent || sent.ok || actionId !== 'execution.run.start') return sent && { result: sent.ok ? sent.result : sent };
-    return { result: { ...sent, details: withExecutionRunStartFailureDetails(sent.details,
+    if (!sent) return null;
+    if (sent.ok) return { result: sent.result };
+    const refusal = projectExecutionRunMachineAdmissionFailure(sent);
+    if (actionId !== 'execution.run.start') return { result: refusal };
+    return { result: { ...refusal, details: withExecutionRunStartFailureDetails(sent.details,
       sent.effectAttempted === false ? 'noRunCreated' : 'outcomeUnknown') } };
   };
 
@@ -567,14 +572,20 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       const unsupported = isPassiveRead ? readExecutionRunMissingMethodRefusal(error) : null;
       if (unsupported) return unsupported;
       const refusal = readActionFailureEnvelope(error);
-      if (refusal && !isStart) return refusal;
+      if (refusal && !isStart) return projectExecutionRunMachineAdmissionFailure(refusal);
       const { readMachineRpcRequestDisposition } = await import("@/session/transport/rpc/machineRpc");
       const requestDisposition = readMachineRpcRequestDisposition(error);
-      if (isStart && requestDisposition === 'notSent') {
-        const forbidden = readConfirmedRpcForbiddenFailure(error, requestDisposition);
-        if (forbidden) return { ...forbidden, details: withExecutionRunStartFailureDetails(forbidden.details, 'noRunCreated') };
+      const confirmed = isStart && requestDisposition === 'notSent'
+        ? readConfirmedRpcForbiddenFailure(error, requestDisposition) : null;
+      if (confirmed) {
+        return projectExecutionRunMachineAdmissionFailure({
+          ...confirmed, details: withExecutionRunStartFailureDetails(confirmed.details, 'noRunCreated'),
+        });
       }
-      if (refusal) return refusal;
+      if (refusal) return projectExecutionRunMachineAdmissionFailure(refusal);
+      if (readRpcErrorCode(error) === RPC_ERROR_CODES.FORBIDDEN) {
+        return projectExecutionRunMachineAdmissionFailure({ ok: false, ...normalizeActionExecutorThrownError(error, method) });
+      }
       const runCreation = requestDisposition === 'notSent'
         ? 'noRunCreated'
         : 'outcomeUnknown';
@@ -603,7 +614,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     // transport uncertainty handler and ahead of any successful Run schema.
     if (isStart) {
       const forbidden = readConfirmedRpcForbiddenFailure(result, 'handlerReply');
-      if (forbidden) return { ...forbidden, details: withExecutionRunStartFailureDetails(forbidden.details, 'noRunCreated') };
+      if (forbidden) return projectExecutionRunMachineAdmissionFailure({
+        ...forbidden, details: withExecutionRunStartFailureDetails(forbidden.details, 'noRunCreated'),
+      });
+    }
+    const refusal = readActionFailureEnvelope(result) ?? readConfirmedRpcForbiddenFailure(result, 'handlerReply');
+    if (refusal) {
+      const projected = projectExecutionRunMachineAdmissionFailure(refusal);
+      if (projected !== refusal) return projected;
     }
     return (isPassiveRead ? readExecutionRunMissingMethodRefusal(result) : null) ?? readMachineActionRpcResult(result);
   };

@@ -4,13 +4,14 @@ import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invoc
 import { describeExecutionRunTransportNextStep, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { machineCapabilitiesDescribe } from '@/sync/ops/capabilities';
-import { readExecutionRunProtocolV2Support } from '@happier-dev/protocol/execution/runs/protocolSupport';
+import { projectExecutionRunMachineAdmissionFailure, readExecutionRunProtocolV2Support } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import {
     isSessionRunHostAbsentFailure,
@@ -99,7 +100,7 @@ async function callDetachedExecutionRunRpc(
         const getRequest = method === SESSION_RPC_METHODS.EXECUTION_RUN_GET
             ? ExecutionRunGetRequestSchema.safeParse(request)
             : null;
-        return await machineRpcWithServerScope<unknown, unknown>({
+        const result = await machineRpcWithServerScope<unknown, unknown>({
             machineId,
             method,
             payload: request,
@@ -109,11 +110,17 @@ async function callDetachedExecutionRunRpc(
             ...(opts?.signal ? { signal: opts.signal } : {}),
             ...(opts?.onTransportIssued ? { onIssued: opts.onTransportIssued } : {}),
         });
+        const refusal = readActionFailureEnvelope(result) ?? readConfirmedRpcForbiddenFailure(result, 'handlerReply');
+        if (refusal) {
+            const projected = projectExecutionRunMachineAdmissionFailure(refusal);
+            if (projected !== refusal) return projected;
+        }
+        return result;
     } catch (error) {
-        return {
+        return projectExecutionRunMachineAdmissionFailure({
             ok: false,
             ...normalizeActionExecutorThrownError(error, 'execution.run.rpc', 'execution_run_target_unavailable'),
-        };
+        });
     }
 }
 
@@ -210,6 +217,11 @@ export function createUiExecutionRunActionDeps(
                 ...(opts.originSessionId ?? sessionId ? { defaultSessionId: opts.originSessionId ?? sessionId ?? undefined } : {}),
                 ...(opts.signal ? { signal: opts.signal } : {}),
             } });
+        const refusal = readActionFailureEnvelope(result);
+        if (refusal) {
+            const projected = projectExecutionRunMachineAdmissionFailure(refusal);
+            if (projected !== refusal) return actionId === 'execution.run.start' && !issued ? markRunStartNotIssued(projected) : projected;
+        }
         if (actionId === 'execution.run.start' && !issued) return markRunStartNotIssued(result);
         return result && typeof result === 'object' && 'ok' in result && result.ok === true && 'result' in result
             ? result.result : result;
@@ -242,7 +254,16 @@ export function createUiExecutionRunActionDeps(
                 },
             );
             const support = readExecutionRunProtocolV2Support(capability, requirement, opts?.signal);
-            if (!support.ok) return support;
+            if (!support.ok) {
+                if (support.errorCode === 'execution_run_target_unavailable'
+                    && !capability.supported && capability.error?.rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN) {
+                    return projectExecutionRunMachineAdmissionFailure({
+                        ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: RPC_ERROR_CODES.FORBIDDEN,
+                        failureCause: capability.error.failureCause,
+                    });
+                }
+                return support;
+            }
             return { ok: true as const, exactMachineId: machineId };
         }),
         executionRunStart: (sessionId, request, options) => withRunRequestSignal(options, async opts => {

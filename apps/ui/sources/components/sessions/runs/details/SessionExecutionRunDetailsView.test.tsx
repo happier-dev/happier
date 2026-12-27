@@ -809,6 +809,36 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             .every(request => request.targetId === 'm1')).toBe(true);
         expect(httpReads.filter(request => request.path.includes('/sessions/'))).toEqual([]);
     });
+    it.each([
+        { reason: 'machine_unavailable', message: 'errors.daemonUnavailableBody' },
+        { reason: 'access_denied', message: 'errors.permissionDenied' },
+    ])('shows $reason on the detached Run Stop and composer', async ({ reason, message }) => {
+        runState = liveRun();
+        const refusal = {
+            ok: false,
+            errorCode: 'RPC_FORBIDDEN',
+            error: 'Forbidden',
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: reason, httpStatus: 403 },
+        };
+        stopReply = async () => refusal;
+        sendReply = async () => refusal;
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+
+        await menu();
+        await screen.pressByTestIdAsync('session-run-details-stop');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(message));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(1);
+        expect(calls(RPC_METHODS.STOP_SESSION)).toHaveLength(0);
+
+        const input = screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => { input.props.onChangeText('Explain the next line'); });
+        await screen.pressByTestIdAsync('new-session-composer-send');
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', message));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1);
+        expect(readComposerText(screen.findByType(AgentInput))).toBe('Explain the next line');
+    });
+
     it('steers a busy Run from the App through Action and the runtime', async () => {
         const { ExecutionRunHostBridge } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge');
         const { startExecutionRun } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/startExecutionRun');
@@ -987,6 +1017,31 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(getCount()).toBe(3);
         expect(boundary.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET)
             .map(request => request.targetId)).toEqual(['m1', 'm1', 'm1']);
+    });
+
+    it('keeps an open detached Run and its draft when the computer goes offline during a refresh', async () => {
+        runState = liveRun();
+        const details = React.createRef<SessionExecutionRunDetailsViewHandle>();
+        screen = await renderScreen(<SessionExecutionRunDetailsView ref={details} sessionId={null} serverId={serverId}
+            runId="run_1" presentation="panel" workspace={{ machineId: 'm1' }} />);
+        await loaded();
+        const draft = 'Explain this part before moving on';
+        const input = screen.findAllByTestId('new-session-composer-input')
+            .find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => { input.props.onChangeText(draft); });
+
+        getReply = async () => ({
+            ok: false,
+            errorCode: 'RPC_FORBIDDEN',
+            error: 'Forbidden',
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 },
+        });
+        await act(async () => { await details.current!.reload(); });
+
+        expect(screen.findByTestId('session-run-details-load-error')).toBeNull();
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
+        await menu();
+        expect(screen.findByTestId('session-run-details-stop')).not.toBeNull();
     });
 
     it('keeps one waiting reply to a busy detached bounded Run pending past 30 seconds', async () => {

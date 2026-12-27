@@ -3,6 +3,7 @@ import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewAr
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { projectExecutionRunMachineAdmissionFailure } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { deliverExternalActionRequest } from './deliverExternalActionRequest';
 import { reportDefaultAccountUse, reportRequesterMachineUse } from './machine/requesterMachineNotice';
@@ -1411,7 +1412,9 @@ export function dispatchOriginalAccountAction(input: OriginalAccountActionInput 
 export function dispatchOriginalAccountAction(input: OriginalAccountActionInput): Promise<ActionExecuteResult>;
 export async function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'run_content' }>): Promise<ActionExecuteResult | null> {
   const prepared = await prepareOriginalAccountAction(input);
-  return prepared && 'deliver' in prepared ? await prepared.deliver() : prepared;
+  const result = prepared && 'deliver' in prepared ? await prepared.deliver() : prepared;
+  if (!result || result.ok || !requiresDetachedRunLaunchRequester(input.actionId, input.input)) return result;
+  return projectExecutionRunMachineAdmissionFailure(result);
 }
 
 /**

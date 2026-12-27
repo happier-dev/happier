@@ -1415,6 +1415,33 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     expect(post).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['offline', 'forbidden'] as const)('reports a detached Run launch when Home says %s', async refusal => {
+    const actionId = 'execution.run.start';
+    const requestId = 'detached-run-launch';
+    const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null };
+    const machine = { id: target.machineId, managedMachineRef: null, kind: 'persistent', active: true,
+      installationId: 'installation', revokedAt: null, replacedByMachineId: null,
+      access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+    vi.spyOn(axios, 'get').mockImplementation(async url => url.endsWith('/v1/account/encryption')
+      ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+      : url.endsWith(`/v1/machines/${machine.id}`) ? { status: 200, data: { machine } } : { status: 200, data: [machine] });
+    vi.spyOn(axios, 'post').mockImplementation(async url => {
+      expect(String(url)).toMatch(/\/v1\/actions\/execution\.run\.start(?:\/execution-authorization)?$/);
+      return refusal === 'offline' ? { status: 409, data: { error: 'invalid_request', code: 'target_unavailable',
+        requestId, diagnostic, failureCause } } : { status: 403, data: { error: 'credential_scope_denied', requestId, failureCause } };
+    });
+    const result = await executionAuthorizationOwner.dispatchOriginalAccountAction({ actionId,
+      input: { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+        directory: '/repo', instructions: 'Review the fixture.' },
+      requestId, target, credentials: { token: accountToken, encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: 'https://home.example', serverIdentityId: 'srv_bob_home' });
+    expect(result).toMatchObject(refusal === 'offline'
+      ? { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Machine offline', requestId, failureCause,
+        details: diagnostic }
+      : { ok: false, errorCode: 'credential_scope_denied', requestId, failureCause });
+  });
+
   it.each(['matching', 'installation', 'envelope'] as const)('uses the exact fresh local Home mint as admission (%s)', async reply => {
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/verify')) return { status: 403, data: { error: 'invalid_token', authorizationRefusal: 'verification_purpose' } };

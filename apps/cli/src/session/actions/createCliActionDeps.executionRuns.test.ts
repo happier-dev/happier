@@ -1,3 +1,6 @@
+import {
+  formatCliActionFailureText, normalizeActionExecuteResult, projectCliActionFailure,
+} from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
@@ -1294,6 +1297,60 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     expect(callMachineRpc.mock.calls.map(([request]) => ({ method: request.method, machineId: request.machineId })))
       .toEqual([{ method, machineId: 'machine-1' }]);
     expect(callSessionRpc).not.toHaveBeenCalled();
+  });
+
+  const unavailableRunStart = {
+    sessionId: null,
+    intent: 'delegate',
+    backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    instructions: 'Summarize the change.',
+    permissionMode: 'read_only',
+    retentionPolicy: 'ephemeral',
+    runClass: 'bounded',
+    ioMode: 'request_response',
+  } as const;
+
+  describe.each([
+    { reason: 'machine_unavailable', expectedCode: 'execution_run_target_unavailable', message: 'Machine offline' },
+    { reason: 'access_denied', expectedCode: RPC_ERROR_CODES.FORBIDDEN, message: RPC_ERROR_CODES.FORBIDDEN },
+  ])('detached Machine admission with $reason', ({ reason, expectedCode, message }) => {
+    it.each([
+      { actionId: 'execution.run.list', input: { sessionId: null }, probe: false },
+      { actionId: 'execution.run.get', input: { sessionId: null, runId: 'run-1' }, probe: false },
+      { actionId: 'execution.run.wait', input: { sessionId: null, runId: 'run-1' }, probe: false },
+      { actionId: 'execution.run.start', input: unavailableRunStart, probe: true },
+      { actionId: 'execution.run.stop', input: { sessionId: null, runId: 'run-1' }, probe: true },
+      { actionId: 'execution.run.send', input: { sessionId: null, runId: 'run-1', message: 'Continue' }, probe: true },
+      { actionId: 'execution.run.ensure', input: { sessionId: null, runId: 'run-1' }, probe: true },
+      { actionId: 'execution.run.send', input: { sessionId: null, runId: 'run-1', message: 'Continue' }, probe: false },
+    ] as const)('presents $actionId when the Machine refuses (capability probe: $probe)', async ({ actionId, input, probe }) => {
+      const { actionExecutor } = createExecutionRunActionsService('public');
+      const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: reason, httpStatus: 403 } as const;
+      const refusal = createRpcCallError({
+        error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN, failureCause, effectAttempted: false,
+      });
+      const methods: string[] = [];
+      callMachineRpc.mockImplementation(async ({ method }) => {
+        methods.push(method);
+        if (!probe && method === RPC_METHODS.CAPABILITIES_DESCRIBE) return await runProtocolDescribeResponse();
+        throw refusal;
+      });
+      readMachineRpcRequestDisposition.mockReturnValue('notSent');
+
+      const result = await actionExecutor.execute(actionId, input, {
+        surface: 'rpc', defaultSessionId: 'session-1', executionRunTargetMachineId: 'machine-1',
+      });
+      expect(result).toMatchObject({ ok: false, errorCode: expectedCode, failureCause });
+      if (actionId === 'execution.run.start') {
+        expect(result).toMatchObject({ details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+      }
+      const normalized = normalizeActionExecuteResult(result, { actionId });
+      if (normalized.ok) throw new Error('Expected the Machine refusal');
+      const expectedMessage = expectedCode === RPC_ERROR_CODES.FORBIDDEN && !probe ? 'Forbidden' : message;
+      expect(projectCliActionFailure(normalized)).toMatchObject({ code: expectedCode, message: expectedMessage, failureCause });
+      expect(formatCliActionFailureText(undefined, normalized).split('\n')[0]).toBe(expectedMessage);
+      if (probe) expect(methods).toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
+    });
   });
 
   it('keeps the detached receiver’s typed refusal on the selected Machine', async () => {

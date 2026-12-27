@@ -18,6 +18,7 @@ import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/acti
 import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
 import {
@@ -849,6 +850,36 @@ describe('workflow detached Execution Run step executor', () => {
       expect(executionRunStart).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { reason: 'machine_unavailable', code: 'execution_run_target_unavailable', message: 'Machine offline' },
+    { reason: 'access_denied', code: RPC_ERROR_CODES.FORBIDDEN, message: undefined },
+  ])('fails a new Workflow step without launching when admission returns $reason', async ({ reason, code, message }) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: reason, httpStatus: 403 } as const;
+    const refusal = createRpcCallError({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN, failureCause });
+    const executionRunStart = vi.fn(async () => { throw new Error('refused target must not launch'); });
+    const executionRunCheckProtocolV2: NonNullable<ActionExecutorDeps['executionRunCheckProtocolV2']> =
+      async (_sessionId, requirement, opts) =>
+        await describeExecutionRunProtocolV2(async () => { throw refusal; }, 'machine-1', requirement, opts);
+    const actionExecutor = createActionExecutor({ executionRunCheckProtocolV2, executionRunStart } as unknown as ActionExecutorDeps);
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+
+    await expect(coordinator.run({ runId: params.runId,
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toEqual({ state: 'interrupted', reason: code });
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({
+      lifecycle: 'failed', reason: code, ...(message === undefined ? {} : { reasonMessage: message }), failureCause,
+    });
+    expect(executionRunStart).not.toHaveBeenCalled();
+  });
 
   it('keeps the code, sentence and cause of a Machine that refused before the Run was started', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
