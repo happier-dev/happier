@@ -7,6 +7,10 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { CLAUDE_PLUGIN } from '@happier-dev/plugins-claude/manifest';
 import { projectAgentPreflightSessionControlsCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
+import axios from 'axios';
 import retained from '../../../../../../packages/protocol/fixtures/0.2-retained-skill-path.json';
 import retainedFrontmatter from '../../../../../../packages/protocol/fixtures/0.2-retained-skill-frontmatter.json';
 import { PromptBundleBodyV1Schema, readSkillBundleContentV1, validatePromptBundleBodyV1AgainstSchemaId } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
@@ -483,6 +487,52 @@ describe('runner skill resolution', () => {
     expect(result.delivery?.items).toContainEqual(expect.objectContaining({ skillId, name: 'check' }));
     expect(await readFile(join(result.delivery!.skillsRoot, 'check', 'SKILL.md'), 'utf8')).toContain('Plugin instructions');
   });
+  it('uses explicit Run Skills and inherits pending parent Skill conversion for an MCP-only Run', async () => {
+    const { input, artifacts, store } = await fixture();
+    const { credentials: _credentials, accountSnapshot, operationContext: _context, ...common } = input;
+    if (!accountSnapshot) throw new Error('Missing fixture Account');
+    const accountId = 'skill-run-requester';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const serverHttpBaseUrl = 'https://skill-run-requester.test';
+    const get = vi.mocked(axios.get);
+    const post = vi.mocked(axios.post);
+    const getAccount = get.getMockImplementation()!;
+    const postAccount = post.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => url.endsWith('/v1/account/encryption/currentness')
+      ? { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
+      : getAccount(url, config));
+    post.mockImplementation(async (url, data, config) => {
+      if (!url.endsWith('/v1/artifacts/read')) return postAccount(url, data, config);
+      expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      return artifactReadResponse(data, id => id === 'off' ? {
+        id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent(bundle('off', 'off').header),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      } : null);
+    });
+    const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
+      credentials, serverHttpBaseUrl,
+      snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+      isCurrent: async () => true,
+    }));
+    const sessionMetadata = {
+      work: { promptStack: [{ id: 'legacy-skill', enabled: true, placement: 'system_append',
+        ref: { kind: 'bundle', artifactId: 'off' } }] },
+    };
+    const prepare = (runId: string, capabilitySelection: ResolveRunnerSkillsInput['capabilitySelection']) =>
+      resolveRunnerSkills({ ...common, ownerKey: `session/runs/${runId}`, sessionMetadata,
+        run: { kind: 'requester', operationContext }, capabilitySelection },
+      { artifacts, ensureSessionDir: request => store.ensureSkillSessionDir(request) });
+    const inherited = await prepare('inherit', { mcp: SessionMcpSelectionV1Schema.parse({ forceIncludeServerIds: ['server'] }) });
+    expect(inherited.delivery?.items.map(item => item.skillId).sort()).toEqual(['library', 'off']);
+    const overridden = await prepare('explicit', { skills: {
+      v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: ['off'], excludeNativeSkillNames: [],
+    } });
+    expect(overridden.delivery?.items.map(item => item.skillId)).toEqual(['library']);
+  });
+
   it('uses the retained requester skill-rules revision before reading any skill content', async () => {
     const f = await fixture();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'skills-requester' })).toString('base64url')}.signature`;
@@ -824,13 +874,17 @@ describe('runner skill resolution', () => {
     const startSkills: StartSkills = { chosen: [{ skillId: 'chosen', name: 'chosen', digest: 'version' }, { skillId: 'by-rule', name: 'by-rule', digest: 'version', rule: true },
       { skillId: 'also-by-rule', name: 'also-by-rule', digest: 'version', rule: true }], incomplete: true,
       contents: new Map(['chosen', 'by-rule', 'also-by-rule'].map(content)) };
-    const prepare = (forced: Partial<Record<'forceIncludeSkillIds' | 'forceExcludeSkillIds', string[]>> | null, ownerKey = 'session/runs/run') => resolveRunnerSkills({
+    const prepare = (forced: Partial<Record<'forceIncludeSkillIds' | 'forceExcludeSkillIds', string[]>> | null,
+      ownerKey = 'session/runs/run', mcp?: ReturnType<typeof SessionMcpSelectionV1Schema.parse>) => resolveRunnerSkills({
       ...common, ownerKey, sessionMetadata: null, run: { kind: 'sealed', startSkills },
-      ...(forced ? { capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: [], excludeNativeSkillNames: [], ...forced } } } : {}) },
+      ...(forced ? { capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: [], excludeNativeSkillNames: [], ...forced } } }
+        : mcp ? { capabilitySelection: { mcp } } : {}) },
       { ensureSessionDir: value => store.ensureSkillSessionDir(value) });
     const session = await prepare(null, input.ownerKey);
     expect([...session.selectedIds!].sort()).toEqual(['also-by-rule', 'by-rule', 'chosen']);
     expect(session.incomplete).toBe(true);
+    const mcpOnly = await prepare(null, 'session/runs/mcp-only', SessionMcpSelectionV1Schema.parse({ forceIncludeServerIds: ['server'] }));
+    expect(mcpOnly.delivery?.items.map(item => item.skillId).sort()).toEqual(['also-by-rule', 'by-rule', 'chosen']);
     const run = await prepare({ forceIncludeSkillIds: ['chosen'], forceExcludeSkillIds: ['also-by-rule'] });
     expect(run.delivery?.items.map(item => item.skillId).sort()).toEqual(['by-rule', 'chosen']);
     expect((await prepare({})).delivery?.items.map(item => item.skillId).sort()).toEqual(['also-by-rule', 'by-rule']);

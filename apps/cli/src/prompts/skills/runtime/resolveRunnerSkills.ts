@@ -243,7 +243,7 @@ async function resolveStartSkills(input: RunnerSkillsPreparationInput, startSkil
   if (emptyPlan.plan === 'none') return { plan: emptyPlan, indexItems: [], selectedIds: [] };
   const own = input.capabilitySelection?.skills;
   const selection: SessionSkillSelectionV1 = { v: 1, forceExcludeSkillIds: [], excludeNativeSkillNames: [], ...own,
-    forceIncludeSkillIds: [...new Set([...startSkills.chosen.filter(item => item.rule || !input.capabilitySelection).map(item => item.skillId), ...(own?.forceIncludeSkillIds ?? [])])] };
+    forceIncludeSkillIds: [...new Set([...startSkills.chosen.filter(item => item.rule || !own).map(item => item.skillId), ...(own?.forceIncludeSkillIds ?? [])])] };
   const names = new Map(startSkills.chosen.map(item => [item.skillId, item.name]));
   const selected = resolveSessionCapabilitiesV1({ mcp: null, isFeatureEnabled: () => true, agentAcceptsUserMcp: false,
     context: { machineId: input.machineId, machinePlatform: process.platform === 'win32' ? 'win32' : 'posix',
@@ -344,18 +344,19 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     selectedCatalog = { revision: rulesRead.revision, authority: rulesRead.authority };
     const rules = rulesRead.record.value.rules;
     unavailableReason = 'session_skill_selection_unavailable';
+    const own = input.capabilitySelection?.skills;
     const [retained, featureEnabled] = await Promise.all([
-      traceSkillPreparationPhase('session_selection', () => prepareSessionStackSkillMigration(input.sessionMetadata, { credentials,
+      own ? null : traceSkillPreparationPhase('session_selection', () => prepareSessionStackSkillMigration(input.sessionMetadata, { credentials,
         accountSnapshot: snapshot, operationContext: input.operationContext, projectEntries: project.entries })),
       resolveFirstPartySkillFeatures({ serverUrl: resolveServerHttpBaseUrl(), settings: snapshot.settings }),
     ]);
     await current();
-    if (retained.status !== 'ready') return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason };
-    let selection = input.capabilitySelection ?? readSessionCapabilitySelectionFromMetadataV1(input.sessionMetadata);
-    if (retained.migration) {
+    if (retained?.status === 'unavailable') return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason };
+    let selection = own ?? readSessionCapabilitySelectionFromMetadataV1(input.sessionMetadata).skills;
+    if (retained?.migration) {
       const migrated = resolveSessionStackSkillSelectionForMigration(input.sessionMetadata, retained.migration);
       if (migrated.status === 'unavailable') return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason };
-      if (migrated.status === 'updated') selection = { ...selection, skills: migrated.selection };
+      if (migrated.status === 'updated') selection = migrated.selection;
     }
     const artifacts = transports.artifacts ?? createCredentialedAccountArtifactStore(credentials);
     const normalizePath = createRealpathNormalizer();
@@ -367,11 +368,11 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     const normalizedRules = realpathReachRules(rules, normalizePath);
     // Reach and Session overrides name every possible delivery candidate.
     // Full Account inventory belongs to library/preview reads, not launch.
-    const candidates = listSessionSkillCandidatesV1(rules, selection.skills);
+    const candidates = listSessionSkillCandidatesV1(rules, selection);
     const selected = resolveSessionCapabilitiesV1({ context, mcp: null,
       isFeatureEnabled: featureId => featureEnabled[featureId] === true,
       skills: { items: candidates.map(skillId => ({ skillId, name: skillId })), rules: normalizedRules },
-      selection, agentAcceptsUserMcp: false }).skills;
+      selection: { skills: selection }, agentAcceptsUserMcp: false }).skills;
     const selectedIds = selected.items.filter(item => item.selected).map(item => item.id);
     reach = { context, rules, featureEnabled, catalog: selectedCatalog, ...(inheritedProject ? { inheritedProject } : {}) };
     const lifecycle = input.lifecycle ?? 'start';
@@ -390,7 +391,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     ]);
     await current();
     unavailableReason = 'skill_plan_unavailable';
-    return await deliverSelectedSkills({ input, selected, selection: selection.skills, agentSkills, artifacts, pluginSkills,
+    return await deliverSelectedSkills({ input, selected, selection, agentSkills, artifacts, pluginSkills,
       additionalProjectDirectories, lifecycle, current, detached, reach }, transports);
   } catch (error) {
     // Required Project context shares prompt preparation's failure and recovery
