@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -166,6 +167,23 @@ describe('loadDefaultVoiceInferenceRuntime', () => {
             text: 'env-override-runtime',
             language: 'en',
         });
+    });
+
+    it('loads the declared runtime from source when the packaged runtime asset is absent', async () => {
+        const runtimeRoot = await createTempDir();
+        await pointExecutableAt(runtimeRoot);
+        const sourceLoader = new URL('./loadDefaultVoiceInferenceRuntime.ts', import.meta.url);
+        const sourceRegister = new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
+
+        const output = execFileSync(originalExecPath.value, [
+            '--conditions=happier-source', '--import', sourceRegister.href, '--input-type=module', '--eval',
+            `Object.defineProperty(process, 'execPath', { value: ${JSON.stringify(process.execPath)} });
+             const { loadDefaultVoiceInferenceRuntime } = await import(${JSON.stringify(sourceLoader.href)});
+             const runtime = await loadDefaultVoiceInferenceRuntime();
+             console.log(typeof runtime?.warmModel);`,
+        ], { encoding: 'utf8' });
+
+        expect(output.trim().split('\n').at(-1)).toBe('function');
     });
 
     it('falls back to the packaged runtime when the configured override module is missing', async () => {

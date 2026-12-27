@@ -7,6 +7,7 @@ import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 
 import { createInferenceRuntimeLoader } from '@/daemon/inference/inferenceRuntimeLoader';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
+import { isExecutingFirstPartySourceRuntime } from '@/packagedRuntime/authoritativeRuntimeRoot';
 import { ensureOptionalRuntime } from '@/packagedRuntime/installables/optionalRuntimes';
 
 import type {
@@ -68,6 +69,11 @@ function resolvePackagedVoiceInferenceImportSpecifiers(): string[] {
     return [pathToFileURL(directRuntimePath).href];
   }
 
+  if (isExecutingFirstPartySourceRuntime(import.meta.url)) {
+    const sourceRuntimeUrl = import.meta.resolve('#voice-inference-runtime');
+    // The default package import targets emitted dist. Only use the happier-source target here.
+    if (sourceRuntimeUrl.endsWith('.ts')) return [sourceRuntimeUrl];
+  }
   return [];
 }
 

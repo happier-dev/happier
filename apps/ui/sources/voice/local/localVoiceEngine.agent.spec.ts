@@ -1120,7 +1120,11 @@ describe('local voice engine agent behavior', () => {
         });
     }, 60_000);
 
-    it.each([429, 503])('surfaces an attach-time daemon model warm failure with cause status %s', async status => {
+    it.each([
+        { status: 429, code: 'model_not_installed' },
+        { status: 503, code: 'model_not_installed' },
+        { status: 503, code: 'runtime_unavailable' },
+    ])('surfaces an attach-time daemon model warm failure ($code, $status)', async ({ status, code }) => {
         let rejectWarm!: (error: unknown) => void;
         configureWarmTransport(() =>
             new Promise<unknown>((_resolve, reject) => {
@@ -1164,19 +1168,24 @@ describe('local voice engine agent behavior', () => {
         expect(rejectWarm).toBeTypeOf('function');
 
         const failureCause = projectActionFailureCauseV1(Object.assign(new TypeError('private warm response'), { status }), 'voice.prewarm');
-        rejectWarm(Object.assign(
-            new Error('daemon_voice_inference_model_not_installed'),
-            { code: 'model_not_installed', failureCause },
-        ));
+        rejectWarm(Object.assign(new Error('private warm response'), { code, failureCause }));
+        const reason = `daemon_voice_inference_${code}`;
         await waitForLocalVoiceState(state => state.status === 'idle'
-            && state.error === 'daemon_voice_inference_model_not_installed');
+            && state.error === reason);
         expect(getLocalVoiceState()).toMatchObject({
             status: 'idle',
             sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-            error: 'daemon_voice_inference_model_not_installed',
+            error: reason,
         });
         const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
-        expect(voiceConversationRuntimeMachine.getSnapshot().error).toMatchObject({ failureCause });
+        const error = voiceConversationRuntimeMachine.getSnapshot().error!;
+        expect(error).toMatchObject({ failureCause });
+        if (code === 'runtime_unavailable') {
+            const { resolveVoiceMachineErrorTranslationKey } = await import('@/voice/runtime/machine/voiceMachineErrorCopy');
+            expect(error.recoveryAction).toBe('retry');
+            expect(resolveVoiceMachineErrorTranslationKey(error.kind, error.reason))
+                .toBe('settingsVoice.local.daemonInference.states.runtimeUnavailable');
+        }
     }, 60_000);
 
     it('does not revive a stopped Voice session when its attach-time warm fails late', async () => {
