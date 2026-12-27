@@ -23,6 +23,7 @@ import { registerTeamCredentialResourceRoutes } from './registerTeamCredentialRe
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
 import { readTeamCredentialCatalogInTx } from './resourceRead';
 import { updateTeamCredentialResourceInTx } from './resourceUpdate';
+import { recordUsageEvent } from '@/app/usage/usageWriteService';
 
 const TEST_AUTHENTICATION = {
     env: process.env,
@@ -758,6 +759,51 @@ describe('Team credential usage-limit administration', () => {
         expect(many.factQueryCount).toBe(one.factQueryCount);
         expect(many.factQueryCount).toBeLessThanOrEqual(10);
         expect(many.result.page.resources.every((resource) => resource.usageLimit?.remaining === '0')).toBe(true);
+    });
+
+    it('rebuilds the Group request count from the Group recorded on each admission', async () => {
+        const f = await fixture();
+        const startedAt = Date.parse('2026-09-07T10:00:00Z');
+        const session = await db.session.create({ data: {
+            accountId: f.member.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        } });
+        const turnId = 'group-limit-enabled-during-turn';
+        await db.sessionTurn.create({ data: {
+            sessionId: session.id, turnId, status: 'active', startedAt: BigInt(startedAt), updatedAt: BigInt(startedAt),
+            usageActorAccountId: f.member.id, teamCredentialResourceId: f.resource.id, credentialDeliveryMode: 'brokered',
+        } });
+        const limit = await db.teamCredentialUsageLimit.create({ data: {
+            resourceId: f.resource.id, subjectKind: 'team_group', subjectId: f.currentGroup.id,
+            period: 'day', metric: 'inference_requests', maximum: '2', enabled: false,
+            createdAt: new Date(startedAt - 1000),
+        } });
+        const admit = (requestId: string, offsetMs: number) => inTx(tx => admitTeamCredentialUsageInTx(tx, {
+            storageAccountId: f.member.id, sessionId: session.id, turnId,
+            observedAt: new Date(startedAt + offsetMs), requestId, modelId: 'claude-sonnet',
+            usageRoute: 'agent_runtime_session_turn',
+            authority: {
+                kind: 'teamCredentialAdmission', requestingAccountId: f.member.id, resourceId: f.resource.id,
+                externalApiKeyId: null, sourceCredentialId: null, workerMachineId: 'worker-machine',
+                brokerMachineId: 'broker-machine', deliveryMode: 'brokered', executionRunId: null,
+            },
+        }), { isolationLevel: 'ReadCommitted' });
+        await expect(admit('before-group-ceiling', 1)).resolves.toMatchObject({ ok: true, budgetGroupIds: [] });
+        await db.teamCredentialUsageLimit.update({ where: { id: limit.id }, data: { enabled: true } });
+        await expect(admit('after-group-ceiling', 2)).resolves.toMatchObject({ ok: true, budgetGroupIds: [f.currentGroup.id] });
+
+        const readCount = () => inTx(tx => evaluateTeamCredentialUsageAdmissionLimitsInTx(tx, {
+            resourceId: f.resource.id, actorAccountId: f.member.id, now: new Date(startedAt + 5),
+        }));
+        await expect(readCount()).resolves.toMatchObject({ ok: true, applied: [{ limitId: limit.id, recorded: 1 }] });
+        await expect(recordUsageEvent(f.member.id, {
+            sessionId: session.id, turnId, observedAt: startedAt + 3, agentId: 'claude', backendMode: 'remote',
+            modelId: 'claude-sonnet', projectKey: null, workspaceId: null, machineId: 'worker-machine',
+            source: 'claude_sdk', scope: 'turn_delta', externalKey: 'group-ceiling-terminal', isCumulative: false,
+            tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
+            cost: { reportedUsd: 0.11, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' },
+        })).resolves.toMatchObject({ ok: true });
+        await expect.soft(readCount()).resolves.toMatchObject({ ok: true, applied: [{ limitId: limit.id, recorded: 1 }] });
+        await expect(admit('next-request-under-ceiling', 4)).resolves.toMatchObject({ ok: true, budgetGroupIds: [f.currentGroup.id] });
     });
 
     it('stops applying an archived Group budget to future admissions while preserving history for restore', async () => {

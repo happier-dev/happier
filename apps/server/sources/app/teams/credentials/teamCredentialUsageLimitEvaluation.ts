@@ -508,10 +508,12 @@ export async function evaluateResourcesFromDatabaseInTx(
     const events: TeamCredentialUsageLimitEvent[] = [];
     const eventsByResourceId = new Map<string, TeamCredentialUsageLimitEvent[]>();
     for (const row of bucketAttributions) {
-        const turnAdmissions = row.sessionId && row.turnId && row.teamCredentialResourceId
+        // A request owns its recorded Group attribution. Correlation is for measured usage.
+        const isAdmission = row.source === TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE;
+        const turnAdmissions = !isAdmission && row.sessionId && row.turnId && row.teamCredentialResourceId
             ? groupAdmissionsByTurn.get(compositeKey3(row.sessionId, row.turnId, row.teamCredentialResourceId))
             : undefined;
-        const externalKey = buildExternalAdmissionCorrelationKey(row);
+        const externalKey = isAdmission ? null : buildExternalAdmissionCorrelationKey(row);
         const externalAdmissions = externalKey ? groupAdmissionsByExternalCorrelation.get(externalKey) : undefined;
         let groupAdmissionsList: Readonly<{ groupId: string; observedAtMs: number }>[] = [];
         let groupAdmissions: Map<string, { groupId: string; observedAtMs: number }> | undefined;
@@ -552,7 +554,7 @@ export async function evaluateResourcesFromDatabaseInTx(
             totalTokens: row.tokens.total,
             tokens: row.tokens,
             effectiveCostUsd,
-            costMeasurementExpected: row.source !== TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
+            costMeasurementExpected: !isAdmission,
             deliveryMode: row.credentialDeliveryMode ?? null,
             groupAdmissions: groupAdmissionsList,
             turnStartedAtMs: row.sessionId && row.turnId

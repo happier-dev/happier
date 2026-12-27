@@ -774,9 +774,11 @@ uses the affected observations and Session extent to touch only overlapping
 periods; the canonical source fold remains on this producer path. First reconstruction and source
 corrections use the existing resource row's database lock so a concurrent initial
 read cannot leave stale spend behind. Immutable request admissions increment their
-request counters directly. No reservation, settlement ledger, timer, or migration
-is involved. Historical analytics and catalog projections remain read-only views
-of the same canonical measurement rule.
+request counters directly. A reconstructed Group request count uses the Group
+attribution recorded on each admission. Token and cost observations can inherit
+Group attribution from the corresponding turn or external request. No reservation,
+settlement ledger, timer, or migration is involved. Historical analytics and
+catalog projections remain read-only views of the same canonical measurement rule.
 
 ## Usage members share
 
