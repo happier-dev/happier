@@ -29,7 +29,8 @@ export type ProcessActionExecution = Readonly<{
     tree?: boolean;
 }>;
 type OwnershipRuntime = ReturnType<typeof createProcessOwnershipRuntime>;
-type CurrentOwnership = Extract<Awaited<ReturnType<OwnershipRuntime['readOwners']>>, { status: 'ok' }>;
+type OwnershipRead = Awaited<ReturnType<OwnershipRuntime['readOwners']>>;
+type CurrentOwnership = Extract<OwnershipRead, { status: 'ok' }>;
 type Outcome = MachineProcessesActionResultV1['outcomes'][number];
 type ExactTarget = Readonly<{ pid: number; start: ProcessStartIdentity }>;
 
@@ -157,12 +158,13 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
     };
 
     const killEffect = async (request: MachineProcessesKillInputV1, requester: ProcessActionRequester,
-        execution: ProcessActionExecution = {}, policy = false): Promise<MachineProcessesActionResultV1> => {
+        execution: ProcessActionExecution, cleanupAdmission?: OwnershipRead): Promise<MachineProcessesActionResultV1> => {
+        const policy = cleanupAdmission !== undefined;
         if (!await isCurrent(execution)) return result(request.targets.map(target => refused(target.ref, 'access_denied')));
         const outcomes: Outcome[] = [];
         for (const target of request.targets) {
             if (!await isCurrent(execution)) { outcomes.push(refused(target.ref, 'access_denied')); continue; }
-            const view = await input.ownership.readOwners({ freshness: 'fresh' });
+            const view = cleanupAdmission ?? await input.ownership.readOwners({ freshness: 'fresh' });
             if (view.status !== 'ok') { outcomes.push(refused(target.ref, 'ownership_unavailable')); continue; }
             const current = validate(target, view, requester, request.tree, request.targets.length, policy);
             if ('outcome' in current) { outcomes.push(current.outcome); continue; }
@@ -255,8 +257,6 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                 // Native listener cleanup and retained lifetime owners are not new Actions:
                 // dispatch directly after this Action's approval and the same fact checks.
                 if (input.terminateDetected && current.ownership.level !== 'not_happier') {
-                    const before = await input.ownership.readOwners({ freshness: 'fresh' });
-                    if (before.status !== 'ok' || !await authorizeSnapshot(before.snapshot)) { outcomes.push(refused(target.ref, 'expectation_changed')); continue; }
                     const listener = await input.terminateDetected(current.native, { ...execution, tree: request.tree, authorizeSnapshot, authorizeSignal });
                     if (listener) {
                         if (listener.status !== 'succeeded') { outcomes.push(refused(target.ref, listener.reasonCode ?? 'port_release_unverified')); continue; }
@@ -328,8 +328,8 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
         return result(outcomes);
     };
     const kill = (request: MachineProcessesKillInputV1, requester: ProcessActionRequester,
-        execution: ProcessActionExecution = {}, policy = false) =>
-        withPhysicalStopEffect(execution, current => killEffect(request, requester, current, policy));
+        execution: ProcessActionExecution = {}, cleanupAdmission?: OwnershipRead) =>
+        withPhysicalStopEffect(execution, current => killEffect(request, requester, current, cleanupAdmission));
 
     return {
         executeKill: (request: MachineProcessesKillInputV1, requester: ProcessActionRequester, execution?: ProcessActionExecution) => kill(request, requester, execution),
@@ -403,11 +403,14 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
             const confirmed = new Map(input.leftBehind.confirmed().map(item => [item.ref, item]));
             const ended: MachineProcessesCleanUpResultV1['ended'] = [];
             const skipped: MachineProcessesCleanUpResultV1['skipped'] = [];
+            let admission: OwnershipRead | undefined;
             for (const ref of request.refs) {
                 const item = confirmed.get(ref);
                 if (!item) { skipped.push({ ref, reason: 'not_confirmed' }); continue; }
+                if (!await isCurrent(execution)) { skipped.push({ ref, reason: 'access_denied' }); continue; }
+                admission ??= await input.ownership.readOwners({ freshness: 'fresh' });
                 const response = await kill({ machineId: request.machineId, tree: false,
-                    targets: [{ ref, expect: { level: 'left_behind', owner: item.owner } }] }, requester, execution, true);
+                    targets: [{ ref, expect: { level: 'left_behind', owner: item.owner } }] }, requester, execution, admission);
                 const outcome = response.outcomes[0]!;
                 if (outcome.outcome === 'ended') ended.push({ ref, freedBytes: outcome.freedBytes ?? 0 });
                 else skipped.push({ ref, reason: outcome.reasonCode ?? outcome.outcome });

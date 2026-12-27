@@ -161,7 +161,9 @@ describe('Process Actions through retained lifecycle owners', () => {
                     readlink: async path => localServiceProcfsFixture([...live].map(pid => ({ pid }))).readlink(path),
                 } } }),
         }, { graceMs: 0 });
-        const actions = createProcessActionOwnerAdapters({ refreshInventory: async () => registry.getSnapshot(), terminateDetectedService });
+        const actions = createProcessActionOwnerAdapters({
+            readInventory: registry.getSnapshot, refreshInventory: async () => registry.getSnapshot(), terminateDetectedService,
+        });
         await expect(actions.terminateDetected(row, {})).resolves.toEqual({ status: 'denied', reasonCode: 'identity_changed' });
         expect(live.has(pid)).toBe(true);
         changed = false;

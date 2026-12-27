@@ -172,6 +172,9 @@ changed owner, unreadable identity or protected process is refused. If Happier
 cannot confirm that a process ended, it reports that uncertainty instead of
 showing success.
 
+When a listener already appears in Ports, Kill also verifies its port before
+signaling and checks that the port was released afterward.
+
 The custodian can stop or kill another Account's work on the machine. By default,
 the confirmation names whose work ends. That permission does not grant access
 to the other Account's private session content. Freeing a port held by the
@@ -180,8 +183,9 @@ may end work running there. Both flows honor your saved Action approval setting.
 
 For **Left behind**, search or filter first, choose **Clean up**, then review the
 selected rows. The displayed count describes that exact selection, not every
-process that might appear later. Cleanup sends only those process references;
-it checks each again and reports how many ended and how many were skipped. When
+process that might appear later. Cleanup sends only those process references.
+The machine reads ownership once for the selection, still checks each process
+before signaling, and reports how many ended and how many were skipped. When
 all skips share a known reason, cleanup shows that reason. A restarted owner or
 changed process is not silently substituted. Cleanup cannot be undone.
 

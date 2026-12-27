@@ -18455,6 +18455,7 @@ export async function startDaemonSessionControlRuntime(
     readBrowsers: () => devicesBrowserResources()?.readResourceTargets?.() ?? [],
     startService: localServicesRuntime.launcherRoutes.startTarget,
     getBrowserAdapter: () => devicesBrowserResources()?.adapter ?? null,
+    readInventory: localServicesRuntime.inventoryRoutes.readCurrentSnapshot,
     refreshInventory: localServicesRuntime.refreshInventoryNow,
     terminateDetectedService: localServicesRuntime.terminateDetectedService,
   });

@@ -4,6 +4,7 @@ import type { BrowserSidecarResourceTarget } from '@/daemon/browser/sidecar/cont
 import type { ManagedServiceResourceTarget } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { LocalServiceLauncherStartTarget } from '@/daemon/local/services/launch/start';
 import type { LocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
+import type { NormalizedLocalServiceInventoryEntry } from '@/daemon/local/services/inventory/scanner';
 import type { TerminateDetectedService } from '@/daemon/local/services/actions/terminate';
 import type { TerminalPtySessionManager } from '@/terminal/pty/sessions';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -17,6 +18,7 @@ export type ProcessActionOwnerAdaptersInput = Readonly<{
     startService?: LocalServiceLauncherStartTarget;
     getBrowserAdapter?: () => Pick<BrowserDaemonControlAdapter, 'dispatchCommand'> | null;
     terminal?: Pick<TerminalPtySessionManager, 'close'>;
+    readInventory?: LocalServicesDaemonRuntime['inventoryRoutes']['readCurrentSnapshot'];
     refreshInventory?: LocalServicesDaemonRuntime['refreshInventoryNow'];
     terminateDetectedService?: TerminateDetectedService;
 }>;
@@ -87,10 +89,15 @@ export function createProcessActionOwnerAdapters(input: ProcessActionOwnerAdapte
             return result.ok ? result : { status: 'denied', reasonCode: result.errorCode };
         },
         async terminateDetected(row, execution) {
-            if (!input.refreshInventory || !input.terminateDetectedService) return null;
+            if (!input.readInventory || !input.refreshInventory || !input.terminateDetectedService) return null;
             if (!await isCurrent(execution)) return { status: 'denied', reasonCode: 'access_denied' };
+            const matchesPid = (entry: NormalizedLocalServiceInventoryEntry) =>
+                entry.state !== 'gone' && entry.provenance?.process?.pid === row.pid;
+            const knownListener = input.readInventory().entries.some(entry => matchesPid(entry)
+                && entry.provenance?.process?.processStartTimeMs === row.start.startTimeMs);
+            if (!knownListener) return null;
             const snapshot = await input.refreshInventory();
-            const entry = snapshot.entries.find(entry => entry.state !== 'gone' && entry.provenance?.process?.pid === row.pid);
+            const entry = snapshot.entries.find(matchesPid);
             if (!entry) return null;
             if (entry.provenance?.process?.processStartTimeMs !== row.start.startTimeMs) {
                 return { status: 'denied', reasonCode: 'identity_changed' };
