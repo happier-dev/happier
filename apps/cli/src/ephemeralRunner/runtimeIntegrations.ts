@@ -2,7 +2,6 @@ import { join } from 'node:path';
 
 import { resolvePlatformFromNodePlatform } from '@happier-dev/cli-common/agents';
 import { readHomeApplicationCarrierEligibilityFromEnv } from '@happier-dev/cli-common/homeEnrollment';
-import { readIrohRelayConfigFromEnv } from '@happier-dev/iroh-native/node';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/progressProof';
@@ -28,6 +27,7 @@ import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachine
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { createDaemonNpmPluginChangePreparer } from '@/plugins/daemon/npmChangePreparer';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
+import { resolveDaemonServiceIrohRelayConfig } from '@/daemon/service/resolveDaemonServiceIrohRelayConfig';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { resolvePeerMediationTrustRoots } from '@/daemon/peer/mediation/resolvePeerMediationTrustRoots';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -580,10 +580,14 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       // accept the checkout before cancellation is observed. Retain its files.
       throwIfCancelled(postMaterializationSignal);
       const runtimeDirectory = preparedTarget.directory;
+      const relayConfig = resolveDaemonServiceIrohRelayConfig({
+        processEnv: process.env,
+        homeMachineRelayUrls: document.home.machineRelayUrls,
+      });
       const sourceMaterial = createSessionFollowSourceMaterialResolver();
       const providerMachineRuntime = await createDaemonMachineIrohRuntime({
         happyHomeDir: localState.homeDirectory,
-        relayConfig: readIrohRelayConfigFromEnv(localState.environment),
+        relayConfig,
       }).catch((error) => {
         sourceMaterial.dispose();
         throw error;

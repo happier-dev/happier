@@ -9,6 +9,7 @@ import {
   projectSessionAccessCapabilitiesV1,
   SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY,
 } from '@happier-dev/protocol';
+import type { NodeIrohNativeModule } from '@happier-dev/iroh-native/node';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveRunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
@@ -53,23 +54,36 @@ const boundary = vi.hoisted(() => ({
   brokerOpen: vi.fn(),
   tunnelRetire: vi.fn(async () => undefined),
   tunnelClose: vi.fn(async () => undefined),
-  startAttemptAcceptor: vi.fn(async () => undefined),
-  stopAttemptAcceptor: vi.fn(async () => undefined),
-  stopActiveTunnels: vi.fn(async () => undefined),
-  irohShutdown: vi.fn(async () => undefined),
+  nativeEndpointCreate: vi.fn(async (_request: Parameters<NodeIrohNativeModule['createEndpoint']>[0]) => ({
+    endpointId: 'a'.repeat(64), endpointHandle: 'runner-endpoint',
+  })),
+  nativeAcceptorStart: vi.fn(async () => undefined),
+  nativeAcceptorStop: vi.fn(async () => undefined),
+  nativeEndpointShutdown: vi.fn(async () => undefined),
 }));
 
 vi.mock('socket.io-client', () => ({ io: boundary.io }));
 
-vi.mock('@/daemon/peer/iroh/daemonMachineIrohRuntime', () => ({
-  createDaemonMachineIrohRuntime: vi.fn(async () => ({
-    available: true as const,
-    endpoint: { endpointId: 'a'.repeat(64) },
-    startAttemptAcceptor: boundary.startAttemptAcceptor,
-    stopAttemptAcceptor: boundary.stopAttemptAcceptor,
-    stopActiveTunnels: boundary.stopActiveTunnels,
-    shutdown: boundary.irohShutdown,
-  })),
+vi.mock('@/packagedRuntime/installables/resolveCliIrohNative', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/packagedRuntime/installables/resolveCliIrohNative')>(),
+  resolveCliIrohNative: async () => ({
+    available: true,
+    native: {
+      createEndpoint: boundary.nativeEndpointCreate,
+      getEndpointStatus: async () => {
+        const relayUrls = boundary.nativeEndpointCreate.mock.lastCall?.[0].relayUrls ?? [];
+        return {
+          endpointId: 'a'.repeat(64),
+          active: true,
+          relayUrls,
+          directAddresses: relayUrls.length ? [] : ['127.0.0.1:7777'],
+        };
+      },
+      startMachineAcceptor: boundary.nativeAcceptorStart,
+      stopMachineAcceptor: boundary.nativeAcceptorStop,
+      shutdownEndpoint: boundary.nativeEndpointShutdown,
+    },
+  }),
 }));
 
 vi.mock('@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen', () => ({
@@ -96,10 +110,10 @@ afterEach(async () => {
   boundary.brokerOpen.mockReset();
   boundary.tunnelRetire.mockClear();
   boundary.tunnelClose.mockClear();
-  boundary.startAttemptAcceptor.mockClear();
-  boundary.stopAttemptAcceptor.mockClear();
-  boundary.stopActiveTunnels.mockClear();
-  boundary.irohShutdown.mockClear();
+  boundary.nativeEndpointCreate.mockClear();
+  boundary.nativeAcceptorStart.mockClear();
+  boundary.nativeAcceptorStop.mockClear();
+  boundary.nativeEndpointShutdown.mockClear();
   await Promise.all(temporaryRoots.splice(0).map(async (root) => {
     await rm(root, { recursive: true, force: true });
   }));
@@ -303,7 +317,10 @@ export const sampleAgentRuntimeFactory = () => ({
 }
 
 describe('production Ephemeral Runner composition', () => {
-  it.each(['plain', 'e2ee'] as const)('reaches restricted tools and ordinary Session writes from the %s production factory', async (mode) => {
+  it.each([
+    { mode: 'plain', relayPolicy: undefined },
+    { mode: 'e2ee', relayPolicy: 'disabled' },
+  ] as const)('reaches restricted tools and ordinary Session writes from the $mode production factory', async ({ mode, relayPolicy }) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-production-composition-'));
     const agentEvents: string[] = [];
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_EVENTS__', agentEvents);
@@ -314,6 +331,9 @@ describe('production Ephemeral Runner composition', () => {
     const agentMcpServers: Array<Readonly<Record<string, Parameters<typeof sessionMcpAgentTransport>[0]>> | undefined> = [];
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_MCP__', agentMcpServers);
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    vi.stubEnv('HAPPIER_IROH_RELAY_POLICY', relayPolicy);
+    vi.stubEnv('HAPPIER_IROH_RELAY_URLS', undefined);
+    const homeRelayUrl = 'https://machine-relay.example.test/';
     const sessionKey = new Uint8Array(32).fill(21);
     const machineContentKey = new Uint8Array(32).fill(9);
     const sessionCrypto = mode === 'plain'
@@ -340,6 +360,7 @@ describe('production Ephemeral Runner composition', () => {
         canonicalServerUrl: 'https://home.example.test',
         revision: 1,
         endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+        machineRelayUrls: [homeRelayUrl],
       },
       activation: {
         id: '00000000-0000-4000-8000-000000000013',
@@ -766,6 +787,13 @@ describe('production Ephemeral Runner composition', () => {
           machineId: 'machine-1',
           capabilities: expect.objectContaining({
             finiteTransferRpc: { protocolVersions: [1] },
+            irohMachineEndpoint: {
+              protocolVersions: [1],
+              endpointId: 'a'.repeat(64),
+              ...(relayPolicy === 'disabled'
+                ? { directAddresses: ['127.0.0.1:7777'] }
+                : { relayUrls: [homeRelayUrl] }),
+            },
             sessionInputAdmission: { protocolVersions: [1, 2, PENDING_INPUT_PROTOCOL_VERSION_V3] },
             sessionFollow: { contextV1: true },
             // Published only because the composition installed the real
@@ -774,6 +802,11 @@ describe('production Ephemeral Runner composition', () => {
           }),
         }),
       ));
+      if (relayPolicy === 'disabled') {
+        expect(boundary.nativeEndpointCreate).toHaveBeenCalledWith(
+          expect.objectContaining({ relayPolicy: 'disabled' }),
+        );
+      }
 
       expect(featureReads).toEqual({ authenticated: 1, public: 0 });
 
@@ -928,10 +961,9 @@ describe('production Ephemeral Runner composition', () => {
       ])).resolves.toEqual({ status: 'completed' });
       expect(boundary.tunnelRetire).toHaveBeenCalledOnce();
       expect(boundary.tunnelClose).toHaveBeenCalledOnce();
-      expect(boundary.startAttemptAcceptor).toHaveBeenCalledOnce();
-      expect(boundary.stopAttemptAcceptor).toHaveBeenCalledOnce();
-      expect(boundary.stopActiveTunnels).toHaveBeenCalledOnce();
-      expect(boundary.irohShutdown).toHaveBeenCalledOnce();
+      expect(boundary.nativeAcceptorStart).toHaveBeenCalledOnce();
+      expect(boundary.nativeAcceptorStop).toHaveBeenCalledOnce();
+      expect(boundary.nativeEndpointShutdown).toHaveBeenCalledOnce();
       expect(agentEvents).toContain('dispose');
     } finally {
       controller.abort();
