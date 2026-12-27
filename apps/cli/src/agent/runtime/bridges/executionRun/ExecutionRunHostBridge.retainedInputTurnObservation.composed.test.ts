@@ -1,3 +1,4 @@
+import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import {
     createActionExecutor, createWorkflowAccountRunActionOwner, deriveWorkflowSessionInputLocalIdV2,
@@ -341,6 +342,27 @@ function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof creat
 }
 
 describe('ExecutionRunHostBridge retained exact input observation', () => {
+    it.each(['delegate', 'scm_commit_message'] as const)('keeps a %s Run configuration notice in the steps of the Run', async intent => {
+        const { internals, attachment, transcriptPublications } = composeRetainedRun();
+        internals.runs.set('run-1', { ...internals.runs.get('run-1')!, intent,
+            ...(intent === 'scm_commit_message' ? { runClass: 'bounded', retentionPolicy: 'ephemeral' } : {}),
+        });
+        try {
+            const publish = async () => await publishRuntimeSessionEvent({
+                session: internals.createSessionOwnedRunScope('run-1')!.projectRunTranscriptSession(), agentId: 'opencode',
+                event: { type: 'runtime-config-outcome', runtime: 'opencode-server', status: 'unsupported',
+                    message: 'A native configuration notice.' },
+            });
+            await expect(publish()).resolves.toEqual({ status: 'custodied' });
+            // A resumed Run writes through the controller of its new opening.
+            internals.controllers.set('run-1', { ...internals.controllers.get('run-1')!, controllerOccurrenceId: 'resumed-occurrence' });
+            await expect(publish()).resolves.toEqual({ status: 'custodied' });
+            const ownStep = expect.objectContaining({ sidechainId: 'sidechain-1' });
+            expect(transcriptPublications.map(({ body }) => body).filter(body =>
+                body.type === 'event' && body.data.type === 'runtime-config-outcome')).toEqual([ownStep, ownStep]);
+        } finally { await attachment.release(); }
+    });
+
     it.each([
         { status: 'succeeded', outcome: { finish: 'stop' } },
         { status: 'failed', outcome: { error: { name: 'UnknownError', data: { message: 'Fixture helper failed' } } } },

@@ -429,6 +429,7 @@ export async function createOpenCodeServerRuntimeAssembly(
     const runtime = params.executionRunId === undefined
       ? withOpenCodeProviderRequestBodySupport(createOpenCodeSessionRuntime({
           operations,
+          usesV2Configuration: dialectDetection.dialect === 'v2',
           request: params.request,
           disposeOperations: dispose,
           ...(client.conversationRollback ? { conversationRollback: client.conversationRollback } : {}),

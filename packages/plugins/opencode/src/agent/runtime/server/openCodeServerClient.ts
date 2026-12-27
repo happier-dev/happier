@@ -154,8 +154,9 @@ export type OpenCodeServerClient = Readonly<{
   sessionSetModel(input: Readonly<{
     sessionId: string;
     model?: OpenCodeServerPromptModel | null;
+    allowAutomaticModel?: true;
     variant?: string | null;
-  }>): Promise<void>;
+  }>): Promise<'no-model' | void>;
   sessionFork(input: Readonly<{
     sessionId: string;
     messageId?: string;
@@ -1243,7 +1244,10 @@ export function createOpenCodeServerClient(input: Readonly<{
       if (!model) {
         // Effort-only controls refine this exact native session, not a global model default.
         model = (await this.sessionReadSelection(input)).model;
-        if (!model) throw new Error('OpenCode session model is unavailable for reasoning selection');
+        if (!model) {
+          if (input.allowAutomaticModel) return 'no-model';
+          throw new Error('OpenCode session model is unavailable for reasoning selection');
+        }
       }
       await requestJson({
         fetch: params.fetch, method: 'POST',

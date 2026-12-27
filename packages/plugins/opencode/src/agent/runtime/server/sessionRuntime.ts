@@ -74,6 +74,7 @@ function waitForCompletionEventOrFallback(
 
 export function createOpenCodeSessionRuntime(params: Readonly<{
   operations: OpenCodeRuntimeTurnOperations;
+  usesV2Configuration?: boolean;
   providerModelId?: string;
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
   request: AgentSessionOpenRequest;
@@ -511,7 +512,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       const permissionRefusal = params.operations.readPermissionIntentChangeRefusal(request.permissionIntent.value);
       if (permissionRefusal) return { status: 'unsupported', diagnostic: permissionRefusal };
       try {
-        const projection = projectOpenCodeSessionConfiguration(request);
+        const projection = projectOpenCodeSessionConfiguration(request, params.usesV2Configuration);
         let deferred = false;
         for (const update of projection.updates) {
           if (await params.operations.updateSessionRuntimeConfig(update) === 'deferred') deferred = true;

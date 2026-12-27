@@ -444,8 +444,7 @@ describe('createOpenCodeSessionRuntime', () => {
       changed: ['model', 'options.reasoning_effort'],
     });
     expect(operations.updateSessionRuntimeConfig.mock.calls).toEqual([
-      [{ modelId: 'anthropic/sonnet' }],
-      [{ configOption: { id: 'reasoning_effort', value: 'high' } }],
+      [{ modelId: 'anthropic/sonnet', configOption: { id: 'reasoning_effort', value: 'high' } }],
     ]);
 
     await runtime.dispose();

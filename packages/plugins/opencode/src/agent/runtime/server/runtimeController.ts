@@ -3285,12 +3285,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           forgetTurnIdle();
         }
         const perPromptModelId = normalizeString(meta?.modelId);
+        const usesNativeModelSelection = params.dialect === 'v2' && !perPromptModelId;
         const modelForPrompt = perPromptModelId
           ? await resolveRequiredPromptModel(perPromptModelId)
-          : followsNativeSelection ? null : promptModel ?? ownModelAfterProvider;
+          : usesNativeModelSelection ? null : promptModel ?? ownModelAfterProvider;
         // V2 already commits Session controls separately. A prompt must not replay old local choices.
         const agentForPrompt = followsNativeSelection && !params.pinNativeAgent ? null : promptAgent;
-        const variantForPrompt = followsNativeSelection ? null : state.promptVariant;
+        const variantForPrompt = followsNativeSelection || usesNativeModelSelection ? null : state.promptVariant;
         assertPromptTurnStillOwnsDispatch();
         if (nativeCommand) {
           if (state.promptConfig) throw new Error('OpenCode native commands do not support legacy prompt config fields');
@@ -3328,7 +3329,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             }
             if (failedByProvider) return { providerUserMessageId: null };
             if (meta?.delivery !== 'steer') assertPromptTurnStillOwnsDispatch();
-            observeAppliedProviderVariant(modelForPrompt, variantForPrompt);
+            if (!usesNativeModelSelection) observeAppliedProviderVariant(modelForPrompt, variantForPrompt);
           } finally {
             messageHandlers.delete(retirePendingCallback);
             if (nativeCommandTurnId === turnId) nativeCommandResponsePending = false;
@@ -3403,7 +3404,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           if (pendingPromptAcceptance === awaitingResponse) pendingPromptAcceptance = null;
         }
         assertPromptTurnStillOwnsDispatch();
-        observeAppliedProviderVariant(modelForPrompt, variantForPrompt);
+        if (!usesNativeModelSelection) observeAppliedProviderVariant(modelForPrompt, variantForPrompt);
         void refreshCommandCatalog().catch((error: unknown) => params.ctx.logger.warn('opencode_command_catalog_read_failed', { error }));
         const admittedMessageId = committedProviderUserMessageId
           ?? readNonBlankOpaqueIdentifier(asRecord(promptSubmission)?.id);
@@ -3648,21 +3649,31 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         promptAgent = modeId;
         if (params.dialect === 'v2') observeNativeMode(modeId);
       }
+      let selectedModel = promptModel;
       if (promptConfigUpdate.hasModel) {
-        if (!requestedModelId || requestedModelId === 'default') {
-          promptModel = null;
-        } else {
-          const selectedModel = await resolveRequiredPromptModel(requestedModelId);
-          await client.sessionSetModel({ sessionId: providerSessionId, model: selectedModel,
-            variant: followsNativeSelection ? selectedNativeVariant : state.promptVariant });
-          promptModel = selectedModel;
+        selectedModel = requestedModelId && requestedModelId !== 'default'
+          ? await resolveRequiredPromptModel(requestedModelId)
+          : null;
+      }
+      const variant = promptConfigUpdate.variant;
+      if ((promptConfigUpdate.hasModel && selectedModel) || variant) {
+        const result = await client.sessionSetModel({
+          sessionId: providerSessionId,
+          model: followsNativeSelection && !promptConfigUpdate.hasModel ? null : selectedModel,
+          allowAutomaticModel: true,
+          variant: variant ?? (followsNativeSelection ? selectedNativeVariant : state.promptVariant),
+        });
+        if (result === 'no-model') {
+          await params.ctx.sessions.current.transcripts?.publishSessionEvent({ type: 'runtime-config-outcome',
+            runtime: 'opencode-server', status: 'unsupported', reason: 'opencode_reasoning_model_not_selected',
+            message: 'OpenCode did not apply the requested reasoning effort because no model was selected.',
+          }).catch(error => params.ctx.logger.debug('opencode_effort_notice_publication_failed', { error }));
+        } else if (variant) {
+          state.promptVariant = variant;
+          if (params.dialect === 'v2') observeAppliedProviderVariant(selectedModel, variant);
         }
       }
-      if (promptConfigUpdate.variant) {
-        await client.sessionSetModel({ sessionId: providerSessionId, model: followsNativeSelection ? null : promptModel, variant: promptConfigUpdate.variant });
-        state.promptVariant = promptConfigUpdate.variant;
-        if (params.dialect === 'v2') observeAppliedProviderVariant(promptModel, promptConfigUpdate.variant);
-      }
+      if (promptConfigUpdate.hasModel) promptModel = selectedModel;
       if (promptConfigUpdate.hasConfig) {
         state.promptConfig = promptConfigUpdate.config;
       }
