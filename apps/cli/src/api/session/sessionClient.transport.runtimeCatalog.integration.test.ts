@@ -128,6 +128,101 @@ describe('ApiSessionClient injected transport', () => {
         } finally { lifetime.abort(); }
     });
 
+    it.each(['before claim', 'before acknowledgement', 'during input admission'] as const)(
+        'returns only undispatched Pending custody when the runner retires %s', async timing => {
+            const sessionId = 'retiring-publisher';
+            const localId = 'queued-during-answer';
+            const machineId = 'retiring-machine';
+            const metadata = createTestMetadata({ machineId });
+            const fields = buildSessionMetadataEnvelopeFields({
+                writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+                credentials: { token: 'retiring-token', encryption: null },
+                accountEncryptionMode: 'plain', metadata, agentState: null, storedContentMode: 'plain',
+            });
+            const claimEntered = createDeferred<void>();
+            const releaseClaim = createDeferred<void>();
+            const admissionEntered = createDeferred<void>();
+            const releaseAdmission = createDeferred<void>();
+            const activity = createSessionRuntimeActivityHomeStub({ machineId });
+            const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
+                if (event === 'pending-materialize-next') {
+                    claimEntered.resolve();
+                    if (timing === 'before acknowledgement') await releaseClaim.promise;
+                    return { ok: true, didMaterialize: true, didWrite: false, localId,
+                        pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2,
+                        message: { id: null, seq: null, localId, providerAction: 'send', messageRole: 'user',
+                            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Follow up' } } },
+                            createdAt: 1, updatedAt: 1, deliveryState: { mode: 'provider', unresolved: true } },
+                    };
+                }
+                if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+                    const admission = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+                    admissionEntered.resolve();
+                    if (timing === 'during input admission') await releaseAdmission.promise;
+                    return { v: 1, result: { status: 'accepted', localId: admission.localId } };
+                }
+                return activity.answer(event, payload) ?? { ok: false };
+            } });
+            const features = FeaturesResponseSchema.parse({ features: { sharing: { pendingQueueV2: { enabled: true } } },
+                capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 5 },
+                    publisherAuthority: { protocolVersion: 1 } } } });
+            vi.stubGlobal('fetch', async () => Response.json(features));
+            vi.mocked(axios.get).mockImplementation(async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+                    id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext,
+                    ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, share: null,
+                    pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
+                }) } };
+                if (path === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { messages: [] } };
+                return { status: 404, data: {} };
+            });
+            vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { ok: true, didUpdate: true,
+                pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 3 } });
+            const runner = client = new ApiSessionClient('retiring-token', createMockSession({ id: sessionId, encryptionMode: 'plain',
+                metadata, pendingCount: 1, pendingVersion: 1 }), {
+                metadataAuthority: { kind: 'shared_editor' }, localMachineId: machineId,
+                durableMutationDeliveryInitiallyActive: false,
+                initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({ sessionId,
+                    agentRuntimeApplicability: 'supported' })],
+                transport: { serverId: 'retiring-home', serverUrl: 'https://retiring-home.example.test',
+                    createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+            });
+            const deliver = vi.fn(() => true);
+            runner.onUserMessage(deliver);
+            await vi.waitFor(() => expect(socket.getHandler('session')).toBeTypeOf('function'));
+            await expect(runner.claimCurrentSessionPublisherAuthorityForStartup()).resolves.toEqual({ status: 'claimed' });
+            await runner.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' });
+            await runner.activateDurableMutationDelivery();
+
+            if (timing === 'before claim') runner.retireUndispatchedProviderInput();
+            const claim = runner.materializeNextPendingMessageSafely();
+            try {
+                if (timing === 'before acknowledgement') await claimEntered.promise;
+                if (timing === 'during input admission') await admissionEntered.promise;
+                runner.retireUndispatchedProviderInput();
+                const closed = runner.close();
+                releaseClaim.resolve();
+                releaseAdmission.resolve();
+                await Promise.all([claim, closed]);
+                expect(deliver).not.toHaveBeenCalled();
+                const blocks = vi.mocked(axios.post).mock.calls.filter(([url]) => String(url).endsWith('/block'));
+                expect(blocks.map(([url, body]) => [new URL(String(url)).pathname, body])).toEqual(timing === 'before claim' ? [] : [
+                    [`/v2/sessions/${sessionId}/pending/${localId}/delivery/block`,
+                        expect.objectContaining({ reason: 'host_retired_before_dispatch' })],
+                ]);
+                if (timing === 'before claim') {
+                    expect(socket.emitWithAck.mock.calls.some(([event]) => event === 'pending-materialize-next')).toBe(false);
+                }
+            } finally {
+                releaseClaim.resolve();
+                releaseAdmission.resolve();
+                await claim;
+            }
+        },
+    );
+
     it.each([
         { providerAction: 'steer', canClaimNext: true, sentAgain: false },
         { providerAction: 'send', canClaimNext: false, sentAgain: false },

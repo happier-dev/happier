@@ -31,6 +31,7 @@ type ConnectedServiceSwitchRequest = Readonly<{
     source: ConnectedServiceSwitchSource;
     target: ConnectedServiceSwitchTarget;
     signal?: AbortSignal;
+    announceAccountSwitch?: false;
     runSwitch: (signal?: AbortSignal) => Promise<unknown>;
 }>;
 
@@ -51,6 +52,7 @@ type PendingSwitch = {
     policy: ConnectedServiceSwitchDeferralPolicy;
     source: ConnectedServiceSwitchSource;
     target: ConnectedServiceSwitchTarget;
+    announceAccountSwitch: boolean;
     runSwitch: (signal?: AbortSignal) => Promise<unknown>;
     executionCancellation: AbortController;
     requests: DeferredRequest[];
@@ -212,6 +214,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     };
 
     const admitPendingEvent = (pending: PendingSwitch, event: unknown): void => {
+        if (!pending.announceAccountSwitch) return;
         const admission = emit(pending.sessionId, event);
         if (!admission) return;
         pending.admissionTail = pending.admissionTail.then(async () => await admission);
@@ -351,6 +354,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             policy: input.policy,
             source: input.source,
             target,
+            announceAccountSwitch: input.announceAccountSwitch !== false,
             runSwitch: input.runSwitch,
             executionCancellation: new AbortController(),
             requests: [],
@@ -370,7 +374,8 @@ export function createConnectedServiceSwitchDeferralQueue(
             void rejectSupersededPending(pending).catch((error) => {
                 settlePending(pending, 'reject', error);
             });
-        } else {
+        }
+        if (!pending?.announceAccountSwitch) {
             admitPendingEvent(selected, {
                 type: 'connected_service_account_switch_deferred',
                 policy: input.policy,

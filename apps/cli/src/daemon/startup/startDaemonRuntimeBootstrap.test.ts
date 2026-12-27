@@ -641,10 +641,14 @@ describe('startDaemonRuntimeBootstrap', () => {
         onAuthUpdated(event: unknown): Promise<void>;
       }>;
     }>;
+    const renewal = trigger === 'refresh_triggered_restart'
+      ? { credentialRevision: 'renewed-revision', configurationRevision: null }
+      : undefined;
     await refreshCoordinator.params.onAuthUpdated({
       binding: { serviceId: 'openai-codex', profileId: 'work' },
       affectedTargets: runtimeRegistry.listRefreshTargets(),
       trigger,
+      ...(renewal ? { renewal } : {}),
       executionAuthority: 'runtime_recovery',
     });
 
@@ -652,7 +656,8 @@ describe('startDaemonRuntimeBootstrap', () => {
       sessionId: 'session-42',
       serviceId: 'openai-codex',
       profileId: 'work',
-      reason: 'account_changed',
+      reason: renewal ? 'credential_renewed' : 'account_changed',
+      ...(renewal ? { renewal } : {}),
       signal: undefined,
       executionAuthority: 'runtime_recovery',
     });

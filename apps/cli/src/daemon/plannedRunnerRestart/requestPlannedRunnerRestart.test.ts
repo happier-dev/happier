@@ -70,6 +70,40 @@ describe('requestPlannedRunnerRestart', () => {
     } finally { kill.mockRestore(); }
   });
 
+  it.each(['credential_renewed', 'account_changed'] as const)(
+    'waits for the running turn before restarting for %s and only announces a switch',
+    async reason => {
+      const sessionId = 'sess-1';
+      const tracked = makeTracked();
+      const events: unknown[] = [];
+      const queue = createConnectedServiceSwitchDeferralQueue({
+        disableDeferral: false,
+        emitSessionEvent: (_, event) => { events.push(event); },
+      });
+      queue.recordTurnLifecycleEvent({ sessionId, event: 'prompt_or_steer' });
+      const requestSignal = vi.fn(async (input: PlannedRunnerRestartSignalRequest) =>
+        await input.shouldSignal() ? { status: 'requested' as const } : { status: 'skipped_stale_owner' as const });
+
+      const result = requestPlannedRunnerRestart({
+        sessionId, tracked, reason,
+        deferral: { kind: 'connected_service_switch', source: 'automatic', policy: 'defer_until_turn_boundary',
+          target: { serviceId: 'svc', profileId: 'profile', groupId: '', generation: 0 }, turnDeferralQueue: queue },
+        restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+        isProcessSafeToSignal: async () => true,
+        requestSignal,
+      });
+      expect(requestSignal).not.toHaveBeenCalled();
+      queue.recordTurnLifecycleEvent({ sessionId, event: 'assistant_message_end' });
+
+      await expect(result).resolves.toEqual({ signaled: true });
+      expect(requestSignal).toHaveBeenCalledTimes(1);
+      expect(events).toEqual(reason === 'credential_renewed' ? [] : [
+        expect.objectContaining({ type: 'connected_service_account_switch_deferred' }),
+        expect.objectContaining({ type: 'connected_service_account_switch_deferral_completed' }),
+      ]);
+    },
+  );
+
   it('retains the connected-service signal policy when deferral is disabled with tracked foreground custody', async () => {
     const tracked = makeTracked({ activeTurnId: 'switching-turn' });
     const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: true });

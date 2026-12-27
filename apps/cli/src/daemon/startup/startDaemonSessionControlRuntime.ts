@@ -1659,7 +1659,7 @@ export async function startDaemonSessionControlRuntime(
           sessionId: string;
           serviceId: Parameters<typeof readConnectedServiceCredentialApplicationState>[0]['serviceId'];
           profileId: string;
-          reason: 'account_changed' | 'auth_expired';
+          reason: 'account_changed' | 'auth_expired' | 'credential_renewed';
           renewal?: ConnectedServiceSettledRenewal;
           executionAuthority: ConnectedServiceExecutionAuthorityV1;
         }>,
@@ -6996,7 +6996,7 @@ export async function startDaemonSessionControlRuntime(
             return sameProviderAccountFanout ? hotApplyOnlyFailure() : missingApplicationTarget();
           }
           const runtimeAuthApplyReason = normalizeRuntimeAuthApplyReason(
-            builderInput.restartReason,
+            builderInput.restartReason === 'credential_renewed' ? 'account_changed' : builderInput.restartReason,
           );
           // Reactive and proactive-quota auth-generation apply routes through
           // the FSM (hot-apply-in-place when eligible, else gated restart-resume with
@@ -7545,7 +7545,7 @@ export async function startDaemonSessionControlRuntime(
         sessionId: string;
         serviceId: Parameters<typeof readConnectedServiceCredentialApplicationState>[0]['serviceId'];
         profileId: string;
-        reason: 'account_changed' | 'auth_expired';
+        reason: 'account_changed' | 'auth_expired' | 'credential_renewed';
         renewal?: ConnectedServiceSettledRenewal;
         executionAuthority: ConnectedServiceExecutionAuthorityV1;
       }>,

@@ -609,6 +609,7 @@ export function createSessionClientInteractionApi(
         clearPendingMaterializedState: () => void;
         getPendingQueueMaterializedLocalIdsSize: () => number;
         markPendingQueueMaterializedLocalId: (localId: string, providerAction?: PendingQueueMaterializedMessage['providerAction'] | null) => void;
+        retireClaimedProviderInputIfClosing?: (localId: string) => Promise<boolean> | undefined;
         shouldAttemptPendingMaterialization: () => boolean;
         getPendingClaimForegroundState: () => PendingClaimForegroundState;
         resolvePendingClaimDeliveryTiming?: (
@@ -857,6 +858,12 @@ export function createSessionClientInteractionApi(
             || !target && deps.hasPendingProviderInput(materializedLocalId))) {
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
+        const settleRetiringClaim = !target && materializedLocalId
+            ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
+        if (settleRetiringClaim) {
+            await settleRetiringClaim;
+            return { didMaterialize: false, result: { type: 'no_pending' } };
+        }
         if (!target && materializedLocalId && isContinuationLocalId(materializedLocalId) && deps.getStartedByDaemonProcess()) {
             const { notifyDaemonConnectedServiceTurnLifecycle } = await import('@/daemon/controlClient');
             const admission = await notifyDaemonConnectedServiceTurnLifecycle({
@@ -941,6 +948,14 @@ export function createSessionClientInteractionApi(
         }
         if (!hasCurrentContractAuthority()) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
+        }
+        // Admission can finish while the native runtime is retiring. Use the same
+        // hand-back before this claim reaches the local consumer.
+        const settleAfterAdmission = !target && materializedLocalId
+            ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
+        if (settleAfterAdmission) {
+            await settleAfterAdmission;
+            return { didMaterialize: false, result: { type: 'no_pending' } };
         }
         const materializedUpdate = createMaterializedPendingQueueUpdate({
             sessionId: deps.sessionId,

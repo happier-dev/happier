@@ -545,9 +545,7 @@ export async function startDaemonConnectedServiceRuntime(
             sessionId,
             serviceId: event.binding.serviceId,
             profileId: event.binding.profileId,
-            // Both refresh and reconnect report a new revision of the selected
-            // credential. Pool generation changes have their own notification.
-            reason: 'account_changed',
+            reason: event.renewal ? 'credential_renewed' : 'account_changed',
             ...(event.renewal ? { renewal: event.renewal } : {}),
             executionAuthority: event.executionAuthority,
             signal: event.signal,

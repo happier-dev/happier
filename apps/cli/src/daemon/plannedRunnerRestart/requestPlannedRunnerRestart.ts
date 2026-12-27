@@ -335,6 +335,7 @@ export async function requestPlannedRunnerRestart(
         policy: params.deferral.policy,
         target: params.deferral.target,
         signal: params.deferral.signal,
+        ...(params.reason === 'credential_renewed' ? { announceAccountSwitch: false } : {}),
         runSwitch,
       });
     }

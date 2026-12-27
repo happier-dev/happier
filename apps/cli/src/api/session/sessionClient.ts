@@ -2361,7 +2361,12 @@ export class ApiSessionClient extends EventEmitter {
                 .filter((localId) => !this.executionRunPendingCustody.has(localId)).length,
             markPendingQueueMaterializedLocalId: (localId, providerAction) =>
                 this.materializationRuntime.markPendingQueueMaterializedLocalId(localId, providerAction),
-            shouldAttemptPendingMaterialization: () => this.materializationRuntime.shouldAttemptPendingMaterialization(),
+            retireClaimedProviderInputIfClosing: (localId) => {
+                if (!this.providerInputClosing) return undefined;
+                this.materializationRuntime.markPendingQueueMaterializedLocalId(localId);
+                return this.returnUndispatchedProviderInput(localId);
+            },
+            shouldAttemptPendingMaterialization: () => this.shouldAttemptPendingMaterialization(),
             getPendingClaimForegroundState: () => this.materializationRuntime.getPendingClaimForegroundState(
                 this.agentState?.capabilities?.inFlightSteerAvailable === true,
             ),
@@ -6306,10 +6311,23 @@ export class ApiSessionClient extends EventEmitter {
         // Claiming Pending is host custody, not native dispatch. Preserve the
         // exact pre-effect fact before a successor inherits these claims.
         for (const localId of this.readUndispatchedProviderInputLocalIds()) {
-            void this.observeProviderInputSettlement({ kind: 'rejected_before_effect', localId,
-                userMessageSeq: null, reason: 'host_retired_before_dispatch',
-                diagnostic: { code: 'host_retired_before_dispatch', severity: 'warning' }, retryable: true });
+            void this.returnUndispatchedProviderInput(localId);
         }
+    }
+
+    private returnUndispatchedProviderInput(localId: string): Promise<boolean> {
+        return this.observeProviderInputSettlement({ kind: 'rejected_before_effect', localId,
+            userMessageSeq: null, reason: 'host_retired_before_dispatch',
+            diagnostic: { code: 'host_retired_before_dispatch', severity: 'warning' }, retryable: true });
+    }
+
+    private trackPendingProviderInputMaterialization<T>(materialization: Promise<T>): Promise<T> {
+        // A claim already in flight can yield new custody during shutdown. Keep
+        // the publisher alive through that claim's settlement as for other writes.
+        const settled = materialization.then(() => undefined, () => undefined);
+        this.pendingProviderInputSettlementWrites.add(settled);
+        void settled.then(() => this.pendingProviderInputSettlementWrites.delete(settled));
+        return materialization;
     }
 
     /** Begin close-time write retirement before host lifecycle projections drain. */
@@ -6439,7 +6457,8 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}): Promise<MaterializeNextPendingResult> {
-        return await this.interactionApi.materializeNextPendingMessageSafely(opts);
+        if (this.providerInputClosing) return { type: 'no_pending' };
+        return await this.trackPendingProviderInputMaterialization(this.interactionApi.materializeNextPendingMessageSafely(opts));
     }
 
     bindExecutionRunPendingInput(options: ExecutionRunPendingInputBinding): ExecutionRunPendingInputPort {
@@ -7300,7 +7319,8 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async popPendingMessage(): Promise<boolean> {
-        return await this.interactionApi.popPendingMessage();
+        if (this.providerInputClosing) return false;
+        return await this.trackPendingProviderInputMaterialization(this.interactionApi.popPendingMessage());
     }
 }
 
