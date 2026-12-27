@@ -13,6 +13,7 @@ import {
   upsertServerProfileByUrl,
   useServerProfile,
 } from '@/server/serverProfiles';
+import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { probeServerVersion, type ProbeServerVersionResult } from '@/server/serverTest';
 import {
   prepareHomeClientCertificateFiles,
@@ -48,6 +49,7 @@ import { ACCENT_HEX, cmd, definitionList, fail, neutral, ok, sectionTitle } from
 
 export type ServerSubcommandOptions = Readonly<{
   selectionMutationMode?: ServerSelectionMutationMode;
+  explicitServerSelection?: EphemeralResolvedServerSelection;
 }>;
 
 export async function runServerSubcommand(
@@ -73,7 +75,7 @@ export async function runServerSubcommand(
       await cmdRemove(args.slice(1));
       return true;
     case 'test':
-      await cmdTest(args.slice(1));
+      await cmdTest(args.slice(1), options.explicitServerSelection);
       return true;
     case 'set':
       await cmdSet(args.slice(1), options);
@@ -538,13 +540,13 @@ async function cmdRemove(args: string[]): Promise<void> {
   }
 }
 
-async function cmdTest(args: string[]): Promise<void> {
+async function cmdTest(args: string[], selection?: EphemeralResolvedServerSelection): Promise<void> {
   const json = wantsJson(args);
   const nonFlagArgs = args.filter((a) => !String(a).startsWith('-'));
-  const identifier = String(nonFlagArgs[0] ?? '').trim();
-  const profile = identifier ? await getServerProfile(identifier) : await getActiveServerProfile();
+  const identifier = String(nonFlagArgs[0] ?? '').trim() || selection?.homeTarget.profileId;
+  const profile = identifier ? await getServerProfile(identifier) : selection ?? await getActiveServerProfile();
   const url = profile.localServerUrl ?? profile.serverUrl;
-  const trial = await prepareHomeCertificateTrial(url, profile.clientCertificate, { savedFiles: true });
+  const trial = await prepareHomeCertificateTrial(url, 'clientCertificate' in profile ? profile.clientCertificate : undefined, { savedFiles: true });
   const result = await probeServerVersion(url, trial?.fetch).finally(() =>
     trial?.close().catch(() => logger.warn('Failed to release the Home connection trial.')),
   );

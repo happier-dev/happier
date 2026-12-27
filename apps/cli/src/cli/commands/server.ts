@@ -5,7 +5,10 @@ import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { showServerHelp } from './server/help';
 import { fail } from '@happier-dev/cli-common/output';
 
-export async function handleServerCommand(args: string[]): Promise<void> {
+export async function handleServerCommand(
+  args: string[],
+  explicitServerSelection?: CommandContext['explicitServerSelection'],
+): Promise<void> {
   const json = wantsJson(args);
   const subcommand = args[0];
   const kind = (() => {
@@ -30,6 +33,7 @@ export async function handleServerCommand(args: string[]): Promise<void> {
     const { runServerSubcommand } = await import('./server/subcommands');
     const handled = await runServerSubcommand(subcommand, args, {
       selectionMutationMode: 'standalone',
+      ...(explicitServerSelection ? { explicitServerSelection } : {}),
     });
     if (handled) {
       return;
@@ -68,7 +72,7 @@ export async function handleServerCliCommand(context: CommandContext): Promise<v
     return `server_${sub}`;
   })();
   try {
-    await handleServerCommand(args);
+    await handleServerCommand(args, context.explicitServerSelection);
   } catch (error) {
     if (json) {
       const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');

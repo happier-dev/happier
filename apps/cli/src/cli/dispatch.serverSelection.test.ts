@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+
+import { addServerProfile, getActiveServerProfile } from '@/server/serverProfiles';
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -81,6 +85,56 @@ describe('dispatchCli prefix server selection failures', () => {
     } finally {
       stderr.restore();
       stdout.restore();
+    }
+  });
+
+  it('tests the invocation Home and lets a positional profile take precedence', async () => {
+    const home = createServer((request, response) => {
+      const healthy = request.url === '/saved/health';
+      response.writeHead(healthy ? 200 : 503, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ status: healthy ? 'ok' : 'unavailable' }));
+    });
+    try {
+      home.listen(0, '127.0.0.1');
+      await once(home, 'listening');
+      const address = home.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+      const origin = `http://127.0.0.1:${address.port}`;
+      await withTempDir('happier-cli-dispatch-server-test-', async (homeDir) => {
+        envScope.patch(Object.fromEntries(envKeys.map(key => [key, undefined])));
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir });
+        reloadConfiguration();
+        const saved = await addServerProfile({
+          name: 'Saved', serverUrl: `${origin}/saved`, webappUrl: origin, use: true,
+        });
+        const override = await addServerProfile({
+          name: 'Override', serverUrl: 'https://override.example.test',
+          localServerUrl: `${origin}/down`, webappUrl: origin, use: false,
+        });
+        async function testHome(prefix: string[], positional: string[], expectedUrl: string, status: number) {
+          process.exitCode = undefined;
+          const stdout = captureStdoutJsonOutput();
+          try {
+            const args = [...prefix, 'server', 'test', ...positional, '--json'];
+            await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+            expect(stdout.json()).toMatchObject({
+              ok: true, kind: 'server_test',
+              data: { ok: status === 0, url: `${expectedUrl}/health` },
+            });
+            expect(process.exitCode).toBe(status);
+            expect((await getActiveServerProfile()).id).toBe(saved.id);
+          } finally {
+            stdout.restore();
+          }
+        }
+        await testHome([], [], `${origin}/saved`, 0);
+        await testHome(['--server', override.id], [], `${origin}/down`, 1);
+        await testHome(['--server-url', `${origin}/direct`], [], `${origin}/direct`, 1);
+        await testHome(['--server', override.id], [saved.id], `${origin}/saved`, 0);
+      });
+    } finally {
+      if (home.listening) await new Promise<void>((resolve, reject) =>
+        home.close(error => error ? reject(error) : resolve()));
     }
   });
 
