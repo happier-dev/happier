@@ -600,9 +600,12 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
       if (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.KeyOfKeyword) {
         if (ts.isTypeQueryNode(type.type)) {
           const value = queryValue(type.type);
-          return value && ts.isObjectLiteralExpression(value) ? complete(value.properties.map(field =>
-            ts.isPropertyAssignment(field) || ts.isShorthandPropertyAssignment(field)
-              ? [field.name.getText().replaceAll(/['"]/g, '')] : undefined)) : undefined;
+          if (!value || !ts.isObjectLiteralExpression(value)) return undefined;
+          return complete(value.properties.map(field => {
+            if (!ts.isPropertyAssignment(field) && !ts.isShorthandPropertyAssignment(field)) return undefined;
+            if (ts.isComputedPropertyName(field.name)) return finiteStrings(field.name.expression, new Set(seen));
+            return [field.name.getText().replaceAll(/['"]/g, '')];
+          }));
         }
         const object = typeDefinition(type.type);
         // Schema-derived keyof types retain the authored strict-object keys.

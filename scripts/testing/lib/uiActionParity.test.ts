@@ -72,6 +72,20 @@ test('reads Action ids from finite conditional command objects', () => {
   assert.deepEqual(report.findings.map(site => site.code), ['unregistered_action', 'dynamic_action', 'dynamic_action']);
 });
 
+test('reads finite computed Action keys from the owning catalog', () => {
+  const report = collectUiActionParity([{
+    filePath: 'apps/ui/sources/components/Example.tsx', content: `
+      const EDIT = 'demo.edit' as const;
+      const finite = { [EDIT]: {}, 'demo.missing': {} } as const;
+      const open = { [readKey()]: {} } as const;
+      function finiteCommand(id: keyof typeof finite) { executor.execute(id, {}); }
+      function openCommand(id: keyof typeof open) { executor.execute(id, {}); }
+    `,
+  }], specs, []);
+  assert.deepEqual(report.actions.map(site => site.actionId), ['demo.edit', 'demo.missing']);
+  assert.deepEqual(report.findings.map(site => site.code), ['unregistered_action', 'dynamic_action']);
+});
+
 test('catalog placement iteration checks its real Action ids while unknown list producers remain findings', () => {
   const report = collectUiActionParity([
     { filePath: 'packages/protocol/src/actions/actionSpecs.ts', content: `
