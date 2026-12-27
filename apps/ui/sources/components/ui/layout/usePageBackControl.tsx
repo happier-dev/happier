@@ -9,7 +9,7 @@ import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/
 import { BACK_GLYPH_INK_INSET_PX, DefaultBackButton } from '@/components/navigation/Header';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { resolveAppDestinationRoot } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { useCompactAppDestinations, usePhoneLauncherDestinationPinned } from '@/components/appShell/destinations/useCompactAppDestinations';
+import { useCompactAppDestinations, useIsAppDestinationRootPath, usePhoneLauncherDestinationPinned } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
 import type { NavigationBackControl } from './NavigationBackChrome';
@@ -63,6 +63,16 @@ export function usePhoneDestinationBack(testID: string, fallbackHref: Href = '/'
     return phone && (!pinned || canReturnToRetained) ? control : null;
 }
 
+/**
+ * The Back of a page that heads with the main-screen head: that head carries its own on a main screen
+ * (`PhoneMainTabLine`), so this one is only for a page pushed under it.
+ */
+export function usePhonePushedPageBack(testID: string, fallbackHref?: Href): NavigationBackControl | null {
+    const mainScreen = useIsAppDestinationRootPath(usePathname());
+    const back = usePhoneDestinationBack(testID, fallbackHref);
+    return mainScreen ? null : back;
+}
+
 const backLineStyles = StyleSheet.create(() => ({
     // The same line a pushed page's bar gives its Back: the chevron's ink on the page's text edge, its target past it.
     line: {
@@ -82,8 +92,8 @@ export function PhoneDestinationBackLine(props: Readonly<{ control: NavigationBa
 /**
  * The head line of a whole phone page with no native bar above it (Discussions, Boards): it stands under the
  * status bar, in every state the page shows (its list, or a whole-page state in the list's place). A page it pushes
- * carries its Back there. A pinned main screen has no Back, so it keeps no empty line (owner 11-11: the title sits right
- * under the status bar); only the safe area stays. `page` false (a column beside a page) draws nothing.
+ * carries its Back there. A main screen's Back is its head's (`PhoneMainTabLine`), so it keeps no empty line (owner 11-11:
+ * the title sits right under the status bar); only the safe area stays. `page` false (a column beside a page) draws nothing.
  */
 export function PhonePageBackLine(props: Readonly<{ control: NavigationBackControl | null; page?: boolean }>) {
     const topInset = useChromeSafeAreaInsets().top;

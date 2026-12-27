@@ -1188,18 +1188,21 @@ describe('Artifacts browser recovery', () => {
 
 describe('Artifacts browser phone Back', () => {
     it.each([
-        { pathname: '/artifacts', focused: true, drawn: 1 },
-        { pathname: '/artifacts/new', focused: true, drawn: 1 },
-        { pathname: '/artifacts/new', focused: false, drawn: 0 },
+        { pathname: '/artifacts', focused: true, drawn: ['main-screen:back'] },
+        { pathname: '/artifacts/new', focused: true, drawn: ['artifacts:back'] },
+        { pathname: '/artifacts/new', focused: false, drawn: [] },
     ])('draws the phone Back for the temporary destination and its pages only while in front ($pathname, focused: $focused)', async ({ pathname, focused, drawn }) => {
         vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        await import('@/components/navigation/shell/PhoneMainTabLine');
         const screen = await renderScreen(
             <DestinationInstanceContext.Provider value={{ tabId: 'artifacts', ref: { kind: 'home', params: {} }, pathname, visible: true, focused, isFocused: () => focused,
                 navigation: { push: vi.fn(), replace: vi.fn(), back: vi.fn() } }}>
                 <RecoveryBrowser loadFailed={false} onRetry={() => {}} />
             </DestinationInstanceContext.Provider>,
         );
-        expect(screen.root.findAll(node => typeof node.type === 'string' && node.props.testID === 'artifacts:back')).toHaveLength(drawn);
+        await flushHookEffects();
+        expect(screen.root.findAll(node => typeof node.type === 'string' && ['artifacts:back', 'main-screen:back'].includes(node.props.testID))
+            .map(node => node.props.testID)).toEqual(drawn);
         await screen.unmount();
     });
 });

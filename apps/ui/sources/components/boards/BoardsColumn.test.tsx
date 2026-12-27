@@ -295,12 +295,15 @@ describe('BoardsColumn collection search', () => {
     // More opens this page with no tab bar and no native header, so its head is the only way out.
     it('gives the phone page its own Back, and leaves the column beside a page without one', async () => {
         deviceState.type = 'phone';
+        route.pathname = '/boards';
+        await import('@/components/navigation/shell/PhoneMainTabLine');
         const page = await renderScreen(<InjectedAuthProvider credentials={credentials}><BoardsColumn surface="page" /></InjectedAuthProvider>);
         await flushHookEffects({ runOnlyPendingTimers: true });
-        expect(page.findHostByTestId('boards-column:back')).not.toBeNull();
+        expect(page.findHostByTestId('main-screen:back')).not.toBeNull();
         deviceState.type = 'tablet';
         const column = await renderScreen(<InjectedAuthProvider credentials={credentials}><BoardsColumn /></InjectedAuthProvider>);
         await flushHookEffects({ runOnlyPendingTimers: true });
+        expect(column.findHostByTestId('main-screen:back')).toBeNull();
         expect(column.findHostByTestId('boards-column:back')).toBeNull();
     });
 
@@ -317,14 +320,15 @@ describe('BoardsColumn collection search', () => {
         // The magnifier and "+" are the main-screen head's, on the title row.
         expect(page.findHostByTestId('boards-column:search:toggle')).not.toBeNull();
         expect(page.findHostByTestId('boards-column:new:header')).not.toBeNull();
-        expect(page.findHostByTestId('boards-column:back')).not.toBeNull();
+        expect(page.findHostByTestId('main-screen:back')).not.toBeNull();
+        expect(page.findHostByTestId('boards-column:back')).toBeNull();
         act(() => {
             getStorage().setState({ localSettings: {
                 ...getStorage().getState().localSettings,
                 navigationSurfacePlacementsV1: { phoneLauncher: { orderedIds: [], placements: { boards: 'pinned' } } },
             } });
         });
-        expect(page.findHostByTestId('boards-column:back')).toBeNull();
+        expect(page.findHostByTestId('main-screen:back')).toBeNull();
     });
 
     it('keeps search behind its toggle, filters real Board names and creates from the header instead of a list row', async () => {

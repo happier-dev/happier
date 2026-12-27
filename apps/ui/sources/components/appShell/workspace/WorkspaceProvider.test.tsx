@@ -3350,8 +3350,8 @@ describe('consumed workspace navigation owner', () => {
             expect(projectWorkspaceSharedTabs(navigation().state)).toEqual(sharedTabs);
 
             if (backControl === 'page header') {
-                expect(screen.findHostByTestId('settings:back')).toBeTruthy();
-                await screen.pressByTestIdAsync('settings:back');
+                await vi.waitFor(() => expect(screen.findHostByTestId('main-screen:back')).toBeTruthy());
+                await screen.pressByTestIdAsync('main-screen:back');
             } else {
                 await act(async () => history.go(-1));
             }
@@ -3368,7 +3368,7 @@ describe('consumed workspace navigation owner', () => {
                 await act(async () => { screen.root.findByType('SettingsCommand').props.open(); });
                 expect(location.pathname).toBe('/settings');
                 expect(screen.findByTestId('settings-page-header')).toBeTruthy();
-                expect(screen.findHostByTestId('settings:back')).toBeTruthy();
+                await vi.waitFor(() => expect(screen.findHostByTestId('main-screen:back')).toBeTruthy());
             }
         } finally { await screen.unmount(); }
     });

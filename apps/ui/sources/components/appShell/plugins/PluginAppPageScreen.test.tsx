@@ -1352,7 +1352,7 @@ describe('plugin app page host route (EU-5b)', () => {
             // The Home line is code-split; it arrives once its chunk resolves.
             await vi.waitFor(() => expect(list.findByTestId('main-tab-nav-row')).toBeTruthy());
             // Opened from More and not kept on the bar, the page's own head leads back, as on every such screen.
-            await list.pressByTestIdAsync('plugin-app-page:back');
+            await list.pressByTestIdAsync('main-screen:back');
             expect(routerReplacements.at(-1)).toBe('/');
             await list.unmount();
 

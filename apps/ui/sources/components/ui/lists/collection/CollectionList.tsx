@@ -73,7 +73,7 @@ function listText(role: keyof typeof HAPPIER_COLLECTION_LIST_TEXT) {
     };
 }
 
-import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { PhonePageBackLine, usePhonePushedPageBack } from '@/components/ui/layout/usePageBackControl';
 import { usePublishPageCreateAction, type PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 // Used at render time only: the main-screen head draws this list's own magnifier and "+" from this module.
 import { MainScreenHeader, MainScreenHeaderStrip } from '@/components/navigation/shell/MainScreenHeader';
@@ -434,7 +434,7 @@ export const CollectionList = React.memo(function CollectionList(props: Omit<Hap
     viewOptions?: React.ReactNode;
     /**
      * The list is the whole phone page (a main screen: Boards, Discussions). Its head line stands under the status
-     * bar, empty on a main screen and carrying the Back on a page it pushes (`usePhoneDestinationBack`).
+     * bar, empty on a main screen and carrying the Back on a page it pushes (`usePhonePushedPageBack`).
      */
     phonePage?: Readonly<{
         backTestID: string;
@@ -593,7 +593,7 @@ export function CollectionRowOrder(props: Readonly<{ followed: boolean; precedes
 
 /** A whole phone page's line under the status bar: its Back on a pushed page; the main-screen head lends the bar its "+". */
 function CollectionPhonePageBack(props: Readonly<{ backTestID: string }>) {
-    const back = usePhoneDestinationBack(props.backTestID);
+    const back = usePhonePushedPageBack(props.backTestID);
     return <PhonePageBackLine control={back} page />;
 }
 

@@ -17,14 +17,26 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { FriendsView } = await import('./FriendsView');
+const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const previous = storage.getState();
 beforeEach(async () => { await homes.reset(); });
 
-it('draws Back while People is a temporary phone destination', async () => {
-    const screen = await renderScreen(<InjectedAuthProvider credentials={null}><FriendsView /></InjectedAuthProvider>);
+it('draws one Back while People is a temporary phone destination', async () => {
+    const serverId = await homes.addHome({ name: 'People', serverUrl: 'https://people-back.test', accountId: 'viewer' });
+    await homes.selectHomes([serverId]);
+    await import('./PhoneMainTabLine');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+        <DestinationInstanceContext.Provider value={{ tabId: 'people', ref: { kind: 'home', params: {} }, pathname: '/friends', visible: true, focused: true, isFocused: () => true,
+            navigation: { push: vi.fn(), replace: vi.fn(), back: vi.fn() } }}><FriendsView /></DestinationInstanceContext.Provider>
+    </InjectedAuthProvider>);
     expect(screen.findByTestId('people-page')).not.toBeNull();
-    expect(screen.findHostByTestId('people:back')).not.toBeNull();
+    // The head is code-split; it arrives once its chunk resolves.
+    await vi.waitFor(async () => {
+        await flushHookEffects();
+        expect(screen.root.findAll(node => typeof node.type === 'string' && ['people:back', 'main-screen:back', 'main-tab-nav-row'].includes(node.props.testID))
+            .map(node => node.props.testID)).toEqual(['main-screen:back', 'main-tab-nav-row']);
+    });
 });
 
 it('leaves the pending account recovery reminder on Home when visiting People', async () => {

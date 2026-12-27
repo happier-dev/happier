@@ -5,6 +5,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ActionOperationActivityButton } from '@/components/inbox/actionOperations/ActionOperationActivityButton';
 import { ConnectionStatusControl, type ConnectionStatusTriggerState } from '@/components/navigation/ConnectionStatusControl';
 
+import { usePathname } from '@/components/appShell/workspace/destinationRoute';
+import { PhoneDestinationBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+
 import { PhoneHomeLine } from './PhoneHomeLine';
 import { PhoneAccountAvatarButton } from './PhoneAccountAvatarButton';
 import { PhoneTabNavRowLine, PhoneTabNavRowProvider, usePhoneTabNavRow } from './phoneTabNavRow';
@@ -40,8 +43,14 @@ export function PhoneMainTabShell(props: Readonly<{ children: React.ReactNode }>
 /**
  * The head every phone main screen opens on: the Home it is on, Activity and the account avatar (owner Q4, R3).
  * `MainScreenHeader` draws it above every main screen's title; a tab shell's own line and glyphs win when present.
+ * A main screen that is not on the bar leads back from here, above the line. My work is where Back leads.
  */
 export function PhoneMainTabLine() {
+    const back = usePhoneDestinationBack('main-screen:back');
+    const atMyWork = usePathname() === '/';
     const line = <PhoneTabNavRowLine testID="main-tab-nav-row" />;
-    return usePhoneTabNavRow() ? line : <PhoneMainTabShell>{line}</PhoneMainTabShell>;
+    return <>
+        <PhoneDestinationBackLine control={atMyWork ? null : back} />
+        {usePhoneTabNavRow() ? line : <PhoneMainTabShell>{line}</PhoneMainTabShell>}
+    </>;
 }

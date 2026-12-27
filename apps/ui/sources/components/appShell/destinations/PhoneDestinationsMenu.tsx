@@ -32,13 +32,11 @@ import { CompactAppDestinationBadge } from '@/components/appShell/destinations/C
 import { MORE_LEADING_DESTINATION_IDS, SEARCH_DESTINATION_ID, SESSIONS_LIBRARY_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { usePluginAppPagesMenu } from '@/components/appShell/destinations/PluginAppPagesMenu';
 import { PHONE_HOME_ROUTE, useOpenPhoneHome } from '@/components/navigation/shell/PhoneHomeLogoButton';
-import { phoneLauncherDefaultPlacement } from './useCompactAppDestinations';
+import { MAIN_TAB_PLACEMENT_PREFIX, phoneLauncherDefaultPlacement } from './useCompactAppDestinations';
 
 const CUSTOMIZE_ITEM_ID = 'phone-launcher:customize';
 /** A main tab's row in More; the tab itself stays the navigation authority. */
 const MAIN_TAB_ITEM_PREFIX = 'phone-launcher-main:';
-/** A main tab's placement id: the bar's own tabs are phoneLauncher placements like every Bar item (owner 11-10). */
-const MAIN_TAB_PLACEMENT_PREFIX = 'tab:';
 /** A main tab rides the bar or waits in More; it is never hidden, so it always has a way back. */
 const MAIN_TAB_PLACEMENTS: readonly NavigationPlacement[] = ['pinned', 'overflow'];
 

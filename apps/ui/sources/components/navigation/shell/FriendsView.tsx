@@ -29,7 +29,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useFriendsAddAction } from '@/hooks/friends/useFriendsAddAction';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
-import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { PhonePageBackLine, usePhonePushedPageBack } from '@/components/ui/layout/usePageBackControl';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { TeamPeopleSections } from '@/components/settings/teams/members/TeamPeopleSections';
@@ -131,7 +131,7 @@ export const FriendsView = React.memo(function FriendsView() {
     }, [router]);
 
     // A phone decides its Back once (none on this main screen, one on a page it is pushed as); wider hosts keep theirs.
-    const phoneBack = usePhoneDestinationBack('people:back');
+    const phoneBack = usePhonePushedPageBack('people:back');
     const inheritedBack = useNavigationBackControl();
     const create = React.useMemo<PageCreateAction | null>(() => friendsIdentityReady ? {
         label: t('friends.addFriend'),
