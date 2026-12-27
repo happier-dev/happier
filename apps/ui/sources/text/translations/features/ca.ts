@@ -9463,6 +9463,7 @@ const ca: typeof en = {
         testConnectionBody: ({ home }: { home: string }) => `${home} només pot comprovar una sol·licitud que arribi per la teva passarel·la. Connecta’t a l’adreça de la passarel·la i torna a provar.`,
         testNoCertificateTitle: 'No s’ha rebut cap certificat verificat',
         testNoCertificateBody: "Selecciona el certificat i torna-ho a provar. Si ja està seleccionat, comprova que la passarel·la l’enviï en el format triat a La teva passarel·la.",
+        testOtherOriginBody: ({ home }: { home: string }) => `Happier és obert en una altra adreça. Per a aquesta prova, el navegador només envia el certificat des de l’adreça pròpia d’aquest Home. Obre Happier a ${home} i torna a fer la prova.`,
         testNotEligibleTitle: 'El teu certificat no s’accepta',
         testNotEligibleBody: 'Ha arribat, però l’emissor, el domini de correu o la identitat no coincideixen amb aquesta configuració, o els mètodes d’inici de sessió d’aquest Home no permeten aquest compte.',
     },

@@ -9358,6 +9358,7 @@ const es: typeof en = {
         testConnectionBody: ({ home }: { home: string }) => `${home} solo puede comprobar una solicitud que llegue por tu pasarela. Conéctate a la dirección de tu pasarela y vuelve a probar.`,
         testNoCertificateTitle: 'No se ha recibido ningún certificado verificado',
         testNoCertificateBody: "Selecciona tu certificado y vuelve a intentarlo. Si ya lo seleccionaste, comprueba que la pasarela lo reenvíe en el formato elegido en Tu pasarela.",
+        testOtherOriginBody: ({ home }: { home: string }) => `Happier está abierto en otra dirección. Para esta prueba, el navegador solo envía el certificado desde la dirección de este Home. Abre Happier en ${home} y vuelve a hacer la prueba.`,
         testNotEligibleTitle: 'Tu certificado no se acepta',
         testNotEligibleBody: 'Ha llegado, pero su emisor, dominio de correo o identidad no coinciden con esta configuración, o los métodos de inicio de sesión de este Home no permiten esta cuenta.',
     },

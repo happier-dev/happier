@@ -9360,6 +9360,7 @@ const zhHans: typeof en = {
         testConnectionBody: ({ home }: { home: string }) => `${home} 只能检查经由你的网关到达的请求。请通过网关地址连接，然后再次测试。`,
         testNoCertificateTitle: '未收到经过验证的证书',
         testNoCertificateBody: "请选择证书，然后重试。如果已选择，请检查网关是否使用你在网关设置中选择的格式转发证书。",
+        testOtherOriginBody: ({ home }: { home: string }) => `Happier 当前在另一个地址打开。进行此测试时，浏览器只会从此 Home 自己的地址发送证书。请在 ${home} 打开 Happier，然后重新测试。`,
         testNotEligibleTitle: '你的证书未被接受',
         testNotEligibleBody: '证书已到达，但其签发者、邮箱域名或身份与这些设置不符，或者此 Home 的登录方式不允许此账户。',
     },

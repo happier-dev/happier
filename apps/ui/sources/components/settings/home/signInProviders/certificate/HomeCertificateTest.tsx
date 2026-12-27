@@ -66,7 +66,7 @@ export function HomeCertificateTest(props: Readonly<{
 
     // An answer about another setup says nothing about this one.
     const current = (state.kind === 'answered' || state.kind === 'failed') && state.setup === setup ? state : null;
-    const answer = current?.kind === 'answered' ? homeCertificateTestAnswer(current.result, context.homeName) : null;
+    const answer = current?.kind === 'answered' ? homeCertificateTestAnswer(current.result, context.homeName, context.scope.serverId) : null;
     const testing = state.kind === 'testing';
     // Only an answer about the certificate counts; a read that never reached the Home says nothing about it, and a
     // Test not yet run this time (the row was closed and opened again) keeps what the row already says.

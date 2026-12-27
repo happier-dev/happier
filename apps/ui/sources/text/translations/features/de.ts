@@ -9472,6 +9472,7 @@ const de: typeof en = {
         testConnectionBody: ({ home }: { home: string }) => `${home} kann nur Anfragen prüfen, die über dein Gateway ankommen. Verbinde dich über die Adresse deines Gateways und teste dann erneut.`,
         testNoCertificateTitle: 'Kein geprüftes Zertifikat empfangen',
         testNoCertificateBody: "Wähle dein Zertifikat und versuche es erneut. Prüfe bei bereits ausgewähltem Zertifikat, ob das Gateway es im dort eingestellten Format weitergibt.",
+        testOtherOriginBody: ({ home }: { home: string }) => `Happier ist unter einer anderen Adresse geöffnet. Für diesen Test sendet dein Browser das Zertifikat nur von der Adresse dieses Homes aus. Öffne Happier unter ${home} und teste erneut.`,
         testNotEligibleTitle: 'Dein Zertifikat wird nicht akzeptiert',
         testNotEligibleBody: 'Es kam an, aber Aussteller, E-Mail-Domain oder Identität passen nicht zu diesen Einstellungen, oder die Anmeldemethoden dieses Home lassen dieses Konto nicht zu.',
     },

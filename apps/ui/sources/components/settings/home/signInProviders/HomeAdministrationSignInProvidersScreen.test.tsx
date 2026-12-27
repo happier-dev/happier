@@ -1423,6 +1423,47 @@ describe('Certificate on Sign-in platforms', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.stateLastTestFailed'));
     });
 
+    it.each(['other web origin', 'same web origin', 'desktop', 'phone'] as const)(
+        'answers a missing certificate on the Test connection from %s', async (surface) => {
+            const address = 'https://harbor-certificate-origin.example';
+            const serverId = await harness.addHome({
+                name: 'Harbor', serverUrl: address, accountId: 'owner-1', serverIdentityId: 'srv_harbor-certificate-origin',
+            });
+            harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+            harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 3, entries: certificateEntries({
+                [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+                HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: '10.20.0.4', pending: false } },
+            }) }) });
+            harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'unavailable', reason: 'certificate_required' } });
+
+            const page = surface === 'same web origin' ? `${address}/settings` : 'https://happier-app.example/settings';
+            vi.stubGlobal('document', surface === 'phone' ? undefined : {
+                getElementById: () => null,
+                createElement: () => ({}),
+                head: { appendChild: vi.fn() },
+            });
+            await withPopoverWebGlobals(async () => {
+                const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+                await screen.pressByTestIdAsync(`${ROW}.header`);
+                await screen.pressByTestIdAsync(`${ROW}.test`);
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNoCertificateTitle'));
+                expect(harness.requestsFor('/v1/home/mtls/test')).toMatchObject([{ serverUrl: address }]);
+                const body = surface === 'other web origin' ? `testOtherOriginBody(home=${address})` : 'testNoCertificateBody';
+                expect(screen.getTextContent()).toContain(`homeGovernance.certificate.${body}`);
+                expect(Boolean(screen.findByTestId(`${ROW}.answer.open`))).toBe(surface !== 'other web origin');
+                await screen.unmount();
+            }, { window: {
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                setTimeout: globalThis.setTimeout.bind(globalThis),
+                clearTimeout: globalThis.clearTimeout.bind(globalThis),
+                location: new URL(page),
+                ...(surface === 'desktop' ? { isTauri: true } : {}),
+            } });
+        },
+    );
+
     it('settles a certificate Test when the scoped transport cannot find the Home', async () => {
         // The specimen reaches the real Action transport with an unsaved Home, as in the browser.
         const screen = await renderScreen(<CertificateSpecimen viewer="edit" scene="on" />);

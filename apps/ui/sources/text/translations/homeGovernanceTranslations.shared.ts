@@ -593,6 +593,7 @@ export const en = {
         testConnectionBody: ({ home }: { home: string }) => `${home} can only check a request that arrives through your gateway. Connect at your gateway’s address, then test again.`,
         testNoCertificateTitle: 'No verified certificate received',
         testNoCertificateBody: "Select your certificate and try again. If it’s already selected, check that the gateway forwards it in the format selected in Your gateway.",
+        testOtherOriginBody: ({ home }: { home: string }) => `Happier is open at another address. For this test, your browser sends the certificate only from this Home’s own address. Open Happier at ${home}, then test again.`,
         testNotEligibleTitle: 'Your certificate isn’t accepted',
         testNotEligibleBody: 'It arrived, but its issuer, email domain or identity doesn’t match these settings, or this Home’s sign-in methods don’t allow this account.',
     },

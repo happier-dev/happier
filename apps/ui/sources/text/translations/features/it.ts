@@ -9471,6 +9471,7 @@ const it: typeof en = {
         testConnectionBody: ({ home }: { home: string }) => `${home} può controllare solo una richiesta che arriva dal tuo gateway. Connettiti all’indirizzo del gateway, poi riprova il test.`,
         testNoCertificateTitle: 'Nessun certificato verificato ricevuto',
         testNoCertificateBody: "Seleziona il certificato e riprova. Se è già selezionato, verifica che il gateway lo inoltri nel formato scelto in Il tuo gateway.",
+        testOtherOriginBody: ({ home }: { home: string }) => `Happier è aperto a un altro indirizzo. Per questo test, il browser invia il certificato solo dall’indirizzo di questo Home. Apri Happier su ${home} e ripeti il test.`,
         testNotEligibleTitle: 'Il tuo certificato non è accettato',
         testNotEligibleBody: 'È arrivato, ma emittente, dominio email o identità non corrispondono a queste impostazioni, oppure i metodi di accesso di questo Home non consentono questo account.',
     },

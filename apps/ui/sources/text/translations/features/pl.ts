@@ -9491,6 +9491,7 @@ const pl: typeof en = {
         testConnectionBody: ({ home }: { home: string }) => `${home} może sprawdzić tylko żądanie, które przychodzi przez twoją bramę. Połącz się przez adres bramy i przetestuj ponownie.`,
         testNoCertificateTitle: 'Nie otrzymano zweryfikowanego certyfikatu',
         testNoCertificateBody: "Wybierz certyfikat i spróbuj ponownie. Jeśli jest już wybrany, sprawdź, czy brama przekazuje go w formacie wybranym w ustawieniach bramy.",
+        testOtherOriginBody: ({ home }: { home: string }) => `Happier jest otwarty pod innym adresem. W tym teście przeglądarka wysyła certyfikat tylko wtedy, gdy Happier jest otwarty pod adresem tego Home. Otwórz Happier pod adresem ${home} i powtórz test.`,
         testNotEligibleTitle: 'Twój certyfikat nie jest akceptowany',
         testNotEligibleBody: 'Dotarł, ale jego wystawca, domena e-mail lub tożsamość nie pasują do tych ustawień albo metody logowania tego Home nie pozwalają na to konto.',
     },

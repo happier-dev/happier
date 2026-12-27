@@ -9380,6 +9380,7 @@ const zhHant: typeof en = {
         testConnectionBody: ({ home }: { home: string }) => `${home} 只能檢查經由你的閘道送達的請求。請透過閘道位址連線，然後再次測試。`,
         testNoCertificateTitle: '未收到經過驗證的憑證',
         testNoCertificateBody: "請選擇憑證，然後重試。如果已選擇，請檢查閘道是否以你在閘道設定中選擇的格式轉送憑證。",
+        testOtherOriginBody: ({ home }: { home: string }) => `Happier 目前在另一個地址開啟。進行這項測試時，瀏覽器只會從此 Home 自己的地址傳送憑證。請在 ${home} 開啟 Happier，然後重新測試。`,
         testNotEligibleTitle: '你的憑證未被接受',
         testNotEligibleBody: '憑證已送達，但其簽發者、電子郵件網域或身分與這些設定不符，或者此 Home 的登入方式不允許此帳戶。',
     },

@@ -9496,6 +9496,7 @@ const fr: typeof en = {
         testConnectionBody: ({ home }: { home: string }) => `${home} ne peut vérifier qu’une requête qui arrive par ta passerelle. Connecte-toi à l’adresse de ta passerelle, puis teste à nouveau.`,
         testNoCertificateTitle: 'Aucun certificat vérifié reçu',
         testNoCertificateBody: "Sélectionne ton certificat et réessaie. S’il est déjà sélectionné, vérifie que la passerelle l’envoie dans le format choisi dans Ta passerelle.",
+        testOtherOriginBody: ({ home }: { home: string }) => `Happier est ouvert à une autre adresse. Pour ce test, ton navigateur envoie le certificat uniquement depuis l’adresse de ce Home. Ouvre Happier à l’adresse ${home}, puis relance le test.`,
         testNotEligibleTitle: 'Ton certificat n’est pas accepté',
         testNotEligibleBody: 'Il est arrivé, mais son émetteur, son domaine e-mail ou son identité ne correspondent pas à ces réglages, ou les méthodes de connexion de ce Home n’autorisent pas ce compte.',
     },

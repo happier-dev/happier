@@ -1668,15 +1668,24 @@ function writeTabActiveServerId(id: string | null): void {
     }
 }
 
-function getWebSameOriginServerUrl(): string | null {
-    // The desktop app's page is its own bundle (http://tauri.localhost on Windows, the devUrl in
-    // `tauri dev`), never a relay, so its origin is neither a profile nor this computer's local relay.
+/** The browser's page origin, including when a static App serves a different Home. */
+export function readWebBrowserPageOrigin(): URL | null {
+    // A desktop webview displays its bundled App.
     if (!isWebRuntime() || isDesktopHost()) return null;
-    const origin = (globalThis as any).window?.location?.origin;
+    const origin = globalThis.window?.location?.origin;
     if (!origin || origin === 'null') return null;
     try {
         const parsed = new URL(origin);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function getWebSameOriginServerUrl(): string | null {
+    const parsed = readWebBrowserPageOrigin();
+    if (!parsed) return null;
+    try {
         const home = resolveBuildDefaultProfile().home;
         if (home?.webappUrl && new URL(home.webappUrl).origin === parsed.origin) {
             return home.url;
@@ -1691,7 +1700,7 @@ function getWebSameOriginServerUrl(): string | null {
                 return null;
             }
         }
-        return origin;
+        return parsed.origin;
     } catch {
         return null;
     }
