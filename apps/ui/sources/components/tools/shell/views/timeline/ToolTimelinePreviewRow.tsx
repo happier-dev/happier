@@ -9,8 +9,7 @@ import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buil
 import { useContributedActionCallTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
-import { useSetting } from '@/sync/domains/state/storage';
-import { useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
+import { useToolCollapsedDetailSettings } from '../toolViewDisplaySettings';
 import { resolveToolTimelineHeaderText, ToolTimelineRowHeader } from '@/components/tools/shell/views/timeline/ToolTimelineRowHeader';
 import { resolveToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import {
@@ -35,9 +34,11 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const { theme } = useUnistyles();
     const historicalAgentId = useHistoricalTranscriptAgentId(props.toolMessage.seq ?? null);
 
-    const toolViewDetailLevelDefault = useTranscriptSetting('toolViewDetailLevelDefault');
-    const toolViewDetailLevelDefaultLocalControl = useSetting('toolViewDetailLevelDefaultLocalControl');
-    const toolViewDetailLevelByToolName = useSetting('toolViewDetailLevelByToolName');
+    const {
+        toolViewDetailLevelDefault,
+        toolViewDetailLevelDefaultLocalControl,
+        toolViewDetailLevelByToolName,
+    } = useToolCollapsedDetailSettings();
 
     const contributedActionTitle = useContributedActionCallTitle(props.toolMessage.tool.name, props.toolMessage.tool.input);
     const model = React.useMemo(() => {
@@ -77,7 +78,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
             toolInput: toolForRendering.input,
             detailLevelDefault: resolvedDetailLevelDefault,
             detailLevelDefaultLocalControl: toolViewDetailLevelDefaultLocalControl,
-            detailLevelByToolName: toolViewDetailLevelByToolName as any,
+            detailLevelByToolName: toolViewDetailLevelByToolName,
         });
     }, [
         model.normalizedToolName,
