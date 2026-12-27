@@ -16,14 +16,19 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { FriendsView } = await import('./FriendsView');
+// The page loads its phone line on demand; loaded here, it belongs to the mount.
+await import('./PhoneMainTabLine');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
 const previous = storage.getState();
 
-async function waitForMountSettle(getCommitCount: () => number): Promise<void> {
+async function waitForMountSettle(serverId: string, getCommitCount: () => number): Promise<void> {
     await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 40));
+        // The mount asks the Home about itself; that answer still belongs to the mount.
+        await getServerFeaturesSnapshot({ serverId });
     });
     let previousCount = -1;
     for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -134,7 +139,7 @@ describe('FriendsView W100C-8 shared-sessions selector cost & parity', () => {
                 </React.Profiler>
             </InjectedAuthProvider>,
         );
-        await waitForMountSettle(() => renderPhases.length);
+        await waitForMountSettle(serverId, () => renderPhases.length);
 
         const initialText = screen.getTextContent();
         expect(initialText).toContain('Shared Alpha');
@@ -265,7 +270,7 @@ describe('FriendsView W100C-8 shared-sessions selector cost & parity', () => {
                 </React.Profiler>
             </InjectedAuthProvider>,
         );
-        await waitForMountSettle(() => renderPhases.length);
+        await waitForMountSettle(serverId, () => renderPhases.length);
 
         const rendersBeforeStreaming = renderPhases.length;
         for (let tick = 0; tick < 5; tick += 1) {
