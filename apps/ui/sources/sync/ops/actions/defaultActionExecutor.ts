@@ -4771,8 +4771,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return null;
     },
 
-    approvalRequestOutcomePublication: async ({ artifactId, request, context }) => {
-      const origin = request.executionOriginV1;
+    approvalRequestOutcomePublication: async ({ artifactId, request: { executionOriginV1: origin }, context }) => {
       const machineId = resolveApprovalResultPublicationMachineIdV1(origin);
       if (!machineId || !accountContext || accountContext.credentialAuthorityKind !== 'account'
         || context.externalActionCredential || context.rpcSessionAuthorization) return null;
@@ -4780,12 +4779,10 @@ function deferActionPort<T>(create: () => T): () => T {
       // carrier for its answer, so the Session input owner delivers it.
       if (origin.externalActionExecutionAuthorization) return null;
       return withAccountLifetime(context.signal, async signal => {
-        if (request.v === 1 && request.kind === 'plugin_target_action') {
-          const machine = readCurrentOwnActionMachine(accountContext, machineId)
-            ?? await readOriginalAccountActionMachine(accountContext, machineId, signal);
-          // The signed decision has returned to the App. A shared computer has no Account material on the private replay RPC.
-          if (machine?.access && machine.access.custodian.accountId !== accountContext.accountId) return null;
-        }
+        const machine = readCurrentOwnActionMachine(accountContext, machineId)
+          ?? await readOriginalAccountActionMachine(accountContext, machineId, signal);
+        // The requesting Account delivers to its Session. A shared computer cannot publish through the private replay RPC.
+        if (machine?.access && machine.access.custodian.accountId !== accountContext.accountId) return null;
         return replayApprovedApprovalRequestAtExactDaemon({
           artifactId,
           executionTarget: { serverId: accountContext.serverId, accountId: accountContext.accountId, machineId },

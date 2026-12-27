@@ -17,7 +17,8 @@ import {
     type AccountApiTokenSummaryV1} from '@happier-dev/protocol/auth/accountApiTokens';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, isRequesterAppWorkflowStartV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -1387,7 +1388,8 @@ describe('createDefaultActionExecutor approvals', () => {
 
     /** A finished signed request as settlement leaves it: the inputs are cleared, the recorded result stays. */
     async function seedFinishedSessionAsk(input: Readonly<{ artifactId: string; requesterAccountId?: string; managed?: boolean;
-        online?: boolean; withoutSignIn?: boolean; role?: 'use' | 'manage'; delivery?: unknown; undecided?: boolean; stopped?: boolean }>): Promise<void> {
+        online?: boolean; withoutSignIn?: boolean; role?: 'use' | 'manage'; delivery?: unknown; undecided?: boolean; stopped?: boolean;
+        appStart?: typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof WORKFLOW_RUN_START_ACTION_ID_V1 }>): Promise<void> {
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -1414,18 +1416,29 @@ describe('createDefaultActionExecutor approvals', () => {
             expect(resolveMachineReachability({ serverId: connection.serverId, accountId: 'account-a' }, stored)).toBe('unreachable');
         }
         const { buildSettledSignedSessionApprovalOrigin } = await import('@/dev/testkit/fixtures/signedSessionApprovalOrigin');
-        await seedApproval(input.artifactId, ApprovalRequestV2Schema.parse({
+        const signedOrigin = buildSettledSignedSessionApprovalOrigin({ serverId: homeId, serverIdentityId: 'srv_approval_home',
+            accountId: 'account-a', requesterAccountId: input.requesterAccountId, sessionId: 's1', machineId: 'machine-exact',
+            installationId: 'installation-1', installationPrivateKey: installation.secretKey, reason: 'Investigating' });
+        const actionId = input.appStart ?? 'session.status.set_reason';
+        const result = input.appStart === WORKFLOW_RUN_START_ACTION_ID_V1 ? { runId: 'new-run' }
+            : input.appStart === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { type: 'success', sessionId: 'new-child' }
+                : { ok: true, sessionId: 's1', reason: 'Investigating', version: 2 };
+        const request = ApprovalRequestV2Schema.parse({
             v: 2, status: input.undecided ? 'open' : 'executed', createdAtMs: 1, updatedAtMs: 2,
             createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent',
             approval: { flow: 'deferred', result: 'optional' },
-            executionOriginV1: buildSettledSignedSessionApprovalOrigin({ serverId: homeId, serverIdentityId: 'srv_approval_home',
-                accountId: 'account-a', requesterAccountId: input.requesterAccountId, sessionId: 's1', machineId: 'machine-exact',
-                installationId: 'installation-1', installationPrivateKey: installation.secretKey, reason: 'Investigating' }),
-            actionId: 'session.status.set_reason', actionArgs: input.undecided ? { sessionId: 's1', reason: 'Investigating' } : null, summary: 'Set status',
+            executionOriginV1: input.appStart ? { ...signedOrigin, actionId, externalActionExecutionAuthorization: undefined,
+                requesterSessionMachineId: undefined, target: { kind: 'machine', machineId: 'machine-exact' } } : signedOrigin,
+            actionId, actionArgs: input.undecided ? { sessionId: 's1', reason: 'Investigating' } : null,
+            summary: input.appStart ? 'Start on this computer' : 'Set status',
+            ...(input.appStart ? { preview: { requesterCredentialDisclosure: { disposition: 'ordinary_requester',
+                accountId: 'account-a', machineId: 'machine-exact' } } } : {}),
             ...(input.undecided ? {} : { decision: { kind: 'approve', decidedAtMs: 1, authority: 'present_user' },
-                execution: { executedAtMs: 2, ok: true, result: { ok: true, sessionId: 's1', reason: 'Investigating', version: 2 } } }),
+                execution: { executedAtMs: 2, ok: true, result } }),
             ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
-        }));
+        });
+        if (input.appStart === WORKFLOW_RUN_START_ACTION_ID_V1) expect(isRequesterAppWorkflowStartV1(request)).toBe(true);
+        await seedApproval(input.artifactId, request);
     }
     function answerHomeQueue(artifactId: string): unknown[] {
         const queued: unknown[] = [];
@@ -1441,6 +1454,28 @@ describe('createDefaultActionExecutor approvals', () => {
         code: 'session_input_settlement_outcome_unknown' });
     const sendAgain = (artifactId: string) => executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
         { ...context(), authority: 'present_user' as const });
+
+    it.each([SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1])(
+        'delivers the finished result of an App-approved %s to the Full guest Session once', async actionId => {
+            const artifactId = 'guest-app-start';
+            await seedFinishedSessionAsk({ artifactId, online: true, withoutSignIn: true, role: 'use', appStart: actionId });
+            const queued = answerHomeQueue(artifactId);
+            rpcResponder = () => ({ ok: false, errorCode: 'requester_account_material_unavailable',
+                error: 'requester_account_material_unavailable', effectAttempted: false });
+
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const outcome = await sendAgain(artifactId);
+                expect(outcome, JSON.stringify(outcome)).toMatchObject({
+                    ok: true, result: { status: 'executed', delivery: { status: 'accepted' } },
+                });
+            }
+
+            expect(queued).toHaveLength(1);
+            expect(queued[0]).toMatchObject({ localId: `approval-result:${artifactId}`, requestedAction: { v: 1, kind: 'enqueue' } });
+            const message = (queued[0] as { content: { v: { content: { text: string } } } }).content.v.content.text;
+            expect(JSON.parse(message)).toMatchObject({ artifactId, actionId, status: 'executed' });
+            expect(persistedApproval(artifactId)).toMatchObject({ delivery: { status: 'accepted' } });
+        });
 
     it.each([
         { name: 'done', decision: 'approve', outcome: { status: 'executed', execution: { executedAtMs: 3, ok: true, result: { ticket: 7 } } } },
