@@ -7,6 +7,7 @@ import { t } from '@/text';
 
 import {
     buildPlanLadder,
+    buildPlanLadderTeam,
     formatMinorAmount,
     formatPlanCheckoutActionError,
     formatPlanPeriod,
@@ -242,6 +243,20 @@ describe('a Home that offers no hosted Voice', () => {
         expect(ids.filter((id) => id.startsWith('voice'))).toEqual([]);
         expect(rows(bare)).toContain('hosted_ingress_events');
         expect(rows(bare)).not.toContain('voice_seconds');
+    });
+
+    it('names no voice minutes in the paid Team column either', async () => {
+        const { withoutHostedVoiceAllowance } = await import('@happier-dev/protocol/plans/accountPlanV1');
+        const { planCompareRows } = await import('./planSurfaceCopy');
+        const withTeam: AccountPlanResponseV1 = { ...read, offers: { ...read.offers!, teams: {
+            freeSeats: 3, seatPrices: plus.prices, paidSeatLimits: plus.limits,
+        } } };
+        const ids = (plan: AccountPlanResponseV1) => planCompareRows([buildPlanLadderTeam(plan.offers!)!.seat!]).map((row) => row.id);
+
+        expect(ids(withTeam)).toEqual(expect.arrayContaining(['voice', 'monitors']));
+        const bare = ids(withoutHostedVoiceAllowance(withTeam));
+        expect(bare).toContain('monitors');
+        expect(bare.filter((id) => id.startsWith('voice'))).toEqual([]);
     });
 });
 

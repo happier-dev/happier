@@ -725,6 +725,9 @@ export function withoutHostedVoiceAllowance(plan: AccountPlanResponseV1): Accoun
         ...(plan.offers.voicePacks !== undefined && { voicePacks: [] }),
         baseLimits: plan.offers.baseLimits ? withoutVoice(plan.offers.baseLimits) : null,
         plans: plan.offers.plans.map((offer) => ({ ...offer, limits: withoutVoice(offer.limits) })),
+        teams: plan.offers.teams?.paidSeatLimits
+          ? { ...plan.offers.teams, paidSeatLimits: withoutVoice(plan.offers.teams.paidSeatLimits) }
+          : plan.offers.teams,
       },
     } : {}),
   };

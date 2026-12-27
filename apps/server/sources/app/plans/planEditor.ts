@@ -202,7 +202,7 @@ export function preparePlanEditorChange(state: PlanEditorState, input: EditorCha
         v: 1,
         ...(future === null
             ? { active: next, ...(rebased && { scheduled: rebased }) }
-            : { active: state.activeValues, scheduled: { effectiveAt: input.effectiveAt!, values: next } }),
+            : { active: state.activeValues, scheduled: { effectiveAt: new Date(future).toISOString(), values: next } }),
     };
     const validated = parsePlansOverrideDocument(JSON.stringify(document), state.baseline);
     if (!validated) {
