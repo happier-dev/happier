@@ -871,7 +871,8 @@ a.xp-g:hover {
   color: var(--base);
 }
 
-.xp-dis {
+.xp-dis,
+.xp-sec:not(.xp-dis) .xp-act-btn:disabled {
   opacity: 0.45;
   pointer-events: none;
 }

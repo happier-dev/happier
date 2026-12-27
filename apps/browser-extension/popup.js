@@ -363,7 +363,7 @@ async function initPopup() {
       : options.find((option) => option.value === uiState.selectedGroupKey) ?? options[0];
     if (!matched) {
       destinationTargetSelect.selectedIndex = -1;
-      destinationTargetLabel.textContent = 'The selected Session is unavailable.';
+      destinationTargetLabel.textContent = 'Choose Session';
       return false;
     }
 
