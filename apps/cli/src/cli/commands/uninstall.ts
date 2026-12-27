@@ -25,7 +25,10 @@ function parseFlags(args: readonly string[]): UninstallFlags {
     };
 }
 
-async function printJson(data: unknown): Promise<void> {
+async function printJson(data: { ok: boolean } & Record<string, unknown>): Promise<void> {
+    if (!data.ok) {
+        process.exitCode = Math.max(Number(process.exitCode ?? 0), 1);
+    }
     await writeJsonStdout(data);
 }
 
@@ -150,10 +153,17 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
         throw new Error(`Root privileges are required to uninstall system-scoped Happier services. Try: ${manualCommand}`);
     }
 
-    const result = await applyCliUninstallPlan({
-        plan,
-        processEnv: process.env,
-    });
+    let result;
+    try {
+        result = await applyCliUninstallPlan({
+            plan,
+            processEnv: process.env,
+        });
+    } catch (error) {
+        if (!flags.json) throw error;
+        await printJson({ ok: false, error: error instanceof Error ? error.message : String(error) });
+        return;
+    }
 
     if (flags.json) {
         await printJson({

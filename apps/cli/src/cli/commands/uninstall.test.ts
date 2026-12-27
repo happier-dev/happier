@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
@@ -9,7 +12,7 @@ const {
 } = vi.hoisted(() => ({
   discoverHappierInstallationsMock: vi.fn(),
   discoverHappierServicesMock: vi.fn(),
-  applyCliUninstallPlanMock: vi.fn(async ({ plan }) => (
+  applyCliUninstallPlanMock: vi.fn<typeof import('@happier-dev/cli-common/happierRuntime').applyCliUninstallPlan>(async ({ plan }) => (
     plan.kind === 'npm-global-installation'
       ? {
           removedPaths: [plan.installation.path],
@@ -37,7 +40,15 @@ vi.mock('@happier-dev/cli-common/happierRuntime', async () => {
 });
 
 describe('happier uninstall', () => {
+  let originalExitCode: typeof process.exitCode;
+
+  beforeEach(() => {
+    originalExitCode = process.exitCode;
+    process.exitCode = 0;
+  });
+
   afterEach(() => {
+    process.exitCode = originalExitCode;
     vi.clearAllMocks();
     vi.resetModules();
   });
@@ -119,6 +130,7 @@ describe('happier uninstall', () => {
         ],
       }));
       expect(applyCliUninstallPlanMock).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(0);
     } finally {
       output.restore();
     }
@@ -220,9 +232,65 @@ describe('happier uninstall', () => {
           'Remove the binary or checkout manually, then run `happier service list --json` to inspect leftover services.',
         ],
       }));
+      expect(process.exitCode).toBe(1);
       expect(applyCliUninstallPlanMock).not.toHaveBeenCalled();
     } finally {
       output.restore();
+    }
+  });
+
+  it('fails with one JSON document when the active installation is missing', async () => {
+    discoverHappierInstallationsMock.mockResolvedValue({ activeInvocation: null, installations: [] });
+    discoverHappierServicesMock.mockResolvedValue({ services: [] });
+
+    const output = captureStdoutJsonOutput();
+    try {
+      const { handleUninstallCliCommand } = await import('./uninstall.js');
+      await handleUninstallCliCommand({
+        args: ['uninstall', '--json'],
+        rawArgv: ['happier', 'uninstall', '--json'],
+        terminalRuntime: null,
+      });
+
+      expect(output.json()).toEqual({ ok: false, error: 'active_installation_not_found' });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('fails with one JSON document when the package-manager removal cannot start', async () => {
+    const { applyCliUninstallPlan } = await vi.importActual<typeof import('@happier-dev/cli-common/happierRuntime')>('@happier-dev/cli-common/happierRuntime');
+    applyCliUninstallPlanMock.mockImplementationOnce(applyCliUninstallPlan);
+    const directory = mkdtempSync(join(tmpdir(), 'happier-uninstall-failure-'));
+    const missingExecutable = join(directory, 'missing-package-manager');
+    const installationPath = join(directory, 'node_modules', '@happier-dev', 'cli');
+    const id = `npmGlobal:${installationPath}`;
+    discoverHappierInstallationsMock.mockResolvedValue({
+      activeInvocation: { installationId: id },
+      installations: [{
+        id,
+        source: 'npmGlobal',
+        path: installationPath,
+        packageManager: { kind: 'npmGlobal', executablePath: missingExecutable, packageName: '@happier-dev/cli' },
+      }],
+    });
+    discoverHappierServicesMock.mockResolvedValue({ services: [] });
+
+    const output = captureStdoutJsonOutput();
+    try {
+      const { handleUninstallCliCommand } = await import('./uninstall.js');
+      await handleUninstallCliCommand({
+        args: ['uninstall', '--yes', '--json'],
+        rawArgv: ['happier', 'uninstall', '--yes', '--json'],
+        terminalRuntime: null,
+      });
+
+      expect(output.json()).toEqual({ ok: false, error: expect.stringContaining(missingExecutable) });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+      rmSync(directory, { force: true, recursive: true });
     }
   });
 
@@ -351,6 +419,7 @@ describe('happier uninstall', () => {
         error: 'root_privileges_required',
         manualCommands: ['sudo happier uninstall --yes'],
       });
+      expect(process.exitCode).toBe(1);
       expect(applyCliUninstallPlanMock).not.toHaveBeenCalled();
     } finally {
       processWithGetuid.getuid = originalGetuid;
