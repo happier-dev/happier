@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { ClaudeProviderEventSchema } from '../../providerEvents.js';
+import { classifyPrimarySessionRuntimeIssue } from '../../../../../../../../apps/cli/src/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue.js';
 import {
   ProviderConnectionIdSchema,
   registerSensitiveDiagnosticValues,
@@ -6758,6 +6759,51 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         .toHaveLength(settlement === 'complete' ? 1 : 0);
       expect(events.filter(event => event.kind === 'turn-cancelled' && event.turnId === 'voice-stream-turn'))
         .toHaveLength(settlement === 'cancel' ? 1 : 0);
+    } finally { subscription.dispose(); await session.dispose(); }
+  });
+
+  it.each(['personal API key', 'subscription'] as const)('handles the first Claude HTTP 401 retry for a %s', async credential => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const launchEnv: Record<string, string> = credential === 'personal API key'
+      ? { ANTHROPIC_API_KEY: 'test-key' } : { CLAUDE_CODE_OAUTH_TOKEN: 'test-token' };
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv,
+      happierSessionId: 'sdk-auth-retry', permissionMode: 'default' });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'create', sessionId: 'sdk-auth-retry', cwd: '/tmp/claude-project' }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    try {
+      await session.send({ inputIds: ['auth-input'], input: { text: 'Continue the task' },
+        delivery: { kind: 'newTurn', turnId: 'auth-turn' } });
+      await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-auth-retry',
+        apiKeySource: credential === 'personal API key' ? 'ANTHROPIC_API_KEY' : 'none' });
+      await exec.emit({ type: 'system', subtype: 'api_retry', error: 'authentication_failed', error_status: 401,
+        attempt: 1, max_retries: 10, retry_delay_ms: 502 });
+
+      if (credential === 'personal API key') {
+        // Claude remains in backoff. The turn settles before any assistant or result frame.
+        const diagnostic = await vi.waitFor(() => {
+          const failed = events.find(event => event.kind === 'turn-failed' && event.turnId === 'auth-turn');
+          expect(failed?.diagnostic).toBeDefined();
+          return failed?.diagnostic;
+        });
+        expect(classifyPrimarySessionRuntimeIssue({ error: diagnostic, cause: 'session_error', provider: 'claude', occurredAt: 1 }))
+          .toMatchObject({ sanitizedPreview: 'Invalid API key \u00b7 Fix external API key',
+            failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 } });
+        expect(events.filter(event => event.kind === 'turn-progress' && event.retry)).toEqual([]);
+      } else {
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+          kind: 'turn-progress', turnId: 'auth-turn', retry: { attempt: 1, reason: 'unknown' },
+        })));
+        await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Recovered',
+          uuid: 'auth-result', session_id: 'native-auth-retry', queued_turn_count: 0, usage: {}, modelUsage: {} });
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'auth-turn' })));
+        expect(events.filter(event => event.kind === 'turn-failed')).toEqual([]);
+      }
     } finally { subscription.dispose(); await session.dispose(); }
   });
 

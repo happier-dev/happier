@@ -63,15 +63,19 @@ export function readClaudeAgentSdkRuntimeRetry(message: unknown): Readonly<{
     };
 }
 
-/**
- * Claude Code can back off after a bound Provider rejects the credential.
- * Its first foreground 401 already establishes the failure.
- */
-export function readClaudeAgentSdkBoundProviderRetryAuthFailure(message: SDKMessage) {
+/** A rejected Provider credential or personal API key cannot recover through Claude's backoff. */
+export function readClaudeAgentSdkRetryAuthFailure(message: SDKMessage, credential: 'bound_provider' | 'personal_api_key') {
     if (message.type !== 'system' || message.subtype !== 'api_retry'
         || !isClaudePrimaryNativeActivity(message)) return undefined;
     const failure = readClaudeSignInFailure(message, true);
-    return failure?.failureCause.httpStatus === 401 ? failure : undefined;
+    if (failure?.failureCause.httpStatus !== 401) return undefined;
+    if (credential === 'bound_provider') return failure;
+    // The retry carries only the status. Claude prints this explanation on its final error.
+    const messageText = 'Invalid API key \u00b7 Fix external API key';
+    return {
+        ...failure, source: 'agent_session_error' as const, sanitizedPreview: messageText,
+        failureCause: { ...failure.failureCause, providerErrorMessage: messageText },
+    };
 }
 
 function readFailureRetryAfterMs(record: Readonly<Record<string, unknown>>): number | null {

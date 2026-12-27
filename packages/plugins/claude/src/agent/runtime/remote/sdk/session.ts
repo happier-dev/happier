@@ -1,5 +1,6 @@
 import { isClaudeProgressUpdate } from '../../../transcripts/thinkingDisplay.js';
 import { createClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/requestIdentity.js';
+import { resolveClaudeRuntimeAuthEnvDiagnostic } from '../../../auth/services/runtime/env.js';
 
 import {
     AgentRuntimeJsonValueSchema,
@@ -152,7 +153,7 @@ import {
     shouldSurfaceClaudeAgentSdkRuntimeFailure,
 } from './streamEvents.js';
 import { createClaudeAgentSdkRetryProgress } from './retryProgress.js';
-import { readClaudeAgentSdkBoundProviderRetryAuthFailure } from './runtimeAuthRetryDecision.js';
+import { readClaudeAgentSdkRetryAuthFailure } from './runtimeAuthRetryDecision.js';
 import { buildClaudeSdkQueryLaunchOptions } from './launchOptions.js';
 import { createClaudeLocalTerminalTurn, readClaudeTypedPrompt } from './localTerminalTurn.js';
 import { createClaudeSdkCompactionControl, isClaudeSdkCompactionFailure } from './compactionControl.js';
@@ -2276,6 +2277,10 @@ export function createClaudeAgentSdkTurnOperations(
         }
         : null;
 
+    const launchAuth = resolveClaudeRuntimeAuthEnvDiagnostic(params.launchEnv);
+    const hasPersonalApiKey = launchAuth.hasAnthropicApiKey && !claudeSubscriptionRuntimeAuthSelection
+        && !launchAuth.hasClaudeCodeOauthToken && !launchAuth.hasAnthropicOauthToken && !launchAuth.hasClaudeCodeSetupToken;
+
     function publishSdkTurnCheckpoint(
         completion: DeferredCompletion, turnId: string | null, assistantMessageId?: string,
     ): void {
@@ -2535,7 +2540,12 @@ export function createClaudeAgentSdkTurnOperations(
                     if (cause) publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'provider-continuation-released',
                         sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(), continuationId: cause.continuationId }));
                 }
-                const retryProgress = projectRetryProgress(message, readForegroundTurnId(), readRuntimeEventSessionId());
+                const retryCredential = currentProviderModel ? 'bound_provider' : hasPersonalApiKey ? 'personal_api_key' : null;
+                const providerRetryAuthFailure = retryCredential && readForegroundTurnId()
+                    ? readClaudeAgentSdkRetryAuthFailure(message, retryCredential)
+                    : undefined;
+                const retryProgress = providerRetryAuthFailure ? null
+                    : projectRetryProgress(message, readForegroundTurnId(), readRuntimeEventSessionId());
                 if (retryProgress) publishRuntimeEvent(ClaudeProviderEventSchema.parse(retryProgress));
                 if (isSdkResultMessage(message)) {
                     sdkResultSubtype = message.subtype === 'success'
@@ -2609,9 +2619,6 @@ export function createClaudeAgentSdkTurnOperations(
                         reason: 'claude_agent_sdk_subagent_oauth_revoked',
                     }).catch(() => undefined);
                 }
-                const providerRetryAuthFailure = currentProviderModel && readForegroundTurnId()
-                    ? readClaudeAgentSdkBoundProviderRetryAuthFailure(message)
-                    : undefined;
                 const isRateLimitEvent = message.type === 'rate_limit_event';
                 if (isRateLimitEvent && readForegroundTurnId() && isClaudePrimaryNativeActivity(message)) {
                     const nativeSessionId = readClaudeProviderIdentityValue(message.session_id);
