@@ -226,7 +226,7 @@ it('offers nothing to delete while the computer cannot be asked, and stays away 
 
 it('offers a copy only where everything the person wrote is in the conversation the Session is linked to', async () => {
     const [ONE, TWO] = ASKED as [string, string];
-    const cases: Record<string, Readonly<{ home?: readonly unknown[]; computer: readonly (string | ReturnType<typeof item>)[]; deletable: boolean }>> = {
+    const cases: Record<string, Readonly<{ home?: readonly unknown[]; computer: readonly (string | ReturnType<typeof item> | ReturnType<typeof toolResult>)[]; deletable: boolean }>> = {
         whole: { computer: ASKED, deletable: true },
         // Taken over: the conversation began days before the Session, and the Home holds only what came after.
         'taken-over': { home: [TWO], computer: [item(ONE, 'user', BEGAN - 9_000 * MINUTE), item('Done.', 'agent', BEGAN - 9_000 * MINUTE), TWO], deletable: true },

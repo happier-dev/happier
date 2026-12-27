@@ -673,7 +673,7 @@ describe('useFilePreviewSource', () => {
         const session = {
             ...fixture.session,
             metadataLayoutVersion: 1 as const,
-            metadata: { v: 1 as const },
+            metadata: { v: 1, path: '', host: '' },
             ownerMetadataView: null,
             access: createSessionAccessFixture('view'),
         };

@@ -24,7 +24,7 @@ import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { authRoutes } from "@/app/api/routes/auth/authRoutes";
 import { accountRoutes } from "@/app/api/routes/account/accountRoutes";
-import { buildAccountDirectoryHomeLoginAssertionHttpPathV1, getHomeLoginAdmissionId, HOME_LOGIN_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountDirectory";
+import { buildAccountDirectoryHomeLoginAssertionHttpPathV1, getHomeLoginAdmissionId, HOME_LOGIN_HTTP_PATH_V1, HomeLoginAssertionResponseV1Schema, HomeLoginRedemptionResponseV1Schema } from "@happier-dev/protocol/auth/accountDirectory";
 import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import { openDirectoryHomeLoginToken } from "@happier-dev/cli-common/accountService";
 import { authenticateCliAccountService } from "../../../../../../cli/src/auth/accountService/cliAccountServiceAuth";
@@ -770,7 +770,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
                 return { ...expected, pending: new URL(callback.headers.location!).searchParams.get("pending")! };
             },
         });
-        if (signedUp.kind !== "authenticated") throw new Error(`CLI sign-up ended as ${signedUp.kind}`);
+        if (!("credential" in signedUp)) throw new Error(`CLI sign-up ended as ${signedUp.kind}`);
 
         const recipient = await createHomeEnrollmentTokenRecipient(
             getHomeEnrollmentTokenRecipientProfile(), (size) => new Uint8Array(randomBytes(size)));
@@ -781,9 +781,10 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const assertionResponse = await post(buildAccountDirectoryHomeLoginAssertionHttpPathV1(serverIdentityId), {
             v: 1, homeServerIdentityId: serverIdentityId, clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(recipient.publicKey)),
         }, signedUp.credential.token);
-        const assertion = await assertionResponse.json();
+        const assertion = HomeLoginAssertionResponseV1Schema.parse(await assertionResponse.json());
         const entered = await post(HOME_LOGIN_HTTP_PATH_V1, { v: 1, assertion });
-        const redemption = await entered.json();
+        const redemption = HomeLoginRedemptionResponseV1Schema.parse(await entered.json());
+        if (!("homeAccountId" in redemption)) throw new Error("The Home did not name its Account");
         const home = await openDirectoryHomeLoginToken({
             redemption, assertion, secretKey: recipient.secretKey,
             admission: { homeId: serverIdentityId, accountId: redemption.homeAccountId, admissionId: getHomeLoginAdmissionId(assertion) },
