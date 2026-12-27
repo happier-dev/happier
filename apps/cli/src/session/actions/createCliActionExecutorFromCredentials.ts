@@ -2243,7 +2243,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           }
           if (machineCliSignIn && !requireDaemonIngress && context.authority !== 'account_automation'
             && sessionRole === 'owner'
-            && (actionId === 'session.role.set' || ((actionId === 'session.model.set' || actionId === 'session.permission_mode.set') && transport.mode === 'e2ee') || (actionId === 'session.stop'
+            && (actionId === 'session.role.set' || (actionId === 'session.model.set' && transport.mode === 'e2ee')
+              // The person's own computer checks a mode against its company's limit; a stopped Session's next start does.
+              || (actionId === 'session.permission_mode.set' && transport.mode === 'e2ee' && (transport.rawSession.active === false
+                || await (await import('@/api/machine/resolveCurrentAccountMachineTarget')).isAnotherPersonsMachine({
+                  credentials, machineId, ...(context.signal ? { signal: context.signal } : {}) })))
+              || (actionId === 'session.stop'
               && readRecord(admittedInput)?.stopIntent !== 'lifecycle_control'))) {
             // Keep the person's intent with the requester-side Session writer. The
             // terminal-authenticated Home Action relay carries automation authority.

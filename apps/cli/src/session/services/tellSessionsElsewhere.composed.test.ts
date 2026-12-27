@@ -145,7 +145,8 @@ it.each([
   ['from a paired terminal', { signIn: 'terminal', computerOf: 'friend' }],
 ] as const)('tells a Session nothing %s', async (_case, guest) => {
   await withGuest(guest, async ({ executor, sessionId, told, credentials }) => {
-    for (const saved of [await executor.execute('session.permission_mode.set', { sessionId, permissionMode: 'yolo' }, person),
+    // The person's own computer saves a mode itself, after it checked its company's limit.
+    for (const saved of [...(guest.computerOf === 'friend' ? [await executor.execute('session.permission_mode.set', { sessionId, permissionMode: 'yolo' }, person)] : []),
       await executor.execute('actions.policy.set', switchOff, confirmed)]) expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
     await tellSessionElsewhere({ credentials }, sessionId);
     await tellActionChoicesElsewhere({ credentials });

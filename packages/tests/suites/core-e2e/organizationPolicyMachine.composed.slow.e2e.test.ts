@@ -12,6 +12,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { callExactMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -108,4 +109,17 @@ syncBuiltinESMExports();
             details: { field: 'limits.permissionCeiling' },
         });
     }, { surface: 'coreAction' });
+
+    // The Session goes on while Happier is off on its computer. Nobody there can check the limit, so nothing is saved.
+    const readSaved = async () => {
+        const { active, metadataVersion } = await fetchSessionV2(fixture.server.baseUrl, account.auth.token, unrestrictedSession.sessionId);
+        return { active, metadataVersion };
+    };
+    await permitted.restart(async () => {
+        const before = await readSaved();
+        expect(before.active).toBe(true);
+        const unreachable = await setMode(unrestrictedSession, 'read-only');
+        expect(unreachable, JSON.stringify(unreachable)).toMatchObject({ ok: false, details: { reason: 'machine_offline' } });
+        expect(await readSaved()).toEqual(before);
+    });
 });
