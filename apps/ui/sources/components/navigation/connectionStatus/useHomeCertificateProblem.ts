@@ -22,7 +22,7 @@ export function useHomeEntryCertificateProblem(
     const observedAddress = target ? createServerUrlComparableKey(target.address) : '';
     const scoped = profile && target?.profileId === profile.id && observedAddress
         && createServerUrlComparableKey(resolveHomeConnectionAddress(profile)) === observedAddress;
-    return useHomeCertificateProblem(scoped ? profile : null, scoped ? certificateFailure?.failure.code : null, onRepaired);
+    return useHomeCertificateProblem(profile, scoped ? certificateFailure?.failure.code : null, onRepaired);
 }
 
 /**
@@ -36,13 +36,14 @@ export function useHomeCertificateProblem(
     lifetime: 'reason' | 'home' = 'reason',
 ) {
     const originalFailure = readHomeClientCertificateFailureCode(reason ?? undefined);
-    const address = profile && (originalFailure || lifetime === 'home') ? resolveHomeConnectionAddress(profile) : '';
+    const address = profile ? resolveHomeConnectionAddress(profile) : '';
     const profileId = profile?.id;
-    // In the applied Home, background probes describe the saved certificate. A trial speaks for the person’s choice.
-    const targetReason = lifetime === 'reason' ? reason : undefined;
-    const target = useMemo(() => ({ address, profileId, reason: targetReason }), [address, profileId, targetReason]);
+    const target = useMemo(() => ({ address, profileId }), [address, profileId]);
+    // The failure reason scopes trial copy. In the applied Home, background probes describe the saved certificate.
+    const messageReason = lifetime === 'reason' ? reason : undefined;
+    const messageTarget = useMemo(() => ({ target, reason: messageReason }), [target, messageReason]);
     const [repair, setRepair] = useState<{
-        target: typeof target;
+        messageTarget: typeof messageTarget;
         checking: boolean;
         failure: HomeCertificateChangeFailure | null;
     } | null>(null);
@@ -56,8 +57,8 @@ export function useHomeCertificateProblem(
             trialController.current = null;
         };
     }, [target]);
-    const trialFailure = repair?.target === target ? repair.failure : null;
-    const checking = repair?.target === target && repair.checking;
+    const trialFailure = repair?.messageTarget === messageTarget ? repair.failure : null;
+    const checking = repair?.messageTarget.target === target && repair.checking;
     const failure = readHomeClientCertificateFailureCode(trialFailure?.code) ?? originalFailure;
     const repairAddress = failure ? address : '';
     const { availability, locked } = useHomeClientCertificate({
@@ -88,7 +89,7 @@ export function useHomeCertificateProblem(
                     trialController.current?.abort();
                     controller = new AbortController();
                     trialController.current = controller;
-                    setRepair({ target, checking: true, failure: null });
+                    setRepair({ messageTarget, checking: true, failure: null });
                     const { executeSavedHomeCertificateChange } = await import('@/sync/ops/home/executeSavedHomeCertificateChange');
                     result = await executeSavedHomeCertificateChange({ address, operation: 'replace', attempt }, controller.signal);
                 } catch {
@@ -102,7 +103,7 @@ export function useHomeCertificateProblem(
                     });
                 }
                 if (!controller || controller.signal.aborted) return;
-                setRepair({ target, checking: false, failure: result ?? null });
+                setRepair({ messageTarget, checking: false, failure: result ?? null });
                 if (result === null) onRepaired();
             },
         }, 'home-unreachable-certificate'),

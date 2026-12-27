@@ -469,6 +469,58 @@ it('shows the signed-in Home notice the trial certificate reply after foreground
     }
 });
 
+it.each(['picker', 'gateway'] as const)('checks a saved Home certificate when the reason changes during the %s', async (phase) => {
+    await account.restore({ machines: [], currentAccount: false });
+    const address = 'https://saved-trial-reconnect.test';
+    const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+    const profile = await adoptHomeProfile({ descriptor: {
+        serverUrl: address, canonicalServerUrl: address, homeServerIdentityId: 'srv_saved_trial_reconnect',
+    }, source: 'manual' });
+    const { useHomeCertificateProblem } = await import('@/components/navigation/connectionStatus/useHomeCertificateProblem');
+    const trials: string[] = [];
+    nativePicker.trialIds = trials;
+    const repaired = vi.fn();
+    const reachedGateway = createDeferred<void>();
+    const releaseGateway = createDeferred<void>();
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.port !== '49152') return account.home.request(input, init);
+        if (url.pathname === '/health' && phase === 'gateway') {
+            reachedGateway.resolve();
+            await releaseGateway.promise;
+        }
+        if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: address },
+            serverIdentity: { serverIdentityId: 'srv_saved_trial_reconnect' },
+        } }));
+        return Response.json({ status: 'ok' });
+    });
+    function SettingsTrial({ reason }: { reason: string | null }) {
+        const problem = useHomeCertificateProblem(profile, reason, repaired);
+        return problem?.action
+            ? <Pressable testID={problem.action.testID} onPress={() => { void problem.action?.onPress(); }} /> : null;
+    }
+    const renderTrial = (reason: string | null) => <ModalProvider><SettingsTrial reason={reason} /></ModalProvider>;
+    const screen = await renderScreen(renderTrial('client_certificate_rejected'));
+    try {
+        if (phase === 'picker') nativePicker.beforeChoice = () => screen.update(renderTrial(null));
+        await screen.pressByTestIdAsync('home-unreachable-certificate');
+        await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+        await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+        if (phase === 'gateway') {
+            await reachedGateway.promise;
+            await screen.update(renderTrial('client_certificate_expired'));
+            await act(async () => { releaseGateway.resolve(); });
+        }
+        await vi.waitFor(() => expect([...nativePicker.committed, ...nativePicker.cancelled]).toContain(trials[0]));
+        expect(nativePicker.committed).toEqual(trials);
+        expect(repaired).toHaveBeenCalledOnce();
+    } finally {
+        releaseGateway.resolve();
+        await screen.unmount();
+    }
+});
+
 it.each(['later choice', 'left page', 'wrong Home'] as const)(
     'limits a saved certificate trial to its admitted Home and lifetime (%s)', async (scenario) => {
         await account.restore({ machines: [], currentAccount: false });
