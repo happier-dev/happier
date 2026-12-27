@@ -11,13 +11,13 @@ import { StoredJsonContentEnvelopeSchema, type StoredJsonContentEnvelope } from 
 import { PrincipalRefV1Schema, type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ReviewAccessCapability } from './reviewAccess';
 import { readAdmittedReviewCountsInTx } from './reviewListService';
-import type { Tx } from '@/storage/inTx';
+import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import type { ReviewReviewersSetInputV1, ReviewVerdictSubmitInputV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveArtifactAudienceInTx, resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
 import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrder, reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
 import { publishReviewChangeInTx } from './comments/store';
-import { prismaRuntime } from '@/storage/prisma';
+import { isPrismaUniqueConstraintError, prismaRuntime } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
 
 type HumanRows = Readonly<{
@@ -403,14 +403,23 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
     // An identical prose-free retry preserves the existing prose and its revision binding.
     // A different verdict without prose replaces it; old ciphertext cannot bind to the new revision.
     if (!(previous?.verdict === input.request.verdict && content === undefined)) {
-        const saved = await tx.reviewVerdict.upsert({
-            where: { reviewId_roundOrdinal_accountId: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal, accountId: input.actorAccountId } },
-            create: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal, accountId: input.actorAccountId, verdict: input.request.verdict, content: content ?? undefined, revision: revision + 1 },
-            update: { verdict: input.request.verdict, content: content ?? prismaRuntime.DbNull, revision: revision + 1 },
-            select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
-        });
+        const key = { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal, accountId: input.actorAccountId };
+        const next = { verdict: input.request.verdict, revision: revision + 1 };
+        // Another write since the read above: the replay reads it, and the revision check there answers.
+        const changed = () => new TransactionReplayRequiredError('review-verdict-changed');
+        let saved = previous;
+        if (saved) {
+            // updateMany: on MySQL a guarded update() still resolves when another write got there first.
+            const { count } = await tx.reviewVerdict.updateMany({ where: { ...key, revision }, data: { ...next, content: content ?? prismaRuntime.DbNull } });
+            if (count === 0) throw changed();
+            saved = { ...saved, ...next, content: content ?? null };
+        } else {
+            saved = await tx.reviewVerdict.create({ data: { ...key, ...next, content: content ?? undefined },
+                select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true } })
+                .catch(error => { throw isPrismaUniqueConstraintError(error) ? changed() : error; });
+        }
         publishedAudience = await publishReviewChangeInTx(tx, { reviewId: input.request.reviewId });
-        const replaced = verdictRows.filter(row => !(row.roundOrdinal === saved.roundOrdinal && row.accountId === saved.accountId));
+        const replaced = verdictRows.filter(row => row !== previous);
         replaced.push(saved);
         replaced.sort((left, right) => left.roundOrdinal - right.roundOrdinal || left.accountId.localeCompare(right.accountId));
         nextVerdictRows = replaced;
