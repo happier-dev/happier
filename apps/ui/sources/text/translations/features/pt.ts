@@ -25495,7 +25495,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         approvalProfile: "Perfil de aprovação",
         firstPromptTitle: 'O que deve acontecer primeiro?',
         firstPromptBody: 'Um único prompt já é um fluxo de trabalho. Adicione etapas quando precisar.',
-        promptPlaceholder: 'O que o agente deve fazer? Digite @ para adicionar arquivos.',
+        promptPlaceholder: 'O que o agente deve fazer?',
         useWorkflowDefault: 'Usar o padrão do fluxo de trabalho',
         defaultsTitle: 'Padrões',
         produces: 'Produz',

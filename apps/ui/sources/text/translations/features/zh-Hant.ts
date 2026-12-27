@@ -25406,7 +25406,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         approvalProfile: "核准設定檔",
         firstPromptTitle: '第一步要做什麼？',
         firstPromptBody: '一個提示詞就是一個工作流程。需要時再加入步驟。',
-        promptPlaceholder: '代理要做什麼？輸入 @ 新增檔案。',
+        promptPlaceholder: '代理要做什麼？',
         useWorkflowDefault: '使用工作流程的預設值',
         defaultsTitle: '預設值',
         produces: '產出',

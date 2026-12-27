@@ -25549,7 +25549,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         approvalProfile: "Профиль подтверждения",
         firstPromptTitle: 'Что должно произойти первым?',
         firstPromptBody: 'Один промпт — уже рабочий процесс. Добавляйте шаги, когда они понадобятся.',
-        promptPlaceholder: 'Что должен сделать агент? Введите @, чтобы добавить файлы.',
+        promptPlaceholder: 'Что должен сделать агент?',
         useWorkflowDefault: 'Использовать значение рабочего процесса',
         defaultsTitle: 'Значения по умолчанию',
         produces: 'Выдаёт',

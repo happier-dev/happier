@@ -644,7 +644,7 @@ export const en = {
         approvalProfile: "Approval profile",
         firstPromptTitle: 'What should happen first?',
         firstPromptBody: 'One prompt is a workflow. Add steps when you need them.',
-        promptPlaceholder: 'What should the agent do? Type @ to add files.',
+        promptPlaceholder: 'What should the agent do?',
         useWorkflowDefault: 'Use workflow default',
         defaultsTitle: 'Defaults',
         produces: 'Produces',

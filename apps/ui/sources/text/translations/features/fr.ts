@@ -25587,7 +25587,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         approvalProfile: "Profil d’approbation",
         firstPromptTitle: 'Que doit-il se passer en premier ?',
         firstPromptBody: 'Un seul prompt est déjà un flux de travail. Ajoute des étapes quand tu en as besoin.',
-        promptPlaceholder: "Que doit faire l'agent ? Tape @ pour ajouter des fichiers.",
+        promptPlaceholder: "Que doit faire l'agent ?",
         useWorkflowDefault: 'Utiliser la valeur du flux de travail',
         defaultsTitle: 'Valeurs par défaut',
         produces: 'Produit',

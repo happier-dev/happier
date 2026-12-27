@@ -25527,7 +25527,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         approvalProfile: "Perfil d’aprovació",
         firstPromptTitle: 'Què ha de passar primer?',
         firstPromptBody: 'Un sol prompt ja és un flux de treball. Afegeix passos quan els necessitis.',
-        promptPlaceholder: 'Què ha de fer l’agent? Escriu @ per afegir fitxers.',
+        promptPlaceholder: 'Què ha de fer l’agent?',
         useWorkflowDefault: 'Fes servir el valor del flux de treball',
         defaultsTitle: 'Valors per defecte',
         produces: 'Produeix',

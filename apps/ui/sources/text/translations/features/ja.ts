@@ -25446,7 +25446,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         approvalProfile: "承認プロファイル",
         firstPromptTitle: '最初に何をしますか？',
         firstPromptBody: 'プロンプト 1 つでもワークフローです。必要になったらステップを追加してください。',
-        promptPlaceholder: 'エージェントに何をさせますか？ @ を入力するとファイルを追加できます。',
+        promptPlaceholder: 'エージェントに何をさせますか？',
         useWorkflowDefault: 'ワークフローの既定値を使う',
         defaultsTitle: '既定値',
         produces: '出力',

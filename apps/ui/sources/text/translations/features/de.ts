@@ -25026,7 +25026,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         approvalProfile: "Freigabeprofil",
         firstPromptTitle: 'Was soll zuerst passieren?',
         firstPromptBody: 'Ein einzelner Prompt ist bereits ein Workflow. Füge Schritte hinzu, wenn du sie brauchst.',
-        promptPlaceholder: 'Was soll der Agent tun? Tippe @, um Dateien hinzuzufügen.',
+        promptPlaceholder: 'Was soll der Agent tun?',
         useWorkflowDefault: 'Workflow-Standard verwenden',
         defaultsTitle: 'Standards',
         produces: 'Liefert',

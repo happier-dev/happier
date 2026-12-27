@@ -25538,7 +25538,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         approvalProfile: "Profil zatwierdzania",
         firstPromptTitle: 'Co ma się wydarzyć najpierw?',
         firstPromptBody: 'Jeden prompt to już przepływ pracy. Dodawaj kroki wtedy, gdy będą potrzebne.',
-        promptPlaceholder: 'Co ma zrobić agent? Wpisz @, aby dodać pliki.',
+        promptPlaceholder: 'Co ma zrobić agent?',
         useWorkflowDefault: 'Użyj wartości z przepływu pracy',
         defaultsTitle: 'Ustawienia domyślne',
         produces: 'Zwraca',

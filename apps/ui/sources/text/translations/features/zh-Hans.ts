@@ -25386,7 +25386,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         approvalProfile: "审批配置",
         firstPromptTitle: '第一步要做什么？',
         firstPromptBody: '一个提示词就是一个工作流。需要时再添加步骤。',
-        promptPlaceholder: '智能体要做什么？输入 @ 添加文件。',
+        promptPlaceholder: '智能体要做什么？',
         useWorkflowDefault: '使用工作流的默认值',
         defaultsTitle: '默认值',
         produces: '产出',

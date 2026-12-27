@@ -25510,7 +25510,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         approvalProfile: "Profilo di approvazione",
         firstPromptTitle: 'Che cosa deve succedere per primo?',
         firstPromptBody: 'Un solo prompt è già un flusso di lavoro. Aggiungi passaggi quando ti servono.',
-        promptPlaceholder: "Che cosa deve fare l'agente? Digita @ per aggiungere file.",
+        promptPlaceholder: "Che cosa deve fare l'agente?",
         useWorkflowDefault: 'Usa il valore del flusso di lavoro',
         defaultsTitle: 'Impostazioni predefinite',
         produces: 'Produce',
