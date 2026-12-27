@@ -343,13 +343,19 @@ export type TeamsActionInputById = {
         approveSeat?: true | undefined;
     };
     readonly "teams.members.role.set": {
+        role: 'admin' | 'guest' | 'member' | 'owner';
         v: 1;
         teamId: string;
         membershipId: string;
-        role: 'admin' | 'guest' | 'member' | 'owner';
+        approveSeat?: true | undefined;
     };
     readonly "teams.members.suspend": ActionDtoShape_7c1e32384b5337e9;
-    readonly "teams.members.reactivate": ActionDtoShape_7c1e32384b5337e9;
+    readonly "teams.members.reactivate": {
+        v: 1;
+        teamId: string;
+        membershipId: string;
+        approveSeat?: true | undefined;
+    };
     readonly "teams.members.remove": ActionDtoShape_7c1e32384b5337e9;
     readonly "teams.members.leave": {
         v: 1;
@@ -844,6 +850,7 @@ export type TeamsActionResultById = {
             status: 'pending_approval' | 'pending_confirmation';
             createdAt: string;
         }[];
+        nextSeatBuysSeat?: boolean | undefined;
         nextSeatDueNowMinor?: number | undefined;
         full?: true | undefined;
         billingActions?: undefined | {
