@@ -2941,6 +2941,7 @@ describe('SessionView (direct sessions)', () => {
     settingByKeyState.current.sessionMessageSendMode = 'agent_queue';
     (storageState.sessions.s1 as any).pendingVersion = 2;
     storageState.sessions.s1.metadata.version = MINIMUM_CLI_PENDING_QUEUE_V2_VERSION;
+    storageState.sessions.s1.metadata.startedBy = 'terminal';
     reviewCommentDraftsState.current = [
       {
         id: 'included-draft',
@@ -2983,15 +2984,6 @@ describe('SessionView (direct sessions)', () => {
         metadata: { host: 'happy-host' },
       },
     };
-    machineExternalSessionStatusGetSpy.mockResolvedValue({
-      ok: true,
-      machineOnline: true,
-      runnerActive: true,
-      activity: 'running',
-      canTakeOverDirect: false,
-      canTakeOverPersist: false,
-      canForceStop: false,
-    });
     pendingHttpSpy.mockImplementationOnce(async (_path, input) => {
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected Pending enqueue body');
       const body = input as Readonly<Record<string, unknown>>;
@@ -3821,16 +3813,18 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('routes hidden Voice conversation sends after external runner admission is verified', async () => {
-    machineExternalSessionStatusGetSpy.mockResolvedValue({
-      ok: true,
-      machineOnline: true,
-      runnerActive: true,
-      activity: 'running',
-      canTakeOverDirect: false,
-      canTakeOverPersist: false,
-      canForceStop: false,
-    });
-    sendVoiceSessionComposerTextSpy.mockImplementationOnce(() => new Promise(() => {}) as any);
+    const metadata = storageState.sessions.s1.metadata;
+    metadata.externalSessionV1 = {
+      ...metadata.externalSessionV1,
+      linkedAtMs: 1_000,
+      qualifiedIdentity: {
+        v: 1,
+        agent: { pluginId: 'happier.codex', localId: 'codex' },
+        source: { kind: 'codexHome', contractVersion: 1 },
+      },
+    };
+    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'direct', targetDirectory: '/tmp' });
+    sendVoiceSessionComposerTextSpy.mockResolvedValueOnce({ ok: true });
     resolveVoiceSessionComposerRoutingSpy.mockReturnValue({
       kind: 'adapter_text',
       binding: {
@@ -3849,11 +3843,18 @@ describe('SessionView (direct sessions)', () => {
       agentInput.props.onChangeText('continue the voice conversation');
     });
 
-    await act(async () => {
-      await agentInput.props.onSend();
-    });
+    let sending: Promise<unknown> | undefined;
+    await act(async () => { sending = agentInput.props.onSend(); });
+    await vi.waitFor(() => expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledTimes(1));
+    expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledTimes(1);
+    expect(sendVoiceSessionComposerTextSpy).not.toHaveBeenCalled();
+    expect(outboundMessageAckSpy).not.toHaveBeenCalled();
+    showExternalSessionTakeoverDialogSpy.mockClear();
 
-    expect(sendVoiceSessionComposerTextSpy).toHaveBeenCalledWith(
+    await act(async () => { publishTakeoverResult('takeover_external_linked', 'completed'); });
+    await act(async () => { await sending; });
+
+    expect(sendVoiceSessionComposerTextSpy).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         conversationSessionId: 's1',
         text: 'continue the voice conversation',
@@ -3904,15 +3905,7 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('shows the adapter send error when a hidden voice conversation send fails', async () => {
-    machineExternalSessionStatusGetSpy.mockResolvedValue({
-      ok: true,
-      machineOnline: true,
-      runnerActive: true,
-      activity: 'running',
-      canTakeOverDirect: false,
-      canTakeOverPersist: false,
-      canForceStop: false,
-    });
+    storageState.sessions.s1.metadata.startedBy = 'terminal';
     sendVoiceSessionComposerTextSpy.mockResolvedValueOnce({
       ok: false,
       reason: 'send_failed',
