@@ -109,8 +109,9 @@ describe('keyholding Artifact public-link Actions', () => {
       },
       request: async request => {
         if (request.method === 'GET') {
-          const artifactId = new URL(request.path, 'https://home.example.test').searchParams.get('subjectId');
-          return { publicShares: active?.subject.id === artifactId ? [active] : [] };
+          const subjectId = new URL(request.path, 'https://home.example.test').searchParams.get('subjectId');
+          if (subjectId === artifactId) throw Object.assign(new Error('public_share_forbidden'), { code: 'public_share_forbidden' });
+          return { publicShares: active?.subject.id === subjectId ? [active] : [] };
         }
         if (request.method === 'DELETE') {
           expect(active?.id).toBe('share-1');
@@ -180,108 +181,27 @@ describe('keyholding Artifact public-link Actions', () => {
     expect(issued).toHaveLength(2);
   });
 
-  it('keeps a legacy Workflow link visible and revocable after the owner loses its fragment', async () => {
+  it('opens the Workflow link from its portable copy when the live Workflow cannot be listed', async () => {
     const artifactId = 'private-workflow';
-    const resource = {
-      artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const,
-      dataKey: new Uint8Array(32).fill(7),
-      header: { kind: 'workflow-definition.v1', definitionId: artifactId },
-    };
-    const legacy = { ...publicShare, subject: { kind: 'artifact' as const, id: artifactId } };
-    const requests: string[] = [];
+    const source = { artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'plain' as const,
+      dataKey: null, header: { kind: 'workflow-definition.v1', definitionId: artifactId } };
+    const copyId = workflowPublicLinkCopyIdentityV1(source).artifactId;
+    const copy = { ...source, artifactId: copyId, revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { kind: 'workflow-definition.v1', publication: true, definitionId: copyId } };
+    const active = { ...publicShare, subject: { kind: 'artifact' as const, id: copyId } };
     const execute = createArtifactPublicLinkActionsV1({
-      read: async id => id === artifactId ? resource : null,
-      randomBytes: length => new Uint8Array(length).fill(1),
-      resolveReviewLinkMaterial: async () => null,
-      request: async request => {
-        requests.push(request.method);
-        if (request.method === 'GET') return { publicShares: [legacy] };
-        expect(request.path).toBe('/v1/public-shares/share-1');
-        return { ok: true };
-      },
-    });
-    await expect(execute({ actionId: 'artifact.public_link.list', input: { artifactId } })).resolves.toEqual({
-      publicShares: [legacy], legacyWorkflowLink: { shareId: legacy.id, canConvert: false },
-    });
-    await expect(execute({ actionId: 'artifact.public_link.revoke', input: { artifactId, shareId: legacy.id } }))
-      .resolves.toMatchObject({ shareId: legacy.id, revoked: true });
-    expect(requests).toEqual(['GET', 'GET', 'DELETE']);
-  });
-
-  it('converts an older Workflow link with the same bearer and a separate content key', async () => {
-    const artifactId = 'private-workflow';
-    const revision = { headerVersion: 1, bodyVersion: 1 };
-    const sourceKey = new Uint8Array(32).fill(7);
-    const copyKey = new Uint8Array(32).fill(17);
-    const resource = {
-      artifactId, revision, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const, dataKey: sourceKey,
-      header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: 'Workflow' } },
-      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: {
-        version: 1, defaults: {}, inputs: [],
-        blocks: [{ kind: 'step', id: 'step-1', document: { text: 'Portable step', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
-      } }),
-    };
-    const legacy = { ...publicShare, subject: { kind: 'artifact' as const, id: artifactId } };
-    const material = { lookupId: 'old-lookup', secret: 'a'.repeat(43) };
-    let copy: ArtifactPublicLinkKeyholdingResourceV1 | null = null;
-    let target = legacy;
-    const links: ArtifactPublicLinkIssuedV1[] = [];
-    const execute = createArtifactPublicLinkActionsV1({
-      read: async id => id === artifactId ? resource : copy?.artifactId === id ? copy : null,
-      randomBytes: length => new Uint8Array(length).fill(1),
-      resolveReviewLinkMaterial: async input => input.artifactId === artifactId && input.shareId === legacy.id ? material : null,
-      onPublicLinkIssued: value => { links.push(value); },
-      writeWorkflowPublicCopy: async write => { copy = { ...resource, ...write, dataKey: copyKey }; },
-      request: async request => {
-        if (request.method === 'GET') return { publicShares: new URL(request.path, 'https://home.example.test').searchParams.get('subjectId')
-          === target.subject.id ? [target] : [] };
-        expect(request.method).toBe('POST');
-        const body = StoredContentPublicShareCreateRequestV1Schema.parse(request.body);
-        expect(body).toMatchObject({ lookupId: material.lookupId, previousWorkflowLink: { artifactId, shareId: legacy.id, preserveBearer: true } });
-        expect(openPublicShareDataKeyV1({ encryptedDataKey: body.encryptedDataKey!, secret: material.secret })).toEqual(copyKey);
-        target = { ...target, subject: { kind: 'artifact', id: copy!.artifactId } };
-        return { publicShare: target, viewerOrigin: 'https://share.example.test' };
-      },
-    });
-    const list = { actionId: 'artifact.public_link.list', input: { artifactId } } as const;
-    await expect(execute(list)).resolves.toMatchObject({ publicShares: [legacy], legacyWorkflowLink: { canConvert: true } });
-    await expect(execute({ actionId: 'artifact.public_link.update', input: { artifactId, shareId: legacy.id, convertLegacyWorkflow: true } }))
-      .resolves.toMatchObject({ publicShare: { id: legacy.id } });
-    expect(target.subject.id).not.toBe(artifactId);
-    expect(links).toEqual([{ ...material, shareId: legacy.id, audience: 'anonymous', url: `https://share.example.test/s/${material.lookupId}#k=${material.secret}` }]);
-    await expect(execute(list)).resolves.toEqual({ publicShares: [target] });
-  });
-
-  it('lists and revokes an older Workflow link alongside its frozen copy', async () => {
-    const artifactId = 'private-workflow';
-    const resource = {
-      artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const,
-      dataKey: new Uint8Array(32).fill(7), header: { kind: 'workflow-definition.v1', definitionId: artifactId },
-    };
-    const copyId = workflowPublicLinkCopyIdentityV1(resource).artifactId;
-    const copy = { ...resource, artifactId: copyId, dataKey: new Uint8Array(32).fill(17),
-      revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'workflow-definition.v1', publication: true, definitionId: copyId } };
-    const legacy = { ...publicShare, id: 'legacy', subject: { kind: 'artifact' as const, id: artifactId } };
-    const frozen = { ...publicShare, id: 'frozen', subject: { kind: 'artifact' as const, id: copyId } };
-    const links = new Map([[artifactId, legacy], [copyId, frozen]]);
-    const execute = createArtifactPublicLinkActionsV1({
-      read: async id => id === artifactId ? resource : id === copyId ? copy : null,
+      read: async id => id === artifactId ? source : id === copyId ? copy : null,
       randomBytes: length => new Uint8Array(length).fill(1),
       request: async request => {
-        if (request.method === 'GET') {
-          const item = links.get(new URL(request.path, 'https://home.example.test').searchParams.get('subjectId') ?? '');
-          return { publicShares: item ? [item] : [] };
-        }
-        expect(request).toMatchObject({ method: 'DELETE', path: '/v1/public-shares/legacy' });
-        links.delete(artifactId);
-        return { ok: true };
+        expect(request.method).toBe('GET');
+        const subjectId = new URL(request.path, 'https://home.example.test').searchParams.get('subjectId');
+        if (subjectId === artifactId) throw Object.assign(new Error('public_share_forbidden'), { code: 'public_share_forbidden' });
+        expect(subjectId).toBe(copyId);
+        return { publicShares: [active] };
       },
     });
-    const list = { actionId: 'artifact.public_link.list', input: { artifactId } } as const;
-    await expect(execute(list)).resolves.toEqual({ publicShares: [frozen, legacy],
-      legacyWorkflowLink: { shareId: legacy.id, canConvert: false } });
-    await execute({ actionId: 'artifact.public_link.revoke', input: { artifactId, shareId: legacy.id } });
-    await expect(execute(list)).resolves.toEqual({ publicShares: [frozen] });
+    await expect(execute({ actionId: 'artifact.public_link.list', input: { artifactId } }))
+      .resolves.toEqual({ publicShares: [active] });
   });
 
   it('rejects Workflow refresh on another Artifact kind with a typed cause', async () => {

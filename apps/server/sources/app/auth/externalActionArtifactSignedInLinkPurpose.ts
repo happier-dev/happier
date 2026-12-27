@@ -3,7 +3,7 @@ import { ArtifactActionInputSchemasV1, ArtifactSignedInLinkCreateRequestV1Schema
     ArtifactSignedInLinkJoinCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isArtifactPublicLinkReviewActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import {
-    decodeArtifactKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, WORKFLOW_PUBLICATION_INDEXED_KIND_V1,
+    decodeArtifactKindV1, WORKFLOW_PUBLICATION_INDEXED_KIND_V1,
 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
@@ -100,12 +100,9 @@ function readCanonicalSegment(segment: string): string | null {
 
 function isAnonymousPublicShareHttpPurpose(actionId: string, proof: HttpProof): boolean {
     const method = proof.method.toUpperCase();
-    if (proof.path === publicShares && method === 'POST'
-        && (actionId === 'artifact.public_link.create' || actionId === 'artifact.public_link.update')) {
+    if (proof.path === publicShares && method === 'POST' && actionId === 'artifact.public_link.create') {
         const body = StoredContentPublicShareCreateRequestV1Schema.safeParse(proof.body);
         return body.success && body.data.subject.kind === 'artifact' && body.data.keyDerivation === 'fragment_v1'
-            && (actionId === 'artifact.public_link.update' ? body.data.previousWorkflowLink?.preserveBearer === true
-                : body.data.previousWorkflowLink?.preserveBearer !== true)
             && matchesRouteInput(proof, body.data);
     }
     const match = /^\/v1\/public-shares\/([^/?#]+)(\/access-log|\/review-comments(?:\/([^/?#]+))?)?(\?[^#]*)?$/u.exec(proof.path);
@@ -158,15 +155,14 @@ export function readSignedInArtifactLinkAdmission(actionId: string, input: unkno
     return parsed.success && parsed.data.audience === 'signed_in' ? true : undefined;
 }
 
-function isWorkflowKind(kind: string | null): boolean {
-    const { kindHint } = decodeArtifactKindV1(kind);
-    return kindHint === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || kindHint === WORKFLOW_PUBLICATION_INDEXED_KIND_V1;
+function isWorkflowPublicationKind(kind: string | null): boolean {
+    return kind !== null && decodeArtifactKindV1(kind).kindHint === WORKFLOW_PUBLICATION_INDEXED_KIND_V1;
 }
 
-function writesWorkflowKind(input: Readonly<{ header: string; kind?: string }>, dataKey: Uint8Array): boolean {
+function writesWorkflowPublication(input: Readonly<{ header: string; kind?: string }>, dataKey: Uint8Array): boolean {
     try {
         const write = artifactWriteKind(privacyKit.decodeBase64(input.header), isPlainArtifactDataKeyBytes(dataKey), input.kind);
-        return write !== null && isWorkflowKind(write.kind) && write.approvalState === null && write.approvalSessionId === null;
+        return write !== null && isWorkflowPublicationKind(write.kind) && write.approvalState === null && write.approvalSessionId === null;
     } catch { return false; }
 }
 
@@ -196,12 +192,12 @@ export async function readExternalActionArtifactPublicLinkPurpose(input: Readonl
     if (input.targetRestricted) return 'target_not_granted';
     if (isAnonymousPublicShareHttpPurpose(actionId, proof)) return 'public_share';
     if (actionId === 'artifact.public_link.create' || actionId === 'artifact.public_link.update') {
-        const create = input.readOrdinaryArtifactCreate();
+        const create = actionId === 'artifact.public_link.create' ? input.readOrdinaryArtifactCreate() : null;
         if (create) {
             if (create.owner && (create.owner.kind !== 'account' || create.owner.accountId !== input.accountId)
                 || create.recipientKeyEnvelopes !== undefined) return false;
             try {
-                return writesWorkflowKind(create, privacyKit.decodeBase64(create.dataEncryptionKey)) && 'workflow_copy_write';
+                return writesWorkflowPublication(create, privacyKit.decodeBase64(create.dataEncryptionKey)) && 'workflow_copy_write';
             } catch { return false; }
         }
         const mutation = actionId === 'artifact.public_link.update' ? input.readOrdinaryArtifactUpdate() : null;
@@ -213,14 +209,9 @@ export async function readExternalActionArtifactPublicLinkPurpose(input: Readonl
                 where: { id: artifactId, accountId: input.accountId, ...artifactVisibleWhere },
                 select: { kind: true, dataEncryptionKey: true },
             });
-            if (!artifact || !isWorkflowKind(artifact.kind)
-                || !writesWorkflowKind({ header: update.header, kind: update.kind }, artifact.dataEncryptionKey)) return false;
-            if (decodeArtifactKindV1(artifact.kind).kindHint === WORKFLOW_PUBLICATION_INDEXED_KIND_V1) return 'workflow_copy_write';
-            const share = await db.publicSessionShare.findFirst({
-                where: { ...ownedArtifactReviewShareWhere(input.accountId), artifactId },
-                select: { id: true },
-            });
-            return share !== null && 'workflow_copy_write';
+            if (!artifact || !isWorkflowPublicationKind(artifact.kind)
+                || !writesWorkflowPublication({ header: update.header, kind: update.kind }, artifact.dataEncryptionKey)) return false;
+            return 'workflow_copy_write';
         }
     }
     if (input.readsEncryptionCurrentness() || actionId !== 'artifact.public_link.create' && input.readsArtifactHeaders()

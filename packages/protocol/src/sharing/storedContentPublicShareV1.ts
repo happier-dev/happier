@@ -311,11 +311,6 @@ export const StoredContentPublicShareCreateRequestV1Schema = lazyZodSchema(() =>
   ...StoredContentPublicShareCreateBaseV1Schema.shape,
   workflowCopyMutation: z.optional(WorkflowPublicShareCopyMutationV1Schema),
   workflowSourceArtifactId: z.optional(z.string().check(z.minLength(1))),
-  previousWorkflowLink: z.optional(z.strictObject({
-    artifactId: z.string().check(z.minLength(1)),
-    shareId: z.string().check(z.minLength(1)),
-    preserveBearer: z.optional(z.literal(true)),
-  })),
 }));
 export type StoredContentPublicShareCreateRequestV1 = z.infer<typeof StoredContentPublicShareCreateRequestV1Schema>;
 

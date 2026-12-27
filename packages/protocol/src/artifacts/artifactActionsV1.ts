@@ -373,7 +373,6 @@ export const ArtifactActionInputSchemasV1 = {
     z.strictObject({ ...subject.shape, ...cloudSelection,
       shareId: z.string().check(z.minLength(1)), refreshContent: z.literal(true),
     }),
-    z.strictObject({ ...subject.shape, ...cloudSelection, shareId: z.string().check(z.minLength(1)), convertLegacyWorkflow: z.literal(true) }),
   ])),
   'artifact.public_link.list': ArtifactPublicLinkListInputV1Schema,
   'artifact.public_link.join': lazyZodSchema(() => z.strictObject({
@@ -433,7 +432,6 @@ export const ArtifactActionOutputSchemasV1 = {
     publishedVersion: z.optional(DesignPreviewPublishedVersionV1Schema), frozen: z.optional(DesignPreviewFrozenV1Schema) })),
   'artifact.public_link.list': lazyZodSchema(() => z.strictObject({ ...StoredContentPublicSharesListResponseV1Schema.shape,
     unsplashPhotoDelivery: z.optional(z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1)),
-    legacyWorkflowLink: z.optional(z.strictObject({ shareId: z.string().check(z.minLength(1)), canConvert: z.boolean() })),
     frozen: z.optional(DesignPreviewFrozenV1Schema),
     publishedVersion: z.optional(DesignPreviewPublishedVersionV1Schema),
   })),

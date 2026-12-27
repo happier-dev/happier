@@ -106,7 +106,6 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     }
     if (actionId === 'artifact.public_link.update') {
         const input = ArtifactActionInputSchemasV1[actionId].parse(params.input);
-        if ('convertLegacyWorkflow' in input) throw cloudDesignPreviewFailure('invalid_parameters');
         if ('refreshContent' in input) {
             const source = await readFrozenDesignForCloud(account, input.artifactId, signal);
             const { publicShare, bodyVersion } = await updateFrozenDesignOnCloud({ client, artifactId: input.artifactId,

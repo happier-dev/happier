@@ -278,7 +278,7 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             restrictedCredentialBinding: { scope: 'session', session: 'body.subject.id', allowSessionRuntime: false } },
         schema: { body: StoredContentPublicShareCreateRequestV1Schema } }, async (request, reply) => {
         const { subject, ...material } = request.body;
-        if (subject.kind === 'session' && (material.previousWorkflowLink || material.workflowCopyMutation || material.workflowSourceArtifactId)) return reply.code(400).send({ error: 'invalid_parameters' });
+        if (subject.kind === 'session' && (material.workflowCopyMutation || material.workflowSourceArtifactId)) return reply.code(400).send({ error: 'invalid_parameters' });
         if (subject.kind === "session" && (material.commentMode !== undefined || material.commentVisibility !== undefined || material.reviewKeys !== undefined || material.useReviewDefaults !== undefined))
             return reply.code(400).send({ error: "public_share_review_requires_artifact" });
         const configEnv = await readRequestHomeEnv(request);

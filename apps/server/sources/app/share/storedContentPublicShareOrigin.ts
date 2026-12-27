@@ -44,7 +44,7 @@ export function readMissingStoredContentPublicLinkPrerequisites(env: NodeJS.Proc
 
 /** Existing viewers keep their isolation scope when an owner converts a link to a frozen copy. */
 export function resolveStoredContentPublicShareSubjectOrigin(subject: Readonly<{
-    id: string; artifactId: string | null; viewerOriginArtifactId?: string | null;
+    id: string; artifactId: string | null;
 }>, env: NodeJS.ProcessEnv = process.env): string | null {
-    return resolveStoredContentPublicShareOrigin(subject.viewerOriginArtifactId ?? subject.artifactId ?? subject.id, env);
+    return resolveStoredContentPublicShareOrigin(subject.artifactId ?? subject.id, env);
 }

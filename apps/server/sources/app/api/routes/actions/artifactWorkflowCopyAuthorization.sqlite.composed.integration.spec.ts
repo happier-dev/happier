@@ -62,7 +62,7 @@ const artifactPath = (artifactId: string) => `/v1/artifacts/${artifactId}`;
 type Request = Parameters<ArtifactRequestAuthorizationHeaders>[0];
 type Observed = Readonly<{ method: string; path: string; status: number; refusal?: string }>;
 
-it('first shares, refreshes and converts Workflow public links through the signed CLI and Home', async () => {
+it('shares and refreshes the portable Workflow link through the signed CLI and Home', async () => {
     const observed: Observed[] = [];
     const f = await createReviewedChildAuthorizationFixture({
         artifactReads: true, publicShares: true, allowedActionIds: ['artifact.public_link.update'],
@@ -81,14 +81,13 @@ it('first shares, refreshes and converts Workflow public links through the signe
         const signed = createAccountArtifactStore({ accountContent: { accountId: f.account.id, encryption: null }, getAccountEncryptionMode });
         const inHome = <T>(run: () => T) => runWithServerHttpBaseUrl(f.origin, run);
         const showLink = () => {};
-        async function runSigned(actionId: ArtifactPublicLinkActionIdV1, input: object, requests: Request[],
-            resolveMaterial?: Parameters<typeof signed.publicLinks>[3]) {
+        async function runSigned(actionId: ArtifactPublicLinkActionIdV1, input: object, requests: Request[]) {
             const root = await f.root(actionId, input);
             observed.length = 0;
             return inHome(() => signed.publicLinks({ actionId, input }, showLink, async request => {
                 requests.push(request);
                 return f.headers(root, { ...request, effectActionId: actionId });
-            }, resolveMaterial));
+            }));
         }
         const expectResponse = (method: string, path: string, status: number, refusal?: string) => {
             expect.soft(observed).toContainEqual({ method, path, status, ...(refusal ? { refusal } : {}) });
@@ -103,7 +102,6 @@ it('first shares, refreshes and converts Workflow public links through the signe
         const signedCreate = await runSigned('artifact.public_link.create', sourceInput, first).catch(() => undefined);
         expect.soft(signedCreate).toMatchObject({ publicShare: { subject: { id: identity.artifactId } } });
         expectResponse('GET', artifactPath(source.artifactId), 200);
-        expectResponse('GET', roster(source.artifactId), 200);
         expectResponse('GET', artifactPath(identity.artifactId), 404);
         expectResponse('POST', '/v1/artifacts', 200);
         expectResponse('GET', artifactPath(identity.artifactId), 200);
@@ -159,27 +157,6 @@ it('first shares, refreshes and converts Workflow public links through the signe
         expectResponse('POST', '/v1/artifacts/read', 200);
         expectResponse('GET', roster(identity.artifactId), 200);
         expectResponse('DELETE', `${sharePath}/${shareId}`, 200);
-
-        // Seed the retained pre-migration row that current publication routes no longer create on a source Workflow.
-        const legacySource = workflow(randomUUID(), 'Legacy');
-        await inHome(() => owner.create(legacySource));
-        const lookupId = randomUUID();
-        const legacy = await db.publicSessionShare.create({ data: {
-            artifactId: legacySource.artifactId, createdByUserId: f.account.id, keyDerivation: 'fragment_v1',
-            tokenHash: createHash('sha256').update(lookupId).digest(),
-        } });
-        const convertInput = { artifactId: legacySource.artifactId, shareId: legacy.id, convertLegacyWorkflow: true };
-        const legacyMaterial = async () => ({ lookupId, secret: 'a'.repeat(43) });
-        const legacyIdentity = workflowPublicLinkCopyIdentityV1({ ...sourceMaterial, ...legacySource });
-        const conversion: Request[] = [];
-        const converted = await runSigned('artifact.public_link.update', convertInput, conversion, legacyMaterial).catch(() => undefined);
-        expect.soft(converted).toMatchObject({ publicShare: { id: legacy.id, subject: { id: legacyIdentity.artifactId } } });
-        expectResponse('GET', artifactPath(legacyIdentity.artifactId), 404);
-        expectResponse('POST', '/v1/artifacts', 200);
-        expectResponse('GET', artifactPath(legacyIdentity.artifactId), 200);
-        expectResponse('POST', sharePath, 200);
-        expect.soft(conversion.find(request => request.method === 'POST' && request.path === sharePath)?.body)
-            .toMatchObject({ previousWorkflowLink: { artifactId: legacySource.artifactId, shareId: legacy.id, preserveBearer: true } });
     } finally {
         await f.app.close();
     }
@@ -285,16 +262,14 @@ it('refuses Artifact writes outside the signed Workflow link purpose', async () 
         expect(await db.artifact.findUnique({ where: { id: copyId }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 1 });
         expect(await db.artifact.findUnique({ where: { id: plain.artifactId }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 1 });
 
-        // A legacy copy may have the definition kind. Its owned publication is enough to authorize a refresh.
-        const legacy = await db.publicSessionShare.create({ data: {
+        // A direct publication row does not make the live Workflow eligible for copy writes.
+        const directPublication = await db.publicSessionShare.create({ data: {
             artifactId: plain.artifactId, createdByUserId: f.account.id, keyDerivation: 'fragment_v1',
             tokenHash: createHash('sha256').update(randomUUID()).digest(),
         } });
-        const legacyRoot = await f.root('artifact.public_link.update', { artifactId: plain.artifactId, shareId: legacy.id, refreshContent: true });
-        const legacyRefresh = await send(legacyRoot, artifactPath(plain.artifactId), privateUpdate);
-        expect(legacyRefresh.statusCode).toBe(200);
-        expect(legacyRefresh.json()).toMatchObject({ success: true });
-        expect(await db.artifact.findUnique({ where: { id: plain.artifactId }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 2 });
+        const directRoot = await f.root('artifact.public_link.update', { artifactId: plain.artifactId, shareId: directPublication.id, refreshContent: true });
+        await refused(directRoot, artifactPath(plain.artifactId), privateUpdate, 'direct live Workflow publication');
+        expect(await db.artifact.findUnique({ where: { id: plain.artifactId }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 1 });
     } finally {
         await f.app.close();
     }

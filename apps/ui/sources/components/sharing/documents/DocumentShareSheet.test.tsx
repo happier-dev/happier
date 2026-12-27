@@ -133,7 +133,7 @@ const host = vi.hoisted(() => ({
     grantReadGate: null as Promise<void> | null,
     document: { header: {} as Record<string, unknown>, body: '' },
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
-    olderWorkflowShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
+    siblingPreviewShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     publicRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
     previewReadRequests: 0,
     countPreviewReads: false,
@@ -461,13 +461,13 @@ async function serveHome(): Promise<void> {
                     const refusal = signed ? host.signedInDeleteError : host.publicDeleteError;
                     if (refusal) return Response.json({ error: refusal }, { status: 403 });
                     if (signed) host.signedInShare = null;
-                    else if (host.olderWorkflowShare && request.path === `/v1/public-shares/${host.olderWorkflowShare.id}`) host.olderWorkflowShare = null;
+                    else if (host.siblingPreviewShare && request.path === `/v1/public-shares/${host.siblingPreviewShare.id}`) host.siblingPreviewShare = null;
                     else host.publicShare = null;
                     return Response.json({ success: true });
                 }
                 const refusal = signed ? host.signedInListError : host.publicListError;
                 if (refusal) return Response.json({ error: refusal }, { status: 403 });
-                const shares = signed ? [host.signedInShare] : [host.publicShare, host.olderWorkflowShare];
+                const shares = signed ? [host.signedInShare] : [host.publicShare, host.siblingPreviewShare];
                 const subjectIds = request.url.searchParams.getAll(signed ? 'artifactId' : 'subjectId');
                 return Response.json({ publicShares: shares.filter(share => share && subjectIds.includes(share.subject.id)) });
             }
@@ -711,7 +711,7 @@ async function answerNativeReview(decision: 'approve' | 'reject' = 'approve') {
     const control = `actions.confirmation-review.decision-${decision}`;
     await waitForHomeGovernance(() => expect(screen.findByTestId(control)).not.toBeNull());
     await screen.pressByTestIdAsync(control);
-    await settle();
+    if (vi.isFakeTimers()) await settle();
     await screen.unmount();
 }
 
@@ -781,18 +781,21 @@ describe('DocumentShareSheet', () => {
     });
 
     it('loads authorized links while the grant roster is pending without admitting mutations', async () => {
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
         const roster = createDeferred<void>();
         host.grantReadGate = roster.promise;
         try {
             const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
             await settle();
             expect(host.publicRequests.filter(request => request.method === 'GET')).toHaveLength(1);
-            expect(screen.findByTestId('session-public-link-options')).toBeNull();
+            expect(screen.findByTestId('session-public-link-turn-off')).toBeNull();
             expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
             await act(async () => { roster.resolve(); });
             await settle();
             await screen.pressByTestIdAsync('document-share-public-link');
-            expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
+            expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
         } finally { roster.resolve(); host.grantReadGate = null; }
     });
 
@@ -1084,7 +1087,7 @@ describe('DocumentShareSheet', () => {
         host.rejectedReviewAccountId = null;
         host.document = WORKFLOW_DOCUMENT;
         host.publicShare = null;
-        host.olderWorkflowShare = null;
+        host.siblingPreviewShare = null;
         host.publicRequests = [];
         host.signedInShare = null;
         host.signedInRequests = [];
@@ -2303,7 +2306,8 @@ describe('DocumentShareSheet', () => {
 
     /** Opens the checkout Work's Share sheet through the plugin host, on the frozen preview and link the Home already holds. */
     async function withCheckoutWorkLink(preview: Readonly<Record<string, unknown>>, share: Partial<NonNullable<typeof host.publicShare>>,
-        check: (screen: Awaited<ReturnType<typeof renderScreen>>, name: string) => Promise<void>, previewCount = 1) {
+        check: (screen: Awaited<ReturnType<typeof renderScreen>>, name: string) => Promise<void>,
+        previewCount = 1, sibling?: Partial<NonNullable<typeof host.publicShare>>) {
         const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
         const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
         const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/render-actions');
@@ -2340,6 +2344,9 @@ describe('DocumentShareSheet', () => {
         host.publicShare = { id: 'checkout-share', subject: { kind: 'artifact', id: previewId },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
             createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', ...share };
+        if (sibling) host.siblingPreviewShare = {
+            ...host.publicShare, id: 'newer-checkout-share', subject: { kind: 'artifact', id: 'preview-1' }, ...sibling,
+        };
         let disposeDesign: (() => Promise<void>) | undefined;
         try {
             await activateWidgetHome();
@@ -2363,6 +2370,61 @@ describe('DocumentShareSheet', () => {
             recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
         }
     }
+
+    it('shows the live checkout Work link when the newer preview link has expired', async () => {
+        await withCheckoutWorkLink({}, {}, async screen => {
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('session-public-link-detail')?.props.children).not.toContain(t('approvals.status.expired'));
+                expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await waitForHomeGovernance(() => expect(host.publicShare).toBeNull());
+            expect(host.siblingPreviewShare?.id).toBe('newer-checkout-share');
+        }, 2, { expiresAt: Date.now() - 1 });
+    });
+
+    it('keeps the checkout Work shared after turning off the newest of two live links', async () => {
+        await withCheckoutWorkLink({}, {}, async screen => {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull());
+            await screen.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await waitForHomeGovernance(() => {
+                expect(host.siblingPreviewShare).toBeNull();
+                expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+            });
+            expect(host.publicShare?.id).toBe('checkout-share');
+            await screen.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await waitForHomeGovernance(() => {
+                expect(host.publicShare).toBeNull();
+                expect(screen.findByTestId('session-public-link-options-create')).not.toBeNull();
+            });
+        }, 2, {});
+    });
+
+    it('can select and turn off the earlier live checkout Work link while keeping the newer one', async () => {
+        await withCheckoutWorkLink({}, {}, async screen => {
+            const picker = 'document-share-public-link-select';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).not.toBeNull());
+            const newer = screen.findByTestId(picker)?.props.accessibilityLabel;
+            await screen.pressByTestIdAsync(picker);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':wf-1')).not.toBeNull());
+            await screen.pressByTestIdAsync(picker + ':wf-1');
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId(picker)?.props.accessibilityLabel).not.toBe(newer);
+                expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+            });
+            expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
+            await screen.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await waitForHomeGovernance(() => {
+                expect(host.publicShare).toBeNull();
+                expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+            });
+            expect(host.siblingPreviewShare?.id).toBe('newer-checkout-share');
+        }, 2, {});
+    });
 
     it('checks for the oldest of 100 preview links in one request', async () => {
         await withCheckoutWorkLink({}, { expiresAt: Date.now() - 1 }, async screen => {
@@ -2790,7 +2852,7 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
 
-        expect(host.publicRequests).toEqual([{ method: 'GET' }]);
+        expect(host.publicRequests).toEqual([]);
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
         expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
@@ -2830,6 +2892,9 @@ describe('DocumentShareSheet', () => {
     // The Home's public-share routes answer codes outside the Artifact access producer set; only the
     // closed generic cause reaches the owner, never the Home's own string.
     it('presents a refused public-link read through its closed cause only', async () => {
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
         host.publicListError = 'public_share_forbidden';
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
@@ -2893,6 +2958,66 @@ describe('DocumentShareSheet', () => {
         }
     });
 
+    it('keeps the successful Design preview update when the link list rejects', async () => {
+        const updatedAt = Date.UTC(2026, 11, 15, 10, 0);
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded' }, body: '{}' };
+        host.documentVersion = 4;
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const updatePreview = async () => {
+            host.publicListError = 'public_share_forbidden';
+            return { ok: true as const, result: { revision: { headerVersion: 5, bodyVersion: 5 },
+                frozen: { at: updatedAt, version: 15 } } };
+        };
+        function PreviewLink() {
+            const link = useDocumentPublicLinkController({ scope, artifactId: 'wf-1', enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" updatePreview={updatePreview} />;
+        }
+        const screen = await renderScreen(<PreviewLink />);
+        const frozenLine = (version: number, at: number) => t('shareSheet.publicLink.frozenAt', {
+            version, when: formatWithCachedDateTimeFormatter(at, undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+        });
+        await settle();
+        expect(screen.getTextContent()).toContain('Frozen at version 4');
+
+        await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+        await settle();
+
+        expect(host.publicRequests.map(request => request.method)).toEqual(['GET', 'GET']);
+        expect(modal.alert).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain(frozenLine(15, updatedAt));
+    });
+
+    it.each([false, true])('withdraws a revoked Design address after a successful preview update (changed: %s)', async changed => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded' }, body: '{}' };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const subject = { key: 'work-1', list: async () => [{ artifactId: 'wf-1' }], prepare: async () => 'wf-1' };
+        const hook = await renderHook(() => useDocumentPublicLinkController({ scope, subject, enabled: true, canManage: true }));
+        await settle();
+        await act(async () => { await hook.getCurrent().create(); });
+        const share = hook.getCurrent().publication!;
+        const issued = hook.getCurrent().shareUrl;
+        expect(issued).toMatch(/#k=/);
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        await act(async () => {
+            await hook.getCurrent().recordPreviewRefresh(share.id, 'embedded', { publishedVersion: { kind: 'home', revision } });
+        });
+        expect(hook.getCurrent().shareUrl).toBe(issued);
+
+        host.publicShare = null;
+        if (changed) host.documentVersion = 2;
+        await act(async () => {
+            await hook.getCurrent().recordPreviewRefresh(share.id, 'embedded', {
+                publishedVersion: { kind: 'home', revision: changed ? { headerVersion: 2, bodyVersion: 2 } : revision },
+            });
+        });
+        expect(hook.getCurrent().publicationGone).toBe(true);
+        expect(hook.getCurrent().publication).toBeNull();
+        expect(hook.getCurrent().shareUrl).toBeNull();
+    });
+
     it('uses the frozen Work revision for the label and private-edit count on Home and Cloud', async () => {
         // The host serves its one Artifact; here it is the frozen Home copy the Work's link points at, stamped by its publish.
         const homeCopy = (version: number, at: number) => ({
@@ -2937,7 +3062,7 @@ describe('DocumentShareSheet', () => {
 
             await pressUpdate(screen);
             expect(refresh).toHaveBeenCalledTimes(1);
-            expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
+            expect(host.publicRequests.map(request => request.method)).toEqual(['GET', 'GET']);
             expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
             expect(text(screen, 'document-share-public-link-frozen')).not.toContain(t('shareSheet.publicLink.newerVersions', { count: 3 }));
 
@@ -3032,6 +3157,7 @@ describe('DocumentShareSheet', () => {
     });
 
     it('lets the owner inspect the typed refusal when a Design preview update fails', async () => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' };
         host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
             createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
@@ -3170,6 +3296,25 @@ describe('DocumentShareSheet', () => {
         expect(text).not.toContain(t('common.retry'));
     });
 
+    it('withdraws an issued Workflow address when Update finds a replacement with the same share id', async () => {
+        const hook = await renderHook(() => useDocumentPublicLinkController({ artifactId: 'wf-1', kind: 'workflow-definition.v1',
+            scope: { serverId: host.serverId, accountId: 'owner' }, enabled: true, canManage: true }));
+        await settle();
+        await act(async () => { await hook.getCurrent().create(); });
+        const issued = hook.getCurrent().shareUrl;
+        expect(issued).toMatch(/#k=/);
+        const initialWrites = host.artifactRequests.filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts');
+        await act(async () => { await hook.getCurrent().refreshWorkflow?.(); });
+        expect(hook.getCurrent().shareUrl).toBe(issued);
+
+        const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+        host.publicShare = { ...host.publicShare!, expiresAt, updatedAt: 2 };
+        await act(async () => { await hook.getCurrent().refreshWorkflow?.(); });
+        expect(hook.getCurrent().shareUrl).toBeNull();
+        expect(hook.getCurrent().publication).toMatchObject({ id: 'share-1', expiresAt });
+        expect(host.artifactRequests.filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts')).toEqual(initialWrites);
+    });
+
     it('shows a Workflow link that was turned off elsewhere as gone when its contents are updated', async () => {
         seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
@@ -3254,46 +3399,6 @@ describe('DocumentShareSheet', () => {
         await settle();
         expect(reopened.findByTestId('session-public-link-url')).not.toBeNull();
         expect(host.publicShare?.expiresAt).toBeGreaterThan(Date.now() + 29 * 24 * 60 * 60 * 1000);
-    });
-
-    it('keeps an older Workflow link visible and revocable after the owner loses its fragment', async () => {
-        host.publicShare = { id: 'share-1', subject: { kind: 'artifact', id: 'wf-1' }, expiresAt: null, maxUses: null,
-            useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
-        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
-        await settle();
-        await screen.pressByTestIdAsync('document-share-public-link');
-        await settle();
-        expect(screen.findByTestId('document-share-public-link-older')).not.toBeNull();
-        expect(screen.findByTestId('document-share-public-link-gone')).toBeNull();
-        expect(screen.findByTestId('document-share-public-link-refresh-workflow')).toBeNull();
-        expect(screen.findByTestId('session-public-link-new')).not.toBeNull();
-        expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkOn'));
-        await screen.pressByTestIdAsync('session-public-link-turn-off');
-        await answerNativeReview();
-        await waitForHomeGovernance(() => expect(host.publicShare).toBeNull());
-        expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
-    });
-
-    it('revokes an older Workflow link when its frozen publication is also listed', async () => {
-        const older = { id: 'older-workflow-link', subject: { kind: 'artifact' as const, id: 'wf-1' },
-            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' as const };
-        seedWorkflowPublication({ ...older, id: 'frozen-workflow-link' });
-        host.olderWorkflowShare = older;
-        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
-        await settle();
-        await screen.pressByTestIdAsync('document-share-public-link');
-        await settle();
-        expect(screen.findByTestId('document-share-public-link-refresh-workflow')).not.toBeNull();
-        expect(screen.findByTestId('document-share-public-link-older')).not.toBeNull();
-        await screen.pressByTestIdAsync('document-share-public-link-revoke-older');
-        await answerNativeReview();
-        await waitForHomeGovernance(() => {
-            expect(host.olderWorkflowShare).toBeNull();
-            expect(screen.findByTestId('document-share-public-link-older')).toBeNull();
-        });
-        expect(host.publicShare?.id).toBe('frozen-workflow-link');
-        expect(screen.findByTestId('document-share-public-link-refresh-workflow')).not.toBeNull();
     });
 
     it('creates a local fragment link, reads the owner audit and revokes through the canonical Actions', async () => {

@@ -31,6 +31,7 @@ import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, type PublicShareCommentSett
 import { Item } from '@/components/ui/lists/Item';
 import { Icon } from '@/components/ui/icons/Icon';
 import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { SegmentedValueSelect } from '@/components/ui/navigation/SegmentedTabBar';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -51,7 +52,7 @@ const styles = StyleSheet.create(theme => ({
 }));
 
 /** Presentation only: bearer custody survives this row collapsing in the sheet's controller. */
-export function DocumentPublicLinkSection(props: Readonly<{
+type DocumentPublicLinkSectionProps = Readonly<{
     link: ReturnType<typeof useDocumentPublicLinkController>; idPrefix: string; kind?: DocumentShareKind;
     updatePreview?: (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => Promise<PluginSurfaceActionDispatchOutcome>;
     destination?: Readonly<{ selection: LinkDestination; select: (value: LinkDestination) => void }>;
@@ -59,7 +60,26 @@ export function DocumentPublicLinkSection(props: Readonly<{
     onConnectCloud?: () => void;
     /** The Work's current version, to say how far it has moved on since the link's preview froze. */
     workVersion?: number;
-}>): React.ReactElement {
+}>;
+
+export function DocumentPublicLinkSection(props: DocumentPublicLinkSectionProps): React.ReactElement {
+    const { link, idPrefix } = props;
+    const label = t('homeGovernance.reach.publicLinks');
+    const choices = link.activeDesignLinks?.map(row => ({ id: row.subject.id,
+        label: formatWithCachedDateTimeFormatter(row.createdAt, undefined, LOCALE_DATE_TIME_OPTIONS),
+    })) ?? [];
+    const tabs = choices.map(choice => choices.some(other => other !== choice && other.label === choice.label)
+        ? { ...choice, label: `${choice.label} · ${choice.id}` } : choice);
+    return <View testID={`${idPrefix}document-share-public-link-controls`}>
+        {tabs.length > 1 ? <Item title={label} rightElement={<SegmentedValueSelect tabs={tabs}
+            activeTabId={link.publication?.subject.id ?? null} accessibilityLabel={label}
+            disabled={link.loading || link.readOnly || link.pendingApproval} testID={`${idPrefix}document-share-public-link-select`}
+            onSelectTab={id => { void link.selectDesignLink(id); }} />} /> : null}
+        <DocumentPublicLinkControls key={JSON.stringify([link.scopeKey, link.canChoosePhotoDelivery ? link.publication?.subject.id : undefined])} {...props} />
+    </View>;
+}
+
+function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): React.ReactElement {
     const { link, idPrefix } = props;
     const homeLabel = useHomeDisplayLabel(React.useMemo(() => getServerProfileById(link.configurationScope.serverId),
         [link.configurationScope.serverId]));
@@ -105,7 +125,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
                 const publishedVersion = link.cloudHosted
                     ? cloud.data?.kind === 'cloud' ? cloud.data : undefined
                     : home.success ? { kind: 'home' as const, revision: home.data } : undefined;
-                link.recordPreviewRefresh(id, photoDelivery, publishedVersion ? {
+                await link.recordPreviewRefresh(id, photoDelivery, publishedVersion ? {
                     publishedVersion, frozen: DesignPreviewFrozenV1Schema.safeParse(result?.frozen).data,
                 } : undefined);
             }
@@ -170,7 +190,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
     const shownVersion = frozen?.version ?? (publishedVersion?.kind === 'home'
         ? publishedVersion.revision.bodyVersion
         : publishedVersion?.bodyVersion);
-    return <View testID={`${idPrefix}document-share-public-link-controls`}>
+    return <View>
         {props.destination ? <SegmentedChoiceItem<LinkDestination>
             testID={`${idPrefix}document-share-link-destination`} testIDPrefix={`${idPrefix}document-share-link-destination`}
             presentation="flow" title={words.label}
@@ -197,22 +217,9 @@ export function DocumentPublicLinkSection(props: Readonly<{
             notice={<>
                 {link.publicationGone ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-gone`} size="line"
                     kind="unavailable" title={t('shareSheet.publicLink.gone')} /> : null}
-                {link.legacyWorkflowLink ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-older`} size="line"
-                    kind="warning" title={t('shareSheet.publicLink.workflowOlderLink')}
-                    action={link.revokeOlderWorkflow ? {
-                        testID: `${idPrefix}document-share-public-link-revoke-older`,
-                        label: t('session.collaboration.pane.turnOff'),
-                        onPress: async () => {
-                            try {
-                                await link.revokeOlderWorkflow?.();
-                            } catch (error) {
-                                if (mounted.current) Modal.alert(t('common.error'), link.presentFailure(error).message);
-                            }
-                        },
-                    } : undefined} /> : null}
-                {disclosure?.environment && !link.legacyWorkflowIsPrimary ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-environment`} size="line"
+                {disclosure?.environment ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-environment`} size="line"
                     kind="warning" title={disclosure.environment} /> : null}
-                {disclosure?.fixedValues && !link.legacyWorkflowIsPrimary ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-fixed-values`} size="line"
+                {disclosure?.fixedValues ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-fixed-values`} size="line"
                     kind="warning" title={disclosure.fixedValues} /> : null}
                 {link.publication && (shownVersion !== undefined || frozen) ? <View testID={`${idPrefix}document-share-public-link-frozen`}>
                     <Text style={styles.fact}>{shownVersion === undefined ? t('shareSheet.publicLink.frozenWhen', { when: frozenWhen })
