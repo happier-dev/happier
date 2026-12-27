@@ -383,6 +383,7 @@
   "plugins.database.console.affected": "{count} rows changed",
   "plugins.database.console.affectedOne": "1 row changed",
   "plugins.database.console.analyze": "Analyze",
+  "plugins.database.console.analyzeReadOnly": "Analyze runs read-only.",
   "plugins.database.console.clearHistory": "Clear history",
   "plugins.database.console.clearHistoryConfirmTitle": "Clear database history?",
   "plugins.database.console.clearHistoryUnavailable": "Couldn't clear your history. Try again.",

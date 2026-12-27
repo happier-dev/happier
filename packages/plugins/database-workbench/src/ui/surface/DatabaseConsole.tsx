@@ -38,12 +38,12 @@ import { hasPricedDatabaseStatements, type ConsoleExecution } from '../console.j
 import type { ConsoleHistoryEntry } from '../consoleState.js';
 import { formatCount } from './sizes.js';
 import { projectColumn } from '../projections.js';
-import { CellText, presentCell, previewCellText, RESTING_CELL_PREVIEW_CHARACTERS } from './cells.js';
+import { CellText, presentCell, previewCellText } from './cells.js';
 import { InspectedValue } from './InspectedValue.js';
 import { RowsExportChooser, useRowsExportController } from './RowsExport.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
-import { BYLINE_VALUES, GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
+import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
 import { useWorkbenchReadRecovery } from './readRecovery.js';
@@ -66,17 +66,18 @@ function ResultRowDetail(props: Readonly<{
           const display = presentCell(cell, props.translate, { identifier });
           const preview = previewCellText(display.text);
           const clipped = preview !== display.text;
+          const inspect = cell?.type === 'json' || cell?.type === 'partial' || clipped;
           return (
-            <PropertyListRow key={index} label={column.name} typeLabel={column.typeLabel} valueBelow={clipped}>
-              {clipped ? <InspectedValue
+            <PropertyListRow key={index} label={column.name} typeLabel={column.typeLabel} valueBelow={inspect || cell?.type === 'text'}>
+              {inspect ? <InspectedValue
                 rowKey={props.row.rowKey}
                 column={column.name}
                 loaded={display.text}
-                preview={preview}
+                {...(clipped ? { preview } : {})}
                 translate={props.translate}
                 json={display.code}
                 {...(cell?.type === 'partial' ? { range: cell.range } : {})}
-              /> : <CellText cell={cell} translate={props.translate} identifier={identifier} />}
+              /> : <Text value={display.text} tone={display.tone} variant={display.code ? 'code' : 'body'} />}
             </PropertyListRow>
           );
         })}
@@ -119,13 +120,7 @@ const ResultRows = React.memo(function ResultRows(
   // A later Run or Next page can reuse row positions, but it never reuses their open state.
   if (selection.result !== props.result) setSelection({ result: props.result, key: null });
   const result = props.result;
-  // A row opens when it can't say everything itself: a phone's row names its first values only, any row cuts long ones.
-  const rowsOpen = React.useMemo(() => columns.length > 1 + BYLINE_VALUES || rows.some(row => row.cells.some(cell =>
-    cell.type !== 'null' && typeof cell.value === 'string' && cell.value.length > RESTING_CELL_PREVIEW_CHARACTERS
-    && presentCell(cell, props.translate).text.length > RESTING_CELL_PREVIEW_CHARACTERS)), [columns, rows, props.translate]);
-  const openRow = React.useCallback((key: string | null) => {
-    if (rowsOpen) setSelection({ result, key });
-  }, [rowsOpen, result]);
+  const openRow = React.useCallback((key: string | null) => setSelection({ result, key }), [result]);
   const model = useHappierCollection({
     items: rows,
     keyOf: gridRowKey,
@@ -140,7 +135,6 @@ const ResultRows = React.memo(function ResultRows(
       model={model}
       anatomy={anatomy}
       presentation="table"
-      detail={rowsOpen ? 'auto' : 'none'}
       detailOpenIntent="explicit"
       detailBackLabel={resultLabel}
       detailHeader={key => ({
@@ -446,15 +440,17 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
     || (cause?.source === 'transport' && cause.code === 'database_query_stopped_waiting');
   // What the Workbench refuses before the server sees it arrives as a reason, not as words.
   const refusedReason = sql.result?.ok === false && sql.result.code === 'unsupported_action' ? sql.result.reason : undefined;
-  const readModeRefusal = refusedReason === 'statement_changes_database' || sql.mode === 'read' && !error?.sentAsWrite && cause?.source === 'engine' && (
+  const readModeRefusal = refusedReason === 'statement_changes_database' || (error?.sentAsAnalyze || sql.mode === 'read') && !error?.sentAsWrite && cause?.source === 'engine' && (
     nativeErrorCode === '25006' || nativeErrorCode === 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION' ||
     (descriptor.engine === 'sqlite' && (nativeErrorCode === 'SQLITE_READONLY' || (Number(nativeErrorCode) & 0xff) === 8))
   );
   const access = useDatabaseAccess(props.targetKey, false);
   const errorMessage = readModeRefusal
-    ? access.canWrite
-      ? translate('plugins.database.console.readModeChooseWrite', 'This statement changes the database. Choose Write to run it.')
-      : translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
+    ? error?.sentAsAnalyze
+      ? translate('plugins.database.console.analyzeReadOnly', 'Analyze runs read-only.')
+      : access.canWrite
+        ? translate('plugins.database.console.readModeChooseWrite', 'This statement changes the database. Choose Write to run it.')
+        : translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
     : refusedReason?.endsWith('_transaction_control')
       ? translate('plugins.database.console.ownTransaction', 'The Console runs every statement in a transaction of its own, so this one can’t run here.')
     : refusedReason === 'incomplete_sql_input'

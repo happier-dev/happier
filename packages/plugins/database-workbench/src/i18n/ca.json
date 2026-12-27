@@ -382,6 +382,7 @@
   "plugins.database.console.affected": "S’han modificat {count} files",
   "plugins.database.console.affectedOne": "S’ha modificat 1 fila",
   "plugins.database.console.analyze": "Analitza",
+  "plugins.database.console.analyzeReadOnly": "Analitza s’executa en mode de només lectura.",
   "plugins.database.console.clearHistory": "Esborra l’historial",
   "plugins.database.console.clearHistoryConfirmTitle": "Voleu esborrar l’historial de la base de dades?",
   "plugins.database.console.clearHistoryUnavailable": "No s’ha pogut esborrar l’historial. Torneu-ho a provar.",

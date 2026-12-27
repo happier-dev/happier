@@ -382,6 +382,7 @@
   "plugins.database.console.affected": "{count} lignes modifiées",
   "plugins.database.console.affectedOne": "1 ligne modifiée",
   "plugins.database.console.analyze": "Analyser",
+  "plugins.database.console.analyzeReadOnly": "Analyser s’exécute en lecture seule.",
   "plugins.database.console.clearHistory": "Effacer l’historique",
   "plugins.database.console.clearHistoryConfirmTitle": "Effacer l’historique de la base de données ?",
   "plugins.database.console.clearHistoryUnavailable": "Impossible d’effacer votre historique. Réessayez.",

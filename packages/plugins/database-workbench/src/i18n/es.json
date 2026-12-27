@@ -382,6 +382,7 @@
   "plugins.database.console.affected": "{count} filas modificadas",
   "plugins.database.console.affectedOne": "1 fila modificada",
   "plugins.database.console.analyze": "Analizar",
+  "plugins.database.console.analyzeReadOnly": "Analizar se ejecuta en modo de solo lectura.",
   "plugins.database.console.clearHistory": "Borrar historial",
   "plugins.database.console.clearHistoryConfirmTitle": "¿Borrar el historial de la base de datos?",
   "plugins.database.console.clearHistoryUnavailable": "No se pudo borrar el historial. Inténtalo de nuevo.",

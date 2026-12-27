@@ -18,8 +18,9 @@ import { useWorkbenchMount } from './mount.js';
 const engines = ['postgresql', 'mysql', 'sqlite'] as const;
 
 it.each(engines.flatMap(engine => [
-    { engine, caret: 'inside' }, { engine, caret: 'after terminator' },
-]))('runs the mounted $engine statement with the caret $caret', async ({ engine, caret }) => {
+    { engine, caret: 'inside', failWatch: false }, { engine, caret: 'after terminator', failWatch: false },
+]).concat([{ engine: 'postgresql', caret: 'inside', failWatch: true }]))(
+    'runs the mounted $engine statement with the caret $caret (failed first watch: $failWatch)', async ({ engine, caret, failWatch }) => {
     const descriptor = { ...createDatabaseDescriptorV1Fixture(), engine };
     const snapshot = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
     const digest = `sha256:${computeSha256HexDigest(snapshot)}`;
@@ -27,6 +28,7 @@ it.each(engines.flatMap(engine => [
     const scope = { kind: 'worktree' as const, accountId: 'account', installationId: 'installation', projectKey: 'project',
         workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/repo' } };
     let mounted: WorkbenchInstance | null = null;
+    let watches = 0;
     function Probe({ context }: { context: RenderContext }) {
         mounted = useWorkbenchMount(context, { scope, descriptor }, { targetKey, mode: 'console', sort: [], columns: [],
             page: { rows: 50, offset: 0 }, fkTrail: [] }, { pageLocation: false });
@@ -39,7 +41,10 @@ it.each(engines.flatMap(engine => [
         surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         handlers: {
             deviceState: () => ({ status: 'ready', value: null }), notify: () => {}, setUnsavedChanges: () => {},
-            watchResource: async () => ({ digest }),
+            watchResource: async () => {
+                if (++watches === 1 && failWatch) throw new Error('First watch failed');
+                return { digest };
+            },
             readResource: async () => ({ contentType: 'application/json', digest, bytes: new TextEncoder().encode(snapshot) }),
         },
     });
@@ -51,7 +56,10 @@ it.each(engines.flatMap(engine => [
         await act(async () => console.setText(sql));
         const offset = caret === 'inside' ? sql.indexOf('second;value') : sql.length;
         console.setSelection({ start: offset, end: offset });
-        const prepared = await console.run().controller.prepare({ signal: new AbortController().signal });
+        const gesture = { signal: new AbortController().signal };
+        if (failWatch) await expect(console.run().controller.prepare(gesture)).rejects.toThrow();
+        const prepared = await console.run().controller.prepare(gesture);
+        expect(watches).toBe(failWatch ? 2 : 1);
         expect(prepared?.input).toMatchObject({ operation: 'statement.run', mode: 'read', subscriptionId: expect.any(String),
             statement: { sql: "select 'second;value' as second", parameters: [] } });
     } finally { await fixture.dispose(); }

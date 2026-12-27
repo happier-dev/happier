@@ -382,6 +382,7 @@
   "plugins.database.console.affected": "{count} 行を変更しました",
   "plugins.database.console.affectedOne": "1 行を変更しました",
   "plugins.database.console.analyze": "分析",
+  "plugins.database.console.analyzeReadOnly": "分析は読み取り専用で実行されます。",
   "plugins.database.console.clearHistory": "履歴を消去",
   "plugins.database.console.clearHistoryConfirmTitle": "データベースの履歴を消去しますか？",
   "plugins.database.console.clearHistoryUnavailable": "履歴を消去できませんでした。もう一度お試しください。",

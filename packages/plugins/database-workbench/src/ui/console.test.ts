@@ -289,11 +289,12 @@ it('publishes typed parameter inputs locally and submits them without persisting
 
 it('retries the same admitted page after a failed or stopped Next, even after editing', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
+    let subscriptionId = 'initial';
     const console = createConsole({
         consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
         target: () => ({ ...descriptor, engine: 'clickhouse' }),
         statementRanges: databaseStatementRangesV1,
-        client: { presentDeviceStorageError(error) { throw error; } },
+        client: { presentDeviceStorageError(error) { throw error; }, readDemandSubscriptionId: async () => subscriptionId },
     }, 'target', 1);
     const gesture = { signal: new AbortController().signal };
     await console.setText('select 1');
@@ -307,12 +308,13 @@ it('retries the same admitted page after a failed or stopped Next, even after ed
         } },
     }] } });
     await console.setText('select 2');
+    subscriptionId = 'replacement';
     expect(typeof console.next).toBe('function');
     const next = console.next();
     expect(next.action).toBe(run.action);
     expect(await next.controller.prepare(gesture)).toMatchObject({ input: {
         operation: 'statement.run', target: descriptor.target, mode: 'read', statement: { sql: 'select 1', parameters: [] },
-        demand: { rows: 1, window: { kind: 'rows', offset: 1 } },
+        subscriptionId: 'replacement', demand: { rows: 1, window: { kind: 'rows', offset: 1 } },
     } });
     const firstPage = console.execution.get('run').result;
     next.controller.onSettled({ ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',

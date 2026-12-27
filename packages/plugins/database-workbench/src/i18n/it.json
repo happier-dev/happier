@@ -382,6 +382,7 @@
   "plugins.database.console.affected": "{count} righe modificate",
   "plugins.database.console.affectedOne": "1 riga modificata",
   "plugins.database.console.analyze": "Analizza",
+  "plugins.database.console.analyzeReadOnly": "Analizza viene eseguito in sola lettura.",
   "plugins.database.console.clearHistory": "Cancella cronologia",
   "plugins.database.console.clearHistoryConfirmTitle": "Cancellare la cronologia del database?",
   "plugins.database.console.clearHistoryUnavailable": "Impossibile cancellare la cronologia. Riprova.",

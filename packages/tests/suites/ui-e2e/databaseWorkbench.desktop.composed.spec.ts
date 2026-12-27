@@ -52,18 +52,12 @@ test('F2 mounted Console stops native SQL, reviews writes and restores history',
     await replaceSql("UPDATE ui_stage SET note = $1 WHERE id = 'first'");
     const parameter = 'desktop-private-parameter';
     await page.getByRole('textbox', { name: 'Value of $1', exact: true }).fill(parameter);
-    await page.getByRole('button', { name: 'Run', exact: true }).click();
-    const approval = page.getByRole('dialog', { name: /^(Run SQL|Run a plugin action)$/ });
-    await expect(approval).toBeVisible();
-    await approval.getByRole('button', { name: 'Technical details' }).click();
-    await expect(approval).toContainText('UPDATE ui_stage');
-    await expect(approval).not.toContainText(parameter);
-    await expect(page.getByText('Offline · nothing cached yet', { exact: true })).toBeHidden();
     const readNative = () => fixture.sql('dbw_selected', "SELECT note FROM ui_stage WHERE id = 'first'");
     expect(await readNative()).toBe('before');
-    await approval.getByRole('button', { name: /^(Run SQL|Run a plugin action)$/ }).click();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
     await expect.poll(readNative).toBe(parameter);
-    await expect(approval).toBeHidden();
+    await expect(page.getByRole('dialog', { name: /^(Run SQL|Run a plugin action)$/ })).toBeHidden();
+    await expect(page.getByText('Offline · nothing cached yet', { exact: true })).toBeHidden();
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden();
     await page.getByRole('radio', { name: 'Read', exact: true }).click();
 

@@ -382,6 +382,7 @@
   "plugins.database.console.affected": "{count} Zeilen geändert",
   "plugins.database.console.affectedOne": "1 Zeile geändert",
   "plugins.database.console.analyze": "Analysieren",
+  "plugins.database.console.analyzeReadOnly": "Analysieren läuft im Nur-Lese-Modus.",
   "plugins.database.console.clearHistory": "Verlauf leeren",
   "plugins.database.console.clearHistoryConfirmTitle": "Datenbankverlauf leeren?",
   "plugins.database.console.clearHistoryUnavailable": "Der Verlauf konnte nicht geleert werden. Versuche es erneut.",

@@ -382,6 +382,7 @@
   "plugins.database.console.affected": "Изменено строк: {count}",
   "plugins.database.console.affectedOne": "Изменена 1 строка",
   "plugins.database.console.analyze": "Анализировать",
+  "plugins.database.console.analyzeReadOnly": "Анализ выполняется в режиме только чтения.",
   "plugins.database.console.clearHistory": "Очистить историю",
   "plugins.database.console.clearHistoryConfirmTitle": "Очистить историю базы данных?",
   "plugins.database.console.clearHistoryUnavailable": "Не удалось очистить историю. Попробуйте ещё раз.",

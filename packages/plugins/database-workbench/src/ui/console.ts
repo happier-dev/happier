@@ -49,6 +49,7 @@ export type ConsoleExecution = Readonly<{
         message: string; hint?: string; code?: string; phase?: string; requestId?: string; outcomeUnknown?: true;
         /** The statement was sent in Write, whatever mode the editor is in now. */
         sentAsWrite?: true;
+        sentAsAnalyze?: true;
         cause?: DatabaseFailureCauseV1;
         details?: unknown;
         /** The Action itself was refused, with a cause: the host has the words for it. */
@@ -68,7 +69,7 @@ export type WorkbenchConsoleHost = Readonly<{
     consoleState(targetKey: string): ReturnType<typeof createConsoleState>;
     target(targetKey: string): DatabaseDescriptorV1;
     statementRanges: WorkbenchOptions['statementRanges'];
-    client: Pick<WorkbenchClient, 'presentDeviceStorageError' | 'readDemandSubscriptionId' | 'writeDemandSubscriptionId'>;
+    client: Pick<WorkbenchClient, 'presentDeviceStorageError' | 'readDemandSubscriptionId' | 'writeDemandSubscriptionId' | 'retryReadDemand'>;
 }>;
 export function createConsole(instance: WorkbenchConsoleHost, targetKey: string, pageRows?: number) {
     const text = instance.consoleState(targetKey);
@@ -98,6 +99,10 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             ...statement, ...projectConsoleBindSlots(statement, engine, layout),
         }));
     }
+    function readDemand(target: DatabaseDescriptorV1['target'], signal: AbortSignal) {
+        instance.client.retryReadDemand?.(target);
+        return instance.client.readDemandSubscriptionId?.(target, signal);
+    }
     function binding(explainMode?: 'plan' | 'analyze', page = false, estimateOnly = false): WorkbenchControlBinding {
         let submitted: ReturnType<typeof selectConsoleStatements> = [];
         let submittedSql: string | undefined;
@@ -111,12 +116,18 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 if (page) {
                     const next = nextStatementPage(heldExecution.result);
                     if (!next || !originalRead) return null;
+                    const { subscriptionId: previousId, ...read } = originalRead;
+                    const subscriptionId = previousId === undefined ? undefined : await readDemand(
+                        'target' in read ? read.target : instance.target(targetKey).target, signal,
+                    );
+                    if (closed || signal.aborted || execution.get('run') !== heldExecution) return null;
+                    const demand = subscriptionId === undefined ? {} : { subscriptionId };
                     execution.set('run', { mode, running: true, result: heldExecution.result,
                         ...(heldExecution.rowOffset ? { rowOffset: heldExecution.rowOffset } : {}) });
                     requestedOffset = next.kind === 'rerun' && next.demand.window?.kind === 'rows' ? next.demand.window.offset : 0;
                     const input = next.kind === 'provider'
-                        ? { ...originalRead, pricing: next.request }
-                        : { ...originalRead, demand: next.demand };
+                        ? { ...read, ...demand, pricing: next.request }
+                        : { ...read, ...demand, demand: next.demand };
                     return { input: projectNativeJsonValueForTransport(input) };
                 }
                 const sql = text.get().sql;
@@ -158,12 +169,13 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 });
                 let subscriptionId: string | undefined;
                 if (!explainMode && mode === 'write') subscriptionId = instance.client.writeDemandSubscriptionId?.(target);
-                else if (demandMatches) subscriptionId = await instance.client.readDemandSubscriptionId?.(target, signal);
+                else if (demandMatches) subscriptionId = await readDemand(target, signal);
                 if (closed || signal.aborted || execution.get('run').running) return null;
                 const demand: Pick<DatabaseReadStatementInputV1, 'subscriptionId'> =
                     subscriptionId === undefined ? {} : { subscriptionId };
                 submitted = statements;
                 submittedSql = sql;
+                requestedOffset = 0;
                 if (!explainMode && mode === 'read') {
                     const readDemand: Pick<DatabaseReadStatementInputV1, 'subscriptionId' | 'demand'> =
                         pageRows === undefined ? demand : { ...demand, demand: { rows: pageRows } };
@@ -176,7 +188,6 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                         return { input: projectNativeJsonValueForTransport({ ...read, pricing: { kind: 'estimate' } }) };
                     }
                     originalRead = read;
-                    requestedOffset = 0;
                     execution.set('run', { mode, running: true });
                     return { input: projectNativeJsonValueForTransport(read) };
                 }
@@ -220,6 +231,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                             ...(cause?.hint ? { hint: cause.hint } : {}),
                             ...(result.status === 'outcome_unknown' ? { outcomeUnknown: true } : {}),
                             ...(sentAsWrite ? { sentAsWrite } : {}),
+                            ...(explainMode === 'analyze' ? { sentAsAnalyze: true } : {}),
                             ...(statement ? { statementRange: statement.range } : {}),
                             ...(offset === undefined ? {} : { positionedIn: submittedSql,
                                 range: { start: offset, end: offset + (characters[(cause?.position ?? 1) - 1]?.length ?? 0) } }) } });

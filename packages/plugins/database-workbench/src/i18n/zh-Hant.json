@@ -382,6 +382,7 @@
   "plugins.database.console.affected": "已變更 {count} 筆資料列",
   "plugins.database.console.affectedOne": "已變更 1 筆資料列",
   "plugins.database.console.analyze": "分析",
+  "plugins.database.console.analyzeReadOnly": "分析以唯讀模式執行。",
   "plugins.database.console.clearHistory": "清除記錄",
   "plugins.database.console.clearHistoryConfirmTitle": "清除資料庫歷程記錄？",
   "plugins.database.console.clearHistoryUnavailable": "無法清除歷程記錄。請再試一次。",

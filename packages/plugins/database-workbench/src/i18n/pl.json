@@ -382,6 +382,7 @@
   "plugins.database.console.affected": "Zmienione wiersze: {count}",
   "plugins.database.console.affectedOne": "Zmieniono 1 wiersz",
   "plugins.database.console.analyze": "Analizuj",
+  "plugins.database.console.analyzeReadOnly": "Analiza działa w trybie tylko do odczytu.",
   "plugins.database.console.clearHistory": "Wyczyść historię",
   "plugins.database.console.clearHistoryConfirmTitle": "Wyczyścić historię bazy danych?",
   "plugins.database.console.clearHistoryUnavailable": "Nie udało się wyczyścić historii. Spróbuj ponownie.",
