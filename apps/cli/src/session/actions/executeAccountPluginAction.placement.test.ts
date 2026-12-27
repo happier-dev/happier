@@ -11,9 +11,13 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolLiteral, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
+import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/readAccountPluginExecutionSelection';
 import { createPluginStateStore } from '@/plugins/store/state.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountHomeHttp } from './widgetApproval.testkit';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { executeAccountPluginAction } from './executeAccountPluginAction';
 import { runWithCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
@@ -551,6 +555,68 @@ it('executes a qualified Account Action through the same owner as action.invoke 
         expect(await executor.execute('action.invoke', { action, input }, { surface: 'cli' }))
             .toMatchObject({ ok: false, errorCode: 'plugin_disabled' });
     } finally {
+        restore();
+        await app.close();
+        resetActiveAccountSettingsSnapshotForTests();
+        await rm(happyHomeDir, { recursive: true, force: true });
+    }
+});
+
+it.each(['retained', 'one-shot'] as const)('uses the host policy for %s execution when the saved Account switch is off', async (runtimeKind) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'account-action-host-policy-'));
+    const app = fastify();
+    const accountId = 'plugin-policy-owner';
+    const serverId = 'plugin-policy-home';
+    const serverHttpBaseUrl = 'http://account-action-host-policy.test';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials: StoredCredentials = { token, encryption: null, credentialProvenance: 'stored_session' };
+    const host = { credentials, happyHomeDir, serverId, serverHttpBaseUrl };
+    const initialPolicy = configuration.organizationPolicy;
+    registerAccountHomeHttp(app, { accountId, serverId });
+    const { pluginId, setEnabled } = await registerAuthoredAccountActionRelease(app, accountId);
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const createRetained = () => createRetainedAccountExecutionRuntime(() => ({ happyHomeDir,
+        accountExecution: { credentials, serverUrl: serverHttpBaseUrl, serverId, isCurrent: () => true } }));
+    const deps = createUnavailableActionTransportDeps();
+    const invoke = async (key: string) => {
+        const accountRuntime = runtimeKind === 'retained' ? createRetained() : undefined;
+        try {
+            return await executeAccountPluginAction({ host, deps,
+                ...(accountRuntime ? { accountRuntime } : {}),
+                actionId: 'action.invoke', input: { action: { pluginId, localId: 'echo' }, input: { key } },
+                context: { surface: 'cli' } });
+        } finally { await accountRuntime?.dispose(); }
+    };
+    try {
+        Object.defineProperty(configuration, 'organizationPolicy', { value: { status: 'absent' }, configurable: true });
+        await expect(invoke('enabled')).resolves.toEqual({
+            matched: true, result: { ok: true, result: { key: 'enabled', surface: 'cli' } },
+        });
+        setEnabled(false);
+        await expect(invoke('unmanaged')).resolves.toMatchObject({
+            matched: true, result: { ok: false, errorCode: 'plugin_disabled' },
+        });
+
+        const organizationPolicy = parseOrganizationPolicyV1(JSON.stringify({
+            schemaVersion: 4, organization: 'Example', plugins: { required: [pluginId] },
+        }));
+        expect(organizationPolicy.status).toBe('loaded');
+        Object.defineProperty(configuration, 'organizationPolicy', { value: organizationPolicy, configurable: true });
+        await expect(readCurrentAccountPluginExecutionSelection({ pluginId, credentials, serverUrl: serverHttpBaseUrl }))
+            .resolves.toEqual({ kind: 'unavailable', code: 'plugin_disabled' });
+        await expect(invoke('managed')).resolves.toEqual({
+            matched: true, result: { ok: true, result: { key: 'managed', surface: 'cli' } },
+        });
+        if (runtimeKind === 'retained') {
+            const accountRuntime = createRetained();
+            try {
+                const { registry } = await accountRuntime.read();
+                await expect(registry.revalidateAccountExecution?.(pluginId)).resolves.toBe(true);
+            } finally { await accountRuntime.dispose(); }
+        }
+    } finally {
+        Object.defineProperty(configuration, 'organizationPolicy', { value: initialPolicy, configurable: true });
         restore();
         await app.close();
         resetActiveAccountSettingsSnapshotForTests();

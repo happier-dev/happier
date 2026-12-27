@@ -7,7 +7,7 @@ import { PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
     PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityIntentSetActionOutputV1Schema,
-    resolvePluginAccountExecutionSelectionV1, createPluginAccountBundledSelectionV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1,
+    createPluginAccountBundledSelectionV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1,
     type PluginAvailabilityIntentReadActionOutputV1, type PluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
 import { createPluginUiArtifactArchiveV1, decodePluginUiArtifactArchiveBodyV1, openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui/artifactArchive';
 import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
@@ -35,7 +35,7 @@ import { PluginDiagnosticError } from './moduleFailure';
 import { projectAccountContributionRegistry } from './accountContributionProjection';
 import { publishAccountPluginArtifactFiles } from './publishAccountPluginArtifactFiles';
 
-import { readCurrentAccountPluginExecutionSelection, type AccountBundledSelection } from './readAccountPluginExecutionSelection';
+import { readCurrentAccountPluginExecutionSelection, resolveLocalAccountPluginExecutionSelection, type AccountBundledSelection } from './readAccountPluginExecutionSelection';
 
 export { readCurrentAccountPluginExecutionSelection, readCurrentMountedAccountPluginExecutionSelection } from './readAccountPluginExecutionSelection';
 
@@ -198,8 +198,12 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                 return false;
             }
             const read = await readCurrentAccountPluginIntent({ ...input, pluginId, omitDeclarations: true, ...(signal ? { signal } : {}) });
-            const next = resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read,
-                ...(admitted.bundled ? { bundled: admitted.bundled } : {}) });
+            const enablement = resolveBundledPluginEnablement({ pluginIds: [pluginId],
+                accountEnabledById: new Map([[pluginId, read.intent?.enabled ?? true]]),
+                machineEnabledById: input.machineEnabledById,
+            });
+            const next = resolveLocalAccountPluginExecutionSelection({ pluginId, intentRead: read,
+                ...(admitted.bundled ? { bundled: admitted.bundled } : {}) }, enablement[pluginId].enabled);
             if (await input.isCredentialCurrent?.() === false || !isCurrent(pluginId) || next.kind !== 'available'
                 || admitted.selection.kind !== 'available' || next.custodyId !== admitted.selection.custodyId) {
                 retired.add(pluginId);
@@ -219,9 +223,8 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
     const declarations: { declaration: LoadedPlugin; custodyId: string }[] = [];
     for (const [pluginId, read] of reads) {
         const hostDeclaration = bundledDeclarations.find(plugin => plugin.pluginId === pluginId);
-        let accountSelection: PluginAccountExecutionSelectionV1 = pluginEnablementById[pluginId]?.enabled === false
-            ? { kind: 'unavailable', code: 'plugin_disabled' }
-            : resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read });
+        const { enabled } = pluginEnablementById[pluginId];
+        let accountSelection = resolveLocalAccountPluginExecutionSelection({ pluginId, intentRead: read }, enabled);
         let hostSource: ReturnType<AccountPluginActivationSourcesInput['resolveBundledActivationSource']> = null;
         let bundledSelection: AccountBundledSelection;
         // An explicit Account override is authoritative independently of the
@@ -236,7 +239,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                     packageName: hostDeclaration.sourceSpec.locator,
                     manifest: hostDeclaration.manifest, sourceCustody: hostCustody,
                 });
-                accountSelection = resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read, bundled: bundledSelection });
+                accountSelection = resolveLocalAccountPluginExecutionSelection({ pluginId, intentRead: read, bundled: bundledSelection }, enabled);
             }
         }
         // Machine-only sources still supply admitted descriptors and operation
