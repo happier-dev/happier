@@ -37,6 +37,7 @@ import { readStoredCredentials } from '@/persistence';
 import { isServerIdFilesystemSafe } from '@/server/serverId';
 import { isLoopbackServerHost } from '@/server/serverUrlClassification';
 import { createLivePersonalHomeOperations } from '../relayRuntime/liveRelayRuntime';
+import { getRestoreOutcomeFailure } from '../relayRuntime/personalHomeRestoreOutcome';
 
 import { buildRemoteBootstrapCommand } from './remoteBootstrapCommandBuilder';
 import { sshCommandError, sshCommandFailure } from './sshCommandFailure';
@@ -685,6 +686,8 @@ function createLiveRemoteCliTransport(params: Readonly<{
 export function createLiveRemoteSshManageHostTaskKind() {
   const runPersonalHomeCommand: NonNullable<systemTasks.RemoteSshManageHostDeps['runPersonalHomeCommand']> = async (commandParams) => {
     const { ssh, auth, knownHostsMode, channel, args, input, resultContract, signal } = commandParams;
+    const restoreOperation = resultContract === 'task' && args[0] === 'home' ? args[1] : undefined;
+    const isRestoreTask = restoreOperation === 'restore' || restoreOperation === 'recover-restore';
     const timeoutMs = ('timeoutMs' in commandParams ? commandParams.timeoutMs : undefined) as
       Parameters<typeof runSshPosixText>[0]['timeoutMs'];
     const executor = systemTasks.createOpenSshHappierJsonExecutor({
@@ -692,7 +695,8 @@ export function createLiveRemoteSshManageHostTaskKind() {
       auth,
       knownHostsMode,
       channel: resolvePublicReleaseRingIdForLabel(channel),
-      runRemoteText: async ({ remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput }) => await runSshPosixText({
+      runRemoteText: async ({ remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput }) => await (isRestoreTask
+        ? runSshPosixCommandResult : runSshPosixText)({
         ssh, auth: auth as SshAuth, knownHostsPath: resolveKnownHostsPath(ssh, knownHostsMode), knownHostsMode,
         shellCommand: remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput,
       }),
@@ -702,15 +706,19 @@ export function createLiveRemoteSshManageHostTaskKind() {
       timeoutMs: timeoutMs === undefined ? 15 * 60_000 : timeoutMs,
       input,
     };
-    const result = resultContract === 'task'
-      ? systemTasks.parseStrictPersonalHomeTaskFinalResult((await executor.runHappierText(args, {
-          ...executionOptions,
-          includeStdoutInError: false,
-        } as Parameters<typeof executor.runHappierText>[1])).stdout).data
-      : await executor.runHappierJson(
+    if (resultContract === 'task') {
+      const text = await executor.runHappierText(args, { ...executionOptions, includeStdoutInError: false });
+      if (text.status === 0) return systemTasks.parseStrictPersonalHomeTaskFinalResult(text.stdout).data;
+      if (text.status === 1 && isRestoreTask) {
+        const { data } = systemTasks.parseStrictPersonalHomeTaskFinalResult(text.stdout);
+        if (getRestoreOutcomeFailure(restoreOperation, data)) return data;
+      }
+      throw sshCommandFailure(text.stderr || text.stdout, text, undefined, { target: ssh.target, mode: auth.mode });
+    }
+    const result = await executor.runHappierJson(
           args,
           executionOptions as Parameters<typeof executor.runHappierJson>[1],
-        );
+    );
     if (!result || typeof result !== 'object' || Array.isArray(result)) {
       throw new systemTasks.SystemTaskExecutionError('invalid_cli_response', 'Remote Personal Home command returned invalid JSON.');
     }

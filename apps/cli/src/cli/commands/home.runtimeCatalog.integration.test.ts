@@ -1161,6 +1161,34 @@ describe('handleHomeCommand', () => {
     } });
   });
 
+  it.each([
+    ['recover-restore', 'personalHome.recoverRestore', 'rolled_back', true],
+    ['restore', 'personalHome.restore', 'rolled_back', false],
+    ['recover-restore', 'personalHome.recoverRestore', 'recovery_required', false],
+  ] as const)('reports SSH %s outcome %s once in JSON', async (command, action, outcome, ok) => {
+    const result = remoteResult('remote-operation', action, { outcome });
+    const { deps } = createDeps([result]);
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await handleHomeCliCommand({
+        args: ['home', command, '--ssh', 'dev@example.test', '--yes', '--json',
+          ...(command === 'restore' ? ['./backup.tar'] : [])],
+        rawArgv: [],
+        terminalRuntime: null,
+      }, deps);
+
+      expect(output.json()).toMatchObject(ok
+        ? { ok, data: { personalHome: { outcome } } }
+        : { ok, error: { code: 'personal_home_restore_incomplete', outcome } });
+      expect(process.exitCode).toBe(ok ? 0 : 1);
+    } finally {
+      process.exitCode = previousExitCode;
+      output.restore();
+    }
+  });
+
   it('omits an absent trusted host key from every remote Home task spec and keeps the payload JSON-safe', async () => {
     const createHarness = createDeps([
       failure('remote-create', 'payload_captured', 'Stop after capturing the task payload.'),

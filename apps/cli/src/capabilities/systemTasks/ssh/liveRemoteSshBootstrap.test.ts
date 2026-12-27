@@ -833,6 +833,45 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     }
   });
 
+  it('carries a recovery-required task result across a nonzero guest exit', async () => {
+    const defaultSpawn = spawnSync.getMockImplementation();
+    spawnSync.mockImplementation((command: string, args: readonly string[] = [], options?: unknown) => {
+      const remoteCommand = String(args.at(-1) ?? '');
+      const taskResult = (data: Record<string, unknown>, status = 0) => ({
+        ...jsonResult({
+          kind: 'personal_home_task_result', protocolVersion: 1,
+          result: { protocolVersion: 1, ok: true, taskId: 'remote-home-task', data },
+        }),
+        status,
+      });
+      if (command === 'ssh' && remoteCommand.includes('happier') && remoteCommand.includes('status')) {
+        return taskResult({
+          purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+          identity: { homeServerIdentityId: 'srv_remote_home' },
+          layout: {},
+          running: false,
+          storage: { ownedErasePaths: ['/var/lib/happier-home'], estimatedOwnedBytes: 4096, destinationEmpty: false },
+          restoreRecovery: { status: 'rollback_available', affectedTargets: ['/var/lib/happier-home'] },
+        });
+      }
+      if (command === 'ssh' && remoteCommand.includes('happier') && remoteCommand.includes('recover-restore')) {
+        return taskResult({ outcome: 'recovery_required' }, 1);
+      }
+      return defaultSpawn?.(command, args, options) as ReturnType<typeof spawnSync>;
+    });
+
+    await expect(createLiveRemoteSshManageHostTaskKind().run({
+      params: {
+        action: 'personalHome.recoverRestore',
+        channel: 'preview',
+        relayRuntime: { channel: 'preview', mode: 'system' },
+        ssh: { target: 'example.test', auth: 'agent', trustedHostKey: TRUSTED_HOST_KEY },
+      },
+      emit: () => undefined,
+      prompt: async () => ({ confirmed: true }),
+    })).resolves.toMatchObject({ action: 'personalHome.recoverRestore', personalHome: { outcome: 'recovery_required' } });
+  });
+
   it('renders a strict remote Home invite as a local QR and preserves an expired optional outcome', async () => {
     const descriptor = {
       v: 1 as const,

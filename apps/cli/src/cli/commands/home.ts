@@ -27,6 +27,7 @@ import { type CliSystemTasksRunnerAdapter, runSystemTaskToCompletion } from './s
 import type { CliDirectHomeQrResult } from '@/auth/directHomeQr/runCliDirectHomeQr';
 import type { CliHomeLinkUnavailableReason } from '@/auth/accountService/linkCliHomeToAccountService';
 import type { resolveCliSelectedAccountServicePresentation } from '@/auth/accountService/cliAccountServicePresentation';
+import { getRestoreOutcomeFailure } from '@/capabilities/systemTasks/relayRuntime/personalHomeRestoreOutcome';
 
 type PersonalHomePurpose = Readonly<{
   kind: 'personal-home';
@@ -597,6 +598,14 @@ function readRestoreRecoveryFacts(inspection: SystemTaskJsonValue): Readonly<{
       ? recovery.affectedTargets.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
       : [],
   };
+}
+
+function reportLocalRestoreOutcome(operation: string, data: SystemTaskJsonValue, json: boolean): void {
+  const failure = getRestoreOutcomeFailure(operation, data);
+  if (!failure) return;
+  // The task result already carries the outcome, including when another CLI invoked it over SSH.
+  if (json) process.exitCode = 1;
+  else throw failure;
 }
 
 async function confirmDestructive(params: Readonly<{
@@ -1459,15 +1468,14 @@ export async function handleHomeCommand(
     if (!isRecord(remoteData) || remoteData.action !== action || !isRecord(remoteData.personalHome)) {
       throw Object.assign(new Error('Remote Personal Home operation returned an invalid result.'), { code: 'invalid_cli_response' });
     }
-    if (json) {
-      await printJsonEnvelope({ ok: true, kind: 'personal_home_remote_operation', data: remoteData }, { exitCode: 0 });
-    } else {
+    const restoreFailure = getRestoreOutcomeFailure(subcommand, remoteData.personalHome);
+    if (!json) {
       printSafeFacts(remoteData.personalHome,
         subcommand === 'backup' ? 'Backup' : subcommand === 'restore' ? 'Restore' : subcommand === 'erase' ? 'Erase' : undefined);
     }
-    if ((subcommand === 'restore' || subcommand === 'recover-restore')
-      && (remoteData.personalHome.outcome === 'rolled_back' || remoteData.personalHome.outcome === 'recovery_required')) {
-      throw Object.assign(new Error(`Remote Personal Home ${subcommand} did not complete.`), { code: 'personal_home_restore_incomplete' });
+    if (restoreFailure) throw restoreFailure;
+    if (json) {
+      await printJsonEnvelope({ ok: true, kind: 'personal_home_remote_operation', data: remoteData }, { exitCode: 0 });
     }
     if (subcommand === 'erase' && remoteData.personalHome.outcome === 'partial') {
       throw Object.assign(new Error('Remote Personal Home erase was only partially completed.'), { code: 'personal_home_erase_incomplete' });
@@ -1795,14 +1803,7 @@ export async function handleHomeCommand(
       ...(destinationNonEmpty ? { confirmOverwrite: true } : {}),
       expectedHomeServerIdentityId,
     }), true, 'Restore');
-    if (isRecord(result) && (result.outcome === 'rolled_back' || result.outcome === 'recovery_required')) {
-      throw Object.assign(
-        new Error(result.error === undefined
-          ? `Personal Home restore did not complete (${result.outcome}).`
-          : `Personal Home restore did not complete (${result.outcome}): ${String(result.error)}`),
-        { code: 'personal_home_restore_incomplete', personalHomeTaskFailure: true },
-      );
-    }
+    reportLocalRestoreOutcome(subcommand, result, json);
     return;
   }
 
@@ -1848,7 +1849,8 @@ export async function handleHomeCommand(
         ...(signal ? { signal } : {}),
       });
     }
-    await run(taskSpec(PERSONAL_HOME_SYSTEM_TASK_KINDS.restore, purpose, runtime, { action: 'recover' }));
+    const result = await run(taskSpec(PERSONAL_HOME_SYSTEM_TASK_KINDS.restore, purpose, runtime, { action: 'recover' }));
+    reportLocalRestoreOutcome(subcommand, result, json);
     return;
   }
 
@@ -2031,6 +2033,10 @@ export async function handleHomeCliCommand(
         error: {
           code: mapped.code,
           ...(mapped.message ? { message: mapped.message } : {}),
+          ...(rawCode === 'personal_home_restore_incomplete'
+            && (errorRecord?.outcome === 'rolled_back' || errorRecord?.outcome === 'recovery_required')
+            ? { outcome: errorRecord.outcome }
+            : {}),
           ...(rawCode === 'personal_home_relocation_incomplete'
             && errorRecord?.status === 'pending'
             && (errorRecord.recoveryAction === 'finish_move' || errorRecord.recoveryAction === 'return_to_source')
