@@ -64,6 +64,28 @@ const retainedCorrespondence = {
 } as const;
 
 describe('SessionCreationCorrespondenceV1', () => {
+  it('matches reordered Agent options on a retry while refusing changed values', () => {
+    const configuration = {
+      mode: { value: null, updatedAtMs: 1 },
+      model: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 1 },
+      options: {
+        reasoning: { value: 'medium', updatedAtMs: 1 },
+        trace: { value: true, updatedAtMs: 1 },
+      },
+    };
+    const first = SessionCreationCorrespondenceV1Schema.parse({
+      ...correspondence, recipe: { ...correspondence.recipe, configuration },
+    });
+    const retry = (reasoning: string) => SessionCreationCorrespondenceV1Schema.parse({
+      ...correspondence, recipe: { ...correspondence.recipe, configuration: { ...configuration,
+        options: { trace: configuration.options.trace, reasoning: { value: reasoning, updatedAtMs: 2 } },
+      } },
+    });
+    expect(sessionCreationCorrespondenceMatchesV1(first, retry('high'))).toBe(false);
+    expect(sessionCreationCorrespondenceMatchesV1(first, retry('medium'))).toBe(true);
+  });
+
   it('retains the in-place Agent location in stored and authored recipes', () => {
     const workspace = { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'project-checkout',
       managedId: 'guest', controller: { machineId: 'machine-1', installationId: 'installation' }, rootPath: '/workspace/project' };

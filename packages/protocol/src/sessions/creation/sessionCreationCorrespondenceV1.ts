@@ -1,7 +1,7 @@
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 import { MachineInstallationProofV1Schema } from '../../machines/identity/installationKeySchemas.js';
-import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { CodingPromptBehaviorOverridesV1Schema } from '../../prompts/codingPromptBehaviorV1.js';
@@ -254,7 +254,8 @@ export function sessionCreationCorrespondenceMatchesV1(
   return parsedLeft.success
     && parsedRight.success
     && namesSameTarget(parsedLeft.data.recipe.managedTargetPlacement, parsedRight.data.recipe.managedTargetPlacement)
-    && JSON.stringify(semanticCorrespondence(parsedLeft.data)) === JSON.stringify(semanticCorrespondence(parsedRight.data));
+    && sameStrictJsonValue(semanticCorrespondence(parsedLeft.data), semanticCorrespondence(parsedRight.data),
+      { omitUndefinedObjectMembers: true });
 }
 
 /** The folder follows the checkout made there; a record from before the target was kept says nothing. */
