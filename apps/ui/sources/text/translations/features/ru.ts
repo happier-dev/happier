@@ -9569,8 +9569,6 @@ const ru: typeof en = {
         relayUnavailable: "Доступ к Home недоступен на этой машине.",
         relayAddressShared: "Другой сервис тоже использует этот адрес Tailscale на порту 443. Перенесите его на другой порт и повторите попытку.",
         relayDisabled: "Доступ к Home выключен",
-        relayConfiguration: "Конфигурация провайдера (JSON)",
-        relayCredentialRefs: "Ссылки на учётные данные (JSON)",
         relayInvalidSelection: "Проверьте конфигурацию и ссылки на учётные данные этого провайдера.",
         relayChooseProvider: "Выберите провайдера",
         relayAuthorize: "Открыть авторизацию провайдера",

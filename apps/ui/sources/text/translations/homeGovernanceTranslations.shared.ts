@@ -718,8 +718,6 @@ export const en = {
         relayUnavailable: 'Home access is unavailable on this machine.',
         relayAddressShared: 'Another service also uses this Tailscale address on port 443. Move it to another port, then try again.',
         relayDisabled: 'Home access is disabled',
-        relayConfiguration: 'Provider configuration (JSON)',
-        relayCredentialRefs: 'Credential references (JSON)',
         relayInvalidSelection: 'Check the configuration and credential references for this provider.',
         relayChooseProvider: 'Choose a provider',
         relayAuthorize: 'Open provider authorization',

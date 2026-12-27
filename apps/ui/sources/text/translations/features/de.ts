@@ -9541,8 +9541,6 @@ const de: typeof en = {
         relayUnavailable: "Auf diesem Rechner ist kein Home-Zugriff verfügbar.",
         relayAddressShared: "Ein anderer Dienst nutzt diese Tailscale-Adresse ebenfalls auf Port 443. Verschiebe ihn auf einen anderen Port und versuche es erneut.",
         relayDisabled: "Home-Zugriff ist ausgeschaltet",
-        relayConfiguration: "Anbieterkonfiguration (JSON)",
-        relayCredentialRefs: "Verweise auf Zugangsdaten (JSON)",
         relayInvalidSelection: "Prüfe die Konfiguration und die Verweise auf Zugangsdaten für diesen Anbieter.",
         relayChooseProvider: "Anbieter wählen",
         relayAuthorize: "Autorisierung beim Anbieter öffnen",

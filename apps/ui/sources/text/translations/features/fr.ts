@@ -9565,8 +9565,6 @@ const fr: typeof en = {
         relayUnavailable: "L’accès au Home n’est pas disponible sur cette machine.",
         relayAddressShared: "Un autre service utilise aussi cette adresse Tailscale sur le port 443. Déplacez-le vers un autre port, puis réessayez.",
         relayDisabled: "L’accès au Home est désactivé",
-        relayConfiguration: "Configuration du fournisseur (JSON)",
-        relayCredentialRefs: "Références d’identifiants (JSON)",
         relayInvalidSelection: "Vérifie la configuration et les références d’identifiants de ce fournisseur.",
         relayChooseProvider: "Choisir un fournisseur",
         relayAuthorize: "Ouvrir l’autorisation du fournisseur",

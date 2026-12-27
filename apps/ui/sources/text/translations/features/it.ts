@@ -9540,8 +9540,6 @@ const it: typeof en = {
         relayUnavailable: "L’accesso al tuo Home non è disponibile su questa macchina.",
         relayAddressShared: "Anche un altro servizio usa questo indirizzo Tailscale sulla porta 443. Spostalo su un’altra porta e riprova.",
         relayDisabled: "L’accesso al tuo Home è disattivato",
-        relayConfiguration: "Configurazione del provider (JSON)",
-        relayCredentialRefs: "Riferimenti alle credenziali (JSON)",
         relayInvalidSelection: "Controlla la configurazione e i riferimenti alle credenziali di questo provider.",
         relayChooseProvider: "Scegli un provider",
         relayAuthorize: "Apri autorizzazione del provider",

@@ -9489,8 +9489,6 @@ const ja: typeof en = {
         relayUnavailable: "このマシンでは Home へのアクセスを利用できません。",
         relayAddressShared: "別のサービスもこの Tailscale アドレスのポート 443 を使用しています。別のポートに移してから、もう一度お試しください。",
         relayDisabled: "Home へのアクセスは無効です",
-        relayConfiguration: "プロバイダーの設定（JSON）",
-        relayCredentialRefs: "認証情報の参照（JSON）",
         relayInvalidSelection: "このプロバイダーの設定と認証情報の参照を確認してください。",
         relayChooseProvider: "プロバイダーを選択",
         relayAuthorize: "プロバイダーの認可画面を開く",

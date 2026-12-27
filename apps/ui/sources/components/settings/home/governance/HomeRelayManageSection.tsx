@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { filterRelayAccessProviderDescriptors, parseRelayAccessConfig } from '@happier-dev/cli-common/relayAccess/catalog';
 import { accessProviderRefsEqualV1, type AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { resolveEffectiveInputFields, seedInputByFieldHints, type InputHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { MachineHomeRelayTargetV1Schema, MachineReachabilityInspectResultV1Schema, type MachineHomeRelayTargetV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { RelayAccessTaskSnapshotV1 } from '@happier-dev/protocol/system/tasks/relayAccessConfigV1';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -11,12 +14,18 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { buildHomeRelayInspectInput, inspectMachineHomeRelay } from '@/components/machines/security/network/networkActions';
 import { useMachineNetworkReview } from '@/components/machines/security/network/useMachineNetworkReview';
 import { useScopedActionRun } from '@/components/machines/security/useScopedActionRun';
+import { relayAccessConfigStepCatalog } from '@/components/onboarding/steps/relayAccess/relayAccessConfigStepCatalog';
+import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
+import { buildSessionActionFieldOptionsResolver } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { MachineSelector } from '@/components/sessions/new/components/MachineSelector';
+import { ConnectedAccountConfigurationSecretField } from '@/components/settings/connectedServices/account/ConnectedAccountConfigurationSecretField';
+import { RelayAccessCredentialFields } from '@/components/settings/server/relayAccess/RelayAccessCredentialFields';
 import { relayAccessProviderUiCatalog } from '@/components/settings/server/relayAccess/relayAccessUiCatalog';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -30,6 +39,7 @@ import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 const SECTIONS = ['familiesById.accessProviders', 'familiesById.pluginUi'] as const;
 const EMPTY_MACHINES = [] as const;
+const configFieldOptions = buildSessionActionFieldOptionsResolver({});
 const RELAY_CHANNELS: readonly Readonly<{ id: MachineHomeRelayTargetV1['channel']; title: string }>[] = [
     { id: 'stable', title: 'Stable' }, { id: 'preview', title: 'Preview' }, { id: 'dev', title: 'Dev' },
 ];
@@ -77,18 +87,22 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
             .filter(entry => entry.definition.targets.includes('homeRelay'))
             .map(entry => {
                 const presentation = relayAccessProviderUiCatalog[entry.id];
-                return { id: entry.id, provider: entry.provider, definition: entry.definition,
-                    title: presentation ? t(presentation.titleKey) : entry.title };
+                return { id: entry.id, provider: entry.provider, definition: entry.definition, descriptor: entry,
+                    title: presentation ? t(presentation.titleKey) : entry.title,
+                    // Its declared fields only: what else a saved configuration holds stays as it is.
+                    inputHints: { fields: (relayAccessConfigStepCatalog[entry.id]?.fields ?? []).map(field => ({
+                        path: field.id, title: field.label, widget: 'text' as const, required: true })) } satisfies InputHints };
             }),
         ...Object.values(inputs?.pluginProjectionV2?.familiesById.accessProviders?.entriesById ?? {})
             .filter(entry => entry.definition.targets.includes('homeRelay') && entry.definition.actions.configure)
             .map(entry => ({ id: entry.id, provider: { pluginId: entry.pluginId, localId: entry.definition.id },
-                definition: entry.definition, title: localize(entry.pluginId, entry.definition.title) })),
+                definition: entry.definition, descriptor: null, title: localize(entry.pluginId, entry.definition.title),
+                inputHints: deriveActionInputHints(entry.definition.configSchema, undefined) })),
         ];
     }, [allowCloudflareTunnel, allowTailscale, inputs?.pluginProjectionV2, inputs?.pluginUiProjection, locale]);
     const [choiceId, setChoiceId] = React.useState<string | null>(null);
-    const [configuration, setConfiguration] = React.useState('{}');
-    const [credentialRefs, setCredentialRefs] = React.useState('[]');
+    const [configuration, setConfiguration] = React.useState<Record<string, unknown>>({});
+    const [credentialRefs, setCredentialRefs] = React.useState<AccessProviderSelectionV1['credentialRefs']>([]);
     const [hostname, setHostname] = React.useState('');
     const [invalid, setInvalid] = React.useState(false);
     const choice = choices.find(entry => entry.id === choiceId);
@@ -122,18 +136,20 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
         if (review.kind === 'settled' && review.result.relayAccess) setSnapshot(review.result.relayAccess);
     }, [review]);
 
-    const inspectChange = (selection: AccessProviderSelectionV1 | null) => {
+    const inspectChange = (selection: AccessProviderSelectionV1 | null, address = hostname.trim()) => {
         setInvalid(false);
-        void prepare({ kind: 'homeRelay', relay, selection, ...(hostname.trim() && selection ? { hostname: hostname.trim() } : {}) });
+        void prepare({ kind: 'homeRelay', relay, selection, ...(address && selection ? { hostname: address } : {}) });
     };
     const inspectConfiguration = () => {
         if (!choice) return;
-        let selection: AccessProviderSelectionV1 | null = null;
-        try {
-            selection = parseRelayAccessConfig({ provider: choice.provider, config: JSON.parse(configuration),
-                credentialRefs: JSON.parse(credentialRefs) }, [choice]);
-        } catch { /* Invalid JSON stays in the editor. */ }
-        if (selection) inspectChange(selection);
+        // Builtin fields go through the one form owner that trims them.
+        const declared = choice.descriptor ? relayAccessConfigStepCatalog[choice.id]?.normalizeDraft(Object.fromEntries(
+            Object.entries(configuration).flatMap(([key, value]) => typeof value === 'string' ? [[key, value]] : []))) : undefined;
+        const config: Record<string, unknown> = Object.fromEntries(
+            Object.entries({ ...configuration, ...declared }).filter(([, value]) => value !== undefined));
+        const selection = parseRelayAccessConfig({ provider: choice.provider, config, credentialRefs }, [choice]);
+        // A provider that is configured with its own hostname answers there; it is not asked for twice.
+        if (selection) inspectChange(selection, !current && typeof config.hostname === 'string' ? config.hostname : undefined);
         else setInvalid(true);
     };
     const approval = (review.kind === 'preparing' || review.kind === 'applying') ? review.approval : readApproval;
@@ -163,17 +179,28 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
                 placeholder={t('homeGovernance.reach.relayChooseProvider')}
                 onSelect={id => { cancel(); setChoiceId(id); setInvalid(false);
                     const next = current && choices.find(entry => entry.id === id && accessProviderRefsEqualV1(entry.provider, current.provider));
-                    setConfiguration(JSON.stringify(next ? current?.config : {}, null, 2));
-                    setCredentialRefs(JSON.stringify(next ? current?.credentialRefs : [], null, 2));
+                    setConfiguration(seedInputByFieldHints({ inputHints: choices.find(entry => entry.id === id)?.inputHints },
+                        next && isRecord(current?.config) ? current.config : {}));
+                    setCredentialRefs(next && current ? current.credentialRefs : []);
                 }} disabled={busy} />
             {choice ? <>
-                {Object.keys(choice.definition.configSchema.properties ?? {}).length ? <FieldTextInput
-                    accessibilityLabel={t('homeGovernance.reach.relayConfiguration')} placeholder={t('homeGovernance.reach.relayConfiguration')}
-                    value={configuration} onChangeText={setConfiguration} autoCapitalize="none" multiline editable={!busy} /> : null}
-                {choice.definition.credentialPurposes.length ? <FieldTextInput
-                    accessibilityLabel={t('homeGovernance.reach.relayCredentialRefs')} placeholder={t('homeGovernance.reach.relayCredentialRefs')}
-                    value={credentialRefs} onChangeText={setCredentialRefs} autoCapitalize="none" multiline editable={!busy} /> : null}
-                {!current && choice.definition.https?.hostname !== 'providerAssigned' ? <FieldTextInput
+                {choice.inputHints?.fields.length ? <SectionContentRow><ActionInputFields
+                    fields={resolveEffectiveInputFields({ inputHints: choice.inputHints }, configuration)} input={configuration}
+                    editable={!busy} resolveFieldOptions={configFieldOptions} resolveFieldTestID={field => `home-relay-config:${field.path}`}
+                    onPatch={patch => setConfiguration(value => ({ ...value, ...patch }))} /></SectionContentRow> : null}
+                {choice.descriptor ? <RelayAccessCredentialFields key={choice.id} descriptor={choice.descriptor} value={credentialRefs}
+                    accountScope={lifetime?.scope ?? null} disabled={busy} testIDPrefix="home-relay" onChange={setCredentialRefs} />
+                    : choice.definition.credentialPurposes.map(({ purpose }) => {
+                        const selected = credentialRefs.find(entry => entry.purpose === purpose)?.credentialRef;
+                        const secret = selected?.kind === 'savedSecret'
+                            ? { ref: selected.ref, resourceRevision: selected.resourceRevision } : null;
+                        return <ConnectedAccountConfigurationSecretField key={`${choice.id}:${purpose}`} testIDPrefix="home-relay-credential"
+                            fieldId={purpose} title={purpose} description="" secretRef={secret?.ref ?? null} selection={secret}
+                            accountLifetime={lifetime ?? undefined} disabled={busy} invalid={false} errorId={`home-relay-credential:${purpose}:error`}
+                            onChange={next => setCredentialRefs(refs => [...refs.filter(entry => entry.purpose !== purpose),
+                                ...(next ? [{ purpose, credentialRef: { kind: 'savedSecret' as const, ...next } }] : [])])} />;
+                    })}
+                {!current && choice.definition.https?.hostname !== 'providerAssigned' && !choice.inputHints?.fields.some(field => field.path === 'hostname') ? <FieldTextInput
                     accessibilityLabel={t('settings.relayAccess.fields.hostnameLabel')} placeholder={t('settings.relayAccess.fields.hostnameLabel')}
                     value={hostname} onChangeText={setHostname} autoCapitalize="none" editable={!busy} /> : null}
                 <SectionActionButton testID="home-relay-review" title={t('homeGovernance.overviewPage.review')} onPress={inspectConfiguration} disabled={busy} />

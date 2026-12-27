@@ -9427,8 +9427,6 @@ const es: typeof en = {
         relayUnavailable: "El acceso al Home no está disponible en esta máquina.",
         relayAddressShared: "Otro servicio también usa esta dirección de Tailscale en el puerto 443. Muévelo a otro puerto e inténtalo de nuevo.",
         relayDisabled: "El acceso al Home está desactivado",
-        relayConfiguration: "Configuración del proveedor (JSON)",
-        relayCredentialRefs: "Referencias de credenciales (JSON)",
         relayInvalidSelection: "Revisa la configuración y las referencias de credenciales de este proveedor.",
         relayChooseProvider: "Elige un proveedor",
         relayAuthorize: "Abrir autorización del proveedor",
