@@ -23,8 +23,6 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { ApiTokenSettingsController, ApiTokenSettingsErrorCode, ApiTokenSettingsToken } from './apiTokenSettingsController';
 import {
@@ -190,12 +188,10 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     const openCreate = operations.create;
     usePublishPageCreateAction(actionsPending ? null : { label: t('settingsApiTokens.create.button'), testID: 'settings-api-tokens-create', onPress: openCreate });
     const openToken = React.useCallback((token: ApiTokenSettingsToken) => {
-        const result = runGuardedNavigation(() => router.push(apiTokenRowHref(token)));
-        if (result !== true) fireAndForget(result, { tag: 'ApiTokensSettingsScreen.openToken' });
+        router.push(apiTokenRowHref(token));
     }, [router]);
     const openConnect = React.useCallback(() => {
-        const result = runGuardedNavigation(() => router.push(API_TOKENS_CONNECT_PATH));
-        if (result !== true) fireAndForget(result, { tag: 'ApiTokensSettingsScreen.openConnect' });
+        router.push(API_TOKENS_CONNECT_PATH);
     }, [router]);
 
     return (

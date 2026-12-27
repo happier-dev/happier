@@ -3,8 +3,6 @@ import { Redirect, useRouter } from '@/components/appShell/workspace/destination
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
 
 import { ApiTokensSettingsScreen } from '../ApiTokensSettingsScreen';
@@ -49,10 +47,7 @@ const ApiTokensEmbedOnlyEmptyState = React.memo(function ApiTokensEmbedOnlyEmpty
             title={t('settingsApiTokens.embedOnlyTitle')}
             subtitle={t('settingsApiTokens.embedKeysElsewhere')}
             primaryAction={{ label: t('settingsApiTokens.create.button'), testID: 'settings-api-tokens-embed-only-create', onPress: () => { showApiTokenCreateModal(controller); } }}
-            secondaryAction={{ label: t('settingsApiTokens.openEmbeds'), testID: 'settings-api-tokens-open-embeds', onPress: () => {
-                const result = runGuardedNavigation(() => router.push(SETTINGS_ROUTES.embeds as never));
-                if (result !== true) fireAndForget(result, { tag: 'ApiTokensEmbedOnlyEmptyState.openEmbeds' });
-            } }}
+            secondaryAction={{ label: t('settingsApiTokens.openEmbeds'), testID: 'settings-api-tokens-open-embeds', onPress: () => router.push(SETTINGS_ROUTES.embeds as never) }}
         />
     );
 });
