@@ -81,7 +81,7 @@ export function LlmTaskRunnerConfigV1BackendModelPicker(props: Readonly<{
   }, [choices.groups, theme.colors.text.secondary]);
 
   const selectableModelMenuItems = selectedGroup ? choices.items.flatMap(item => {
-    const profile = selectedGroup.offered.find(profile => profile.catalogId === item.id);
+    const profile = selectedGroup.profiles.find(profile => profile.catalogId === item.id);
     if (profile?.modelSelector)
       return [{ ...item, id: profile.modelSelector.modelId }];
     if (choices.customModelTargets.get(item.id) === selectedGroup.targetKey) return [{ ...item, id: '__custom__' }];
