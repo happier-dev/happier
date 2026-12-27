@@ -51,7 +51,8 @@ import { recoverBrowserSandbox } from './useBrowserSandboxAllowance';
 const BROWSER_STREAM_FAMILY = 'browser.streamed';
 /** No viewer-proposed ceilings: the registered source and the server grant own the policy. */
 const NO_VIEWER_CAPS: MachineLiveStreamCapsV1 = {};
-type ViewerMetadata = Pick<NonNullable<BrowserStreamedSurfaceRuntime['input']>, 'viewport' | 'viewerInput' | 'editableTarget' | 'interaction'>;
+type ViewerMetadata = Pick<NonNullable<BrowserStreamedSurfaceRuntime['input']>, 'viewport' | 'viewerInput' | 'editableTarget' | 'interaction'>
+    & Readonly<{ navigationGeneration: number | undefined }>;
 
 /** The retained picture owns the frame subscription; shell imports stay presentation-only. */
 export function BrowserStreamedSurfaceRuntimeHost(props: Readonly<{
@@ -231,6 +232,9 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                 const batch = BrowserEventBatchV1Schema.safeParse(JSON.parse(sharedUtf8Decoder.decode(decodeBase64(frame.payloadBase64, 'base64'))));
                 if (!batch.success) return;
                 if (batch.data.inputResult) inputRelayRef.current?.accept(batch.data.inputResult);
+                let observedNavigationGeneration: number | undefined;
+                let navigationTransition = false;
+                let viewClosed = false;
                 for (const event of batch.data.events) {
                     if (event.kind === 'viewOpened' && event.browserSessionId === browserSessionId && event.openerViewId === viewId) {
                         // The child event announces adoption. Discovery supplies its registered
@@ -243,13 +247,15 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                         if (baseline?.scope === discoveryScope) discoveryBaseline.current = {
                             scope: discoveryScope, views: applyBrowserDiscoveryEvent(baseline.views, event),
                         };
+                        if (event.kind === 'navigationStateChanged' || event.kind === 'navigationStarted' || event.kind === 'navigationCommitted') {
+                            observedNavigationGeneration = event.navigationGeneration ?? observedNavigationGeneration;
+                            navigationTransition ||= event.kind !== 'navigationStateChanged';
+                        }
+                        viewClosed ||= event.kind === 'viewClosed';
                         onBrowserEventRef.current?.(event);
                     }
                 }
                 if (!sourceId || !streamId) return;
-                const resetTarget = batch.data.events.some(event => event.browserSessionId === browserSessionId
-                    && 'viewId' in event && event.viewId === viewId
-                    && (event.kind === 'navigationStarted' || event.kind === 'navigationCommitted' || event.kind === 'viewClosed'));
                 setViewerMetadata(previous => {
                     const current = previous?.sourceId === sourceId && previous.streamId === streamId ? previous.value : null;
                     const viewport = batch.data.viewport ?? current?.viewport ?? null;
@@ -258,8 +264,10 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                     const nextInteraction = batch.data.interactionState ?? current?.interaction ?? null;
                     const interaction = current?.interaction && nextInteraction
                         && sameStrictJsonValue(current.interaction, nextInteraction, { omitUndefinedObjectMembers: true }) ? current.interaction : nextInteraction;
-                    const editableTarget = resetTarget || !viewerInput?.controlling ? null : batch.data.editableTarget
-                        ?? (viewerInput.controlEpoch === current?.viewerInput?.controlEpoch ? current?.editableTarget ?? null : null);
+                    const navigationGeneration = observedNavigationGeneration ?? current?.navigationGeneration ?? view?.navigationGeneration;
+                    const samePage = !navigationTransition && navigationGeneration === current?.navigationGeneration;
+                    const editableTarget = viewClosed || !viewerInput?.controlling ? null : batch.data.editableTarget
+                        ?? (samePage && viewerInput.controlEpoch === current?.viewerInput?.controlEpoch ? current?.editableTarget ?? null : null);
                     const sameViewport = current?.viewport?.width === viewport?.width && current?.viewport?.height === viewport?.height
                         && current?.viewport?.deviceScaleFactor === viewport?.deviceScaleFactor
                         && current?.viewport?.emulation?.kind === viewport?.emulation?.kind
@@ -271,8 +279,9 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                     const sameTarget = oldTarget?.editable === editableTarget?.editable && (!oldTarget?.editable
                         || editableTarget?.editable && oldTarget.inputMode === editableTarget.inputMode
                             && oldTarget.multiline === editableTarget.multiline && oldTarget.secret === editableTarget.secret);
-                    if (current && sameViewport && sameViewer && sameTarget && interaction === current.interaction) return previous;
-                    return { sourceId, streamId, value: { viewport, viewerInput, editableTarget, interaction } };
+                    if (current && sameViewport && sameViewer && sameTarget && interaction === current.interaction
+                        && navigationGeneration === current.navigationGeneration) return previous;
+                    return { sourceId, streamId, value: { viewport, viewerInput, editableTarget, interaction, navigationGeneration } };
                 });
             } catch { /* Malformed metadata never changes controller or view state. */ }
         },

@@ -1527,6 +1527,22 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         expect(state.viewsById[view.viewId].automationController).toMatchObject({ controller: 'human', controlEpoch: 3 });
         expect(hook.getCurrent()?.input).toMatchObject(hints);
         expect(hook.getCurrent()?.playerState).toBe(before);
+        const navigationState = (navigationGeneration: number, title: string) => ({
+            kind: 'navigationStateChanged', eventId: title, occurredAt: 1, browserSessionId: view.browserSessionId,
+            viewId: view.viewId, navigationGeneration, title, loadingState: 'idle', canGoBack: true, canGoForward: false,
+        });
+        const deliverMetadata = async (event: unknown, viewerHints: Record<string, unknown> = {}) => {
+            await act(async () => { for (const listener of boundary.listeners) listener(metadata([event], streamId, viewerHints)); });
+        };
+        await deliverMetadata(navigationState(0, 'Updated title'));
+        expect(hook.getCurrent()?.input?.editableTarget).toEqual(hints.editableTarget);
+        await deliverMetadata(navigationState(1, 'Another page'));
+        expect(hook.getCurrent()?.input?.editableTarget).toBeNull();
+        const freshTarget = { editable: true, inputMode: 'numeric', multiline: false, secret: false };
+        await deliverMetadata(navigationState(2, 'Page with a focused field'), { editableTarget: freshTarget });
+        expect(hook.getCurrent()?.input?.editableTarget).toEqual(freshTarget);
+        await deliverMetadata(navigationState(2, 'Focused page title'));
+        expect(hook.getCurrent()?.input?.editableTarget).toEqual(freshTarget);
         // Equal geometry can still change the deliberate mode shown in the toolbar.
         await act(async () => { for (const listener of boundary.listeners) listener(metadata([], streamId,
             { ...hints, viewport: { ...hints.viewport, emulation: { kind: 'preset', presetId: 'phone' } } })); });
