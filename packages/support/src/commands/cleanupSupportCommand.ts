@@ -206,11 +206,15 @@ async function applyDirectCleanupActions(context: SupportMaintenanceContext): Pr
                     addRootManualAction();
                     continue;
                 }
-                await cliHappierRuntime.applyCliUninstallPlan({
+                const result = await cliHappierRuntime.applyCliUninstallPlan({
                     plan: action.uninstallPlan,
                     processEnv: process.env,
                 });
-                executedActions.push(`uninstall:${action.installation.path}`);
+                if (action.uninstallPlan.kind === 'npm-global-installation') {
+                    executedActions.push(...result.removedPaths.map((path) => `uninstall:${path}`));
+                } else {
+                    executedActions.push(`uninstall:${action.installation.path}`);
+                }
                 continue;
             }
             manualActions.push({

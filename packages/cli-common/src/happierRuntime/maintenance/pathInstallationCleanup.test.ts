@@ -1,9 +1,63 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { FIRST_PARTY_INSTALL_HOME_ENV_KEY } from '../../firstPartyRuntime/installLayout.js';
+import { discoverHappierInstallations } from '../installations/discoverHappierInstallations.js';
 import type { HappierInstallationInventory, HappierService } from '../types.js';
+import { buildCliUninstallPlan } from './cliUninstall.js';
 import { buildPathInstallationCleanupPlan } from './pathInstallationCleanup.js';
 
 describe('buildPathInstallationCleanupPlan', () => {
+    it.skipIf(process.platform === 'win32')('targets the duplicate npm prefix and leaves an unknown prefix for manual cleanup', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-path-cleanup-'));
+        try {
+            const kept = join(home, 'first');
+            const duplicate = join(home, 'second prefix');
+            const unbound = join(home, 'unbound');
+            const prefixes = [kept, duplicate, unbound];
+            const roots = prefixes.map((prefix) => join(prefix, ...(prefix === unbound ? [] : ['lib']), 'node_modules'));
+            for (const [index, prefix] of prefixes.entries()) {
+                const bin = join(prefix, 'bin');
+                const packageDir = join(roots[index]!, '@happier-dev', 'cli');
+                const entry = join(packageDir, 'happier.mjs');
+                await mkdir(bin, { recursive: true });
+                await mkdir(packageDir, { recursive: true });
+                await writeFile(join(packageDir, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '1.0.0' }));
+                await writeFile(entry, '#!/usr/bin/env node\n', { mode: 0o755 });
+                await symlink(entry, join(bin, 'happier'));
+            }
+            await writeFile(join(kept, 'bin', 'npm'), '#!/bin/sh\n', { mode: 0o755 });
+            const inventory = await discoverHappierInstallations({
+                processEnv: { PATH: prefixes.map((prefix) => join(prefix, 'bin')).join(delimiter), [FIRST_PARTY_INSTALL_HOME_ENV_KEY]: home },
+                invokedPath: join(duplicate, 'bin', 'happier'),
+                invokerName: 'happier',
+                commands: { run: ({ args }) => args[0] === 'prefix' ? kept : roots[0]! },
+            });
+            const plan = buildPathInstallationCleanupPlan({ inventory, services: [], keepService: false });
+            expect(plan.preservedInstallations[0]?.installation.path).toBe(join(roots[0]!, '@happier-dev', 'cli'));
+            expect(plan.actions).toEqual([
+                expect.objectContaining({
+                    kind: 'uninstall-installation',
+                    uninstallPlan: expect.objectContaining({
+                        command: expect.objectContaining({ args: ['uninstall', '-g', '--prefix', duplicate, '@happier-dev/cli'] }),
+                    }),
+                    previewCommand: expect.stringContaining(`--prefix '${duplicate}'`),
+                }),
+                expect.objectContaining({
+                    kind: 'manual-installation-cleanup',
+                    previewCommand: expect.stringContaining(join(unbound, 'bin', 'happier')),
+                }),
+            ]);
+            const selectedInstallation = inventory.installations.find((entry) => entry.id === inventory.activeInvocation?.installationId) ?? null;
+            expect(buildCliUninstallPlan({ selectedInstallation, services: [], keepService: true }))
+                .toMatchObject({ kind: 'npm-global-installation', command: { args: ['uninstall', '-g', '--prefix', duplicate, '@happier-dev/cli'] } });
+        } finally {
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
     it('keeps the first on-path happier installation and plans direct uninstall for removable duplicates', () => {
         const inventory: HappierInstallationInventory = {
             activeInvocation: null,

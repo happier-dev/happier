@@ -42,6 +42,7 @@ export async function runUninstallSupportCommand(
         inferredUnsupportedSource: cliHappierRuntime.parseUnsupportedInstallSourceFromInstallationId(
             context.installations?.activeInvocation?.installationId ?? null,
         ),
+        inferredUnsupportedPath: context.installations?.activeInvocation?.path,
         services: context.services ?? [],
         keepService: input.keepService,
     });
@@ -78,7 +79,7 @@ export async function runUninstallSupportCommand(
                         path: plan.installation.path,
                     },
                     actions: [{
-                        command: [plan.command.cmd, ...plan.command.args].join(' '),
+                        command: plan.previewCommand,
                         reason: 'npm-global-installation',
                     }],
                 }

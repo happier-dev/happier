@@ -1,7 +1,10 @@
 import { spawnSync } from 'node:child_process';
+import { dirname } from 'node:path';
 
 import { doesCliLauncherUseInstallation } from '../../firstPartyRuntime/managedCliShimInstall.js';
+import { formatNpmGlobalCommand, resolveNpmGlobalPackageLocation } from '../../firstPartyRuntime/npmGlobalPackageLocation.js';
 import { uninstallManagedFirstPartyComponent, type UninstallManagedFirstPartyComponentResult } from '../../firstPartyRuntime/uninstallManagedFirstPartyComponent.js';
+import { resolveWindowsCommandInvocation } from '../../process/windows/resolveWindowsCommandInvocation.js';
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import {
@@ -22,7 +25,9 @@ export type CliUninstallPlan =
     | Readonly<{
         kind: 'npm-global-installation';
         installation: HappierInstallation;
+        packageRoot: string;
         command: Readonly<{ cmd: string; args: readonly string[] }>;
+        previewCommand: string;
         serviceTargets: readonly HappierService[];
     }>
     | Readonly<{
@@ -69,9 +74,9 @@ function resolveUnsupportedInstallSource(source: string | null | undefined): Uns
         : 'unknown';
 }
 
-export function resolveManualUninstallCommandForSource(source: UnsupportedInstallSource): string {
+export function resolveManualUninstallCommandForSource(source: UnsupportedInstallSource, path?: string | null): string {
     return source === 'npmGlobal'
-        ? 'npm uninstall -g @happier-dev/cli'
+        ? `Could not determine the npm prefix for ${path ? `"${path}"` : 'this installation'}. Locate the package in the tool that installed it and remove it there, or remove that entry from PATH.`
         : 'Remove the binary or checkout manually, then run `happier service list --json` to inspect leftover services.';
 }
 
@@ -90,6 +95,7 @@ function resolveMatchingDaemonServices(
 export function buildCliUninstallPlan(params: Readonly<{
     selectedInstallation: HappierInstallation | null;
     inferredUnsupportedSource?: UnsupportedInstallSource | null;
+    inferredUnsupportedPath?: string | null;
     services: readonly HappierService[];
     keepService: boolean;
 }>): CliUninstallPlan {
@@ -99,7 +105,7 @@ export function buildCliUninstallPlan(params: Readonly<{
             return {
                 kind: 'unsupported-install-source',
                 source: params.inferredUnsupportedSource,
-                manualCommands: [resolveManualUninstallCommandForSource(params.inferredUnsupportedSource)],
+                manualCommands: [resolveManualUninstallCommandForSource(params.inferredUnsupportedSource, params.inferredUnsupportedPath)],
             };
         }
         return { kind: 'active-installation-not-found' };
@@ -120,39 +126,35 @@ export function buildCliUninstallPlan(params: Readonly<{
         };
     }
 
-    if (
-        selectedInstallation.source === 'npmGlobal'
-        && (
-            selectedInstallation.packageManager?.kind === 'npmGlobal'
-            || selectedInstallation.components.includes('happier-cli')
-        )
-    ) {
-        const packageManager = selectedInstallation.packageManager ?? null;
+    if (selectedInstallation.source === 'npmGlobal') {
+        const npm = resolveNpmGlobalPackageLocation(selectedInstallation.realPath);
+        const packageManager = selectedInstallation.packageManager;
         const packageName = packageManager?.packageName
             ?? (selectedInstallation.components.includes('happier-cli') ? '@happier-dev/cli' : null);
-        if (!packageName) {
+        if (npm && npm.packageName === packageName && (
+            process.platform !== 'win32' || packageManager?.kind === 'npmGlobal'
+            || (selectedInstallation.onPath
+                && normalizeHappierRuntimePath(dirname(selectedInstallation.path)).toLowerCase()
+                    === normalizeHappierRuntimePath(npm.prefix).toLowerCase())
+        )) {
+            const cmd = packageManager?.executablePath || 'npm';
+            const args = ['uninstall', '-g', '--prefix', npm.prefix, npm.packageName];
             return {
-                kind: 'unsupported-install-source',
-                source: 'npmGlobal',
-                manualCommands: [resolveManualUninstallCommandForSource('npmGlobal')],
+                kind: 'npm-global-installation',
+                installation: selectedInstallation,
+                packageRoot: npm.packageRoot,
+                command: { cmd, args },
+                previewCommand: formatNpmGlobalCommand(cmd, args),
+                serviceTargets,
             };
         }
-        return {
-            kind: 'npm-global-installation',
-            installation: selectedInstallation,
-            command: {
-                cmd: packageManager?.executablePath || 'npm',
-                args: ['uninstall', '-g', packageName],
-            },
-            serviceTargets,
-        };
     }
 
     const unsupportedSource = resolveUnsupportedInstallSource(selectedInstallation.source);
     return {
         kind: 'unsupported-install-source',
         source: unsupportedSource,
-        manualCommands: [resolveManualUninstallCommandForSource(unsupportedSource)],
+        manualCommands: [resolveManualUninstallCommandForSource(unsupportedSource, unsupportedSource === 'npmGlobal' ? selectedInstallation.path : null)],
     };
 }
 
@@ -170,10 +172,13 @@ async function uninstallServiceTargets(serviceTargets: readonly HappierService[]
 }
 
 function runCommand(input: Readonly<{ cmd: string; args: readonly string[]; processEnv?: NodeJS.ProcessEnv }>): void {
-    const result = spawnSync(input.cmd, [...input.args], {
+    const env = input.processEnv ?? process.env;
+    const invocation = resolveWindowsCommandInvocation({ command: input.cmd, args: [...input.args], env });
+    const result = spawnSync(invocation.command, invocation.args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        env: input.processEnv ?? process.env,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+        env,
         encoding: 'utf8',
     });
     if (result.error) {
@@ -211,13 +216,13 @@ export async function applyCliUninstallPlan(params: Readonly<{
         processEnv: params.processEnv,
     });
     return {
-        removedPaths: [params.plan.installation.path],
+        removedPaths: [params.plan.packageRoot],
         serviceTargets: params.plan.serviceTargets.map((service) => ({
             id: service.id,
             label: service.label,
         })),
         actions: [{
-            command: [params.plan.command.cmd, ...params.plan.command.args].join(' '),
+            command: params.plan.previewCommand,
             reason: 'npm-global-installation',
         }],
     };

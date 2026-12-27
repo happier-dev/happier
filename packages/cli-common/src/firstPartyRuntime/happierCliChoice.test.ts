@@ -168,8 +168,8 @@ posixOnly('a happier this app did not install (R12)', () => {
         expect(describeHappierCliOrigin(join(prefix, 'bin', 'happier'))).toEqual({
             kind: 'npm',
             packageName: '@happier-dev/cli',
-            removalCommand: 'npm uninstall -g @happier-dev/cli',
-            updateCommand: 'npm install -g @happier-dev/cli@latest',
+            removalCommand: `npm uninstall -g --prefix ${prefix} @happier-dev/cli`,
+            updateCommand: `npm install -g --prefix ${prefix} @happier-dev/cli@latest`,
         });
     });
 
@@ -188,7 +188,7 @@ posixOnly('a happier this app did not install (R12)', () => {
         expect(describeHappierCliOrigin(join(npmDir, 'happier.cmd'))).toMatchObject({
             kind: 'npm',
             packageName: '@happier-dev/cli',
-            removalCommand: 'npm uninstall -g @happier-dev/cli',
+            removalCommand: `npm uninstall -g --prefix ${npmDir} @happier-dev/cli`,
         });
     });
 

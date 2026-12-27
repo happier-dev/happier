@@ -67,6 +67,7 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
         inferredUnsupportedSource: parseUnsupportedInstallSourceFromInstallationId(
             installations.activeInvocation?.installationId ?? null,
         ),
+        inferredUnsupportedPath: installations.activeInvocation?.path,
         services: servicesInventory.services,
         keepService: flags.keepService,
     });
@@ -81,7 +82,7 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
             });
             return;
         }
-        throw new Error(`Automatic uninstall is only supported for managed Happier CLI installs. Try: ${plan.manualCommands[0]}`);
+        throw new Error(plan.manualCommands[0]);
     }
 
     if (plan.kind === 'active-installation-not-found') {
@@ -112,7 +113,7 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
                 })),
                 ...(plan.kind === 'npm-global-installation' ? {
                     actions: [{
-                        command: [plan.command.cmd, ...plan.command.args].join(' '),
+                        command: plan.previewCommand,
                         reason: 'npm-global-installation',
                     }],
                 } : {}),
@@ -167,5 +168,7 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
         return;
     }
 
-    process.stdout.write(`${ok('Happier CLI uninstalled.')}\n`);
+    process.stdout.write(`${ok(plan.kind === 'npm-global-installation'
+        ? `Happier CLI uninstalled from ${result.removedPaths[0]}.`
+        : 'Happier CLI uninstalled.')}\n`);
 }

@@ -76,9 +76,9 @@ naming that CLI's version and path:
 
 - **Let Happier manage it** — the app installs its own CLI, puts it first on your `PATH` for new
   terminals, and moves its service to it. Your old copy is left in place; **This computer → Command line** in Settings shows the command that removes it (for example
-  `npm uninstall -g @happier-dev/cli` or `brew uninstall <formula>`). The app never runs it for you.
+  `npm uninstall -g --prefix /path/to/npm-prefix @happier-dev/cli` or `brew uninstall <formula>`). The app never runs it for you.
 - **Keep my own** — the app installs nothing and adds nothing to your `PATH`; the app, its service and your terminal all use your CLI. Updating it stays with you (for example
-  `npm install -g @happier-dev/cli@latest`). If it is too old for desktop setup, the app says so and
+  `npm install -g --prefix /path/to/npm-prefix @happier-dev/cli@latest`). If it is too old for desktop setup, the app says so and
   names that command instead of replacing it.
 
 The answer applies to every Happier app on this computer. Change it any time in Settings › This

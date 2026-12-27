@@ -197,7 +197,7 @@ describe('runUninstallSupportCommand', () => {
                 path: '/opt/homebrew/lib/node_modules/@happier-dev/cli',
             },
             actions: [
-                { command: '/opt/homebrew/bin/npm uninstall -g @happier-dev/cli', reason: 'npm-global-installation' },
+                { command: '/opt/homebrew/bin/npm uninstall -g --prefix /opt/homebrew @happier-dev/cli', reason: 'npm-global-installation' },
             ],
         });
     });
@@ -238,7 +238,7 @@ describe('runUninstallSupportCommand', () => {
             executed: true,
             removedPaths: ['/opt/homebrew/lib/node_modules/@happier-dev/cli'],
             actions: [
-                { command: '/opt/homebrew/bin/npm uninstall -g @happier-dev/cli', reason: 'npm-global-installation' },
+                { command: '/opt/homebrew/bin/npm uninstall -g --prefix /opt/homebrew @happier-dev/cli', reason: 'npm-global-installation' },
             ],
         });
         expect(applyCliUninstallPlanMock).toHaveBeenCalledTimes(1);

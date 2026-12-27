@@ -17,7 +17,8 @@ import { FIRST_PARTY_COMPONENT_IDS, type FirstPartyComponentId } from '../../fir
 import { resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/installLayout.js';
 import { resolveRelayRuntimeDefaults } from '../../firstPartyRuntime/relayRuntime.js';
 import { resolveInstalledFirstPartyComponentPaths } from '../../firstPartyRuntime/resolveInstalledComponentPaths.js';
-import { resolveWindowsCommandOnPath } from '../../process/windows/resolveWindowsCommandInvocation.js';
+import { resolveWindowsNpmShimTarget } from '../../firstPartyRuntime/npmGlobalPackageLocation.js';
+import { resolveWindowsCommandInvocation, resolveWindowsCommandOnPath } from '../../process/windows/resolveWindowsCommandInvocation.js';
 import type { HappierActiveInvocation, HappierInstallation, HappierInstallationInventory, HappierInstallationSource } from '../types.js';
 import { isHappierRuntimePathWithinRoot, normalizeHappierRuntimePath } from '../runtimePathMatching.js';
 
@@ -319,17 +320,11 @@ async function discoverSelfHostInstallationEntries(params: Readonly<{
 }
 
 function resolveCommandPathsOnPath(command: string, processEnv: NodeJS.ProcessEnv): string[] {
-  const pathEnv = String(processEnv.PATH ?? '');
-  const dirs = pathEnv.split(delimiter).map((value) => value.trim()).filter(Boolean);
   const isWindows = process.platform === 'win32';
+  const dirs = String(processEnv.PATH ?? (isWindows ? processEnv.Path : '') ?? '')
+    .split(delimiter).map((value) => value.trim()).filter(Boolean);
   const extensions = isWindows
-    ? Array.from(new Set([
-      '',
-      ...String(processEnv.PATHEXT ?? (processEnv as NodeJS.ProcessEnv & { Pathext?: string }).Pathext ?? '')
-        .split(';')
-        .map((value) => value.trim())
-        .filter(Boolean),
-    ]))
+    ? (processEnv.PATHEXT ?? processEnv.Pathext ?? '.EXE;.CMD;.BAT;.COM').split(';').map((value) => value.trim()).filter(Boolean)
     : [''];
   const seen = new Set<string>();
   const matches: string[] = [];
@@ -358,16 +353,17 @@ function resolveCommandPathsOnPath(command: string, processEnv: NodeJS.ProcessEn
   return matches;
 }
 
-function defaultCommandRunner(input: Readonly<{ cmd: string; args: readonly string[] }>): string | null {
+function defaultCommandRunner(input: Readonly<{ cmd: string; args: readonly string[] }>, env: NodeJS.ProcessEnv): string | null {
   try {
-    const result = spawnSync(input.cmd, [...input.args], {
+    const invocation = resolveWindowsCommandInvocation({ command: input.cmd, args: [...input.args], env });
+    const result = spawnSync(invocation.command, invocation.args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
-      env: process.env,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      env,
       encoding: 'utf8',
     });
-    const output = `${String(result.stdout ?? '')}${String(result.stderr ?? '')}`.trim();
-    return output || null;
+    return result.status === 0 ? result.stdout.trim() || null : null;
   } catch {
     return null;
   }
@@ -386,8 +382,10 @@ async function discoverNpmInstallationEntries(params: Readonly<{
   fsApi: DiscoverFs;
   commands?: DiscoverCommandRunner;
 }>): Promise<HappierInstallation[]> {
-  const runner = params.commands?.run ?? defaultCommandRunner;
-  const npmExecutable = resolveCommandPathsOnPath('npm', params.processEnv)[0];
+  const runner = params.commands?.run ?? ((input) => defaultCommandRunner(input, params.processEnv));
+  const npmExecutable = process.platform === 'win32'
+    ? resolveWindowsCommandOnPath('npm', params.processEnv)
+    : resolveCommandPathsOnPath('npm', params.processEnv)[0];
   if (!npmExecutable && params.commands?.run === undefined) {
     return [];
   }
@@ -441,6 +439,18 @@ async function discoverNpmInstallationEntries(params: Readonly<{
     });
   }
   return entries;
+}
+
+async function resolveInstallationRealPath(command: string, fsApi: DiscoverFs): Promise<string | null> {
+  if (process.platform === 'win32' && /\.(?:cmd|ps1)$/iu.test(command)) {
+    const script = await readTrimmedText(command, fsApi);
+    const target = script && resolveWindowsNpmShimTarget(command, script);
+    if (target) {
+      const realTarget = await resolveRealPathSafe(target, fsApi);
+      if (realTarget) return realTarget;
+    }
+  }
+  return resolveRealPathSafe(command, fsApi);
 }
 
 async function findNearestPackageVersion(startPath: string, fsApi: DiscoverFs): Promise<string | null> {
@@ -537,7 +547,7 @@ async function discoverPathInstallationEntries(params: Readonly<{
     candidates,
     DISCOVERY_PROBE_CONCURRENCY,
     async ({ commandName, commandPath, pathOrder }): Promise<HappierInstallation> => {
-      const realPath = await resolveRealPathSafe(commandPath, params.fsApi);
+      const realPath = await resolveInstallationRealPath(commandPath, params.fsApi);
       const classified = classifyPathInstallation({
         commandName,
         commandPath,
@@ -614,7 +624,7 @@ async function buildActiveInvocation(params: Readonly<{
   }
 
   if (invokedPath) {
-    const invokedRealPath = await resolveRealPathSafe(invokedPath, params.fsApi);
+    const invokedRealPath = await resolveInstallationRealPath(invokedPath, params.fsApi);
     const directMatches = params.installations.filter((entry) => {
       const candidates = [entry.path, entry.realPath].filter((value): value is string => Boolean(value));
       return candidates.includes(invokedPath)

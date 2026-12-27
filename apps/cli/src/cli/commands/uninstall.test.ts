@@ -15,10 +15,10 @@ const {
   applyCliUninstallPlanMock: vi.fn<typeof import('@happier-dev/cli-common/happierRuntime').applyCliUninstallPlan>(async ({ plan }) => (
     plan.kind === 'npm-global-installation'
       ? {
-          removedPaths: [plan.installation.path],
+          removedPaths: [plan.packageRoot],
           serviceTargets: [],
           actions: [{
-            command: [plan.command.cmd, ...plan.command.args].join(' '),
+            command: plan.previewCommand,
             reason: 'npm-global-installation',
           }],
         }
@@ -264,7 +264,7 @@ describe('happier uninstall', () => {
     applyCliUninstallPlanMock.mockImplementationOnce(applyCliUninstallPlan);
     const directory = mkdtempSync(join(tmpdir(), 'happier-uninstall-failure-'));
     const missingExecutable = join(directory, 'missing-package-manager');
-    const installationPath = join(directory, 'node_modules', '@happier-dev', 'cli');
+    const installationPath = join(directory, ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules', '@happier-dev', 'cli');
     const id = `npmGlobal:${installationPath}`;
     discoverHappierInstallationsMock.mockResolvedValue({
       activeInvocation: { installationId: id },
@@ -272,6 +272,7 @@ describe('happier uninstall', () => {
         id,
         source: 'npmGlobal',
         path: installationPath,
+        realPath: installationPath,
         packageManager: { kind: 'npmGlobal', executablePath: missingExecutable, packageName: '@happier-dev/cli' },
       }],
     });
@@ -341,7 +342,7 @@ describe('happier uninstall', () => {
         removedPaths: ['/opt/homebrew/lib/node_modules/@happier-dev/cli'],
         serviceTargets: [],
         actions: [
-          { command: '/opt/homebrew/bin/npm uninstall -g @happier-dev/cli', reason: 'npm-global-installation' },
+          { command: '/opt/homebrew/bin/npm uninstall -g --prefix /opt/homebrew @happier-dev/cli', reason: 'npm-global-installation' },
         ],
       });
       expect(applyCliUninstallPlanMock).toHaveBeenCalledTimes(1);
@@ -357,7 +358,7 @@ describe('happier uninstall', () => {
       const { applyCliUninstallPlan } = await vi.importActual<typeof import('@happier-dev/cli-common/happierRuntime')>('@happier-dev/cli-common/happierRuntime');
       applyCliUninstallPlanMock.mockImplementationOnce(applyCliUninstallPlan);
       const directory = mkdtempSync(join(tmpdir(), 'happier-uninstall-service-'));
-      const installationPath = join(directory, 'package');
+      const installationPath = join(directory, 'lib', 'node_modules', '@happier-dev', 'cli');
       const packageManager = join(directory, 'package-manager');
       const label = 'happier-daemon.stable.cloud';
       const definitionPath = join(directory, `${label}.service`);
@@ -367,10 +368,10 @@ describe('happier uninstall', () => {
       const previousHome = process.env.HOME;
       const output = captureStdoutJsonOutput();
       try {
-        mkdirSync(installationPath);
+        mkdirSync(installationPath, { recursive: true });
         writeFileSync(definitionPath, '[Service]\n');
         writeFileSync(join(directory, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-        writeFileSync(packageManager, '#!/bin/sh\nexec /bin/rmdir "${0%/*}/package"\n', { mode: 0o755 });
+        writeFileSync(packageManager, '#!/bin/sh\n[ "$1 $2 $3 $5" = "uninstall -g --prefix @happier-dev/cli" ] || exit 1\nexec /bin/rmdir "$4/lib/node_modules/@happier-dev/cli"\n', { mode: 0o755 });
         process.env.PATH = directory;
         process.env.HOME = directory;
         discoverHappierInstallationsMock.mockResolvedValue({
@@ -379,6 +380,7 @@ describe('happier uninstall', () => {
             id,
             source: 'npmGlobal',
             path: installationPath,
+            realPath: installationPath,
             packageManager: { kind: 'npmGlobal', executablePath: packageManager, packageName: '@happier-dev/cli' },
           }],
         });
