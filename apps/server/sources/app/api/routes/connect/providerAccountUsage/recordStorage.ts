@@ -146,17 +146,15 @@ async function retainParsedProviderAccountUsageHistory(
     const observedAt = new Date(parsed.fetchedAt);
     // The accepted current-record CAS serializes equal-clock checks. A new
     // clock is its own measured point; reset recovery addresses exact rows.
+    // Opaque history IDs order pagination, while the CAS predecessor owns
+    // accepted material at this quota clock.
+    const accepted = previous?.fetchedAt === parsed.fetchedAt ? previous : undefined;
     const sameClock = await client.providerAccountUsageHistory.findFirst({
         where: { accountId: parsed.accountId, recordId: parsed.recordId, observedAt },
         orderBy: { id: "desc" },
-        select: { payload: true },
+        select: { id: true, payload: accepted === undefined },
     });
-    if (sameClock) {
-        // Opaque history IDs order pagination, while the CAS predecessor owns
-        // accepted material at this quota clock.
-        const accepted = previous && previous.fetchedAt === parsed.fetchedAt ? previous : parseHistoryRecord(sameClock.payload);
-        if (sameProviderAccountUsageHistoryMaterial(parsed, accepted)) return false;
-    }
+    if (sameClock && sameProviderAccountUsageHistoryMaterial(parsed, accepted ?? parseHistoryRecord(sameClock.payload))) return false;
     // The released quota route reads compatibility envelopes from the current record.
     // Exact history serves the original provider observation and uses its fingerprint for coalescing.
     const {
