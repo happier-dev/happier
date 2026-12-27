@@ -2219,7 +2219,8 @@ describe('Session access HTTP adapter', () => {
     expect(sessionQueries).toEqual([{ accessProjectionVersion: '1' }]);
   });
 
-  it.each(['add', 'refused-add', 'failed-withdrawal'] as const)('reports the Session access effect and share statement for %s', async scenario => {
+  it.each(['add', 'refused-add', 'failed-withdrawal', 'failed-context-cleanup', 'refused-withdrawal'] as const)(
+    'settles the Session access change and reports share statement failures for %s', async scenario => {
     const { encrypt, decrypt, encodeBase64: encode, decodeBase64: decode, getRandomBytes } = await import('./encryption');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
     const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
@@ -2233,7 +2234,7 @@ describe('Session access HTTP adapter', () => {
     app.get('/v2/sessions/session-team', async () => ({ session: { id: 'session-team', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
       encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadataVersion: 1, share: null, agentState: null, agentStateVersion: 0,
       metadata: encode(encrypt(sessionKey, 'dataKey', { v: 1,
-        ...(scenario === 'failed-withdrawal' ? { teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['recipient'] } } : {}) })),
+        ...(scenario !== 'add' && scenario !== 'refused-add' ? { teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['recipient'] } } : {}) })),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }),
       dataEncryptionKey: encode(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes })) } }));
     app.get('/v1/account/encryption/currentness', async () => ({
@@ -2246,34 +2247,49 @@ describe('Session access HTTP adapter', () => {
     });
     app.post('/v2/sessions/access-context/set', async () => {
       effects.push('context');
-      return { changed: true, primaryTeamId: 'team-1' };
+      return { changed: true, primaryTeamId: scenario === 'failed-context-cleanup' ? null : 'team-1' };
     });
-    app.post('/v2/sessions/access-grants/list', async () => ({ ...ownerSessionAccessGrants(), primaryTeamId: 'team-1' }));
+    app.post('/v2/sessions/access-grants/list', async () => ({
+      ...ownerSessionAccessGrants(), primaryTeamId: scenario === 'failed-context-cleanup' ? null : 'team-1',
+    }));
     const subject = { kind: 'account' as const, accountId: 'recipient' };
-    app.post('/v2/sessions/access-grants/remove', async () => {
+    app.post('/v2/sessions/access-grants/remove', async (_request, reply) => {
       effects.push('remove');
+      if (scenario === 'refused-withdrawal') return reply.code(403).send({ error: 'session_access_forbidden' });
       return { changed: true, subject };
     });
     const deps = createAccountServerActionDeps({ token: 'bound-home-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test',
       credentials: { token: 'bound-home-token', encryption: { type: 'dataKey', publicKey: holder.publicKey, machineKey: holder.secretKey } } });
-    const result = await deps.sessionAccessAction!({
-      ...(scenario === 'failed-withdrawal'
-        ? { actionId: 'session.access.grant.remove' as const, input: { sessionId: 'session-team', subject } }
-        : { actionId: 'session.access.context.set' as const, input: { sessionId: 'session-team', primaryTeamId: 'team-1' } }),
-      context: { surface: 'cli', serverId: 'home' },
-    });
-    if (scenario === 'refused-add') {
-      expect(result).toMatchObject({ ok: false, errorCode: 'metadata_privacy_upgrade_required' });
-      expect(effects).toEqual(['statement']);
+    const recordActionOutputDiagnostic = vi.fn();
+    const executor = createActionExecutor({
+      ...deps, recordActionOutputDiagnostic,
+    } as Parameters<typeof createActionExecutor>[0]);
+    const context = { surface: 'cli', serverId: 'home', authority: 'present_user', bypassApprovals: true } as const;
+    const result = scenario === 'failed-withdrawal' || scenario === 'refused-withdrawal'
+      ? await executor.execute('session.access.grant.remove', { sessionId: 'session-team', subject }, context)
+      : await executor.execute('session.access.context.set', {
+        sessionId: 'session-team', primaryTeamId: scenario === 'failed-context-cleanup' ? null : 'team-1',
+      }, context);
+
+    if (scenario === 'refused-add' || scenario === 'refused-withdrawal') {
+      expect(result).toMatchObject({
+        ok: false, errorCode: scenario === 'refused-add' ? 'metadata_privacy_upgrade_required' : 'session_access_forbidden',
+      });
+      expect(effects).toEqual(scenario === 'refused-add' ? ['statement'] : ['remove']);
       return;
     }
-    if (scenario === 'failed-withdrawal') {
-      expect(result).toMatchObject({ changed: true, subject,
-        postWriteFailure: { ok: false, errorCode: 'metadata_privacy_upgrade_required' } });
-      expect(effects).toEqual(['remove', 'statement']);
+    if (scenario === 'failed-withdrawal' || scenario === 'failed-context-cleanup') {
+      expect(result).toEqual({
+        ok: true, result: scenario === 'failed-withdrawal' ? { changed: true, subject } : { changed: true, primaryTeamId: null },
+      });
+      expect(effects).toEqual([scenario === 'failed-withdrawal' ? 'remove' : 'context', 'statement']);
+      expect(recordActionOutputDiagnostic).toHaveBeenCalledWith(expect.objectContaining({
+        phase: 'session.access.share_statement',
+        failureCause: expect.objectContaining({ errorCode: 'metadata_privacy_upgrade_required' }),
+      }));
       return;
     }
-    expect(result).toEqual({ changed: true, primaryTeamId: 'team-1' });
+    expect(result).toEqual({ ok: true, result: { changed: true, primaryTeamId: 'team-1' } });
     expect(effects).toEqual(['statement', 'context']);
     expect(decrypt(sessionKey, 'dataKey', decode(sealedShared))).toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team-1'] } });
   });

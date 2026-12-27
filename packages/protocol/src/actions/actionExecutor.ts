@@ -8226,7 +8226,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
         const failure = readActionFailureEnvelope(result);
-        return failure ?? { ok: true, result };
+        return failure ?? carryActionFailureDiagnostic({ ok: true, result }, result);
       }
 
       // One branch for Home governance and Teams. Both are decided by the same

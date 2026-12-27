@@ -132,6 +132,7 @@ import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccou
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
+import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
 export type AccountServerActionDeps = Pick<
   ActionExecutorDeps,
@@ -2588,7 +2589,9 @@ export function createAccountServerActionDeps(input: Readonly<{
           } catch (error) {
             const errorCode = signal?.aborted || axios.isCancel(error) ? 'cancelled'
               : error instanceof SessionAccessGrantEnvelopeHostError ? error.code : 'session_metadata_update_failed';
-            return { ...result as object, postWriteFailure: { ok: false, errorCode, error: 'The sealed Session share record could not be updated.' } };
+            return withActionFailureCauseDiagnostic(result as object,
+              { ok: false, errorCode, error: 'The sealed Session share record could not be updated.' },
+              'session.access.share_statement');
           }
         }
         return result;
