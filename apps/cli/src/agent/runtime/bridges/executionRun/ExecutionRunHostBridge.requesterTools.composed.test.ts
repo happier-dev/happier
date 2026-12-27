@@ -37,6 +37,8 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { registerOwnPresets } from './testkit/presetHome';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 
 const accountChanges = [
   ['settings.set', { anchor: 'session.composer.inactiveResume', value: false }],
@@ -165,6 +167,66 @@ const serveRunAgents = (fixture: Fixture, work: (tools: Client, opened: AgentSes
   });
   return failures;
 };
+
+it('gives both ways of starting a Crew subagent the tools its Preset or custom row chose', async () => {
+  const presetId = 'crew-tools';
+  const capabilitySelection = { mcp: { v: 1 as const, managedServersEnabled: true,
+    forceIncludeServerIds: ['crew_on'], forceExcludeServerIds: ['crew_off'] } };
+  const crew = applySessionCrewRowEditV1(applySessionCrewRowEditV1({}, 'admitted-session', { kind: 'upsert', row: {
+    rowId: 'preset', as: 'subagent', label: 'Preset', job: 'Check the tools.',
+    setup: { kind: 'preset', presetId, presetName: 'Crew tools' },
+  } }), 'admitted-session', { kind: 'upsert', row: {
+    rowId: 'custom', as: 'subagent', label: 'Custom', job: 'Check the tools.',
+    setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({ capabilitySelection }) },
+  } });
+  const catalog = McpServerCatalogV1Schema.parse({ v: 1,
+    servers: ['crew_on', 'crew_off'].map(id => ({
+      id, name: id, transport: 'http', remote: { url: `https://${id.replace('_', '-')}.example.test/mcp`, headers: {} },
+      env: {}, createdAt: 1, updatedAt: 1,
+    })),
+    bindings: [{ id: 'default-tool', serverId: 'crew_off', enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }],
+  });
+  await withAdmittedSessionRun({ resume: true, tools: accountTools,
+    parentMetadata: { ...crew, machineId: 'admitted-machine' },
+    registerHomeRoutes(home, owner) {
+      registerHomeRoutes(home, owner);
+      registerOwnPresets(presetId, 'CREW_TEST_VALUE', capabilitySelection)(home);
+      home.addHook('preValidation', async (request, reply) => {
+        if (request.url === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
+          return reply.send({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } });
+        }
+      });
+    },
+    registerArtifactHome(home, { accountId }) { registerPlainArtifactRoutes(home, accountId); },
+    async run(fixture) {
+      const parent = await openSessionAgent(fixture, 'alice');
+      const backendTarget = { kind: 'agent', identity: fixture.agentIdentity } as const;
+      const runInput = { intent: 'delegate', backendTarget, permissionMode: 'yolo',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', instructions: 'Check the tools.' };
+      const delegateInput = { backendTargetKeys: [buildBackendTargetKeyV2(backendTarget)],
+        instructions: runInput.instructions, permissionMode: runInput.permissionMode };
+      const opened: string[][] = [];
+      const failures = serveRunAgents(fixture, async (_tools, request) => {
+        opened.push(Object.keys(request.mcpServers ?? {}).filter(name => name === 'crew_on' || name === 'crew_off'));
+      });
+      const cases = [
+        ['execution.run.start', runInput, ['crew_off']],
+        ...['preset', 'custom'].flatMap(crewRowId => [
+          ['execution.run.start', { ...runInput, crewRowId }, ['crew_on']],
+          ['subagents.delegate.start', { ...delegateInput, crewRowId }, ['crew_on']],
+        ] as const),
+      ] as const;
+      try {
+        for (const [index, [actionId, input, expected]] of cases.entries()) {
+          const started = await call(parent.client, actionId, input);
+          expect(started, `${actionId} ${JSON.stringify(input)}: ${started.text}`).toMatchObject({ isError: false });
+          await vi.waitFor(() => expect([failures, opened.length]).toEqual([[], index + 1]), { timeout: 10_000 });
+          expect.soft(opened[index], `${actionId} ${JSON.stringify(input)}`).toEqual(expected);
+        }
+      } finally { await parent.close(); }
+    },
+  });
+}, 120_000);
 
 it.each([
   { sender: 'a guest', accountId: 'guest', refused: true },

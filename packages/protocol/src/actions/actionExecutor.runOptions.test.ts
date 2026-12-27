@@ -148,10 +148,10 @@ const RUN_START_BASE = {
 
 function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' | 'yolo'; crewId?: string; model?: false;
   connectedAccounts?: unknown; approvalProfileId?: string; effort?: string; workspaceWrites?: 'allow' | 'deny';
-  secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>) {
+  secret?: 'personal' | 'stored' | 'deleted' | 'unbound'; capabilitySelection?: unknown }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
-      const { agentTargetKey, permission, crewId, model, connectedAccounts, approvalProfileId, effort, workspaceWrites, secret } = fields();
+      const { agentTargetKey, permission, crewId, model, connectedAccounts, approvalProfileId, effort, workspaceWrites, secret, capabilitySelection } = fields();
       const record = ProfileRecordV1Schema.parse({
         v: 1, id: presetId, enabled: true, promptStack: [],
         secretBindings: secret && secret !== 'unbound' ? { DEPLOY_KEY: secret === 'personal' ? 'saved-key' : formatSharedSavedSecretRefV1(secret) } : {},
@@ -160,6 +160,7 @@ function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ ag
           ...(crewId ? { startsAs: { kind: 'crew', crewId } } : {}),
           ...(connectedAccounts ? { connectedAccounts } : {}),
           ...(approvalProfileId ? { approvalProfileId } : {}),
+          ...(capabilitySelection ? { capabilitySelection } : {}),
           ...(effort || workspaceWrites ? { configuration: { model: { value: null, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 },
             permissionIntent: { value: null, updatedAtMs: 1 }, ...workspaceWrites && { workspaceWrites },
             options: effort ? { reasoning_effort: { value: effort, updatedAtMs: 1 } } : {} } } : {}),
@@ -389,16 +390,20 @@ it.each([
 ] as const)('$actionId keeps the Preset\'s read-only choice unless the caller names one ($named, Workflow $workflow)', async testCase => {
   const { actionId, named, expected } = testCase;
   const presetId = 'read-only-preset';
+  const capabilitySelection = { mcp: { v: 1, managedServersEnabled: true,
+    forceIncludeServerIds: ['preset-on'], forceExcludeServerIds: ['preset-off'] } };
+  const explicitCapabilities = named ? { mcp: { ...capabilitySelection.mcp,
+    forceIncludeServerIds: ['preset-off'], forceExcludeServerIds: ['preset-on'] } } : undefined;
   let presetReads = 0;
   const deps = createDeps({ profileActionExecute: createRunPresetActionPort(presetId, () => {
     presetReads++;
-    return { agentTargetKey: START_TARGET_KEY, permission: 'read-only' };
+    return { agentTargetKey: START_TARGET_KEY, permission: 'read-only', capabilitySelection };
   }) });
   const executor = createActionExecutor(deps);
   const account = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' };
   const result = await executor.execute(actionId, {
     sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], launchProfileId: presetId, instructions: 'Do the work',
-    ...(named ? { permissionMode: named } : {}),
+    ...(named ? { permissionMode: named, capabilitySelection: explicitCapabilities } : {}),
   }, 'workflow' in testCase
     ? { ...account, surface: 'agent', authority: 'account_automation', defaultSessionId: 's1', callerPermissionMode: 'yolo',
       actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' } },
@@ -407,6 +412,7 @@ it.each([
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
   expect(vi.mocked(deps.executionRunStart!).mock.calls.map(call => call[1])).toMatchObject([{
     launchProfileId: presetId, permissionMode: expected, modelSelection: { modelId: 'preset-model' },
+    capabilitySelection: explicitCapabilities ?? capabilitySelection,
   }]);
   expect(presetReads).toBe(1);
 });

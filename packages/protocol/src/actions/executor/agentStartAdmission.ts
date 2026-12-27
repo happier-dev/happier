@@ -508,8 +508,8 @@ export async function openCrewRunStartV1(
         ...(credentials === undefined ? {} : { connectedServices: credentials }),
         ...(config ? { sessionConfigOptionOverrides: config } : {}),
         ...(selection.workspaceWrites ? { workspaceWrites: selection.workspaceWrites } : {}),
+        ...(fields.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
         ...(preset && actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? {
-            ...(fields.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
             ...(input.codingPromptBehaviorOverrides === undefined && fields.codingPromptBehaviorOverrides
                 ? { codingPromptBehaviorOverrides: fields.codingPromptBehaviorOverrides } : {}),
         } : {}),

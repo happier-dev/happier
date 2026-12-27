@@ -275,6 +275,7 @@ async function prepareIntentRunPresetV1(intent: 'delegate' | 'voice_agent', inpu
     ...(selected.connectedServices ? { connectedServices: selected.connectedServices } : {}),
     ...selected.secrets,
     ...selected.options,
+    ...(fields?.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
     ...(fields?.approvalProfileId !== undefined ? { approvalProfileId: fields.approvalProfileId } : {}),
   } };
 }

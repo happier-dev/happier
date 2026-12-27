@@ -165,6 +165,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
             approvalProfileId: _approvalProfileId,
             ...runIntentInput
           } = data;
+          const { capabilitySelection, ...delegateIntentInput } = runIntentInput;
           const display = actionId === 'subagents.delegate.start' ? data.display : undefined;
           const results = await fanoutStarts({
             keys: startKeys,
@@ -189,6 +190,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   ...(display !== undefined ? { display } : {}),
                   ...(data.childSelection !== undefined ? { childSelection: data.childSelection } : {}),
                   ...(data.modelSelection !== undefined ? { modelSelection: data.modelSelection } : {}),
+                  ...(intent !== 'plan' && capabilitySelection !== undefined ? { capabilitySelection } : {}),
                   ...(intent === 'voice_agent' && typeof data.chatModelId === 'string' ? { chatModelId: data.chatModelId } : {}),
                   ...(intent === 'voice_agent' && typeof data.commitModelId === 'string' ? { commitModelId: data.commitModelId } : {}),
                   permissionMode,
@@ -233,7 +235,8 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                     ? intent === 'voice_agent'
                       // Voice owns a closed two-role input; generic launch fields are not its intent data.
                       ? (data.intentInput !== undefined ? { intentInput: data.intentInput } : {})
-                      : { intentInput: { ...runIntentInput, ...(backendTargetKey === undefined ? {} : { backendTargetKey }) } }
+                      : { intentInput: { ...(intent === 'plan' ? runIntentInput : delegateIntentInput),
+                        ...(backendTargetKey === undefined ? {} : { backendTargetKey }) } }
                     : {}),
                 },
                 { ...executionRunDispatchOpts, ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,
