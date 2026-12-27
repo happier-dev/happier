@@ -13,6 +13,7 @@ import {
     adoptHomeProfile,
     defaultHomeNameForAddress,
     findServerProfileAwaitingIdentity,
+    HomeProfileAdoptionConflictError,
     isActiveServerSelectionExplicit,
     resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
@@ -88,7 +89,14 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
     const prepared = await prepareHomeAtAddress(input);
     if (prepared.kind !== 'prepared') return prepared;
     // Once the certificate is saved, its Home is settled even if the caller has left.
-    return { kind: 'connected', profile: await prepared.save(input.certificateAttempt ? undefined : input.signal) };
+    try {
+        return { kind: 'connected', profile: await prepared.save(input.certificateAttempt ? undefined : input.signal) };
+    } catch (error) {
+        if (error instanceof HomeProfileAdoptionConflictError && error.code === 'identity_mismatch') {
+            return { kind: 'identity_mismatch', home: error.home ?? defaultHomeNameForAddress(input.serverUrl) };
+        }
+        throw error;
+    }
 }
 
 /** The same checks and questions for a caller whose person hasn't chosen the Home yet: nothing is saved until `save`. */

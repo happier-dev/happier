@@ -2270,13 +2270,13 @@ export type HomeConnectionDescriptorReconciliationResult =
         profile: ServerProfile | null;
     }>;
 
-export type HomeProfileAdoptionConflictCode = 'equal_revision_conflict' | 'address_selection_mismatch';
+export type HomeProfileAdoptionConflictCode = 'equal_revision_conflict' | 'address_selection_mismatch' | 'identity_mismatch';
 
 export class HomeProfileAdoptionConflictError extends Error {
     readonly code: HomeProfileAdoptionConflictCode;
 
-    constructor(code: HomeProfileAdoptionConflictCode) {
-        super('Home profile adoption conflicts with the persisted Home');
+    constructor(code: HomeProfileAdoptionConflictCode, readonly home?: string) {
+        super(code === 'identity_mismatch' ? 'Home identity conflicts with URL' : 'Home profile adoption conflicts with the persisted Home');
         this.name = 'HomeProfileAdoptionConflictError';
         this.code = code;
     }
@@ -2478,10 +2478,11 @@ function resolveHomeProfileAdoption(
     const byUrlProfiles = findProfilesByEquivalentUrl(state.servers, normalizeUrl(descriptor.canonicalServerUrl ?? url));
     const byUrl = byUrlProfiles[0] ?? null;
     if (identity && byIdentity.length > 1) throw new Error('Ambiguous Home identity');
-    if (identity && byUrlProfiles.some((profile) => (
+    const conflictingProfile = identity ? byUrlProfiles.find((profile) => (
         (profile.serverIdentityId && profile.serverIdentityId !== identity)
         || (byIdentity.length === 1 && profile.id !== byIdentity[0]!.id)
-    ))) throw new Error('Home identity conflicts with URL');
+    )) : undefined;
+    if (conflictingProfile) throw new HomeProfileAdoptionConflictError('identity_mismatch', conflictingProfile.name);
     const existing = byIdentity[0] ?? byUrl;
     // An authenticated refresh of the same Home is not a new selection. A new
     // profile or canonical audience still goes through selection admission.

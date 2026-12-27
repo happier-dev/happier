@@ -128,6 +128,32 @@ it.each([true, false])('checks signed-in Action admission before probing (disabl
     expect(probes.sort()).toEqual(disabled ? [] : ['/health', '/v1/features']);
 });
 
+it('explains when a saved address now answers as another Home', async () => {
+    await account.restore({ machines: [], currentAccount: true });
+    const address = 'https://changed-home.test';
+    const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const saved = await adoptHomeProfile({ descriptor: {
+        canonicalServerUrl: address, homeServerIdentityId: 'srv_original_home', displayName: 'Original Home',
+    }, source: 'manual' });
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        server: { canonicalServerUrl: address },
+        serverIdentity: { serverIdentityId: 'srv_other_home' },
+    } });
+    setRuntimeFetch(async (input, init) => {
+        if (String(input) === `${address}/health`) return Response.json({ status: 'ok' });
+        if (String(input) === `${address}/v1/features`) return Response.json(features);
+        return account.home.request(input, init);
+    });
+
+    const onHomeConnected = vi.fn();
+    const screen = await renderScreen(<DirectHomePathPane initialAddress={address} onHomeConnected={onHomeConnected} onLeave={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('already-use-happier.home-connect');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.homeIdentityMismatch', { home: saved.name })));
+    expect(onHomeConnected).not.toHaveBeenCalled();
+    expect(getServerProfileById(saved.id)?.serverIdentityId).toBe('srv_original_home');
+});
+
 it('only rerenders memoized certificate and address consumers when their values change', async () => {
     await account.restore({ machines: [], currentAccount: false });
     const address = 'https://stable-certificate-home.test:8443';
