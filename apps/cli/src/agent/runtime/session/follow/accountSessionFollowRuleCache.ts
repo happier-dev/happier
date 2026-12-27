@@ -217,14 +217,22 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
       };
     },
   });
-  // Requester custody already retains this exact Account feed. Only an exact
-  // receiver-progress hint or continuity reset withdraws held source ranges;
-  // generic Session arrivals do not change accepted rule progress.
+  // Requester custody already retains this exact Account feed. Source changes
+  // can release a failed exact read. Accepted progress stays until the receiver
+  // advances or the feed loses continuity.
   const observeSourceChange = (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => {
     if (sourceSessionId === null) { ranges.clear(); originalWork.changed(true); }
     else if (receiver) invalidateReceiver(sourceSessionId);
     else {
-      if (sourceChanged !== false) originalWork.sourceAvailable(sourceSessionId);
+      if (sourceChanged !== false) {
+        for (const receiverRanges of ranges.values()) {
+          const result = receiverRanges.get(sourceSessionId)?.result;
+          if (result?.status === 'unavailable' || result?.value.sourceRanges?.status === 'unavailable') {
+            receiverRanges.delete(sourceSessionId);
+          }
+        }
+        originalWork.sourceAvailable(sourceSessionId);
+      }
       if (availabilityChanged !== false && originalWork.hasHeldReceiver(sourceSessionId)) {
         logger.debug('[Session Follow] Receiver-held recovery', { sessionId: sourceSessionId,
           reason: availabilityChanged === true ? 'availability_changed' : 'legacy_unqualified' });
@@ -296,7 +304,9 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
         })();
         entry = { read };
         const pendingEntry = entry;
-        void read.then(result => { pendingEntry.result = result; }, () => {});
+        void read.then(result => { pendingEntry.result = result; }, () => {
+          pendingEntry.result = { status: 'unavailable', reason: 'source-ranges-unavailable' };
+        });
         receiverRanges.set(key, entry);
       }
       const result = await entry.read;

@@ -1042,13 +1042,17 @@ it.each([
   { entry: 'receiver', restriction: 'none' }, { entry: 'source', restriction: 'none' },
   { entry: 'receiver', restriction: 'none', owner: 'another-account' },
   { entry: 'receiver-equal-ordinary', restriction: 'none' },
+  { entry: 'source-change', restriction: 'none', rangeFailure: 'http' },
+  { entry: 'source-change', restriction: 'none', rangeFailure: 'transport' },
+  { entry: 'source-change', restriction: 'none', rangeFailure: 'discovery' },
   { entry: 'overlapping-receiver', restriction: 'none' },
   { entry: 'source', restriction: 'section' }, { entry: 'source', restriction: 'other-home-section' },
   { entry: 'source', restriction: 'section-moved' },
   { entry: 'source', restriction: 'missing-section' }, { entry: 'source', restriction: 'future-core' },
   { entry: 'source', restriction: 'future-extension' }, { entry: 'source', restriction: 'encrypted-under' },
-] as const)('admits only freshly matching rule originals while retaining discovery candidates ($entry, $restriction, $owner)', async ({ entry, restriction, ...sourceOwner }) => {
-  const ownerAccountId = 'owner' in sourceOwner ? sourceOwner.owner : 'account-1';
+] as const)('admits only freshly matching rule originals while retaining discovery candidates ($entry, $restriction, $owner, $rangeFailure)', async ({ entry, restriction, ...scenario }) => {
+  const ownerAccountId = 'owner' in scenario ? scenario.owner : 'account-1';
+  const rangeFailure = 'rangeFailure' in scenario ? scenario.rangeFailure : undefined;
   const log = vi.spyOn(logger, 'debug').mockImplementation(() => {});
   const authoredLocalId = 'private-authored-follow-source-id';
   const sourceSessionId = 'c111111111111111111111111';
@@ -1083,7 +1087,7 @@ it.each([
   const metadata = { path: '/work', host: 'host', machineId: 'source-machine' };
   const source = { ...createSessionNotificationContextFixture(sourceSessionId), encryptionMode: encrypted ? 'e2ee' : 'plain',
     dataEncryptionKey: null, metadata: material ? encodeBase64(encryptLegacy(metadata, material.secret)) : JSON.stringify(metadata),
-    ownerAccountId, archivedAt: null, active: true, seq: encrypted ? 1 : 2, origin: { kind: 'none' as const },
+    ownerAccountId, archivedAt: null, active: true, seq: encrypted || entry === 'source-change' ? 1 : 2, origin: { kind: 'none' as const },
     ...(encrypted ? { latestTurnId: sourceTurn.id, latestTurnStatus: sourceTurn.status } : {}) };
   const destination = { ...source, id: destinationSessionId, seq: 0 };
   let readable = false;
@@ -1091,6 +1095,7 @@ it.each([
   const sourceGate = new Promise<void>(resolve => { releaseSource = resolve; });
   let readingSource = false;
   let sourceLists = 0;
+  let rangeReads = 0;
   const afterSequences: number[] = [];
   const pending: unknown[] = [];
   let placementReads = 0;
@@ -1119,6 +1124,16 @@ it.each([
       if (!readCapturedField(options?.params, 'destinationSessionId')) configurationReads++;
       if (entry === 'overlapping-receiver') return { status: 200, data: { rules: [] } };
       const demanded = readCapturedField(options?.params, 'destinationSessionId');
+      if (entry === 'source-change' && demanded) {
+        expect(options?.params).toEqual({ destinationSessionId, sourceSessionId });
+        rangeReads++;
+        if (rangeReads === 1) {
+          if (rangeFailure === 'transport') throw new Error('Connection interrupted');
+          if (rangeFailure === 'discovery') return { status: 200, data: { rules: privateRules,
+            sourceRanges: { status: 'unavailable', sources: [] } } };
+          return { status: 503, data: {} };
+        }
+      }
       return { status: 200, data: { rules: privateRules, ...(demanded ? { sourceRanges: { status: 'available', sources: [{
         sourceSessionId, delivered: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 1 }, throughSeq: 2,
       }] } } : {}) } };
@@ -1172,6 +1187,37 @@ it.each([
       expect(await dispatcher.readReceiverSessionIds()).toEqual([destinationSessionId]);
       configurationReads = 0;
       preferenceReads = 0;
+    }
+    if (entry === 'source-change') {
+      const wake = async (changedSource: string) => {
+        expect(await dispatcher.readReceiverSessionIds(changedSource, false)).toEqual([destinationSessionId]);
+      };
+      const readRange = () => dispatcher.dispatchReceiverRange({ destinationSessionId, sourceSessionId, observations: [] });
+      readable = true;
+      await wake(sourceSessionId);
+      const readFailedRange = async () => {
+        if (rangeFailure === 'transport') await expect(readRange()).rejects.toThrow('Connection interrupted');
+        else await readRange();
+      };
+      await Promise.all([readFailedRange(), readFailedRange()]);
+      expect(pending).toEqual([]);
+      expect(rangeReads).toBe(1);
+
+      source.seq = 2;
+      await wake(underSessionId);
+      await readFailedRange();
+      expect(pending).toEqual([]);
+      expect(rangeReads).toBe(1);
+
+      await wake(sourceSessionId);
+      await Promise.all([readRange(), readRange()]);
+      expect(pending).toEqual([expect.objectContaining({ localId: deriveSessionFollowInputLocalIdV1({ destinationSessionId,
+        original: { sourceSessionId, sourceMessage: { localId: authoredLocalId, seq: 2 } } }) })]);
+      await wake(sourceSessionId);
+      await readRange();
+      expect(rangeReads).toBe(2);
+      expect(pending).toHaveLength(1);
+      return;
     }
     const dispatch = () => entry !== 'source' ? dispatcher.dispatchReceiverRange({ destinationSessionId,
       observations: entry === 'receiver-equal-ordinary' ? [{ sourceSessionId, destinationSessionId, relation: 'follower',
