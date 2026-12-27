@@ -4,7 +4,7 @@ import type { StartFileWatcherOptions } from '@/integrations/watcher/startFileWa
 import { JsonlFollower } from './followJsonlFile';
 import { emitJsonlFollowerMetric } from './followMetrics';
 import type { JsonlFollowerMetrics } from './followMetrics';
-import type { JsonlFollowerSource } from './followJsonlFile';
+import type { JsonlFollowerOptions, JsonlFollowerSource } from './followJsonlFile';
 import { normalizeJsonlFollowPolicy } from './followPolicy';
 import type { JsonlFollowPolicyV1, JsonlFollowPolicyInputV1 } from './followPolicy';
 
@@ -27,6 +27,7 @@ export type JsonlFollowControllerOptions = Readonly<{
     metrics?: JsonlFollowerMetrics;
     watchFile?: WatchFile;
     source?: JsonlFollowerSource;
+    authorizeNativeOpen?: JsonlFollowerOptions['authorizeNativeOpen'];
 }>;
 
 export function createJsonlFollowController(options: JsonlFollowControllerOptions): JsonlFollowController {
@@ -73,6 +74,7 @@ export function createJsonlFollowController(options: JsonlFollowControllerOption
             pollPolicy: policy,
             getPollState: () => ({ idle: retainers === 0 && keepAlive }),
             source: options.source,
+            authorizeNativeOpen: options.authorizeNativeOpen,
         });
         follower = nextFollower;
         stopWatcher = options.source ? null : watchFile(options.filePath, () => {
@@ -168,6 +170,7 @@ export function createJsonlFollowController(options: JsonlFollowControllerOption
                     pollPolicy: policy,
                     getPollState: () => ({ idle: true }),
                     source: options.source,
+                    authorizeNativeOpen: options.authorizeNativeOpen,
                 });
             }
             if (disposeOptions?.finalDrain === true) {

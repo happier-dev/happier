@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
 
 import type {
     AgentTranscriptFileFollowHandle,
@@ -144,16 +145,20 @@ export function createPluginTranscriptFileFollowService(params?: Readonly<{
                 startAtEnd: input.startAt === 'end',
                 policy: normalizePluginFileFollowPolicy(input.policy, params?.policy),
                 watchFile: params?.watchFile,
-                onLine: async (line) => {
-                    if (closed && !allowFinalDrainDelivery) {
-                        return;
-                    }
-                    if (authorizedPath.pendingAtFollow
-                        && await resolveTranscriptFileFollowRealPath(followFilePath) !== followFilePath) {
+                authorizeNativeOpen: authorizedPath.pendingAtFollow ? async (file) => {
+                    const pathEntry = await lstat(followFilePath).catch(() => null);
+                    const opened = await file.stat();
+                    if (!pathEntry?.isFile() || opened.dev !== pathEntry.dev || opened.ino !== pathEntry.ino
+                        || await resolveTranscriptFileFollowRealPath(followFilePath) !== followFilePath) {
                         throw new PluginContextServiceError(
                             'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_PATH_DENIED',
                             'ctx.transcripts.fileFollow.follow path is not granted',
                         );
+                    }
+                } : undefined,
+                onLine: async (line) => {
+                    if (closed && !allowFinalDrainDelivery) {
+                        return;
                     }
                     sequence += 1;
                     lineHandlerCallDepth += 1;

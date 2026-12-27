@@ -1,4 +1,4 @@
-import { open, stat } from 'node:fs/promises';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 
 import { emitJsonlFollowerMetric } from './followMetrics';
@@ -35,6 +35,7 @@ export type JsonlFollowerOptions = Readonly<{
     pollPolicy?: JsonlFollowPolicyInputV1;
     getPollState?: () => Readonly<{ idle?: boolean }>;
     source?: JsonlFollowerSource;
+    authorizeNativeOpen?: (file: FileHandle) => Promise<void>;
 }>;
 
 type JsonlFollowerDrainOutcome = Readonly<{
@@ -55,6 +56,7 @@ export class JsonlFollower {
     private readonly metrics?: JsonlFollowerMetrics;
     private readonly getPollState?: () => Readonly<{ idle?: boolean }>;
     private readonly source?: JsonlFollowerSource;
+    private readonly authorizeNativeOpen?: JsonlFollowerOptions['authorizeNativeOpen'];
 
     private offsetBytes = 0;
     private buffer = '';
@@ -81,6 +83,7 @@ export class JsonlFollower {
         this.metrics = opts.metrics;
         this.getPollState = opts.getPollState;
         this.source = opts.source;
+        this.authorizeNativeOpen = opts.authorizeNativeOpen;
     }
 
     async start(): Promise<void> {
@@ -237,6 +240,7 @@ export class JsonlFollower {
         try {
             const fh = await open(this.filePath, 'r');
             try {
+                if (this.authorizeNativeOpen) await this.authorizeNativeOpen(fh);
                 let position = this.offsetBytes;
                 let remaining = toRead;
                 const chunkBuffer = Buffer.allocUnsafe(Math.min(JSONL_READ_CHUNK_BYTES, remaining));
