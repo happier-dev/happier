@@ -1,11 +1,29 @@
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
-import type { setSessionModel } from '@/session/services/setSessionModel';
+import type { SetSessionModelResult } from '@/session/services/setSessionModel';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { projectPluginFailureMessage } from '@/plugins/runtime/lifecycle/utils';
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionModelUnarm' | 'sessionModelSet'>;
+
+function projectSessionModelActionFailure(result: Extract<SetSessionModelResult, { ok: false }>) {
+  const errorCode = 'code' in result ? result.code : result.status;
+  const ownerReason = 'reason' in result && (result.status === 'owner_unavailable'
+    || ('failureCause' in result && result.failureCause?.code === 'agent_conversation_stays_with_provider'))
+    ? result.reason
+    : undefined;
+  return {
+    ok: false as const,
+    errorCode,
+    error: errorCode === 'restart_required'
+      ? 'This model change requires a runner restart. Create a new Session with happier session create using the requested model and Provider.'
+      : ownerReason ? projectPluginFailureMessage(ownerReason) : errorCode,
+    ...('candidates' in result && result.candidates ? { candidates: result.candidates } : {}),
+    ...('status' in result ? { details: result } : {}),
+  };
+}
 
 export function createCliSessionModelActionDeps(
   params: CliActionDepsParams,
@@ -35,7 +53,7 @@ export function createCliSessionModelActionDeps(
         } : {}),
       });
       const result = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate());
-      if ('code' in result) return { ok: false, errorCode: result.code, error: result.code };
+      if (!result.ok) return projectSessionModelActionFailure(result);
       const { sessionId: _sessionId, ...transition } = result;
       return SessionModelTransitionResultV1Schema.parse(transition);
     },
@@ -78,23 +96,7 @@ export function createCliSessionModelActionDeps(
         } : {}),
       });
       const res = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate());
-      if (!res.ok) {
-        const errorCode = 'code' in res ? res.code : res.status;
-        return {
-          ok: false,
-          errorCode,
-          error: errorCode === 'restart_required'
-            ? 'This model change requires a runner restart. Create a new Session with happier session create using the requested model and Provider.'
-            : 'failureCause' in res && res.failureCause?.code === 'agent_conversation_stays_with_provider' ? res.reason ?? errorCode
-            : errorCode,
-          ...('candidates' in res && res.candidates ? { candidates: res.candidates } : {}),
-          ...('status' in res
-            ? {
-                details: res,
-              }
-            : {}),
-        };
-      }
+      if (!res.ok) return projectSessionModelActionFailure(res);
       if (res.status === 'intent_updated') {
         return {
           ok: true,
