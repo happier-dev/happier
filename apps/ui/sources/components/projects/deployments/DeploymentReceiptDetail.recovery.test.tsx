@@ -284,13 +284,16 @@ describe('failed deployment migration recovery', () => {
   it.each([
     { policy: 'restoreBackupAndRollbackCode', capture: true, choice: 'restore' },
     { policy: 'ask', capture: true, choice: 'restore' },
+    { policy: 'ask', capture: true, choice: 'restore', incumbentServing: true },
     { policy: 'ask', capture: true, choice: 'code' },
     { policy: 'rollbackCodeOnly', capture: true, choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: 'atAnEarlierPlace', choice: 'code' },
     { policy: 'ask', capture: 'atAnEarlierPlace', choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'unavailable' },
-  ] as const)('$policy, capture=$capture, choice=$choice reaches the public rollback with the chosen recovery', async ({ policy, capture, choice }) => {
+  ] as const)('$policy, capture=$capture, choice=$choice, incumbentServing=$incumbentServing reaches the public rollback with the chosen recovery', async scenario => {
+    const { policy, capture, choice } = scenario;
+    const incumbentServing = 'incumbentServing' in scenario;
     const homeId = `srv_${'a'.repeat(32)}`;
     const serverId = await homes.addHome({ name: 'Recovery', serverUrl: 'https://migration-recovery.test',
       serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
@@ -302,7 +305,7 @@ describe('failed deployment migration recovery', () => {
       destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' }, occurrenceId: 'destination',
       config: { bucket: 'moved' }, credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database', service: 'app', consistency: 'logical' }],
       ownership: { environmentId: environment.environment.id, prefix: 'app' }, retention: { kind: 'keepEverything' } };
-    const detail = policy === 'restoreBackupAndRollbackCode' && capture === true ? { ...environment,
+    const detail = incumbentServing || policy === 'restoreBackupAndRollbackCode' && capture === true ? { ...environment,
       targetLinks: environment.targetLinks.map(link => ({ ...link,
         targetLink: { ...link.targetLink, activeDeploymentId: 'incumbent' } })) } : environment;
     const base = createDeploymentReceiptDetailV1();
@@ -338,7 +341,7 @@ describe('failed deployment migration recovery', () => {
     const controller = createDeploymentReadControllerV1({ scope: { ...scope, serverId: homeId }, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
       readEnvironment: async () => ({ ok: true, value: detail }),
-      listHistory: async () => ({ ok: true, value: { ok: true, items: [receipt, incumbent, ...(detail.targetLinks[0]?.targetLink.activeDeploymentId === incumbent.deployment.id ? [] : [base])]
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [receipt, incumbent, ...(policy === 'restoreBackupAndRollbackCode' && capture === true ? [] : [base])]
         .map(row => ({ ...row.deployment, source: projectDeploymentReceiptFactsV1(row).source })), nextCursor: null } }),
       readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: id === incumbent.deployment.id ? incumbent
         : id === receipt.deployment.id ? receipt : base }),
@@ -406,6 +409,10 @@ describe('failed deployment migration recovery', () => {
         ? 'project-deployments.receipt.outcome.failed.rollbackCodeOnly' : 'project-deployments.receipt.outcome.failed.action';
       await act(async () => { await waitForTestEvent(screen.subscribe,
         () => screen.findByTestId('project-deployments.receipt.outcome.failed'), value => value !== null); });
+      if (incumbentServing) {
+        await act(async () => { await controller.refreshDemanded(); });
+        expect(screen.findByTestId('project-deployments.receipt.outcome.failed.rollbackCodeOnly')).toBeNull();
+      }
       const offered = () => screen.findAllByType(AgentActionButton);
       if (choice === 'unavailable') {
         // Nothing put the data back: the person has to know that the migration's own changes are still there.

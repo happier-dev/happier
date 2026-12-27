@@ -538,8 +538,8 @@ export const DeploymentReceiptDetail = React.memo(
     const backupTarget = needsBackupChoice && backupId && deployment.state === 'failed' && !laterReleaseServes && rollback !== null
       && target?.deploymentId !== missingRollbackContent ? target : null;
     const missingRecoveryBackup = migrationRan && migrationPolicy === 'restoreBackupAndRollbackCode' && !backupCopy;
-    // A failed migration never touched the running version, so there is no code to put back.
-    const codeTarget = facts.failure?.code !== 'deployment_migration_failed'
+    // If the recorded target still serves, there is no code to put back. An older retained release is a different target.
+    const codeTarget = (!target || target.deploymentId !== activeId) && facts.failure?.code !== 'deployment_migration_failed'
       && (!migrationRan || missingRecoveryBackup || backupLeftBehind || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
       && deployment.state === 'failed' && !laterReleaseServes && rollback !== null && !restored ? facts.retainedRollbackTarget : null;
     const rollbackTarget = backupTarget ?? codeTarget;
