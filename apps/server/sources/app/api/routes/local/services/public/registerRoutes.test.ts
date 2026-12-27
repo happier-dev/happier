@@ -324,6 +324,12 @@ describe("local service public exposure routes", () => {
             binding: expect.objectContaining({ previewId: preview.previewId, target: preview.target }) }));
         expect(authorizeSessionAccess).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'public_exposure', userId: 'user_1' }));
         expect(createExposure).not.toHaveBeenCalled();
+        const unconfirmed = createReplyStub();
+        const { confirmation: _confirmation, ...unconfirmedBody } = request.body;
+        await handler({ ...request, body: unconfirmedBody }, unconfirmed);
+        expect(unconfirmed.statusCode).toBe(403);
+        expect(unconfirmed.send).toHaveBeenCalledWith(expect.objectContaining({ reasonCode: 'confirmation_required' }));
+        expect(createExposure).not.toHaveBeenCalled();
         const foreign = createReplyStub();
         await handler({ ...request, body: { ...request.body, sessionId: 'other-session' } }, foreign);
         expect(foreign.statusCode).toBe(403);

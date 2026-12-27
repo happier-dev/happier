@@ -952,22 +952,12 @@ describe('daemon local services machine rpc handlers', () => {
             previewId: 'preview_1',
         }, undefined);
 
-        // UX-5: a create request WITHOUT the acknowledged confirmation token must be rejected at this
-        // direct RPC chokepoint (no UI-only bypass) and must NOT reach createExposure.
-        const unconfirmedCreateRequest = {
+        const createRequest = {
             machineId: 'machine_1',
             sessionId: 'session_1',
             previewId: 'preview_1',
             mode: 'secret_link' as const,
             ttlMs: 600_000,
-        };
-        await expect(
-            handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE)?.(unconfirmedCreateRequest),
-        ).rejects.toThrow('local_services_public_preview_confirmation_required');
-        expect(publicPreviewRoutes.createExposure).not.toHaveBeenCalled();
-
-        const createRequest = {
-            ...unconfirmedCreateRequest,
             confirmation: { acknowledged: true as const },
         };
         await expect(handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE)?.(createRequest)).resolves.toEqual({

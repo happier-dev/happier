@@ -11,7 +11,7 @@ import type {
     LocalServiceShareTemporaryProviderV1 as Provider,
     LocalServiceTemporaryPreviewStoppedV1,
 } from '@happier-dev/protocol/local/services/public/v1';
-import { isLocalServicePublicPreviewCreateConfirmed, LOCAL_SERVICE_SHARE_TEMPORARY_PROVIDERS_V1 } from '@happier-dev/protocol/local/services/public/v1';
+import { LOCAL_SERVICE_SHARE_TEMPORARY_PROVIDERS_V1 } from '@happier-dev/protocol/local/services/public/v1';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 
 type Origin = Readonly<{ url: string; signal: AbortSignal; close(): Promise<void>; ttlMs?: number }>;
@@ -98,7 +98,6 @@ export function createTemporaryPreviewRoutes(input: TemporaryPreviewInput, custo
         async create(request: CreateRequest & { temporaryProvider: Provider }, context?: RpcHandlerContext) {
             const provider = request.temporaryProvider;
             if (!input.isEnabled(provider)) throw new RpcError('public_preview_disabled', 'public_preview_disabled');
-            if (!isLocalServicePublicPreviewCreateConfirmed(request)) throw new RpcError('confirmation_required', 'confirmation_required');
             if (request.machineId !== input.machineId) throw new RpcError('public_preview_denied', RPC_ERROR_CODES.FORBIDDEN);
             input.signal.throwIfAborted();
             context?.signal.throwIfAborted();

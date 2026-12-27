@@ -5,7 +5,7 @@ import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/acti
 import { parseLocalServiceDomainActionRpcRequest, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema, DaemonLocalServicePreviewRevokeRequestV1Schema, LocalServicePreviewServiceTargetV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
-import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, isLocalServicePublicPreviewCreateConfirmed, redactLocalServicePublicPreviewCreateResponseForAgentEgress, redactLocalServicePublicPreviewRevokeResponseForAgentEgress, redactLocalServicePublicPreviewSnapshotForAgentEgress } from '@happier-dev/protocol/local/services/public/v1';
+import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, redactLocalServicePublicPreviewCreateResponseForAgentEgress, redactLocalServicePublicPreviewRevokeResponseForAgentEgress, redactLocalServicePublicPreviewSnapshotForAgentEgress } from '@happier-dev/protocol/local/services/public/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { LocalServiceInventoryCountResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
@@ -54,7 +54,6 @@ type LocalServicesRuntimeActionDisabledReason =
     | 'local_services_preview_routes_unavailable'
     | 'local_services_action_routes_unavailable'
     | 'local_services_public_preview_routes_unavailable'
-    | 'local_services_public_preview_confirmation_required'
     | 'local_services_runtime_action_unbacked';
 
 const invalidParametersResult = {
@@ -346,11 +345,6 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             }
             const request = DaemonLocalServicePublicPreviewCreateRequestV1Schema.safeParse(parsed.input);
             if (!request.success) return invalidParametersResult;
-            // UX-5: daemon-enforced consent. Exposing a local service to the internet requires an
-            // explicit acknowledged confirmation, so a non-UI/agent caller cannot do it silently.
-            if (!isLocalServicePublicPreviewCreateConfirmed(request.data)) {
-                return disabledResult('local_services_public_preview_confirmation_required');
-            }
             try {
                 const response = await routes.createExposure(request.data, input.ingress);
                 return requiresAgentEgressRedaction(args.context)

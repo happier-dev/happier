@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { LocalServicePublicExposureV1, LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createLocalServicePreviewServerRoutes } from '../preview/serverRoutes';
 
 import { createLocalServicePublicPreviewServerRoutes, LocalServicePublicPreviewCreateRefusal } from './routes';
 import { getTemporaryRelayAccessOffer } from '@happier-dev/cli-common/relayAccess';
@@ -44,6 +45,36 @@ const snapshot: LocalServicePublicPreviewSnapshotV1 = {
 };
 
 describe('createLocalServicePublicPreviewServerRoutes', () => {
+    it.each(['home', 'temporary'] as const)('surfaces the Home confirmation refusal before opening a %s share', async kind => {
+        const lifetime = new AbortController();
+        const open = vi.fn(async () => { throw new Error('Unexpected public share'); });
+        const post = vi.fn(async (_url: string, _body: unknown) => {
+            throw { isAxiosError: true, response: { status: 403, data: { error: 'public_preview_denied', reasonCode: 'confirmation_required' } } };
+        });
+        const http = { post, async delete() { throw new Error('Unexpected revoke'); } };
+        const server = createLocalServicePreviewServerRoutes({ token: 'fixture-token', http });
+        const routes = createLocalServicePublicPreviewServerRoutes({
+            token: 'fixture-token', accountId: 'account_owner', homeEnabled: () => true, http,
+            temporary: {
+                machineId: exposure.machineId, signal: lifetime.signal, isEnabled: () => true,
+                describe: id => getTemporaryRelayAccessOffer({ kind: 'builtin', id }),
+                acquire: async request => {
+                    await server.admitTemporaryShare(request);
+                    throw new Error('Expected the Home to refuse');
+                },
+                inspect: async () => ({ kind: 'available' }), open,
+            },
+        });
+        const binding = { machineId: exposure.machineId, sessionId: exposure.sessionId, previewId: exposure.previewId, ttlMs: 60_000 };
+        const request = kind === 'temporary'
+            ? { ...binding, temporaryProvider: 'tailscaleServe' as const, mode: 'tailnet' as const }
+            : { ...binding, mode: 'secret_link' as const };
+        await expect(routes.createExposure(request)).rejects.toMatchObject({ reasonCode: 'confirmation_required', httpStatus: 403 });
+        expect(post).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/v1\/local-services\/public$/), request, expect.anything());
+        expect(routes.readNativeRoutes?.('account_owner')).toEqual([]);
+        expect(open).not.toHaveBeenCalled();
+    });
+
     it('opens an explicitly selected temporary route against the admitted preview and settles on connector exit', async () => {
         const origin = new AbortController();
         const { promise: settled, resolve: settle } = createDeferred<{ reason: 'connector_exited' }>();
