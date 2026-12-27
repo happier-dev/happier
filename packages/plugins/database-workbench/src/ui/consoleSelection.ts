@@ -5,20 +5,27 @@ import {
 import type { ConsoleParameterInput } from './consoleParameters.js';
 
 export type ConsoleSelection = Readonly<{ start: number; end: number }>;
-export type SelectedStatement = Readonly<{ sql: string; range: ConsoleSelection }>;
+export type SelectedStatement = Readonly<{ sql: string; range: ConsoleSelection; statementIndex: number }>;
 /** Ranges are supplied by P1's dialect lexer. This function only applies editor selection. */
 export function selectConsoleStatements(text: string, selection: ConsoleSelection, mode: 'read' | 'write', readRanges: () => readonly ConsoleSelection[]): readonly SelectedStatement[] {
-    if (selection.start !== selection.end && mode === 'read') return [{ sql: text.slice(selection.start, selection.end), range: selection }];
     const ranges = readRanges();
-    const chosen = mode === 'write'
-        ? selection.start === selection.end ? ranges : ranges.filter(range => range.end > selection.start && range.start < selection.end)
-            .map(range => ({ start: Math.max(range.start, selection.start), end: Math.min(range.end, selection.end) }))
-        : [
-            ranges.find(range => selection.start >= range.start && selection.start <= range.end)
-            ?? ranges.find(range => range.start > selection.start)
-            ?? ranges.at(-1),
-        ].filter((range): range is ConsoleSelection => range !== undefined);
-    return chosen.map(range => ({ sql: text.slice(range.start, range.end), range }));
+    const operand = (range: ConsoleSelection, statementIndex: number): SelectedStatement =>
+        ({ sql: text.slice(range.start, range.end), range, statementIndex });
+    if (selection.start !== selection.end) {
+        const overlaps = (range: ConsoleSelection) => range.end > selection.start && range.start < selection.end;
+        if (mode === 'read') {
+            const first = ranges.findIndex(overlaps);
+            const only = first >= 0 && (!ranges[first + 1] || !overlaps(ranges[first + 1]!));
+            return [operand(selection, only ? first : -1)];
+        }
+        return ranges.flatMap((range, index) => overlaps(range)
+            ? [operand({ start: Math.max(range.start, selection.start), end: Math.min(range.end, selection.end) }, index)]
+            : []);
+    }
+    if (mode === 'write') return ranges.map(operand);
+    let at = ranges.findIndex(range => selection.start <= range.end);
+    if (at < 0) at = ranges.length - 1;
+    return at < 0 ? [] : [operand(ranges[at]!, at)];
 }
 
 export type ConsoleParameterSlot = DatabaseStatementParameterSlotV1 & Readonly<{ defaultInput: ConsoleParameterInput }>;
@@ -33,14 +40,31 @@ export function readConsoleStatementLayout(text: string, engine: string): readon
     }
 }
 
-export function projectConsoleParameterSlots(text: string, selection: ConsoleSelection, mode: 'read' | 'write',
-    engine: string, layout = readConsoleStatementLayout(text, engine)): readonly (readonly ConsoleParameterSlot[])[] {
-    const withDefaultInput = (slot: DatabaseStatementParameterSlotV1): ConsoleParameterSlot => ({ ...slot, defaultInput: { type: 'text', text: '' } });
-    const byStart = new Map(layout.map(statement => [statement.start, statement]));
-    return selectConsoleStatements(text, selection, mode, () => layout).map(({ sql, range }) => {
-        const whole = byStart.get(range.start);
-        if (whole?.end === range.end) return whole.parameterSlots.map(withDefaultInput);
-        const fragment = readConsoleStatementLayout(sql, engine);
-        return fragment.length === 1 ? fragment[0]!.parameterSlots.map(withDefaultInput) : [];
+export function consoleParameterSlots(statement: DatabaseConsoleStatementV1): readonly ConsoleParameterSlot[] {
+    return statement.parameterSlots.map(slot => ({ ...slot, defaultInput: { type: 'text', text: '' } }));
+}
+
+export type ConsoleBindSlot = ConsoleParameterSlot & Readonly<{ bindIndex: number }>;
+
+export function projectConsoleBindSlots(statement: SelectedStatement, engine: string,
+    layout: readonly DatabaseConsoleStatementV1[]): Readonly<{ slots: readonly ConsoleBindSlot[]; unmatched: boolean }> {
+    const whole = layout[statement.statementIndex];
+    if (!whole) return { slots: [], unmatched: false };
+    const wholeSlots = consoleParameterSlots(whole);
+    if (whole.start === statement.range.start && whole.end === statement.range.end) {
+        return { slots: wholeSlots.map(slot => ({ ...slot, bindIndex: slot.index })), unmatched: false };
+    }
+    const [fragment, extra] = readConsoleStatementLayout(statement.sql, engine);
+    if (!fragment || extra) return { slots: [], unmatched: false };
+    // An anonymous placeholder inside a clipped prefix can be renumbered to another anonymous slot.
+    const keepsAnonymousOrder = statement.range.start <= whole.start
+        || fragment.parameterSlots.filter(slot => slot.placeholder === '?').length
+            === wholeSlots.filter(slot => slot.placeholder === '?').length;
+    const slots = fragment.parameterSlots.flatMap(bind => {
+        const slot = bind.placeholder === '?'
+            ? keepsAnonymousOrder && wholeSlots.find(slot => slot.index === bind.index && slot.placeholder === '?')
+            : wholeSlots.find(slot => slot.placeholder === bind.placeholder);
+        return slot ? [{ ...slot, bindIndex: bind.index }] : [];
     });
+    return { slots, unmatched: slots.length !== fragment.parameterSlots.length };
 }

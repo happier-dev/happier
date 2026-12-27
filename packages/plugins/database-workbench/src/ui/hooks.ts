@@ -13,7 +13,6 @@ import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plu
 import { useHostDatabaseWorkbench, usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
-import { projectConsoleParameterSlots, readConsoleStatementLayout, type ConsoleParameterSlot } from './consoleSelection.js';
 import type { ConsoleExecution } from './console.js';
 import { savedQueryBadge } from './savedQueries.js';
 
@@ -400,9 +399,7 @@ export function useDatabaseConsoleEditor(targetKey: string) {
 
 /** Parameter fields subscribe to the selected statements' bind slots and their values. */
 export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExecution['mode']) {
-    const instance = useWorkbenchInstance();
-    const controller = instance.console(targetKey);
-    const engine = instance.target(targetKey).engine;
+    const controller = useWorkbenchInstance().console(targetKey);
     const subscribeSlots = useCallback((listener: () => void) => {
         const unsubscribeText = controller.text.subscribe(listener);
         const unsubscribeSelection = controller.selection.subscribe('selection', listener);
@@ -411,30 +408,28 @@ export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExe
     const getSlots = useMemo(() => {
         let lastText: string | undefined;
         let lastSelection: ReturnType<typeof controller.selection.get> | undefined;
-        let layout: ReturnType<typeof readConsoleStatementLayout> = [];
-        let slots: readonly (readonly ConsoleParameterSlot[])[] = [];
+        let groups: ReturnType<typeof controller.selectedStatements> = [];
         return () => {
             const text = controller.text.get().sql;
             const selection = controller.selection.get('selection');
-            if (text === lastText && selection === lastSelection) return slots;
-            if (text !== lastText) layout = readConsoleStatementLayout(text, engine);
+            if (text === lastText && selection === lastSelection) return groups;
             lastText = text;
             lastSelection = selection;
-            const next = projectConsoleParameterSlots(text, selection, mode, engine, layout);
-            // Field identity is the bind index and placeholder within each selected statement.
-            if (next.length !== slots.length || next.some((statement, at) =>
-                statement.length !== slots[at]!.length || statement.some((slot, index) =>
-                    slot.index !== slots[at]![index]!.index || slot.placeholder !== slots[at]![index]!.placeholder))) {
-                slots = next;
-            }
-            return slots;
+            const next = controller.selectedStatements(mode);
+            if (next.length !== groups.length || next.some(({ statementIndex, slots }, at) => {
+                const previous = groups[at]!;
+                return statementIndex !== previous.statementIndex || slots.length !== previous.slots.length
+                    || slots.some((slot, index) => slot.index !== previous.slots[index]!.index
+                        || slot.placeholder !== previous.slots[index]!.placeholder);
+            })) groups = next;
+            return groups;
         };
-    }, [controller, engine, mode]);
+    }, [controller, mode]);
     const parameterSlots = useSyncExternalStore(subscribeSlots, getSlots, getSlots);
     const subscribeParameters = useCallback((listener: () => void) => controller.parameterInputs.subscribe('parameters', listener), [controller]);
     const getParameters = useCallback(() => controller.parameterInputs.get('parameters'), [controller]);
     const parameterInputs = useSyncExternalStore(subscribeParameters, getParameters, getParameters);
-    return { parameterInputs, parameterSlots, setParameterInputs: controller.setParameterInputs };
+    return { parameterInputs, parameterSlots, setStatementInputs: controller.setStatementInputs };
 }
 export function useWorkbenchCellState(rowKey: string, column: string) {
     const instance = useWorkbenchInstance();

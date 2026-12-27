@@ -166,11 +166,11 @@ it('explains the caret statement with read access and projects Unicode engine po
     console.setSelection({ start: sql.length, end: sql.length });
     const binding = console.explain('analyze');
     const prepared = await binding.controller.prepare({ signal: new AbortController().signal });
-    expect(prepared?.input).toMatchObject({ operation: 'statement.explain', accessMode: 'read', mode: 'analyze', statement: { sql: 'select 😀;' } });
+    expect(prepared?.input).toMatchObject({ operation: 'statement.explain', accessMode: 'read', mode: 'analyze', statement: { sql: 'select 😀' } });
     binding.controller.onSettled({ ok: true, result: { ok: false, status: 'failed', code: 'syntax_error',
         cause: { source: 'engine', code: '42601', message: 'Positioned error', position: 8 } } });
     expect(console.execution.get('run').error).toMatchObject({ range: { start: start + 7, end: start + 9 },
-        positionedIn: sql, statementRange: { start, end: sql.length } });
+        positionedIn: sql, statementRange: { start, end: sql.length - 1 } });
     expect(text.get().history).toEqual([]);
 });
 
@@ -221,9 +221,6 @@ it('sends Explain the parameters shown for its own statement among several', asy
     for (const [selection, value] of [[{ start: sql.length, end: sql.length }, 'second'], [{ start: 11, end: 20 }, 'second'],
         [{ start: 0, end: 0 }, 'first']] as const) {
         console.setSelection(selection);
-        // A selection shows the fields of its own statements only.
-        if (selection.end > selection.start) console.setParameters([[{ type: 'text', value: 'second' }]]);
-        else console.setParameters([[{ type: 'text', value: 'first' }], [{ type: 'text', value: 'second' }]]);
         const binding = console.explain();
         expect(await binding.controller.prepare({ signal: new AbortController().signal })).toMatchObject({
             input: { statement: { parameters: [{ type: 'text', value }] } } });
@@ -274,11 +271,11 @@ it('publishes typed parameter inputs locally and submits them without persisting
     const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
         statementRanges: sql => [{ start: 0, end: sql.length }], client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
     await console.setText('select $1, $2');
-    console.setParameterInputs([[{ type: 'integer', text: 'invalid private value' }]]);
+    console.setStatementInputs(0, [{ type: 'integer', text: 'invalid private value' }]);
     expect(await console.run().controller.prepare({ signal: new AbortController().signal })).toBeNull();
     expect(console.execution.get('run').error).toEqual({ code: 'invalid_parameters', message: 'A parameter does not match its selected type.' });
     expect(JSON.stringify(console.execution.get('run'))).not.toContain('invalid private value');
-    console.setParameterInputs([[{ type: 'integer', text: '9007199254740993' }, { type: 'text', text: 'secret parameter' }]]);
+    console.setStatementInputs(0, [{ type: 'integer', text: '9007199254740993' }, { type: 'text', text: 'secret parameter' }]);
     expect(console.parameterInputs.get('parameters')[0]?.[0]).toEqual({ type: 'integer', text: '9007199254740993' });
     const binding = console.run();
     expect(await binding.controller.prepare({ signal: new AbortController().signal })).toMatchObject({ input: { statement: { parameters: [

@@ -408,16 +408,12 @@ function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mod
   const sql = useDatabaseConsoleParameters(props.targetKey, props.mode);
   return (
     <>
-      {sql.parameterSlots.map((slots, statement) => (
+      {sql.parameterSlots.map(({ slots, statementIndex }) => (
         <ConsoleParameters
-          key={statement}
+          key={statementIndex}
           slots={slots}
-          inputs={sql.parameterInputs[statement] ?? NO_PARAMETERS}
-          onChange={(inputs) =>
-            sql.setParameterInputs(
-              sql.parameterSlots.map((_slots, at) => (at === statement ? inputs : sql.parameterInputs[at] ?? NO_PARAMETERS)),
-            )
-          }
+          inputs={sql.parameterInputs[statementIndex] ?? NO_PARAMETERS}
+          onChange={(inputs) => sql.setStatementInputs(statementIndex, inputs)}
         />
       ))}
     </>

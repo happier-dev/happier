@@ -18,7 +18,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { createConsoleState } from './consoleState.js';
 import type { WorkbenchClient, WorkbenchOptions, WorkbenchControlBinding } from './models.js';
 import { createKeyedState } from './state.js';
-import { readConsoleStatementLayout, selectConsoleStatements, type ConsoleSelection } from './consoleSelection.js';
+import { projectConsoleBindSlots, readConsoleStatementLayout, selectConsoleStatements, type ConsoleSelection } from './consoleSelection.js';
 import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from './consoleParameters.js';
 import { databaseActionSettlement } from './actionSettlement.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
@@ -84,6 +84,20 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     }
     let originalRead: ConsoleReadRequest | undefined;
     let requestedOffset = 0;
+    let draft: { sql: string; engine: string; layout: ReturnType<typeof readConsoleStatementLayout> } | undefined;
+    function selectedStatements(mode: ConsoleExecution['mode']) {
+        const sql = text.get().sql;
+        const { engine } = instance.target(targetKey);
+        const selected = selection.get('selection');
+        if (draft?.sql !== sql || draft.engine !== engine) {
+            const layout = readConsoleStatementLayout(sql, engine);
+            draft = { sql, engine, layout };
+        }
+        const { layout } = draft;
+        return selectConsoleStatements(sql, selected, mode, () => layout).map(statement => ({
+            ...statement, ...projectConsoleBindSlots(statement, engine, layout),
+        }));
+    }
     function binding(explainMode?: 'plan' | 'analyze', page = false, estimateOnly = false): WorkbenchControlBinding {
         let submitted: ReturnType<typeof selectConsoleStatements> = [];
         let submittedSql: string | undefined;
@@ -107,23 +121,25 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 }
                 const sql = text.get().sql;
                 const descriptor = instance.target(targetKey);
-                const { engine, target } = descriptor;
+                const { target } = descriptor;
                 const selected = selection.get('selection');
-                const readRanges = () => instance.statementRanges(sql, engine);
-                const statements = selectConsoleStatements(sql, selected, explainMode ? 'read' : mode, readRanges);
-                if (!statements.length) return null;
+                const statements = selectedStatements(explainMode ? 'read' : mode);
+                if (!statements.length) {
+                    // Preserve the execution lexer's refusal for an unfinished unselected draft.
+                    instance.statementRanges(sql, descriptor.engine);
+                    return null;
+                }
                 void flushDraft();
                 const inputsByStatement = parameterInputs.get('parameters');
-                // Write shows the fields of every statement it would run; Explain sends one of them, with its own values.
-                const firstInputs = explainMode && mode === 'write'
-                    ? Math.max(0, selectConsoleStatements(sql, selected, mode, readRanges).findIndex(({ range }) => range.end > statements[0]!.range.start))
-                    : 0;
-                const values = statements.map(({ sql: statement }, index) => {
-                    const inputs = inputsByStatement[firstInputs + index];
-                    if (!inputs?.length) return [];
-                    const slots = readConsoleStatementLayout(statement, engine).flatMap(layout => layout.parameterSlots);
-                    const lastIndex = slots.reduce((highest, slot) => Math.max(highest, slot.index), 0);
-                    return inputs.slice(0, lastIndex).map(readConsoleParameter);
+                const values = statements.map(({ slots, statementIndex, unmatched }) => {
+                    if (unmatched) return [undefined];
+                    const inputs = inputsByStatement[statementIndex];
+                    const byBind: (ConsoleParameterInput | undefined)[] = [];
+                    for (const slot of slots) {
+                        const input = inputs?.[slot.index - 1];
+                        if (input) byBind[slot.bindIndex - 1] = input;
+                    }
+                    return Array.from(byBind, input => readConsoleParameter(input ?? { type: 'text', text: '' }));
                 });
                 if (values.some(inputs => inputs.some(value => value === undefined))) {
                     execution.set('run', { mode, running: false, error: { code: 'invalid_parameters', message: 'A parameter does not match its selected type.' } });
@@ -235,7 +251,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const explain = binding('plan');
     const analyze = binding('analyze');
     return {
-        text, selection, execution, parameterInputs, saved, savedListRevision,
+        text, selection, execution, parameterInputs, saved, savedListRevision, selectedStatements,
         /** Open a saved revision: its SQL becomes the Console text. */
         openSaved(query: SavedQuery & { sql: string }) {
             if (closed) return;
@@ -273,7 +289,11 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         setSelection: (value: ConsoleSelection) => { const held = selection.get('selection'); if (held.start !== value.start || held.end !== value.end) selection.set('selection', value); },
         setMode: (mode: ConsoleExecution['mode']) => { const held = execution.get('run'); if (held.mode !== mode) execution.set('run', { ...held, mode }); },
         setParameters: (value: readonly (readonly DatabaseValueV1[])[]) => { parameterInputs.set('parameters', value.map(inputs => inputs.map(parameterInput))); },
-        setParameterInputs: (value: readonly (readonly ConsoleParameterInput[])[]) => { parameterInputs.set('parameters', value); },
+        setStatementInputs(statementIndex: number, inputs: readonly ConsoleParameterInput[]) {
+            const next = parameterInputs.get('parameters').slice();
+            next[statementIndex] = inputs;
+            parameterInputs.set('parameters', next);
+        },
         run: () => run, estimate: () => estimate, next: () => next, canContinue: (result?: DatabaseOperationResultV1) => nextStatementPage(result) !== undefined, explain: (mode: 'plan' | 'analyze' = 'plan') => mode === 'analyze' ? analyze : explain,
         cancel: async () => {
             if (!execution.get('run').running) return;

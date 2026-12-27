@@ -41,7 +41,7 @@ import {
   useWorkbenchInstance,
 } from '../hooks.js';
 import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from '../consoleParameters.js';
-import { projectConsoleParameterSlots, readConsoleStatementLayout } from '../consoleSelection.js';
+import { consoleParameterSlots, readConsoleStatementLayout } from '../consoleSelection.js';
 import {
   canAttestSavedQuery,
   isOwnSavedQuery,
@@ -168,14 +168,8 @@ export function SaveQueryFlow(
   const statement = normalizeSavedQuerySql(sql);
   const layout = readConsoleStatementLayout(sql, descriptor.engine);
   const single = layout.length === 1;
-  const selection = console.selection.get('selection');
-  // Console inputs follow the execution selection. Only a whole-statement selection can supply defaults here.
-  const selectsStatement = selection.start === selection.end
-    || normalizeSavedQuerySql(sql.slice(selection.start, selection.end)) === statement;
-  const defaults = selectsStatement ? console.parameterInputs.get('parameters')[0] : undefined;
-  const slots = single
-    ? projectConsoleParameterSlots(sql, { start: 0, end: 0 }, 'read', descriptor.engine, layout)[0] ?? []
-    : [];
+  const defaults = single ? console.parameterInputs.get('parameters')[0] : undefined;
+  const slots = single ? consoleParameterSlots(layout[0]!) : [];
   const shownDefaults: ConsoleParameterInput[] = [];
   let invalidDefault = false;
   const slotParameters = slots.map((slot, position) => {
