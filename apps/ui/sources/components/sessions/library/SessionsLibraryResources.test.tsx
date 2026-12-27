@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -95,9 +95,15 @@ it.each([
         return { changed: true, cursor: 'first', answer: { kind: 'summary', sessions: [{ sessionId, result }] } };
     });
 
+    let renderCellAgain = () => {};
+    function Cell() {
+        const [readings, setReadings] = React.useState(() => new Map());
+        renderCellAgain = () => setReadings(new Map());
+        return <SessionsLibraryResource rowKey={sessionId} serverId={serverId} sessionId={sessionId} metric="cpu" readings={readings} />;
+    }
     const screen = await renderScreenWithHappierUi(<>
         <SessionAboutResources serverId={serverId} sessionId={sessionId} />
-        <SessionsLibraryResource rowKey={sessionId} serverId={serverId} sessionId={sessionId} metric="cpu" readings={new Map()} />
+        <Cell />
     </>);
     try {
         await vi.waitFor(() => {
@@ -105,6 +111,13 @@ it.each([
             expect(screen.getTextContent()).toContain(reason);
         });
         await expectResourceHelp(screen, 'cpu', reason);
+        // A help host would take the tap that opens the Session on a tablet.
+        const os = Platform.OS;
+        try {
+            await act(async () => { Platform.OS = 'ios'; renderCellAgain(); });
+            expect(screen.findHostByTestId('sessions-library:cpu-help')).toBeNull();
+            expect(screen.findHostByTestId('sessions-library:cpu')?.props.accessibilityLabel).toBe(`—, ${reason}`);
+        } finally { Platform.OS = os; }
     } finally { await screen.unmount(); }
 });
 

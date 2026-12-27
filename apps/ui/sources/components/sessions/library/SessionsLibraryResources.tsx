@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { CollectionCellText } from '@happier-dev/plugin-ui';
 
 import { readSessionResourceFigures } from '@/components/sessions/info/SessionAboutResources';
@@ -202,7 +203,9 @@ function ResourceCell({ metric, text, reason, accessibilityLabel }: Readonly<{
     accessibilityLabel?: string;
 }>) {
     const testID = `sessions-library:${metric}`;
-    const cell = <CollectionCellText tabular testID={testID} accessibilityLabel={reason ? undefined : accessibilityLabel}>{text}</CollectionCellText>;
-    if (!reason) return cell;
-    return <Tooltip label={reason} accessibilityLabel={accessibilityLabel} testID={`${testID}-help`}>{cell}</Tooltip>;
+    // On a native tablet the help host would take the tap that opens the Session.
+    const help = Platform.OS === 'web' ? reason : undefined;
+    const cell = <CollectionCellText tabular testID={testID} accessibilityLabel={help ? undefined : accessibilityLabel}>{text}</CollectionCellText>;
+    if (!help) return cell;
+    return <Tooltip label={help} accessibilityLabel={accessibilityLabel} testID={`${testID}-help`}>{cell}</Tooltip>;
 }
