@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import { withGrokEngine } from './acp';
-import { openSession, startRun } from './host';
+import { createRunParentSession, openSession, startRun } from './host';
 import type { SimulatedEngine } from './types';
 
 const options = [
@@ -87,8 +87,11 @@ it('delivers the next Grok Session input after cancellation evidence, with the o
   } finally { await session.dispose(); }
 }));
 
-it('reports the refused tool when a detached Grok Run ends on automatic denial', () => withGrokEngine(async engine => {
-  const run = await startRun(engine, 'Inspect recent changes', { bounded: true, permissionMode: 'read_only' });
+it.each(['detached', 'attached'] as const)('reports the refused tool when the %s Grok Run ends on automatic denial', scope => withGrokEngine(async engine => {
+  const run = await startRun(engine, 'Inspect recent changes', {
+    bounded: scope === 'detached', permissionMode: 'read_only',
+    ...(scope === 'attached' ? { attached: createRunParentSession(engine) } : {}),
+  });
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     await engine.vendor.say('I’ll inspect the changes.');

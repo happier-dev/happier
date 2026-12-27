@@ -673,9 +673,9 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
     // The profile decodes this exact text and masks the prose of its decoded result while the
     // registered secrets are live; the sidechain line below goes through the message writer.
-    const rawText = backendCtrl.buffer.trim();
+    let resultText = backendCtrl.buffer.trim();
     const finishedAtMs = args.getNowMs();
-    let completion = completeAnswer(rawText, finishedAtMs);
+    let completion = completeAnswer(resultText, finishedAtMs);
 
     const errorCode = (completion as any)?.toolResultOutput?.error?.code;
     const shouldRepair =
@@ -684,12 +684,12 @@ export async function executeBoundedBackendRun(args: Readonly<{
       && typeof profile.buildInvalidOutputRepairPrompt === 'function';
 
     if (shouldRepair) {
-      const repairPrompt = profile.buildInvalidOutputRepairPrompt?.({ start, rawText }) ?? [
+      const repairPrompt = profile.buildInvalidOutputRepairPrompt?.({ start, rawText: resultText }) ?? [
         'Your previous response did not include the required final JSON object.',
         'Do not wrap it in markdown code fences. Do not include any extra text before or after the JSON.',
         '',
         'Content to convert:',
-        rawText,
+        resultText,
       ].join('\n');
 
       // Reset buffers so the second pass is parsed deterministically.
@@ -702,14 +702,14 @@ export async function executeBoundedBackendRun(args: Readonly<{
       await consumeHeldChildJobs();
       if (backendCtrl.cancelled) return;
 
-      const repairedRawText = backendCtrl.buffer.trim();
-      completion = completeAnswer(repairedRawText, finishedAtMs);
+      resultText = backendCtrl.buffer.trim();
+      completion = completeAnswer(resultText, finishedAtMs);
     }
 
     // The Run is over from here on: a message that comes now goes back to its sender instead of to the Agent.
     backendCtrl.boundedInput = undefined;
 
-    const sidechainMessage = describeAnswer(rawText, completion);
+    const sidechainMessage = describeAnswer(resultText, completion);
     // Its last line is written from here, so an end of the Run has no text left to keep.
     backendCtrl.buffer = '';
 

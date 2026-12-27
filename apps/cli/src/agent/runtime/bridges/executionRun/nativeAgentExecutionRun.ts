@@ -2628,7 +2628,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     const stoppedByPerson = refusal?.kind === 'stopped_by_person';
                     const event = stoppedByPerson && (observed.kind === 'turn-complete' || observed.kind === 'turn-cancelled')
                         ? { ...observed, kind: 'turn-cancelled' as const, cause: 'user' as const }
-                        : refusedTurnEnd && observed.kind === 'turn-complete'
+                        : refusedTurnEnd && (observed.kind === 'turn-complete' || observed.kind === 'turn-cancelled')
                             ? { ...observed, kind: 'turn-failed' as const, diagnostic: refusedTurnEnd } : observed;
                     if (stoppedByPerson) retainedTurnError = new ExecutionRunTurnStoppedByPersonError();
                     else if (event.kind === 'turn-cancelled' && params.options.start?.intent !== 'voice_agent') {

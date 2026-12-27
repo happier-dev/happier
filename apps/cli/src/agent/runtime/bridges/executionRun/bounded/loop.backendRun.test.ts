@@ -605,6 +605,7 @@ describe('executeBoundedBackendRun', () => {
 
     const controllers = new Map([[runId, ctrl]]);
     const finishRun = vi.fn<FinishExecutionRun>();
+    const sendAcp = vi.fn(async () => {});
 
     await executeBoundedBackendRun({
       runId,
@@ -622,7 +623,7 @@ describe('executeBoundedBackendRun', () => {
         ioMode: 'request_response',
       },
       controllers,
-      sendAcp: async () => {},
+      sendAcp,
       parentProvider: TEST_RECOVERY_BACKEND_ID,
       getNowMs: () => 1,
       boundedTimeoutMs: null,
@@ -634,6 +635,8 @@ describe('executeBoundedBackendRun', () => {
     expect(prompts[1]).toContain(JSON.stringify(buildNativeReviewOutputSchema(undefined)));
     expect(prompts[1]).not.toContain('Do not run any tools.');
     expect(prompts[1]).toContain('because evidence is missing');
+    expect(sendAcp).toHaveBeenCalledWith(TEST_RECOVERY_BACKEND_ID,
+      { type: 'message', message: 'Review complete', sidechainId }, undefined);
     expect(finishRun).toHaveBeenCalledWith(
       runId,
       expect.objectContaining({ status: 'succeeded' }),
