@@ -185,21 +185,39 @@ function originSubject(executionOrigin: ApprovalRequestV2['executionOriginV1']) 
 }
 
 export function isDeferredSessionBrowserApproval(request: StoredApprovalRequestV2): boolean {
+  if (isHistoricalPublishApprovalRequestV2(request)) return false;
   const origin = request.executionOriginV1;
-  return request.approval?.flow === 'deferred' && origin.authority === 'account_automation'
-    && origin.caller.kind === 'session' && !origin.externalActionExecutionAuthorization
-    && !origin.credentialId && !request.requesterConfirmation && request.requestInputDigest !== undefined
-    && ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === request.actionId);
+  if (request.approval?.flow !== 'deferred' || origin.authority !== 'account_automation'
+    || origin.caller.kind !== 'session' || origin.credentialId || request.requesterConfirmation
+    || request.requestInputDigest === undefined
+    || !ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === request.actionId)) return false;
+  const binding = origin.externalActionExecutionAuthorization?.binding;
+  // Only an admitted root from an identified Session requester may span messages.
+  return !binding || (binding.actionId === origin.actionId && binding.requestId === origin.requestId
+    && origin.sessionInputSource != null && !origin.sessionInputSource.discussionAddressing
+    && binding.sessionActionOrigin?.actionRequestAttributionV1?.requester != null);
+}
+
+function browserRequesterSubject(attribution: NonNullable<ApprovalRequestV2['executionOriginV1']['actionRequestAttributionV1']>) {
+  const { requestRef: _message, origin, ...requester } = attribution;
+  return { ...requester, origin: origin?.kind === 'session' ? { kind: origin.kind, session: origin.session } : origin };
 }
 
 function creationOriginSubject(request: ApprovalRequestV2, repeatedBrowserRequest: boolean) {
   const origin = originSubject(request.executionOriginV1);
   if (repeatedBrowserRequest && origin.sessionInputSource && !origin.sessionInputSource.discussionAddressing) {
+    // The creation binding uses the admitted input digest and stable authority.
+    // The original envelope and proof stay on the first approval for execution.
+    const { originalActionEnvelope: _envelope, authorization, actionRequestAttributionV1, ...subject } = origin;
     const { sourceTurnId: _turn, sourceInputId: _input, ...sessionInputSource } = origin.sessionInputSource;
-    if (!origin.actionRequestAttributionV1) return { ...origin, sessionInputSource };
-    // A later message may repeat the order; the person who asked must stay the same.
-    const { requestRef: _message, origin: _messageRef, ...actionRequestAttributionV1 } = origin.actionRequestAttributionV1;
-    return { ...origin, sessionInputSource, actionRequestAttributionV1 };
+    const browserSubject = { ...subject, sessionInputSource,
+      ...(actionRequestAttributionV1 ? { actionRequestAttributionV1: browserRequesterSubject(actionRequestAttributionV1) } : {}) };
+    if (!authorization?.sessionActionOrigin) return authorization ? { ...browserSubject, authorization } : browserSubject;
+    const { requestEnvelopeDigest: _envelopeDigest, sessionActionOrigin, ...binding } = authorization;
+    const { sourceTurnId: _signedTurn, sourceInputId: _signedInput, actionRequestAttributionV1: signedRequester, ...session } = sessionActionOrigin;
+    return { ...browserSubject, authorization: { ...binding, sessionActionOrigin: { ...session,
+      ...(signedRequester ? { actionRequestAttributionV1: browserRequesterSubject(signedRequester) } : {}),
+    } } };
   }
   const publication = readPluginPublicationApprovalSubject(request);
   if (!publication || origin.caller.kind !== 'plugin') return origin;
