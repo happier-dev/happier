@@ -5236,7 +5236,9 @@ registry or rules engine. Its finite built-in vocabulary each returns `finding`,
 Missing native cache, tokenizer, comparable model-request or complete tool-use evidence
 does not become a heuristic diagnosis or an observed zero. The public typed
 finding retains the exact query, period, evidence identity, source coverage and
-currentness; content and private source paths are not composition evidence.
+currentness; content and private source paths are not composition evidence. Human
+Loop includes both user-action questions and approval requests. Coach approval
+friction uses only approval requests.
 
 Every finding also carries its evidence method, dated source citations,
 limitations and remediation. Informational observations do not become waste or

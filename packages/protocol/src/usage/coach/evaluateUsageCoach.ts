@@ -9,6 +9,7 @@ import { COACH_VENDOR_FACTS as facts, COACH_RESEARCH_SOURCES as research } from 
 import { UsageRequestAttributionSchema, type UsageAnalyticsContribution } from '../usageAnalyticsContracts.js';
 import { readUsagePageCostProjectionBasis } from '../usageCostFacts.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { resolveAgentRequestKind } from '../../activity/agentRequestSummary.js';
 import { selectUsageWorkPermissions } from '../usageWorkIntervals.js';
 import { resolveUsageMeasuredTokens } from '../usageAggregation.js';
 import { hasMeasuredUsageInputTokenCategories, readUsagePricingTokenCategories } from '../usageTokenCategories.js';
@@ -540,7 +541,9 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
             }
             case 'approval_friction': {
                 if (!detail?.permissions) return insufficient(id, capability);
-                const { requests: rows, paired } = selectUsageWorkPermissions(detail.permissions, input.period, input.asOfMs);
+                const approvals = detail.permissions.filter(row => (row.requestKind
+                    ?? resolveAgentRequestKind({ toolName: row.toolId ?? '' })) === 'permission');
+                const { requests: rows, paired } = selectUsageWorkPermissions(approvals, input.period, input.asOfMs);
                 if (paired.length) return finding(id, capability, 'approval_wait_observed',
                     paired.map(row => ({ kind: 'permission', id: JSON.stringify([row.workId, row.requestId]), observedAtMs: row.decidedAtMs! })),
                     [{ metric: 'permission_wait', value: paired.reduce((sum, row) => sum + row.decidedAtMs! - row.requestedAtMs!, 0), unit: 'milliseconds' },

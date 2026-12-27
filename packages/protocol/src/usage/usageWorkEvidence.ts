@@ -1,5 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { resolveAgentRequestKind } from '../activity/agentRequestSummary.js';
+import { SessionUserActionRequiredRequestKindV1Schema } from '../sessions/userActionRequiredOccurrenceV1.js';
 import type { UsageWorkPermissionFact, UsageWorkIntervalFact } from './usageWorkIntervals.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { readUsageAccountingSessionMembership, type UsageAccountingSessionMembership } from './usageAccountingMembership.js';
@@ -62,6 +64,7 @@ export const UsageSessionMessageEvidenceSchema = lazyZodSchema(() => z.strictObj
 export const UsageSessionStateEvidenceSchema = lazyZodSchema(() => z.strictObject({
     permissions: z.array(z.strictObject({ requestId: EvidenceId, workId: EvidenceId, requestedAtMs: z.nullable(EvidenceTime),
         decidedAtMs: z.nullable(EvidenceTime), toolId: NullableEvidenceId,
+        requestKind: z.optional(SessionUserActionRequiredRequestKindV1Schema),
         answeringClientCategory: z.nullable(SessionPermissionAnsweringClientCategoryV1Schema) })),
     waits: z.array(z.strictObject({ workId: EvidenceId, evidenceId: EvidenceId, agentId: NullableEvidenceId, machineId: NullableEvidenceId,
         kind: z.enum(['permission_wait', 'user_wait']), startMs: EvidenceTime, endMs: z.nullable(EvidenceTime) })),
@@ -246,7 +249,8 @@ export function projectUsageSessionStateEvidenceFromRequests(input: Readonly<{
     for (const { requestId, entry, completion, turnId, requestedAtMs, completedAtMs, answeringClientCategory }
         of readUsagePermissionEntries(input.requests, input.completedRequests)) {
         const workId = JSON.stringify([input.sessionId, turnId]);
-        permissions.push({ requestId, workId, requestedAtMs,
+        const requestKind = resolveAgentRequestKind({ toolName: entry.tool, requestKind: entry.kind });
+        permissions.push({ requestId, workId, requestedAtMs, requestKind,
             decidedAtMs: completion && completion.status !== 'canceled' ? completedAtMs : null,
             toolId: entry.tool || null, answeringClientCategory });
         if (turnId && requestedAtMs !== null) {
@@ -259,7 +263,7 @@ export function projectUsageSessionStateEvidenceFromRequests(input: Readonly<{
             }
             waits.push({ workId, evidenceId: requestId,
                 agentId: agentByTurnId.get(turnId) ?? null, machineId: input.machineId,
-                kind: entry.kind === 'user_action' ? 'user_wait' : 'permission_wait', startMs: requestedAtMs, endMs: completedAtMs });
+                kind: requestKind === 'user_action' ? 'user_wait' : 'permission_wait', startMs: requestedAtMs, endMs: completedAtMs });
         }
     }
     return { permissions, waits };
