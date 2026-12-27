@@ -1,10 +1,12 @@
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ScmChangeDiscardResponseSchema } from '@happier-dev/protocol/scm';
 import { applyInverseEdits } from '@happier-dev/protocol/diff/hunks';
-import { buildReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import { buildReviewUnits, buildScmChangeKeys } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { FILE_REVIEW_NOTE_KIND, formatFileReviewNoteV1, type FileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { buildCodexAppServerTurnInput } from '@happier-dev/plugins-codex/agent/runtime/appServer/turnInput';
 import type { UserMessage } from '@/api/types';
@@ -21,6 +23,8 @@ import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/register
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../../packages/plugins/scm-git/src/backend';
 import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import { configuration } from '@/configuration';
+import { resolveStoredScmComparisonPath } from '@/scm/comparisons/comparisonStorage';
 import { captureScmComparison, deleteCapturedScmComparison as deleteCaptured } from '@/scm/comparisons/captureScmComparison';
 import { executeScmActionOperation as executeScmOperation } from '../executeScmActionOperation';
 import { runWithScmAccountScope } from '@/scm/accountScope';
@@ -74,7 +78,7 @@ describe('comparison discard through the SCM Action executor', () => {
   const roots: string[] = [];
   afterAll(async () => { await Promise.all(roots.map(root => rm(root, { recursive: true, force: true }))); });
 
-  it.each(['lf', 'crlf', 'bom', 'no-final-newline'] as const)('reverts one captured hunk and returns an exact guarded Undo (%s)', async mode => {
+  it.each(['lf', 'keys', 'crlf', 'bom', 'no-final-newline'] as const)('reverts one captured hunk and returns an exact guarded Undo (%s)', async mode => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-discard-comparison-' });
     roots.push(fixture.rootPath);
     const eol = mode === 'crlf' ? '\r\n' : '\n';
@@ -85,16 +89,56 @@ describe('comparison discard through the SCM Action executor', () => {
     runScmExecutable(fixture.rootPath, 'git', ['add', fixture.trackedPath]);
     runScmExecutable(fixture.rootPath, 'git', ['commit', '-m', 'comparison base']);
     const after = before.replace('line 3', 'first change').replace('line 30', 'middle change').replace('line 58', 'last change');
-    const captured = await captureTurn(fixture.rootPath, async () => { await writeFile(file, after); });
+    const otherPath = 'unrelated.txt';
+    const otherBytes = 'Unrelated patch line\n'.repeat(50_000);
+    const captured = await captureTurn(fixture.rootPath, async () => {
+      await writeFile(file, after);
+      await writeFile(join(fixture.rootPath, otherPath), otherBytes);
+    });
     const { call } = createTestGitRpcManager({ workingDirectory: fixture.rootPath, ownerAccountId });
     const authorization = { kind: 'session.write' as const, sessionId: captured.sessionId };
     try {
       const evidence = captured.comparison.inventory.files.find(value => value.path === fixture.trackedPath)!;
       expect(evidence.occurrences).toHaveLength(3);
-      const input = { cwd: fixture.rootPath, outcomeVersion: 1, entries: [{ path: fixture.trackedPath, kind: 'comparison',
+      const other = captured.comparison.inventory.files.find(value => value.path === otherPath)!;
+      expect(other.evidence.unifiedDiff?.length).toBeGreaterThan(otherBytes.length);
+      const entryInput = { path: fixture.trackedPath, kind: 'comparison',
         against: { source: captured.comparison.source, comparisonId: captured.comparison.id },
-        changeRefs: [evidence.occurrences[1]!.id], includeUndo: true, expectedHash: hash(Buffer.from(after)) }] };
-      const result = ScmChangeDiscardResponseSchema.parse(await call('scm.change.discard', input, authorization));
+        includeUndo: true, expectedHash: hash(Buffer.from(after)) };
+      const selectedRef = evidence.occurrences[1]!.id;
+      const selection = mode === 'keys' ? { changeKeys: buildScmChangeKeys(captured.comparison).get(selectedRef)! }
+        : { changeRefs: [selectedRef] };
+      const input = { cwd: fixture.rootPath, outcomeVersion: 1, entries: [{ ...entryInput, ...selection }] };
+      const foreign = { ...input, entries: [{ ...entryInput, changeRefs: [other.occurrences[0]!.id] }] };
+      expect(await call('scm.change.discard', foreign, authorization)).toMatchObject({
+        success: false, errorCode: 'CHANGE_MOVED_ON',
+      });
+      expect(await readFile(file, 'utf8')).toBe(after);
+
+      const capturePath = resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir,
+        accountId: ownerAccountId, sessionId: captured.sessionId, comparisonId: captured.comparison.id });
+      const open = fs.open;
+      const observedBuffers = new Set<Buffer>();
+      const opens = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] === capturePath) {
+          const read = handle.read.bind(handle);
+          handle.read = ((buffer: Buffer, offset: number, length: number, position: number) => {
+            observedBuffers.add(buffer);
+            return read(buffer, offset, length, position);
+          }) as typeof handle.read;
+        }
+        return handle;
+      });
+      syncBuiltinESMExports();
+      const result = await (async () => {
+        try { return ScmChangeDiscardResponseSchema.parse(await call('scm.change.discard', input, authorization)); }
+        finally { opens.mockRestore(); syncBuiltinESMExports(); }
+      })();
+      const patchRecords = [...observedBuffers].filter(buffer => buffer.includes('"unifiedDiff":'));
+      expect(patchRecords).toHaveLength(1);
+      expect(JSON.parse(patchRecords[0]!.toString('utf8'))).toMatchObject({ path: fixture.trackedPath });
+      expect(await readFile(join(fixture.rootPath, otherPath), 'utf8')).toBe(otherBytes);
       expect(result).toMatchObject({ success: true, entries: [{ status: 'reverted' }] });
       const reverted = after.replace('middle change', 'line 30');
       expect(await readFile(file, 'utf8')).toBe(reverted);
