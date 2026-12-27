@@ -1,7 +1,7 @@
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { emailPasswordHomeLoginEntryFixture } from '@/dev/testkit/fixtures/authEntryFixtures';
-import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
+import { AuthEntryProjectionV1Schema, type AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { NativeEmailPasswordPreloginResponseV1Schema, NativeEmailPasswordLoginResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import * as React from 'react';
@@ -35,6 +35,11 @@ const { disconnectActiveServerConnection } = await import('@/sync/runtime/orches
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { HomeAuthenticationFlow } = await import('./HomeAuthenticationFlow');
 
+function projectReadyEntry(projection: AuthEntryProjectionV1) {
+    if (projection.state !== 'ready') throw new Error('Expected a ready Home auth entry');
+    return projectAuthEntryMethodCapabilities(projection);
+}
+
 let restore: () => void;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 beforeEach(() => {
@@ -50,7 +55,7 @@ afterEach(async () => { await screen?.unmount(); screen = undefined; await disco
 
 it('opens the shared password form from the native auth-entry action without starting OAuth or prelogin', async () => {
     const fixture = createDirectoryHttpFixture();
-    const capabilities = projectAuthEntryMethodCapabilities(emailPasswordHomeLoginEntryFixture());
+    const capabilities = projectReadyEntry(emailPasswordHomeLoginEntryFixture());
     screen = await renderScreen(<AuthProvider initialCredentials={null}>
         <HomeAuthenticationFlow
             target={{ kind: 'descriptor', descriptor: fixture.home.connectionDescriptor, authority: 'current_connection' }}
@@ -64,7 +69,7 @@ it('opens the shared password form from the native auth-entry action without sta
 
 it('keeps Back operable while a password submission is still in flight', async () => {
     const fixture = createDirectoryHttpFixture();
-    const capabilities = projectAuthEntryMethodCapabilities(emailPasswordHomeLoginEntryFixture());
+    const capabilities = projectReadyEntry(emailPasswordHomeLoginEntryFixture());
     // A real unlock spends seconds in the KDF and the login round trip. The
     // person must be able to leave that wait, so the login never settles here.
     boundary.request.mockImplementation(async (url: string) => {
@@ -99,7 +104,7 @@ it('keeps Back operable while a password submission is still in flight', async (
 it('stores keyless credentials at the captured Home before completing the password journey', async () => {
     const fixture = createDirectoryHttpFixture();
     const credentials = { token: fixture.token };
-    const capabilities = projectAuthEntryMethodCapabilities(emailPasswordHomeLoginEntryFixture());
+    const capabilities = projectReadyEntry(emailPasswordHomeLoginEntryFixture());
     const password = '  exact e\u0301 password \ud83d\udd11  ';
     boundary.request.mockImplementation(async (url: string, init: RequestInit) => {
         expect(url.startsWith(fixture.home.canonicalServerUrl)).toBe(true);
@@ -133,7 +138,7 @@ it('stores keyless credentials at the captured Home before completing the passwo
 
 it('keeps a completed Connect login on a retryable arrival when its exact Home cannot be activated', async () => {
     const fixture = createDirectoryHttpFixture();
-    const capabilities = projectAuthEntryMethodCapabilities(AuthEntryProjectionV1Schema.parse({
+    const capabilities = projectReadyEntry(AuthEntryProjectionV1Schema.parse({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
         actions: [{ kind: 'authenticate', methodId: 'email_password', action: 'connect', mode: 'either',
             origin: 'home', presentation: { displayName: 'Email and password' } }],

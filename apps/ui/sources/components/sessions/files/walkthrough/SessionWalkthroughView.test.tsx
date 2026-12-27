@@ -454,11 +454,13 @@ describe('SessionWalkthroughView retained offline reading through real Account m
     }, 120_000);
 
     it('offers the chosen review Agent models, keeps Default first and follows engine changes without Account substitution', async () => {
-        const { useReviewExecutionRunLaunchOptions } = await import('@/components/sessions/runs/launcher/useReviewExecutionRunLaunchOptions');
+        const { ExecutionRunAgentModelPicker } = await import('@/components/sessions/runs/launcher/ExecutionRunAgentModelPicker');
         const { useExecutionRunLaunchContext } = await import('@/components/sessions/runs/launcher/useExecutionRunLaunchContext');
         const { useExecutionRunLauncherOptionsModel } = await import('@/components/sessions/runs/launcher/useExecutionRunLauncherOptionsModel');
         const { useReviewEngineInventory } = await import('@/components/sessions/runs/launcher/useReviewEngineInventory');
-        const { readReviewLauncherReviewers, selectReviewLauncherEngines } = await import('@/components/sessions/runs/launcher/reviewLauncherSelection');
+        const { readReviewLauncherReviewerPickerSelection } = await import('@/components/sessions/runs/launcher/reviewLauncherReviewerPresentation');
+        const { readReviewLauncherReviewers, reviewLauncherEngineConfiguration, selectReviewLauncherEngines,
+            updateReviewLauncherReviewerInput } = await import('@/components/sessions/runs/launcher/reviewLauncherSelection');
         const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { ReviewEngineInventorySchema } = await import('@happier-dev/protocol/reviews/reviewEngines');
@@ -513,10 +515,22 @@ describe('SessionWalkthroughView retained offline reading through real Account m
                 machineCapabilitiesState: { status: 'idle' },
             });
             chooseEngine = engine => setActionInput(previous => selectReviewLauncherEngines(previous, [engine], choices.backendChoices));
-            const options = useReviewExecutionRunLaunchOptions({ launcher, sessionId: props.sessionId, serverId,
-                backendChoices: choices.backendChoices, selectedBackendChoice: choices.selectedBackendChoice,
-                actionInput, setActionInput, busy: false });
-            return <>{options.modelChoice}</>;
+            const reviewer = readReviewLauncherReviewers(actionInput)[0];
+            const choice = choices.selectedBackendChoice;
+            if (reviewer?.kind !== 'engine' || !choice) return null;
+            const inherited = launcher.backendTarget ? {
+                agentTargetKey: buildBackendTargetKeyV2(launcher.backendTarget),
+                selection: launcher.inheritedConnectedAccountModel ?? launcher.inheritedModelSelection,
+                label: launcher.resolveInheritedModelLabel(launcher.inheritedModelSelection),
+                connectedServices: launcher.inheritedConnectedServicesSelection,
+                teamCredentialModel: launcher.inheritedTeamCredentialModel,
+            } : undefined;
+            return <ExecutionRunAgentModelPicker choice={choice} sessionId={props.sessionId} serverId={serverId}
+                machineId={launcher.machineId} cwd={launcher.machineTarget?.basePath}
+                actionInput={reviewLauncherEngineConfiguration(actionInput)}
+                {...readReviewLauncherReviewerPickerSelection(reviewer, choice, inherited)}
+                selectBackend={() => undefined}
+                setActionInput={update => setActionInput(previous => updateReviewLauncherReviewerInput(previous, 0, update))} />;
         }
         boundary.nativeModelsByAgent = { codex: [{ id: 'served-codex', name: 'Served Codex model' }],
             claude: [{ id: 'served-claude', name: 'Served Claude model' }] };

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { normalizeInputHintsText } from '@happier-dev/protocol/inputs';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -8,7 +9,7 @@ import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plu
 
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createInputTypePickerPort } from '@/components/sessions/actions/inputTypePickerPort';
-import { selectBuiltinWidgetCandidates } from '@/components/widgets/widgetCatalog';
+import { selectBuiltinWidgetCandidates, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { buildWidgetCandidateSetup, widgetGroupSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { describeWidgetSetupRow, setWidgetSetupBinding } from './widgetSetupModel';
@@ -60,12 +61,12 @@ describe('widget setup fields share the typed-field owners', () => {
             new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url),
         ));
         const view = manifest.contributes.ui?.views?.find(candidate => candidate.id === ANALYTICS_VIEW_WIDGET_ID);
-        const fields = view && 'inputs' in view ? view.inputs?.fields : undefined;
+        const inputs = view && 'inputs' in view ? view.inputs : undefined;
         // The catalog hands the row its texts in the App's language (widgetCatalog localizes them).
         const localize = createPluginLocalizedTextResolver({ projection: null });
-        const localized = (path: string) => fields?.filter(field => field.path === path).map(field => ({ ...field, title: localize(manifest.id, field.title) }))[0];
-        const range = localized('range');
-        const parameters = localized('parameters');
+        const fields = inputs ? normalizeInputHintsText(inputs, text => localize(manifest.id, text)).fields : [];
+        const range = fields.find(field => field.path === 'range');
+        const parameters = fields.find(field => field.path === 'parameters');
         if (!range || !parameters) throw new Error('The bundled Board View requires both override fields');
         const from = new Date(2026, 9, 3, 10, 15, 5, 120).getTime();
         const to = new Date(2026, 9, 7, 11, 0).getTime();
@@ -183,7 +184,9 @@ describe('widget setup fields share the typed-field owners', () => {
         const render = (entry: WidgetSetupField, options: typeof choices = [], value?: string) =>
             <HappierInputPickerProvider port={port}>
                 <WidgetSetupFieldRow {...props} entry={entry} options={options} plainValue={value}
-                    row={value === undefined ? props.row : { kind: 'pinned', value, label: 'First long option' }} />
+                    row={value === undefined ? props.row : {
+                        kind: 'pinned', value: { value, label: 'First long option' }, label: 'First long option',
+                    }} />
             </HappierInputPickerProvider>;
         const text = { path: 'field', title: 'Field', widget: 'text', placeholder: 'Authored prompt' } as const;
         const quietInk = async () => {
@@ -271,9 +274,10 @@ describe('widget setup fields share the typed-field owners', () => {
         const candidate = {
             key: 'fixture', title: 'Fixture', pluginName: 'Fixture', sharedPluginName: false, icon: 'squares-four',
             homeDefault: 'available', target: 'app', definition,
+            sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
             inputs: { fields: [{ path: 'period', title: 'Numeric calendar', widget, contextMode: 'follow', required: true }] },
             inputSchema: { type: 'object', required: ['period'], properties: { period: { type: schema } } },
-        } as const;
+        } satisfies WidgetCandidate;
         const setup = buildWidgetCandidateSetup({
             candidate, audience: 'personal',
             context: { slots: { period: { label: 'This page', value: { label: 'Last 30 days', value: operand } } } },

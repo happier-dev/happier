@@ -512,6 +512,7 @@ describe('Run Notify me through personal Follow', () => {
         let count = -1;
         let needsYouCount = -1;
         let detail: ReturnType<typeof useInboxExecutionRunSource> | null = null;
+        const readDetail = () => detail;
         function ClosedBadge() {
             count = useInboxExecutionRunCount();
             needsYouCount = useInboxExecutionRunNeedsYouCount();
@@ -556,12 +557,12 @@ describe('Run Notify me through personal Follow', () => {
 
             // Open detail and trigger an unchanged header activity update.
             await screen.update(tree(true));
-            await vi.waitFor(() => expect(detail?.entries).toHaveLength(1));
-            const firstEntriesRef = detail?.entries;
+            await vi.waitFor(() => expect(readDetail()?.entries).toHaveLength(1));
+            const firstEntriesRef = readDetail()?.entries;
             await act(async () => notifyExecutionRunActivityFromUpdate(owner.home.id,
                 { type: 'execution-run-updated', machineId: machineSource.machineId, runId: machineSource.runId }));
             await flushHookEffects();
-            expect(detail?.entries).toBe(firstEntriesRef);
+            expect(readDetail()?.entries).toBe(firstEntriesRef);
 
             // Closed-Inbox badge reflects new onceDeliveries receipt and drives header refresh.
             const secondDelivery = RunFollowOccurrenceV1Schema.parse({

@@ -3157,7 +3157,7 @@ describe('sync socket offline tracking', () => {
         metadata: { ...createMachineFixture().metadata!, displayName: 'Changed Machine' },
       }) }) : row);
     measuringPreparation = true;
-    await sync['fetchMachines'](['warm-cost-0']);
+    await sync.refreshMachines({ machineId: 'warm-cost-0' });
     expect(preparedEntries).toBe(0);
     expect(reads).toEqual(['/v1/machines/read-batch']);
     expect(storage.getState().machines['warm-cost-0']?.metadata?.displayName).toBe('Changed Machine');

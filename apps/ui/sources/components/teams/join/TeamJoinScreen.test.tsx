@@ -318,7 +318,9 @@ describe('the exact Home contextual entry refusal', () => {
                 ? { status: 'ready', features }
                 : state === 'network'
                     ? { status: 'error', reason: 'network' }
-                    : { status: 'unsupported', reason: state } });
+                    : state === 'invalid_payload'
+                        ? { status: 'unsupported', reason: 'invalid_payload', cause: 'schema' }
+                        : { status: 'unsupported', reason: 'endpoint_missing' } });
             homeBoundary.answer(resolveServerProfileScopeIdForIdentifier('srv_feature_home'), '/v1/features', state === 'disabled' ? { body: features } : { status: state === 'network' ? 503 : state === 'endpoint_missing' ? 404 : 200, body: state === 'invalid_payload' ? { invalid: true } : {} });
             runtimeFetchMock.mockImplementation(async () => new Response(JSON.stringify({ v: 99 })));
             const screen = await renderScreen(<TeamJoinScreen token={TOKEN} homeTarget="srv_feature_home" />);

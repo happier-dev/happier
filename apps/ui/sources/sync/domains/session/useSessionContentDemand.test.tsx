@@ -3,10 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@/dev/testkit';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
+import type { SyncPublic } from '@/sync/sync';
 import { isSessionListRowVisible, resetSessionSurfaceVisibilityForTests } from './sessionSurfaceVisibility';
 import type { SessionAddress } from './sessionAddress';
 
-const hydrateSessionListRows = vi.hoisted(() => vi.fn(async (_addresses: readonly { serverId: string; sessionId: string }[]) => undefined));
+const hydrateSessionListRows = vi.hoisted(() => vi.fn<SyncPublic['hydrateSessionListRows']>(async () => {}));
 vi.mock('@/sync/sync', () => ({ sync: { hydrateSessionListRows } }));
 
 import { useSessionContentDemand } from './useSessionContentDemand';

@@ -9,6 +9,7 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { deleteAccountForErasure, readAccountErasureBlockingPreconditionInTx } from '@/app/plugins/data/accountDataErase';
 import { setAccountStatusInTx } from '@/app/home/governance/accountLifecycle';
 import { replaceAccountForProviderResetInTx } from '@/app/home/governance/accountReplacement';
+import { teamOperationAuthenticationFromSessionAccess } from '@/app/session/access/sessionAccessAuthentication';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { db } from '@/storage/db';
@@ -159,9 +160,10 @@ describe('last managing keyholder of encrypted Team items', () => {
         expect(await reset(0)).toEqual(confirmation);
         expect(await db.account.findUnique({ where: { id: replacement.accountId } })).toBeNull();
         expect(await reset(1)).toMatchObject({ status: "replaced", replacementAccountId: replacement.accountId });
+        const credential = createPresentUserSessionAccessAuthentication();
         const page = await listArtifactHeaderPageForCaller({
-            actorAccountId: replacement.accountId, sharedWithTeamId: team.teamId, limit: 3,
-            authentication: createPresentUserSessionAccessAuthentication(),
+            actorAccountId: replacement.accountId, sharedWithTeamId: team.teamId, limit: 3, cursor: null,
+            authentication: teamOperationAuthenticationFromSessionAccess(credential), credential,
         });
         expect(page.items).toContainEqual(expect.objectContaining({
             id: team.artifactId, availability: { kind: "locked", reason: "encryption_material_unavailable" },

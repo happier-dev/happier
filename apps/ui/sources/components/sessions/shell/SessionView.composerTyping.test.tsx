@@ -552,7 +552,7 @@ describe('SessionView composer typing', () => {
       managedMachineRef: { homeId: managedMachine.homeId, managedId: managedMachine.id } }], false,
     { sourceServerId: runtime.serverId });
     storage.getState().applyPendingMessages('s1', [{ id: 'launch', localId: 'first-turn',
-      text: 'Build this', createdAt: 1, updatedAt: 1, source: 'local_outbound', pendingLaunch: { state: 'starting' } }]);
+      text: 'Build this', createdAt: 1, updatedAt: 1, rawRecord: {}, source: 'local_outbound', pendingLaunch: { state: 'starting' } }]);
     let composer: SessionComposerModel | null = null;
     const renderComposer: SessionComposerRenderer = model => { composer = model;
       return <>{model.content}{model.managedRun?.kind === 'run' ? model.managedRun.mark : null}</>; };
@@ -573,8 +573,10 @@ describe('SessionView composer typing', () => {
       expect(findAgentInput(screen).props.statusBadges).toEqual(expect.arrayContaining([
         expect.objectContaining({ testID: 'session.managedCreation.badge', label: 'managedMachines.creation.startingStep' }),
       ]));
-      const expectedBrand = readBundledPluginBrandPresentation(managedMachine.launch.provider.pluginId);
-      const expectedGlyph = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(managedMachine.launch.provider)]!.descriptor.icon;
+      const launch = managedMachine.launch;
+      if (!launch) throw new Error('Expected the managed machine fixture to have launch details');
+      const expectedBrand = readBundledPluginBrandPresentation(launch.provider.pluginId);
+      const expectedGlyph = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(launch.provider)]!.descriptor.icon;
       await vi.waitFor(() => expect(expectedBrand
         ? screen.root.findAllByType(HappierBrandMark).some(node => node.props.brand.displayName === expectedBrand.displayName)
         : screen.root.findAllByType(Icon).some(node => node.props.name === expectedGlyph)).toBe(true));

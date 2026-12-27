@@ -85,7 +85,7 @@ const CONNECTION = teamIdentityConnectionFixture({
     firstEnabledAt: 1,
     revision: 1,
     state: 'connected' as const,
-    allowedActions: [] as string[],
+    allowedActions: [],
     lastObservation: null,
     lastSuccessfulTest: null,
     createdAt: 1,

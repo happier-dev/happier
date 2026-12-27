@@ -488,7 +488,7 @@ describe('oauth/[provider] return (keyless)', () => {
     ] as const)('uses the catalog mark for a failed $0.displayName sign-in and offers Back to the originating Home', async (presentation, icon) => {
         const provider = 'e031151c-a419-4cc1-93ca-50d0a51f06a1';
         setPendingExternalAuthState({
-            ...oauthDefaultHome, provider, proof: 'proof', mode: 'keyless', returnTo: '/setup/wizard',
+            ...oauthDefaultHome, provider, proof: 'proof', returnTo: '/setup/wizard',
             presentation,
         });
         localSearchParamsMock.mockReturnValue({

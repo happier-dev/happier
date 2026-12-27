@@ -1215,7 +1215,8 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             }
             const frame = current.read(section.digest, section.offset,
                 section.includeDigests?.filter(digest => digest !== blocked));
-            if (section.digest === agentSection || frame?.bodies?.some(body => body.digest === agentSection)) agentSectionReads += 1;
+            const bodies = frame && DaemonProjectionSectionBodyResponseSchema.parse(frame).bodies;
+            if (section.digest === agentSection || bodies?.some(body => body.digest === agentSection)) agentSectionReads += 1;
             return { ok: true, result: frame };
         });
         const params = { ...projectionScope, accountLifetime: account.lifetime };
@@ -1297,7 +1298,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             diagnostics: [{ plugin: { id: 'qa.catalog' }, data: { code: 'plugin_compatibility_projection_invalid' } }],
         } } });
         expect(withInvalidFamily?.kind === 'ready'
-            ? withInvalidFamily.inputs.pluginProjectionV2.familiesById.pluginUi?.entriesById : undefined).toEqual({});
+            ? withInvalidFamily.inputs.pluginProjectionV2?.familiesById.pluginUi?.entriesById : undefined).toEqual({});
         expect(manifests).toBe(1);
         expect(installedParses()).toBe(0);
     });
@@ -1585,10 +1586,11 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
             protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: { v: 2, generation: 7 },
         });
+        const malformedSource = { kind: 'local', locator: secret, [secret]: secret };
         const invalid = failure === 'parse'
             ? buildDeferredDaemonProjectionSections({ ...response, projection: { ...response.projection,
                 installedPackagesById: { [secret]: { id: secret, displayName: secret, enabled: true,
-                    source: { kind: 'local', locator: secret, [secret]: secret } } },
+                    source: malformedSource } },
             } })
             : buildDeferredDaemonProjectionSections(response);
         const manifest = failure === 'digest' ? { ...invalid.manifest, projectionDigest: 'b'.repeat(64) } : invalid.manifest;

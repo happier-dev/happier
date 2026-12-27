@@ -14,7 +14,7 @@ import {
 const labels = {
     search: 'Search filters', show: 'Kinds', myWork: 'My work', assignedToMe: 'Assigned to me',
     scope: 'Scope', sessions: 'Sessions', runs: 'Runs', startedBy: 'Started by',
-    startedByYou: 'You', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
+    startedByYou: 'You', startedByOtherAccount: 'Another person', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
     following: 'Following', involvingMe: 'Involving me', allAccessible: 'All accessible',
     attention: 'Attention', anyAttention: 'Any', needsMyAttention: 'Only sessions that need me',
     inactiveSessions: 'Inactive sessions', showInactive: 'Show', hideInactive: 'Hide', homes: 'Homes',

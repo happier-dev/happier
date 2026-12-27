@@ -65,21 +65,13 @@ function DesktopAuthFixture({ children }: React.PropsWithChildren): React.ReactE
     );
 }
 
-function canonicalSession(input: Partial<Session>): Session {
-    const session = createSessionFixture({
-        ...input,
-        metadata: { machineId: 'machine-1', ...(input.metadata as Session['metadata']) },
-    });
-    return { ...session, viewer: createSessionOwnerViewerFixture(session) };
-}
-
 function createAttentionSession(params: Readonly<{
     id: string;
     serverId: string;
     title: string;
     now: number;
 }>): Session {
-    return canonicalSession({
+    const session = createSessionFixture({
         id: params.id,
         serverId: params.serverId,
         createdAt: 1,
@@ -91,7 +83,6 @@ function createAttentionSession(params: Readonly<{
         archivedAt: null,
         presence: 'online',
         thinking: false,
-        thinkingAt: null,
         latestTurnStatus: null,
         latestTurnStatusObservedAt: null,
         meaningfulActivityAt: params.now,
@@ -115,12 +106,14 @@ function createAttentionSession(params: Readonly<{
             },
         },
         metadata: {
+            machineId: 'machine-1',
             summary: { text: params.title, updatedAt: 1 },
             path: '/Users/tester/project',
             host: 'tester.local',
             homeDir: '/Users/tester',
         },
     });
+    return { ...session, viewer: createSessionOwnerViewerFixture(session) };
 }
 
 await loadSyncSingletonForTests();

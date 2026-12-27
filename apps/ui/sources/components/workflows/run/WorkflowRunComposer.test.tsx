@@ -162,10 +162,11 @@ describe('workflow composer admission', () => {
         const question = () => screen.root.findByType(SessionAuthoringComposer);
 
         expect(question().props.value).toBe(text);
-        expect(question().props.references).toEqual([
+        const references = question().props.references;
+        expect(references).toEqual([
             expect.objectContaining({ ref, label, start: 4, end: 4 + token.length }),
         ]);
-        expect(question().props.references[0].binding).toBeUndefined();
+        expect(references?.[0]?.binding).toBeUndefined();
 
         await act(async () => question().props.onChangeText('Review the notes.'));
         expect(question().props.value).toBe('Review the notes.');

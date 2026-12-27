@@ -32,7 +32,6 @@ function resolveHeader(
     sessionExecutionRunsSupported: true,
     showAutomations: true,
     shouldShowSubagentsButton: false,
-    subagentActiveCount: 0,
     navigateWithBlurOnWeb: (action) => action(),
     handleHeaderExtraItemSelect: () => false,
     router: { push: () => {}, navigate: () => {} },

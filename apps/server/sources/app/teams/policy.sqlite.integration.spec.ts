@@ -6,6 +6,7 @@ import { db } from "@/storage/db";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { inTx } from "@/storage/inTx";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { createDisabledAuthEmailDelivery } from "@/app/auth/email/authEmailAdapters";
 import { resolveAuthEntry } from "@/app/auth/entry/resolveAuthEntry";
 import { acceptTeamInvitationInTx } from "./invitations/accept";
 import { createTeamInvitationForActorInTx } from "./invitations/invitationService";
@@ -365,7 +366,9 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         harness.resetEnv({ HAPPIER_FEATURE_TEAMS__ENABLED: "1" });
         const app = createAuthenticatedTestApp();
         registerTeamInvitationRoutes(app, {
+            resolveJoinLinkTarget: async () => ({ applicationOrigin: "https://app.example.test", homeTarget: "test-home" }),
             resolveJoinScreenHomeIdentity: async () => ({ serverId: "test-home", displayName: "Test Home", storageMode: "plain", hosting: null }),
+            email: { delivery: createDisabledAuthEmailDelivery(), isDeliveryReady: () => false },
         });
         try {
             const { owner, teamId } = await ownedTeam();

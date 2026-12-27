@@ -15,6 +15,7 @@ import {
 import {
     ArtifactHttpHeaderReadV1Schema,
     type ArtifactAccessGrantRowV1,
+    type ArtifactCallerAccessV1,
     type ArtifactRecipientKeyEnvelopeCommitInputV1,
 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -88,7 +89,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     getStorage().setState({ settingsScope: { serverId: home.id, accountId: 'owner' } });
     const shareRecord = createAccountKvHttpFixture();
     let stored: Artifact | undefined;
-    let access: 'owner' | 'edit' = 'owner';
+    let access: ArtifactCallerAccessV1 = 'owner';
     let grantStatus = 200;
     let unavailableReadStatus: 409 | 503 | null = null;
     let envelopeFailures = 0;
@@ -271,7 +272,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         onPublicLinkIssued: link => { issuedPublicLinks.push(link); } }), requests, artifactBatches, artifactUpdateAuthorities, envelopes, recipientSecret, fingerprint: signedRecipient?.verified.bindingFingerprint ?? fingerprint, issuedPublicLinks,
         publicLinkBody: () => publicLinkBody,
         publicLinkUpdateBodies,
-        home, homeId, stored: () => stored!, setAccess: (value: typeof access) => { access = value; },
+        home, homeId, stored: () => stored!, setAccess: (value: ArtifactCallerAccessV1) => { access = value; },
         setUnavailableReadStatus: (value: 409 | 503) => { unavailableReadStatus = value; },
         setGrantStatus: (value: number) => { grantStatus = value; }, setCensusCallerEnvelope: (value: string) => { censusCallerEnvelope = value; },
         failEnvelopePublications: (count: number) => { envelopeFailures = count; },

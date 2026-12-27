@@ -539,7 +539,7 @@ describe("private viewer read state (SQLite integration)", () => {
                 { teamId: team.id, accountId: collaborator.id, role: "member" },
             ] });
             const grant = { actorAccountId: owner.id, sessionId: session.id, authentication,
-                subject: { kind: "team" as const, teamId: team.id }, grant: { accessLevel: "view" as const } };
+                subject: { kind: "team" as const, teamId: team.id }, grant: { accessLevel: "view" as const, canApprovePermissions: false } };
             const addAccess = () => inTx(tx => putSessionAccessGrantInTx(tx, grant));
             const input = { accountId: collaborator.id, sessionId: session.id };
             const read = () => loadSessionViewerProjection({ ...input, authentication });

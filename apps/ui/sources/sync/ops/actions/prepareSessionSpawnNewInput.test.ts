@@ -2,6 +2,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { describe, expect, it } from 'vitest';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildNewSessionAuthoringDraftFromResolvedInputs, buildSessionSpawnNewInputV2FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -189,7 +190,7 @@ describe('UI Session authoring preparation', () => {
         ['the start names its own Agent', { agentTarget: projectAgent }, undefined, undefined],
     ] as const)('starts the Agent used last with the model used last: %s', async (_case, authored, homeModel, expected) => {
         const key = buildBackendTargetKeyV2(projectAgent);
-        const model = (modelId: string, providerConnectionId: string | null) => ({ v: 1 as const, updatedAt: 1,
+        const model = (modelId: string, providerConnectionId: string | null) => SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1,
             ref: { agentTargetKey: key, providerConnectionId, modelId } });
         const unexpectedRead = async (): Promise<never> => { throw new Error('captured defaults must not reread'); };
         const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: unexpectedRead, createLoader: () => ({ readSource: unexpectedRead }),
@@ -213,7 +214,7 @@ describe('UI Session authoring preparation', () => {
         } } as const;
         const draft = buildNewSessionAuthoringDraftFromResolvedInputs({
             executionTarget: { kind: 'machine', target: executionTarget },
-            directory: '/project/checkout', prompt: 'Build this app', agentTarget: muse, modelSelection,
+            directory: '/project/checkout', prompt: 'Build this app', agentTarget: muse, modelSelection, connectedServices: null,
         });
         const input = buildSessionSpawnNewInputV2FromAuthoringDraft({
             draft, creationKey: 'project-build-first-send', permissionMode: 'default',
@@ -224,24 +225,25 @@ describe('UI Session authoring preparation', () => {
             readSettings: unexpectedRead, createLoader: () => ({ readSource: unexpectedRead }),
             resolveDefaultAgentTarget: async () => projectAgent,
         });
-        // Project ready authors exact placement and the prompt. Muse is the
-        // composer's effective Agent from the personal connected-account preference,
-        // while the Home default names another Agent and its own model.
+        // The composer selected Muse. The Account fallback would select another Agent, which has its own Home model default.
         const homeModel = { v: 1, updatedAt: 1, ref: { agentTargetKey: buildBackendTargetKeyV2(projectAgent),
             providerConnectionId: null, modelId: 'gpt-default' } } as const;
-        const context = buildManagedSessionDefaultsContext({ home: { defaultAgentTarget: projectAgent,
+        const context = buildManagedSessionDefaultsContext({ home: {
             modelByAgentTargetKey: { [buildBackendTargetKeyV2(projectAgent)]: homeModel } } });
         const prepared = await prepare(projectSessionSpawnNewActionAuthoringInputV2(input), { surface: 'ui', sessionCreationDefaults: {
             context, authoredChoices: { executionTarget },
         } });
         expect(prepared.input).toMatchObject({ agentTarget: muse, modelSelection,
             initialInput: { text: 'Build this app' } });
-        expect(prepared.input.modelSelection?.ref.agentTargetKey).toBe(buildBackendTargetKeyV2(prepared.input.agentTarget));
+        const preparedAgent = prepared.input.agentTarget;
+        if (!preparedAgent) throw new Error('Expected the prepared start to select an Agent');
+        const preparedAgentKey = buildBackendTargetKeyV2(preparedAgent);
+        expect(prepared.input.modelSelection?.ref.agentTargetKey).toBe(preparedAgentKey);
         // The receiving Machine resolves model defaults from these choices; they must key by Muse too.
         const machineDecision = resolveManagedSessionDefaults({ ...prepared.defaults.context,
-            agentTargetKey: buildBackendTargetKeyV2(prepared.input.agentTarget),
+            agentTargetKey: preparedAgentKey,
             explicitChoices: { defaultAgentTarget: prepared.defaults.authoredChoices.agentTarget,
-                modelByAgentTargetKey: { [buildBackendTargetKeyV2(prepared.input.agentTarget)]: modelSelection } } });
+                modelByAgentTargetKey: { [preparedAgentKey]: modelSelection } } });
         expect(machineDecision.model.value?.ref.agentTargetKey).toBe(buildBackendTargetKeyV2(muse));
     });
 

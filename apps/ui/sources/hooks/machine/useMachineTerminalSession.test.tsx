@@ -1164,7 +1164,7 @@ describe('useMachineTerminalSession', () => {
         const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
         const { resolveTerminalErrorCopy } = await import('@/components/sessions/terminal/terminalErrorCopy');
         const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } satisfies EmbeddedTerminalRendererHandle };
-        const hook = await renderHook(({ reachable }: { reachable: boolean | null }) => useMachineTerminalSession({
+        const hook = await renderHook<ReturnType<typeof useMachineTerminalSession>, { reachable: boolean | null }>(({ reachable }) => useMachineTerminalSession({
             machineId: machine.id, serverId: scope.serverId, cwd: '/repo', terminalKey: terminalId, terminalRef,
             machineReachable: reachable, machineRpcTargetAvailable: true, attachedTerminalId: terminalId,
         }), { initialProps: { reachable: true } });

@@ -151,6 +151,7 @@ function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastRe
     const mutateReaction = vi.fn<DiscussionRepositoryClient['mutateReaction']>(async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' }));
     const client: DiscussionRepositoryClient = {
         readBatch: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
+        exactMessages: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         attention: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         getSettings: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         setSettings: async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' }),

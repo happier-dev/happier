@@ -30,6 +30,7 @@ import { DISCUSSION_MODEL_SLOT_MENTION_KIND } from './discussionComposerDocument
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
 import { PortableComposerAttachmentV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { PluginComposerAttachmentContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/composer-attachments';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 
@@ -202,8 +203,9 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         const identity = TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1;
         const occurrenceId = 'triage-live';
         const id = buildQualifiedPluginContributionKey(identity);
-        const definition = PLUGIN_MANIFEST.contributes.composerAttachments.find(item => item.id === identity.localId);
-        if (!definition) throw new Error('Triage Composer attachment declaration unavailable');
+        const declaration = PLUGIN_MANIFEST.contributes.composerAttachments?.find(item => item.id === identity.localId);
+        if (!declaration) throw new Error('Triage Composer attachment declaration unavailable');
+        const definition = PluginComposerAttachmentContributionV1Schema.parse(declaration);
         const applier = createComposerPresentationTransactionApplier({ scope: accountLifetime.scope,
             composerAttachmentsById: { [id]: { id, pluginId: identity.pluginId, identity, occurrenceId, definition,
                 valueValidator: compilePluginJsonSchema(definition.valueSchema) } },

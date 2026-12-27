@@ -175,7 +175,7 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     function SingleWho() {
       const [chosen, setChosen] = React.useState('model:0');
       const base = source({ models: 3, sessions: 1, bots: 0, selected: [chosen] });
-      const current: ContextualStartSource = { ...base, sections: base.sections.map((entry) => entry.section.kind === 'static'
+      const current: ContextualStartSource = { ...base, sections: base.sections.map<ContextualStartSource['sections'][number]>((entry) => entry.section.kind === 'static'
         ? { ...entry, section: { ...entry.section, options: entry.section.options.map((option) => ({
           ...option, testID: `pick-${option.id}`, onSelect: () => setChosen(option.id) })) } }
         : entry) };

@@ -874,7 +874,7 @@ describe('VoiceQaScreen', () => {
     await act(async () => {
       storage.setState((state): Partial<StorageState> => ({
         sessionListRowsByServerId: { [serverId]: {
-          ...state.sessionListRowsByServerId?.[serverId],
+          ...(state.sessionListRowsByServerId?.[serverId] ?? {}),
           [targetSessionId]: {
             ...createSessionListRenderableSessionFixture(state.sessionListRowsByServerId?.[serverId]?.[targetSessionId]),
             metadata: {

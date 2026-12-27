@@ -1264,9 +1264,9 @@ function httpClient(request: (path: string, init?: RequestInit) => Promise<Respo
         attention: (input, signal) => readDiscussionAttentionPage(adapter, input, signal),
         exactMessages: (messages, signal, representation) => readDiscussionExactMessages(adapter, messages, signal, representation),
         mutateReaction: async (discussion, messageId, change, signal) => {
-            const mutate = createDiscussionActionAdapter({ ...adapter, mutationKeyContext: discussion });
+            const mutate = typeof discussion === 'string' ? execute : createDiscussionActionAdapter({ ...adapter, mutationKeyContext: discussion });
             const outcome = opened(DiscussionReactionMutationResultV1Schema, await mutate({ actionId: 'discussion.reaction.mutate',
-                input: { discussionId: discussion.id, messageId, change }, context, signal }));
+                input: { discussionId: typeof discussion === 'string' ? discussion : discussion.id, messageId, change }, context, signal }));
             if (outcome.kind !== 'succeeded') return outcome;
             return outcome.value.ok ? { kind: 'succeeded', value: outcome.value.reactions }
                 : { kind: 'failed', errorCode: outcome.value.errorCode };

@@ -7,6 +7,7 @@ import { sessionDraftPhysicalKey } from "@/app/account/sessionDrafts/sessionDraf
 import { captureSessionAccessMembershipImpactsInTx, applySessionAccessMembershipImpactsInTx } from "./sessionAccessMembershipImpact";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { putSessionAccessGrantInTx } from "./sessionAccessGrantService";
+import { teamOperationAuthenticationFromSessionAccess } from "./sessionAccessAuthentication";
 import { createPresentUserSessionAccessAuthentication } from "./sessionAccessAuthentication.testkit";
 import { applySessionDataKeyEnvelopes, readSessionDataKeyEnvelopePage } from "@/app/session/encryption/sessionDataKeyEnvelopeService";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -128,7 +129,8 @@ describe("Membership Session access effects (SQLite integration)", () => {
             accountId: f.member.id, sessionId: f.session.id, authentication,
         });
         const changeRole = (role: "guest" | "member") => inTx(tx => setTeamMemberRoleForActorInTx(tx, {
-            actorAccountId: f.owner.id, teamId: f.team.id, membershipId: f.membership.id, role, authentication,
+            actorAccountId: f.owner.id, teamId: f.team.id, membershipId: f.membership.id, role,
+            authentication: teamOperationAuthenticationFromSessionAccess(authentication),
         }));
         const change = () => db.accountChange.findFirst({
             where: { accountId: f.member.id, entityId: f.session.id, kind: "session" }, select: { cursor: true },

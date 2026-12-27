@@ -101,7 +101,8 @@ describe('DiscussionRow presentation', () => {
         const unavailable = { ...discussion, id: 'unavailable', encryptionMode: 'e2ee' as const, keyReadiness: false };
         const screen = await renderScreen(React.createElement(React.Fragment, null,
             [opened, unavailable].map(row => React.createElement(DiscussionRow, {
-                key: row.id, discussion: row, viewerAccountId: 'viewer', onOpenDiscussion: () => {}, geometry: 'pane',
+                key: row.id, discussion: row, viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => {}, geometry: 'pane',
+                attentionReason: null, attentionType: null,
             })),
         ));
         expect(screen.findByTestId('session-discussion-row-subtitle-opened')?.props.children).toContain('Read the findings');
@@ -159,7 +160,7 @@ describe('DiscussionRow presentation', () => {
         ];
         const widths: unknown[] = [];
         for (const discussion of rows) {
-            const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', onOpenDiscussion: () => {},
+            const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => {},
                 geometry: 'column', attentionReason: null, attentionType: null }));
             widths.push([screen.findByTestId(`session-discussion-row-recent-authors-${discussion.id}`)!.props.style].flat(4).filter(Boolean)
                 .reduce((width: unknown, style: { width?: unknown }) => style.width ?? width, undefined));
@@ -171,7 +172,7 @@ describe('DiscussionRow presentation', () => {
 
     it('caps the unread badge while announcing the complete count', async () => {
         const discussion = discussionFixture();
-        const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', onOpenDiscussion: () => {},
+        const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => {},
             attentionReason: null, attentionType: null }));
         const badge = screen.findByTestId('session-discussion-row-unread-many-unread');
         expect(badge?.findAll((node) => node.children.includes('99+')).length).toBeGreaterThan(0);
@@ -322,7 +323,7 @@ describe('DiscussionRow summary line (lab T2-L)', () => {
     });
 
     async function renderColumn(discussion: DiscussionOpenedSummaryV1, factsOverride?: Pick<React.ComponentProps<typeof DiscussionRow>, 'attentionReason' | 'attentionType'>, statusWords?: boolean) {
-        const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', onOpenDiscussion: () => {},
+        const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => {},
             geometry: 'column', statusWords, ...(factsOverride ?? { attentionReason: null, attentionType: null }) }));
         const flat = (id: string) => JSON.stringify(screen.findByTestId(id)?.props.children ?? '');
         return { screen, subtitle: flat(`session-discussion-row-subtitle-${discussion.id}`) };

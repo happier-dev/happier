@@ -231,7 +231,7 @@ it.each([
             set: (key, value) => { storage.set(key, value); }, delete: key => { storage.delete(key); } } });
     let online = false;
     const repository = createDiscussionRepository({ scope, address: home, client: client({
-        list: async () => online ? { kind: 'succeeded', value: listResult([]) } : interrupted,
+        list: async () => online ? { kind: 'succeeded', value: listResult([], null) } : interrupted,
         read: async () => online ? { kind: 'succeeded', value: readResult([], false, 0) } : interrupted,
         post: async input => online ? { kind: 'succeeded', value: { v: 1, serverId: home.serverId,
             message: { ...message(1, input.localId), content: input.content }, messageSeq: 1 } } : interrupted,

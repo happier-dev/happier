@@ -6,6 +6,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -672,7 +673,7 @@ describe('session list web window while row and header heights change', () => {
     const session = createSessionFixture({
       id: 'fresh-standing', serverId, owner: 'u1', active: true, activeAt: now, presence: 'online',
       runtimeActivityState: 'unknown', latestTurnStatus: null,
-      metadata: { name: 'Fresh standing', path: '/repo/standing' },
+      metadata: { name: 'Fresh standing', path: '/repo/standing', host: 'dev' },
       viewer: createSessionViewerFixture({
         relevance: { relevant: true, reasons: ['owned_by_me'] },
         attention: { needsAttention: true, reasons: ['manual'], primary: 'manual', presentation: 'full' },
@@ -764,7 +765,7 @@ describe('session list web window while row and header heights change', () => {
       return createEmptyAccountBootstrapHttpResponse(path, init) ?? http.request(input, init);
     } });
     const provider = ScmHostingProviderRefSchema.parse({ id: 'scm.github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' });
-    const snapshot = {
+    const snapshot = ScmWorkingSnapshotSchema.parse({
       repo: { isRepo: true, rootPath: '/repo/held', backendId: 'git', mode: '.git' },
       branch: { head: 'fix/settings-remount', upstream: null, ahead: 0, behind: 0, detached: false },
       capabilities: EMPTY_SCM_CAPABILITIES, stashCount: 0, hasConflicts: false, fetchedAt: now, projectKey: 'scm-held',
@@ -777,7 +778,7 @@ describe('session list web window while row and header heights change', () => {
       pullRequestStatus: { provider, headBranch: 'fix/settings-remount', baseBranch: 'main', authState: 'authenticated', checkedAt: now,
         openPullRequest: { provider, number: 2490, title: 'Fix settings modal remount', url: 'https://github.com/acme/app/pull/2490',
           baseBranch: 'main', headBranch: 'fix/settings-remount', state: 'open', isDraft: true, checks: { state: 'pending' } } },
-    } as const;
+    });
     const query = (kind: string, id: string) => Array.from(container.querySelectorAll<HTMLElement>('[data-testid], [testid]'))
       .find(element => (element.dataset.testid ?? element.getAttribute('testid'))
         === `${kind}-${buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: id })}`) ?? null;

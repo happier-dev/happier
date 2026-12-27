@@ -131,7 +131,9 @@ describe('showLocalServiceExposureSheet', () => {
     it('names where the service runs under the title', async () => {
         const screen = await renderSheet(openSheet({ modes: ['secret_link'], address: 'localhost:3000' }));
 
-        expect(String(screen.published.chrome?.subtitle ?? '')).toContain('localhost:3000');
+        const chrome = screen.published.chrome;
+        if (chrome?.kind !== 'card') throw new Error('Expected the service sharing card');
+        expect(String(chrome.subtitle ?? '')).toContain('localhost:3000');
     });
 
     it('shares through the Home with its quick-tunnel note when the Home has no public address', async () => {

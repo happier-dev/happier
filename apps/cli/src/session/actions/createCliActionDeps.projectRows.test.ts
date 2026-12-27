@@ -11,7 +11,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces';
-import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
+import { workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import {
   ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1,
   type ProjectAccountRowV1,
@@ -532,7 +532,7 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
   it('keeps private setup and warns when detaching Shared setup from a checkout with an invalid Project file', async () => {
     await withTempDir('project-setup-detach-', async rootPath => {
       const checkout = { ...ref, rootPath };
-      const workspace = workspaceAddressFromRefV2(checkout);
+      const workspace = workspaceAddressFromRefV1(checkout);
       const projectRef = { serverId: ref.serverId, projectKey: ref.projectKey };
       const revision = { headerVersion: 1, bodyVersion: 1 };
       const manifest = { version: 1 as const };

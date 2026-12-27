@@ -337,7 +337,7 @@ it.each([
     });
     const sideQuestion: SessionSideQuestionRun = {
       kind: 'run', run, runState, privateAnswer: null, open: true, openOrigin: 'chip', controlFailure: null,
-      status: resolveSideQuestionStatus({ unread: false, refusal: null }, { run: runState }),
+      status: resolveSideQuestionStatus({ unread: false }, { run: runState }),
       setOpen() {}, async dismiss() {}, registerCollapseMotion: () => () => {},
       stop() {}, async askAgain() {}, addToMessage() {}, async promote() { return null; },
     };

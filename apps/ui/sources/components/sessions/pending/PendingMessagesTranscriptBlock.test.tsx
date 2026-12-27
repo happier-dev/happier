@@ -178,9 +178,14 @@ async function renderScreen(element: Parameters<typeof renderFixtureScreen>[0]) 
     }
     await publishInputs(element);
     const screen = await renderFixtureScreen(element);
-    const update = screen.update.bind(screen);
-    screen.update = async next => { await publishInputs(next); return await update(next); };
-    return screen;
+    return {
+        ...screen,
+        get root() { return screen.root; },
+        async update(next: typeof element) {
+            await publishInputs(next);
+            await screen.update(next);
+        },
+    };
 }
 
 

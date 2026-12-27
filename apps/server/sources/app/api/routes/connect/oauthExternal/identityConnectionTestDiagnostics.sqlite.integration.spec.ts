@@ -222,7 +222,7 @@ describe("identity-connection test diagnostics", () => {
             profile: { sub: "subject-5", groups: ["Engineering", "former"] },
             securityBinding: teamBinding({ teamId, connectionId }),
         });
-        expect(diagnostics.mappedGroups.map((group) => group.id)).toEqual([engineeringGroupId]);
+        expect(diagnostics?.mappedGroups.map((group) => group.id)).toEqual([engineeringGroupId]);
     });
 
     it("reports a denied eligibility without mapping anything the observation cannot decide", async () => {

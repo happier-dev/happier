@@ -58,7 +58,7 @@ it('allocates no cancellation controllers for idle mounted Action controls', asy
             allocations++;
         }
     });
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const controls = await renderHook(() => [
         useMountedActionExecution(scope),
         useMountedActionExecution(scope),
@@ -120,11 +120,9 @@ it('re-renders with ready === true when a retained surface replays its effect af
             revision: 0,
         });
         setHostState = updateHostState;
-        return React.createElement(
-            React.Activity,
-            { mode: hostState.mode },
-            React.createElement(Probe, { revision: hostState.revision }),
-        );
+        return <React.Activity mode={hostState.mode}>
+            <Probe revision={hostState.revision} />
+        </React.Activity>;
     }
 
     const screen = await renderScreen(React.createElement(RetainedHost));
