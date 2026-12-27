@@ -1,6 +1,7 @@
 // Runs the real launcher with real Git, rsync and pnpm. `ssh` leads to a second home directory on this host.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { freemem, tmpdir } from 'node:os';
@@ -214,13 +215,14 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   const runs = join(worker, '.happier-stack/run/runs');
   for (let i = 0; i < 50 && readdirSync(runs).length; i++) await sleep(200);
   assert.deepEqual(readdirSync(runs), []);
-  const [mirror] = readdirSync(join(worker, '.happier-stack/run/mirrors'));
-  const copy = join(worker, '.happier-stack/run/mirrors', mirror, 'src');
-  assert.equal(existsSync(join(copy, 'gone.txt')), false);
-  assert.equal(existsSync(join(copy, '--help')), false);
-  assert.equal(readFileSync(join(copy, 'packages/a/src/index.js'), 'utf8'), 'module.exports = require("./new");\n');
-  assert.equal(statSync(join(copy, 'packages/a/src/index.js')).mode, statSync(join(repo, 'packages/a/src/index.js')).mode);
-  assert.match(readFileSync(join(copy, 'packages/a/package.json'), 'utf8'), /1\.0\.0/);
+  const kept = text => {
+    const id = createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
+    return join(worker, '.happier-stack/run/files', id.slice(0, 2), id);
+  };
+  const file = kept('module.exports = require("./new");\n');
+  assert.equal(readFileSync(file, 'utf8'), 'module.exports = require("./new");\n');
+  assert.equal(statSync(file).mode & 0o777, 0o644);
+  assert.match(readFileSync(kept(readFileSync(join(repo, 'packages/a/package.json'), 'utf8')), 'utf8'), /1\.0\.0/);
 });
 
 test('the bytes that arrive on a worker are those of the last edit', { skip }, t => {
@@ -402,19 +404,6 @@ test('a run in a checkout without settings has the memory limit of the checkout 
   execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: fixture.repo });
   const result = fixture.run(`--repo=${other}`, '--', 'sh', '-c', 'cat "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.max"');
   assert.equal(result.stdout.trim(), String(8 * 2 ** 30), result.stderr);
-});
-
-test('an edit made and taken back while files are copied does not stay on the worker', { skip }, t => {
-  const { run, write, base, repo } = checkout(t);
-  const rsync = execFileSync('sh', ['-c', 'command -v rsync'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(base, 'bin/rsync'),
-    `#!/bin/sh\n[ ! -e ${base}/edit ] || { rm ${base}/edit; echo halfway >gone.txt; }\nexec ${rsync} "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(base, 'edit'), '');
-  const show = () => run('--target=w', '--', 'cat', 'gone.txt').stdout;
-  assert.equal(show(), 'halfway\n');
-  write('gone.txt', 'here');
-  execFileSync('git', ['status', '--short'], { cwd: repo });
-  assert.equal(show(), 'here');
 });
 
 test('a command for a phone runs on the named host without a copy of the files', t => {
@@ -1085,10 +1074,10 @@ test('the module cache keeps what was read last, also when that was not the firs
 
 test('a file deleted while files are copied is gone on the worker too, and a test named in the command is missed', { skip }, t => {
   const { run, write, base, repo } = checkout(t);
-  const rsync = execFileSync('sh', ['-c', 'command -v rsync'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(base, 'bin/rsync'), `#!/bin/sh
-while read -r file; do rm -f "$file"; done <${base}/delete; : >${base}/delete
-exec ${rsync} "$@"\n`, { mode: 0o755 });
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/git'), `#!/bin/sh
+case "$*" in *--stdin-paths*) while read -r file; do rm -f "$file"; done <${base}/delete; : >${base}/delete ;; esac
+exec ${real} "$@"\n`, { mode: 0o755 });
   const files = ['packages/a/kept.test.js', 'packages/a/named.test.js', 'packages/a/other.txt'];
   const all = ['--target=w', '--', 'sh', '-c', 'cat packages/a/*.t*'];
   // The worker holds a copy; then every file changes, so that all are sent again, and one goes away meanwhile.
@@ -1128,10 +1117,6 @@ test('a folder whose files are gone here is gone in the next run too, whichever 
   assert.deepEqual(folders(), ['first', 'package.json', 'second', 'src']);
   rmSync(join(repo, 'packages/a/first'), { recursive: true });
   rmSync(join(repo, 'packages/a/second'), { recursive: true });
-  assert.deepEqual(folders(), ['package.json', 'src']);
-  // An older launcher in another checkout leaves such folders in the shared copy, and nothing is deleted after it.
-  const mirrors = join(worker, '.happier-stack/run/mirrors');
-  mkdirSync(join(mirrors, readdirSync(mirrors)[0], 'src/packages/a/third/deep'), { recursive: true });
   assert.deepEqual(folders(), ['package.json', 'src']);
 });
 
@@ -1248,8 +1233,47 @@ test('runs with an installed copy do not wait for the installation of another ru
   await ended;
   assert.equal(other.stdout, 'later committed\n', other.stderr);
   assert.equal(output, 'with the new installation committed\n');
-  const places = readdirSync(join(worker, '.happier-stack/run/places')).filter(name => name.endsWith('.sources')).join();
-  assert.equal(places, '', 'the sources taken along are gone');
+  const places = readdirSync(join(worker, '.happier-stack/run/places'), { withFileTypes: true }).filter(entry => entry.isDirectory());
+  assert.deepEqual(places, [], 'the lists of the files are gone');
+});
+
+test('runs send each content once, side by side, and unused contents go when the disk is short', { skip, timeout: 90_000 }, async t => {
+  const { base, run, write, worker } = checkout(t);
+  const files = join(worker, '.happier-stack/run/files');
+  const count = () => readdirSync(files, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).length;
+  const show = () => run('--target=w', '--', 'sh', '-c', 'cat gone.txt').stdout;
+  assert.equal(show(), 'here');
+  const first = count();
+  write('gone.txt', 'new'); assert.equal(show(), 'new');
+  assert.equal(count(), first + 1);
+  write('gone.txt', 'here'); assert.equal(show(), 'here');
+  assert.equal(count(), first + 1);
+  // A content that was damaged on the way is not kept.
+  const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/git'), `#!/bin/sh\ncase "$*" in *--batch*) ${git} "$@" | sed s/other/OTHER/ ;; *) exec ${git} "$@" ;; esac\n`, { mode: 0o755 });
+  write('gone.txt', 'other');
+  const damaged = run('--target=w', '--', 'sh', '-c', 'cat gone.txt');
+  assert.notEqual(damaged.status, 0);
+  assert.match(damaged.stderr, /arrived damaged/);
+  assert.equal(damaged.stdout, '');
+  rmSync(join(base, 'bin/git'));
+  assert.equal(show(), 'other');
+});
+
+test('runs that come together to a worker without the files receive each content once', { skip, timeout: 90_000 }, async t => {
+  const { base, start, write } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 3 }] }));
+  write('gone.txt', 'here');
+  const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/git'), `#!/bin/sh\ncase "$*" in *--batch*) tee -a ${base}/sent | ${git} "$@" ;; *) exec ${git} "$@" ;; esac\n`, { mode: 0o755 });
+  await Promise.all([1, 2, 3].map(() => new Promise(resolve => {
+    const child = start('--target=w', '--', 'cat', 'gone.txt', 'packages/a/a.test.js');
+    t.after(() => child.kill());
+    child.once('close', resolve);
+  })));
+  const sent = readFileSync(join(base, 'sent'), 'utf8').trim().split('\n');
+  assert.ok(sent.length > 5);
+  assert.equal(new Set(sent).size, sent.length);
 });
 
 test('runs do not wait while another one copies all its files', { skip, timeout: 90_000 }, async t => {
@@ -1283,9 +1307,13 @@ test('a command that writes into a source file changes it for itself only', { sk
   const ended = new Promise(resolve => reading.once('close', resolve));
   const writing = run('--target=w', '--', 'sh', '-c', 'echo "module.exports = 1;" >> packages/a/src/index.js; node -p "require(\'./packages/a\')"');
   assert.equal(writing.stdout, '1\n', writing.stderr);
-  const mirrors = join(worker, '.happier-stack/run/mirrors');
-  assert.equal(readFileSync(join(mirrors, readdirSync(mirrors)[0], 'src/packages/a/src/index.js'), 'utf8'), 'module.exports = "committed";\n');
   writeFileSync(join(base, 'go'), '');
   await ended;
   assert.equal(output, 'started\ncommitted\n');
+  // A test that writes into a source file reaches the kept one by its link. The next run gets the file as it was.
+  const show = () => run('--target=w', '--', 'node', '-p', 'require("./packages/a")', 'a.test.js').stdout;
+  assert.equal(show(), 'committed\n');
+  write('b.test.js', 'require("fs").appendFileSync("packages/a/src/index.js", "module.exports = 2;"); console.log("written");');
+  assert.equal(run('--target=w', '--', 'node', 'b.test.js').stdout, 'written\n');
+  assert.equal(show(), 'committed\n');
 });

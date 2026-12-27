@@ -312,17 +312,77 @@ run_here() {
   run_scoped "$limit" "$temporary" "${command[@]}"
 }
 
-# One line per file: path, size, time, mode, and what every edit changes: the exact change time and the inode.
-# Reads the paths from stdin.
-list_files() {
-  if stat --version >/dev/null 2>&1; then set -- stat -c '%n|%s|%Y|%a|%.9Z|%i' --; else set -- stat -f '%N|%z|%m|%Lp|%Fc|%i' --; fi
-  tr '\n' '\0' | xargs -0 "$@" 2>/dev/null | LC_ALL=C sort
+# Every file of every checkout is kept once on a worker, by the name of its content in Git. This puts those a run needs into
+# its folder and prints the names of the contents that are missing; with "take" it first adds those from its input. A test gets
+# links, and files it may write in place as copies. A link that was written to anyway changed the time of the kept file, which
+# is then not used again. Called again for the same run, it goes on with what is not in the folder yet.
+kept_files() { # list run-folder copied-names [take]
+  node -e '
+    const fs = require("fs"), { dirname } = require("path"), [list, run, copied, take] = process.argv.slice(1);
+    const kept = process.env.HOME + "/.happier-stack/run/files/", time = 1e9, copy = new RegExp(copied, "i");
+    const files = fs.readFileSync(list, "utf8").split("\n").filter(Boolean).map(line => /^(\d+) (\w+) (.*)$/.exec(line).slice(1));
+    const place = (mode, id) => kept + id.slice(0, 2) + "/" + id + (mode === "120000" ? ".link" : mode === "100755" ? ".run" : "");
+    const mode = file => file === "100755" ? 0o755 : 0o644, folders = new Set();
+    const put = async ([kind, id, name]) => {
+      const from = place(kind, id), to = run + "/" + name, folder = dirname(to);
+      if (!folders.has(folder)) { fs.mkdirSync(folder, { recursive: true }); folders.add(folder); }
+      try {
+        const at = fs.lstatSync(from);
+        if (kind === "120000") fs.symlinkSync(fs.readlinkSync(from), to);
+        else if (at.mtimeMs !== time * 1000 || (at.mode & 0o777) !== mode(kind)) return false;
+        else if (process.platform === "darwin" || copy.test(name)) {
+          await fs.promises.copyFile(from, to, fs.constants.COPYFILE_FICLONE);
+          // Says that it was used, as a link does by itself.
+          fs.utimesSync(from, time, time);
+        } else fs.linkSync(from, to);
+        return true;
+      } catch (error) {
+        if (error.code === "ENOENT") return false;
+        if (error.code !== "EMLINK") throw error;
+        fs.copyFileSync(from, to); return true;
+      }
+    };
+    const add = (id, bytes) => {
+      if (require("crypto").createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== id) throw new Error("the content of " + id + " arrived damaged");
+      for (const kind of kinds.get(id) ?? []) {
+        const to = place(kind, id), aside = to + "." + process.pid;
+        fs.mkdirSync(dirname(to), { recursive: true });
+        if (kind === "120000") fs.symlinkSync(bytes.toString(), aside);
+        else { fs.writeFileSync(aside, bytes); fs.chmodSync(aside, mode(kind)); fs.utimesSync(aside, time, time); }
+        fs.renameSync(aside, to);
+      }
+    };
+    const kinds = new Map();
+    (async () => {
+      let left = files.filter(([, , name]) => !fs.lstatSync(run + "/" + name, { throwIfNoEntry: false }));
+      if (take) {
+        for (const [kind, id] of left) kinds.set(id, (kinds.get(id) ?? new Set()).add(kind));
+        let parts = [], arrived = 0, needed = 0;
+        for await (const chunk of process.stdin) {
+          parts.push(chunk); arrived += chunk.length;
+          if (arrived < needed) continue;
+          let bytes = Buffer.concat(parts);
+          needed = 0;
+          for (let end; (end = bytes.indexOf(10)) >= 0;) {
+            const [id, , size] = bytes.toString("latin1", 0, end).split(" "), last = end + 1 + Number(size);
+            if (!size) throw new Error(id + " is missing in the checkout");
+            if (bytes.length <= last) { needed = last + 1; break; }
+            add(id, bytes.subarray(end + 1, last)); bytes = bytes.subarray(last + 1);
+          }
+          parts = [bytes]; arrived = bytes.length;
+        }
+      }
+      const missing = [];
+      let next = 0;
+      // Copies of all files take twice as long one after the other.
+      await Promise.all(Array.from({ length: 16 }, async () => {
+        while (next < left.length) { const file = left[next++]; if (!await put(file)) missing.push(file); }
+      }));
+      left = missing;
+      if (take && left.length) throw new Error(left.length + " files did not arrive, " + left[0][2]);
+      for (const id of new Set(left.map(([, id]) => id))) console.log(id);
+    })().catch(error => { console.error("[hstack-exec] " + error.message); process.exit(1); });' "$@"
 }
-
-# The files of a mirror. Runs link to them, which changes the change time; size, time, mode and inode stay.
-list_mirror() { (cd "$1/src" && find . -type f -o -type l | sed 's,^\./,,' | list_files | sed -E 's/[|][^|]*([|][^|]*)$/\1/'); }
-
-names() { sed 's/[|].*//' | LC_ALL=C sort -u; }
 
 # macOS has no flock command.
 lock() {
@@ -397,7 +457,7 @@ lacks() {
 probe_worker() { # caller size needs places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
-  command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
+  command -v pnpm >/dev/null || { echo 'pnpm is missing'; return; }
   disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk left ($(($(free_disk_mb "$HOME") / 1000)) free, less what runs that just started will write), needs 20"; return; }
   free_memory; [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB $what, needs $(needed_memory "$2")"; return; }
   why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
@@ -423,19 +483,19 @@ build_native() {
   set -- $?; rm -rf ../cargo; return "$1"
 }
 
-# Runs on the worker. Standard input is the line to the caller: file list, then "go", then open until the caller ends.
+# Runs on the worker. Standard input is the line to the caller: the list of files, the contents asked for, then open until the caller ends.
 serve() { # checkout-id folder wait size places needs command...
   id=$1 folder=$2 wait=$3 size=$4 places=$5 why=$(lacks "$6"); shift 6
   [ -z "$why" ] || { say "$(hostname): $why"; exit 1; }
   command -v pnpm >/dev/null || { say "$(hostname) has no pnpm"; exit 1; }
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
-  mkdir -p "$base/places" "$base/runs" "$mirror/src" && cd "$base" || exit 1
-  # Folders of runs that ended without cleaning up, and mirrors that nobody used for three days.
+  mkdir -p "$base/places" "$base/runs" "$base/files" "$mirror" && cd "$base" || exit 1
+  # Folders of runs that ended without cleaning up, and the installations of checkouts that nobody used for three days.
   for old in runs/*; do [ ! -d "$old" ] || (lock -n 5 && discard "$old") 5>"places/${old##*/}"; done
   touch "$mirror/used"
-  find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do
-    (lock -n 6 && rm -rf "${old%/used}") 6>"${old%/used}/lock"
-  done
+  find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
+  # What a run uses it holds by links of its own, so a kept file can go at any time.
+  [ "$(free_disk_mb "$base")" -ge 30000 ] || find files -type f -cmin +1440 -delete
   if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
   places=${places:-$(default_places "$size")} needed=$(needed_memory "$size")
   said=''
@@ -457,42 +517,42 @@ serve() { # checkout-id folder wait size places needs command...
     said=1 before=$SECONDS; read -r -t 3 _; [ $((SECONDS - before)) -ge 2 ] || exit 1
   done
   [ -z "$first" ] || rm -f "places/$size.first"
-  # Said before the wait for the copy: the caller leaves the line now, so that the next one can take another place.
+  # The caller leaves the line now, so that the next one can take another place.
   echo ready
-  exec 6>"$mirror/lock"; lock 6
-  # The caller names every file with a mark of its content. It has to send those whose mark differs from what was
-  # sent last, and those that are no longer here as they were left.
-  read -r bytes; head -c "$bytes" | gzip -dc >"$mirror/files"
-  touch "$mirror/sent" "$mirror/kept"
-  list_mirror "$mirror" >"$mirror/have"
-  names <"$mirror/files" >"$mirror/names"
-  { LC_ALL=C comm -13 "$mirror/sent" "$mirror/files"; LC_ALL=C comm -3 "$mirror/kept" "$mirror/have" | tr -d '\t'; } \
-    | names | LC_ALL=C comm -12 - "$mirror/names" >"$mirror/send"
-  names <"$mirror/have" | LC_ALL=C comm -23 - "$mirror/names" | (cd "$mirror/src" && tr '\n' '\0' | xargs -0 rm -f --)
-  wc -l <"$mirror/send"; cat "$mirror/send"; read -r go bytes deleted; [ "$go" = go ] || exit 1
-  # Files edited while they were copied: their mark no longer tells the content.
-  # One block, because head on a Mac takes more from its input than it prints. The first lines are the deleted files.
-  head -c "$bytes" >"$mirror/late"; awk -v count="$deleted" 'NR <= count' "$mirror/late" >"$mirror/gone"
-  (cd "$mirror/src" && tr '\n' '\0' <../gone | xargs -0 rm -f --)
-  LC_ALL=C comm -23 "$mirror/names" "$mirror/gone" >"$mirror/names.new"; mv "$mirror/names.new" "$mirror/names"
-  awk -F'|' -v late="$mirror/late" 'BEGIN { while ((getline name <late) > 0) skip[name] } !($1 in skip)' "$mirror/files" >"$mirror/sent"
-  list_mirror "$mirror" >"$mirror/kept"
-  if cp --version >/dev/null 2>&1; then link='cp -alf'; else link='cp -Rpc'; fi
-  # This run takes its sources along at once. An installation takes minutes, a full copy up to two, and all others wait for the lock.
-  aside=$base/places/$place.sources; discard "$aside"
-  mkdir "$aside" && $link "$mirror/src" "$aside/" && mv "$mirror/names" "$aside/" || exit 1
+  # A hard link takes no time and no disk, but a write into it reaches every run that shares the file. So only tests and type
+  # checks, which don't write sources, get links; there too, what a build may write again in place is a real copy.
+  case " $*" in
+    *[\ /]sh\ *|*[\ /]bash\ *) copied=. ;;
+    *test*|*typecheck*|*runTypeScriptCli*) copied='generated|(^|/)package\.json$' ;;
+    *) copied=. ;;
+  esac
+  run=$base/runs/$place; discard "$run"
+  # Copying would otherwise go into the folder that is still there.
+  if [ -e "$run" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
+  list=$base/places/$place.list; rm -rf "$list"; mkdir "$run" "$list" || exit 1
+  # The caller names every file with its content, and sends the contents this worker does not have.
+  read -r bytes; head -c "$bytes" | gzip -dc >"$list/files"
+  kept_files "$list/files" "$run" "$copied" </dev/null >"$list/missing" || { rm -rf "$list"; exit 1; }
+  if [ -s "$list/missing" ]; then
+    # One run at a time receives contents: those that come together to a worker without them would each write all.
+    exec 6>files.lock; lock 6
+    kept_files "$list/files" "$run" "$copied" </dev/null >"$list/missing" || { rm -rf "$list"; exit 1; }
+  fi
+  wc -l <"$list/missing"; cat "$list/missing"; read -r bytes || { rm -rf "$list"; exit 1; }
+  head -c "$bytes" | gzip -dc | kept_files "$list/files" "$run" "$copied" take >/dev/null || { rm -rf "$list"; exit 1; }
   exec 6>&-
+  cut -d' ' -f3- "$list/files" | LC_ALL=C sort >"$list/names"
   # Dependencies: one installed copy per state of the files that decide them, shared by all runs with that state.
   # Of a package.json, the exports and the scripts that no installation runs do not count.
-  native=$(cd "$aside/src" && {
+  native=$(cd "$run" && {
     declare -f build_native
-    grep -E '^(apps/cli/native|packages/iroh-native)/.*\.(rs|go|toml|lock|mod|sum|mjs)$' "$aside/names" | tr '\n' '\0' | xargs -0 cksum
+    grep -E '^(apps/cli/native|packages/iroh-native)/.*\.(rs|go|toml|lock|mod|sum|mjs)$' "$list/names" | tr '\n' '\0' | xargs -0 cksum
   } | cksum | tr ' ' -)
-  state=$(cd "$aside/src" && {
+  state=$(cd "$run" && {
     echo "$native"
     grep -E '^pnpm-(lock|workspace)\.yaml$|^patches/|^apps/server/prisma/schema\.prisma$' \
-      "$aside/names" | tr '\n' '\0' | xargs -0 cksum
-    grep -E '(^|/)package\.json$' "$aside/names" | node -e 'const fs = require("fs");
+      "$list/names" | tr '\n' '\0' | xargs -0 cksum
+    grep -E '(^|/)package\.json$' "$list/names" | node -e 'const fs = require("fs");
       for (const file of fs.readFileSync(0, "utf8").trim().split("\n")) {
         let text = fs.readFileSync(file, "utf8");
         try {
@@ -520,7 +580,7 @@ serve() { # checkout-id folder wait size places needs command...
     fi
     if [ ! -f "$installed.ok" ]; then
       say 'installing dependencies on the worker'
-      rm -rf "$installed"; mkdir "$installed"; cp -Rp "$aside/src" "$installed/files"
+      rm -rf "$installed"; mkdir "$installed"; cp -Rp "$run" "$installed/files"
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
       # The native helpers take minutes to compile. An installation with the same sources for them has them already.
       earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1) taken=''
@@ -529,33 +589,21 @@ serve() { # checkout-id folder wait size places needs command...
           [ -z "$earlier" ] || ! (set -o pipefail; cd "${earlier%/native}/files" && tar -cf - apps/cli/tools/unpacked/happier-process-custody* \
             apps/cli/.project/tmp/*-publication.json packages/iroh-native/native | tar -C "$installed/files" -xf -) || taken=taken
           if build_native host "$taken"; then echo "$native" >"$installed/native"; else say 'the native helpers could not be built'; fi; }) \
-        </dev/null >"$installed/install.log" 2>&1 || { tail -30 "$installed/install.log" >&2; discard "$aside"; discard "$installed"; exit 1; }
+        </dev/null >"$installed/install.log" 2>&1 || { tail -30 "$installed/install.log" >&2; rm -rf "$list"; discard "$installed"; exit 1; }
       grep -F '[hstack-exec]' "$installed/install.log" >&2
       # Only what the installation added stays.
       mv "$installed/files/node_modules" "$installed/"
-      (cd "$installed/files" && tr '\n' '\0' <"$aside/names" | xargs -0 rm -f --)
+      (cd "$installed/files" && tr '\n' '\0' <"$list/names" | xargs -0 rm -f --; find . -type d -empty -delete)
       touch "$installed.ok"
     fi
   fi
   touch -c "$installed.ok"
   lock -s 7
-  # The run's own folder. A hard link takes no time and no disk, but a write into it reaches every run that shares the
-  # file. So only tests and type checks, which don't write sources, get links; there too, what a build may write again in
-  # place is a real copy. The sources come last, so that they win over an installed file of the same name.
-  case " $*" in
-    *[\ /]sh\ *|*[\ /]bash\ *) copied=. ;;
-    *test*|*typecheck*|*runTypeScriptCli*) copied='generated|(^|/)package\.json$' ;;
-    *) copied=. ;;
-  esac
-  run=$base/runs/$place; discard "$run"
-  # Copying would otherwise go into the folder that is still there.
-  if [ -e "$run" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
-  $link "$installed/files" "$run" || exit 1
-  (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | tar -cf - -T -) | tar -C "$run" -xf -
-  $link "$aside/src/." "$run/" || exit 1
-  grep -iE "$copied" "$aside/names" | sed 's,^,./,' | tar -C "$aside/src" -cf - -T - | tar -C "$run" -xf -
-  # Deleted files leave their folders behind in both copies. The checkout has none that are empty: Git keeps only files.
-  find "$run" -type d -empty -delete
+  # What the installation made comes to the sources, as links; what is not a package may be written again, so it is copied.
+  (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | sed 's,^\./,,' \
+    | LC_ALL=C sort | LC_ALL=C comm -23 - "$list/names" | tar -cf - -T -) | tar -C "$run" -xf -
+  if cp --version >/dev/null 2>&1; then link='cp -al --update=none'; else link='cp -Rpcn'; fi
+  $link "$installed/files/." "$run/" || exit 1
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
   ln -s "$installed" "$run/node_modules/.installed"
   # Generating the database clients writes into this one.
@@ -566,7 +614,7 @@ serve() { # checkout-id folder wait size places needs command...
   fi
   # For commands that ask Git for the list of files.
   (cd "$run" && git init -q && git add -N .) >/dev/null 2>&1
-  discard "$aside"
+  rm -rf "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
   # Every run starts without Vitest's cache on disk: writing it takes 175 MB and saves no time.
   export VITEST_FS_MODULE_CACHE="${VITEST_FS_MODULE_CACHE:-0}"
@@ -620,11 +668,11 @@ run_there() {
   needs=${docker:-$needs}${arch:+,$arch}
   # A worker chosen by name was not asked before; a file name alone does not make it refuse.
   insist=-; [ -z "$target" ] || insist=${docker:--}${arch:+,$arch}
-  # All checkouts of one repository share a mirror: they differ in a few files.
+  # All checkouts of one repository share their installations.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs after_me end_run link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory free_here gives_way lacks probe_worker list_files list_mirror names name_tests run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs after_me end_run link_modules lock kept_files free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory free_here gives_way lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
@@ -763,41 +811,41 @@ connect() {
   # Those behind wait for this mark to be let go.
   [ -z "$turn" ] || { rm -f "$turn"; exec 7>&-; }
   say "running on $name"
-  # A file without edits is marked with the name of its content in Git, so it is equal in every checkout, and may be
-  # missing in a partial one.
-  (cd "$root" && [ -z "$base" ] && { git -c core.quotePath=false diff-files --name-only
-    git -c core.quotePath=false ls-files -o --exclude-standard | grep -v '/$'; } | sort -u) >"$own/edited"
-  (cd "$root" && { list_files <"$own/edited"
-    git -c core.quotePath=false ls-files --format='%(path)|%(objectmode)|%(objectname)' \
-      | awk -F'|' -v edited="$own/edited" 'BEGIN { while ((getline name <edited) > 0) skip[name] } !($1 in skip)'; } \
-    | LC_ALL=C sort | gzip -1) >"$own/files"
-  { wc -c <"$own/files"; cat "$own/files"; } >&3
-  read -r count <&4; head -n "$count" <&4 >"$own/send"
-  (cd "$root" && while IFS= read -r file; do [ -e "$file" ] || [ -L "$file" ] || printf '%s\n' "$file"; done) <"$own/send" >"$own/left-out"
-  [ -z "$base" ] || cp "$own/send" "$own/left-out"
-  mkdir -p "$own/index"
-  (umask 022; cd "$root" && git checkout-index --quiet --ignore-skip-worktree-bits --stdin --prefix="$own/index/") <"$own/left-out"
-  for from in "$root" "$own/index"; do
-    list=$own/left-out; [ "$from" != "$root" ] || { list=$own/send; [ -z "$base" ] || continue; }
-    [ ! -s "$list" ] || rsync -lptz --ignore-times --force --ignore-missing-args --files-from="$list" -e "ssh -F '$ssh_config' -o BatchMode=yes -o ControlPath=none" \
-      --rsync-path="PATH='${path#-}':\$PATH rsync" "$from/" "$host:.happier-stack/run/mirrors/$id/src/"
-    # 24: somebody deleted a file meanwhile.
-    case $? in 0|24) ;; *) say "could not copy the files to $name"; status=1; return 0 ;; esac
+  # A file without edits has the name of its content in the index already, and may be missing in a partial checkout. Edited
+  # ones get theirs now, with a copy in a store of our own: what is edited after that belongs to the next run.
+  objects=$(git -C "$root" rev-parse --path-format=absolute --git-path objects); mkdir -p "$own/objects"; : >"$own/gone"; : >"$own/plain"
+  for try in 1 2 3 last; do
+    [ "$try" != last ] || { cat "$own/problem" >&2; say 'could not read the files of the checkout'; status=1; return 0; }
+    (cd "$root" || exit
+    # Deleted since the last try.
+    while IFS= read -r file; do [ -e "$file" ] || echo "$file" >>"$own/gone"; done <"$own/plain"
+    export GIT_OBJECT_DIRECTORY="$own/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
+    [ -n "$base" ] || { git -c core.quotePath=false diff-files --name-only; git -c core.quotePath=false ls-files -o --exclude-standard | grep -v '/$'; } | sort -u >"$own/edited"
+    : >"$own/plain"; : >"$own/files"
+    [ -n "$base" ] || while IFS= read -r file; do
+      if [ -L "$file" ]; then echo "120000 $(readlink -n "$file" | git hash-object -w --stdin) $file" >>"$own/files"
+      elif [ -f "$file" ]; then echo "$file" >>"$own/plain"
+      else echo "$file" >>"$own/gone"; fi
+    done <"$own/edited"
+    git hash-object -w --no-filters --stdin-paths <"$own/plain" >"$own/ids" || exit
+    paste -d ' ' "$own/ids" "$own/plain" | while read -r one file; do [ -x "$file" ] && echo "100755 $one $file" || echo "100644 $one $file"; done >>"$own/files"
+    git -c core.quotePath=false ls-files --format='%(objectmode) %(objectname) %(path)' | awk -v edited="$own/edited" '
+      BEGIN { while ((getline name <edited) > 0) skip[name] } $1 != 160000 { name = $0; sub(/^[^ ]* [^ ]* /, "", name); if (!(name in skip)) print }' >>"$own/files"
+    ) 2>"$own/problem" && break
   done
-  rm -rf "$own/index"
-  # Files deleted since the list was made go there too. The files of a commit cannot change.
-  : >"$own/gone"
-  [ -n "$base" ] || (cd "$root" && { git -c core.quotePath=false diff-files --name-only --diff-filter=D; cat "$own/edited"; } \
-    | while IFS= read -r file; do [ -e "$file" ] || [ -L "$file" ] || printf '%s\n' "$file"; done | LC_ALL=C sort -u \
-    | LC_ALL=C comm -12 - <(gzip -dc "$own/files" | names)) >"$own/gone"
   # Vitest passes when one of several named files is missing.
   missing=$(printf '%s\n' "$*" | tr -s ' \t"'"'" '\n' | sed -nE 's,^(\.\.?/)+,,; s/:[0-9]+$//; /\.(test|spec)\.[cmjt]/p' | while IFS= read -r word; do
     awk -v word="/${word#"$root"/}" 'substr("/" $0, length($0) + 2 - length(word)) == word' "$own/gone"; done)
   if [ -n "$missing" ]; then
-    say "$(echo $missing) was deleted while the files were copied; the command was not started"; status=1; return 0
+    say "$(echo $missing) was deleted; the command was not started"; status=1; return 0
   fi
-  { cat "$own/gone"; [ -n "$base" ] || git -C "$root" -c core.quotePath=false diff-files --name-only; echo; } >"$own/late"
-  { echo "go $(wc -c <"$own/late") $(wc -l <"$own/gone")"; cat "$own/late"; } >&3
+  gzip -1 "$own/files"; { wc -c <"$own/files.gz"; cat "$own/files.gz"; } >&3
+  if read -r count <&4; then
+    head -n "$count" <&4 >"$own/send"
+    (cd "$root" && GIT_OBJECT_DIRECTORY="$own/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" git cat-file --batch) <"$own/send" | gzip -1 >"$own/contents"
+    { wc -c <"$own/contents"; cat "$own/contents"; } >&3
+  fi
+  rm -rf "$own/objects" "$own/contents"
   cat <&4 3>&- & output=$!
   exec 4<&-
   wait "$session"; status=$?
