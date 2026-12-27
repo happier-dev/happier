@@ -101,6 +101,7 @@ export type ContentInsetProps = Readonly<{
 /**
  * Places prose, facts and controls on the page's text edge, accounting for the host column's gutter.
  * Wrap non-fill content only; keep CodeBlock and other fill surfaces outside. Nested content adds no second inset.
+ * Inside an `ItemGroup`, wrap a form or a note that is not an `Item` in it, so it stands on the rows' text edge.
  */
 export function ContentInset(props: ContentInsetProps): ReactElement {
   return <HappierContentInset {...props} />;

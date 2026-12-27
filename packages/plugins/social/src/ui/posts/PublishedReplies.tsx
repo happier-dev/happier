@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { Action, Button, ErrorState, Item, ItemGroup, LoadingState, Row, Stack, TextField, useExecutePluginAction, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS } from '../../actionIds.js';
@@ -53,7 +54,10 @@ export function PublishedReplies({ host, account: connectedAccount, postId }: { 
         <Row gap="small">
           <Button title={t('plugins.social.reply.send', 'Send reply')} disabled={busy || !text.trim()} onPress={async () => {
             const result = await reply.execute({ ...providerOperand(account), postId, parentCommentId: item.id, part: { text } });
-            if (result.status === 'success') { setComment(undefined); reload(); }
+            if (result.status === 'success' && !isPluginActionApprovalRequestCreated(result.result)) {
+              setComment(undefined);
+              reload();
+            }
           }} />
           <Button title={t('plugins.social.reply.cancel', 'Cancel')} variant="plain" disabled={busy} onPress={() => setComment(undefined)} />
         </Row>

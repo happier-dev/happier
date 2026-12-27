@@ -167,7 +167,9 @@ export async function readProviderFeedback(readMetrics: () => Promise<unknown>, 
     try {
         const result = asObject(await readMetrics());
         if (result.status !== 'available') return [];
-        return Object.entries(asObject(result.counts)).flatMap(([name, count]) => typeof count === 'number' ? [`${name} ${count}`] : []);
+        const counts = Object.entries(asObject(result.counts)).flatMap(([name, count]) => typeof count === 'number' ? [`${name} ${count}`] : []);
+        const asOf = typeof result.asOf === 'number' ? new Date(result.asOf).toJSON() : null;
+        return counts.length && asOf ? [...counts, `as of ${asOf}`] : counts;
     } catch (error) {
         signal.throwIfAborted();
         if (!isPluginError(error)) throw error;
@@ -264,14 +266,15 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
             const site = post.visitRecordId === null ? undefined : visits?.get(post.visitRecordId);
             if (site?.status === 'available') measuredVisits++;
             const siteResult = site?.status === 'available'
-                ? ' · ' + [`${site.count} site clicks`, ...site.goals.map(goal => `${goal.event} ${goal.count}`)].join(', ') : '';
+                ? ' · ' + [`${site.count} site clicks`, ...site.goals.map(goal => `${goal.event} ${goal.count}`),
+                    `cumulative through ${new Date(site.asOf).toISOString()}`].join(', ') : '';
             entries.push(`- ${post.url} · ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}${siteResult}`);
         }
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
     return {
         title: 'Weekly Social takeaways',
-        markdown: ['# Weekly Social takeaways', '', '## Publications with a complete feedback window', '',
+        markdown: ['# Weekly Social takeaways', '', '## Publications old enough for feedback', '',
             ...(entries.length ? entries : ['No eligible publications in this window.']), '', '## Takeaways', '',
             `Provider metrics were available for ${observedMetrics} of ${entries.length} eligible publications.`,
             effects.readSiteVisits ? `Site visits were measured for ${measuredVisits} of ${eligibleVisitRecords} eligible publications.`

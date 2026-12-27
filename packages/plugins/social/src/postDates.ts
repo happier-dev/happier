@@ -69,6 +69,11 @@ export function zonedDate(
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
+export function socialCalendarDayFilter(fromDay: string, throughDay: string, networks?: readonly string[]) {
+    const wanted = networks === undefined ? null : new Set(networks);
+    return (day: string, network: string) => day >= fromDay && day <= throughDay && (wanted === null || wanted.has(network));
+}
+
 /** The calendar date of an instant in the person's zone, `YYYY-MM-DD`. */
 export function socialCalendarDate(at: number, timeZone: string): string {
   const { year, month, day } = zonedDate(at, timeZone);

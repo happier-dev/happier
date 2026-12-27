@@ -8,11 +8,16 @@ import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { asObject, refusal, type Container, type Post } from './providers/contract.js';
 import type { PublishOutcome } from './providers.js';
 import { SOCIAL_COLLECTION_MIGRATIONS, SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID } from './collectionMigrations.js';
-import { socialCalendarDate } from './postDates.js';
+import { socialCalendarDate, socialCalendarDayFilter } from './postDates.js';
 
 /** A confirmed unsent remainder is settled and cannot be retried from Queue. */
 export function isReconciledFailure(outcome: Record<string, unknown> | null) {
     return outcome?.code === 'verified_unsent' || asObject(outcome?.cause).code === 'verified_unsent';
+}
+
+export function isSocialQueuePost(outcome: Record<string, unknown> | null, automationEnabled: boolean) {
+    return outcome === null ? automationEnabled
+        : outcome.status !== 'published' && outcome.status !== 'cancelled' && !isReconciledFailure(outcome);
 }
 
 export const text = defineProtocolString({ minLength: 1 });
@@ -174,7 +179,10 @@ export async function readScheduledPostHistoryPage(cursor: string | undefined, c
 }
 
 const calendarDay = defineProtocolString({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
-export const scheduledCalendarRange = defineProtocolObject({ fromDay: calendarDay, throughDay: calendarDay, timeZone: text }, closed);
+export const scheduledCalendarRange = defineProtocolObject({
+    fromDay: calendarDay, throughDay: calendarDay, timeZone: text,
+    includeScheduled: defineProtocolLiteral(true).optional(), networks: defineProtocolArray(text, { minItems: 1 }).optional(),
+}, closed);
 export type ScheduledCalendarRange = ReturnType<typeof scheduledCalendarRange.parse>;
 
 /** Calendar placement comes from a dated receipt, including partially sent posts. */
@@ -184,15 +192,19 @@ export function recordedPublicationTime(outcome: unknown): number | undefined {
         ? publishedAt : undefined;
 }
 
-export async function readScheduledCalendar(range: ScheduledCalendarRange, context: PluginInvocationContext) {
-    const { fromDay, throughDay, timeZone } = range;
+export function validatedCalendarDayFilter(range: ScheduledCalendarRange) {
+    const { fromDay, throughDay, timeZone, networks } = range;
     const validDay = (day: string) => {
         const date = new Date(`${day}T00:00:00Z`);
         return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
     };
     if (fromDay > throughDay || !validDay(fromDay) || !validDay(throughDay)) throw refusal('invalid_input');
     try { socialCalendarDate(0, timeZone); } catch { throw refusal('invalid_input'); }
-    const matches = (day: string) => day >= fromDay && day <= throughDay;
+    return socialCalendarDayFilter(fromDay, throughDay, networks);
+}
+
+export async function readScheduledCalendar(range: ScheduledCalendarRange, context: PluginInvocationContext) {
+    const dayInRange = validatedCalendarDayFilter(range);
     type HistoryPage = Extract<Awaited<ReturnType<typeof readScheduledPostHistoryPage>>, { rows: readonly unknown[] }>;
     const rows: Array<HistoryPage['rows'][number]> = [];
     let cursor: string | undefined;
@@ -204,9 +216,10 @@ export async function readScheduledCalendar(range: ScheduledCalendarRange, conte
         let earlierPublication = false;
         for (const row of page.rows) {
             const publishedAt = recordedPublicationTime(row.value.outcome);
-            const publishedDay = publishedAt === undefined ? undefined : socialCalendarDate(publishedAt, timeZone);
-            if (publishedDay !== undefined && publishedDay < fromDay) earlierPublication = true;
-            if (publishedDay !== undefined && matches(publishedDay)) rows.push(row);
+            if (publishedAt === undefined) continue;
+            const publishedDay = socialCalendarDate(publishedAt, range.timeZone);
+            if (publishedDay < range.fromDay) earlierPublication = true;
+            if (dayInRange(publishedDay, row.value.account.service.localId)) rows.push(row);
         }
         // Home lists its rows by ID. Only the decrypted account history is in recency order.
         cursor = !cloud && earlierPublication ? 'cloud:' : page.nextCursor ?? undefined;

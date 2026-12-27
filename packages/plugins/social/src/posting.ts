@@ -11,7 +11,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js
 import { draftInput } from './postDraft.js';
 import { hashParts, localParts, requireMediaDigest } from './media.js';
 import { hashContent } from './postHash.js';
-import { collection, readScheduledPostHistoryPage, recordedPosts, recordPublication, savedPost, type SavedPostValue, type StoredPart } from './postRecords.js';
+import { collection, readScheduledPostHistoryPage, recordedPosts, recordedPublicationTime, recordPublication, savedPost, type SavedPostValue, type StoredPart } from './postRecords.js';
 import { openNativeProvider, publishThread, validateParts } from './providers.js';
 import { nativeProvider, nativeProviders } from './providerRegistry.js';
 import { postingAccountProfile, replyPage } from './providerProtocol.js';
@@ -19,7 +19,7 @@ import { contributedDescriptors, openContributedProvider, readContributedPostMet
 import { asObject, refusal, type Adapter, type Replies, type Transport } from './providers/contract.js';
 import { composeAccount, exactComposeAccount, type previewPublicationInput, type PublishComposeInput } from './composePublication.js';
 import { readAuthorizedSite } from './siteSelection.js';
-import { tagGrowthLinks } from './utm.js';
+import { hasPublicationLink, tagGrowthLinks } from './utm.js';
 import { readBlueskyPostMetrics } from './providers/bluesky.js';
 
 type DraftPart = StoredPart;
@@ -280,10 +280,12 @@ type AttributedPost = { siteId: string; publicToken: string; publishedAt: number
 
 /** The saved link attribution of a published post, or null when its visits cannot be told apart. */
 function attributedPost(row: SavedPostValue, before: number): AttributedPost | null {
-    const { publishedAt } = asObject(row.outcome);
-    return row.publicToken && row.attributionSiteId && typeof publishedAt === 'number' && publishedAt <= before
-        && recordedPosts(asObject(row.outcome)).length > 0
-        ? { siteId: row.attributionSiteId, publicToken: row.publicToken, publishedAt } : null;
+    const publishedAt = recordedPublicationTime(row.outcome);
+    const { publicToken, attributionSiteId } = row;
+    if (!publicToken || !attributionSiteId || publishedAt === undefined || publishedAt > before) return null;
+    // Without its own link in a part that went out, a post's visits are unknown, not zero.
+    return row.parts.slice(0, recordedPosts(asObject(row.outcome)).length).some(part => hasPublicationLink(part.text, publicToken))
+        ? { siteId: attributionSiteId, publicToken, publishedAt } : null;
 }
 
 /** Visits by link key for posts of one Site, from one Analytics read. */

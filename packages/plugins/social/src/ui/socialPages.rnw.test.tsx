@@ -693,6 +693,8 @@ describe('Social native surfaces', () => {
     onTestFinished(() => { clock.mockRestore(); });
     const scheduledAt = NOW + 86_400_000;
     const nextSlot = scheduledAt + 86_400_000;
+    const slots: unknown[] = [];
+    const peer = { ...nativeAccount, accountId: 'peer' };
     const page = await mountNative(context => surface({ ...context, hostApi: {
       ...context.hostApi, watchCurrentUiAction: async listener => {
         receive = listener;
@@ -703,7 +705,7 @@ describe('Social native surfaces', () => {
         const id = typeof requested === 'string' ? requested : requested.localId;
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
         if (id === 'account-info/list') return null;
-        if (id === SOCIAL_ACTIONS.nextSlot) return { scheduledAt: nextSlot };
+        if (id === SOCIAL_ACTIONS.nextSlot) { slots.push(input); return { scheduledAt: nextSlot }; }
         if (id === action) {
           calls.push(input);
           if ((input as { expectedRevision?: number }).expectedRevision === 1) {
@@ -713,7 +715,9 @@ describe('Social native surfaces', () => {
         }
         if (id === SOCIAL_ACTIONS.scheduledList) historyReads += 1;
         return { items: [{ id: 'draft', account: nativeAccount, revision, scheduledAt,
-          parts: [{ text }], automation: { enabled: true }, outcome: null }], nextCursor: null };
+          parts: [{ text }], automation: { enabled: true, automationId: 'group' }, outcome: null },
+        { id: 'peer', account: peer, revision, scheduledAt, parts: [{ text: 'Peer copy' }],
+          automation: { enabled: true, automationId: 'group' }, outcome: null }], nextCursor: null };
       },
     }, { view: mode === 'time' ? 'calendar' : 'queue' });
     const row = (await page.getAllByRole('button')).find(({ name }) => name?.includes(text));
@@ -727,6 +731,9 @@ describe('Social native surfaces', () => {
       await page.press(await page.getByRole('button', { name: 'Next available slot' }));
     }
 
+    if (mode === 'time') expect(slots).toEqual([expect.objectContaining({
+      targets: [{ account: nativeAccount }, { account: peer }], excludeScheduledPostId: 'draft',
+    })]);
     revision = 2;
     text = 'Device B copy';
     await act(async () => receive?.({ action, input: { scheduledPostId: 'draft', parts: [{ text }] },
@@ -1340,6 +1347,23 @@ describe('Growth → Social → Posts', () => {
     );
     await page.press(await page.getByRole('button', { name: 'Post the rest' }));
     expect(calls).toEqual([['postTheRest', partial[0]]]);
+  });
+
+  it.each([
+    ['launch-thread', 'Edit post…', 'Edit post', '[aria-label="Text for part 1"]'],
+    ['launch-thread', 'Reschedule…', 'Schedule', '[data-testid="social.edit.scheduledAt-date-input"]'],
+    ['unconfirmed-monorepos', 'Record outcome', 'Publication outcome', '[aria-label="Network post ID for part 1"]'],
+  ])('stands the fields of an open post on its section\'s text edge (%s, %s)', async (id, verb, section, field) => {
+    const { page } = await postsPage({ extraIntents: { saveScheduled: async () => true, reconcile: async () => true } });
+    const text = queue.find((post) => post.id === id)!.parts[0]!.text;
+    await page.press((await page.getAllByRole('button')).find(({ name }) => name?.includes(text.slice(0, 30)))!);
+    await page.press(await page.findByRole('button', { name: verb }));
+    const group = document.querySelector(`[role="group"][aria-label="${section}"]`)!;
+    let inset = 0;
+    for (let element = group.querySelector(field)?.parentElement ?? null; element && element !== group; element = element.parentElement) {
+      if (element.contains(group.querySelector('button, [role="button"]'))) inset += Number.parseFloat(getComputedStyle(element).paddingLeft) || 0;
+    }
+    expect(inset).toBe(16);
   });
 
   it('opens a post into when and where it goes out, the shared thread preview and its pinned verbs', async () => {
@@ -3067,8 +3091,24 @@ describe('Growth: Social live published posts', () => {
     },
   );
 
+  it('keeps the reply open while its approval is pending', async () => {
+    const read = vi.fn(() => ({ items: [{ id: 'comment', author: 'Reader', text: 'Original reply' }], nextCursor: null }));
+    const page = await livePublished({
+      [SOCIAL_ACTIONS.repliesList]: read,
+      [SOCIAL_ACTIONS.reply]: () => ({ kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'happier.social/actions/post-reply' }),
+    });
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    await page.press(await buttonNamed(page, 'Shipped release'));
+    await page.press(await page.getByRole('button', { name: 'Reply' }));
+    await enterText('Your reply', 'Thanks for reading');
+    await page.press(await page.getByRole('button', { name: 'Send reply' }));
+    expect((document.querySelector('[aria-label="Your reply"]') as HTMLTextAreaElement | null)?.value).toBe('Thanks for reading');
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it('fills the Replies tab lazily from the reply inbox, avoids fetching on Queue, and loads continuation pages on request', async () => {
     const reads: unknown[] = [];
+    let newFirstPage = false;
     const page = await livePublished({ 'replies/inbox': (input) => {
       reads.push(input);
       const cursor = (input as { cursor?: string } | null)?.cursor;
@@ -3081,7 +3121,7 @@ describe('Growth: Social live published posts', () => {
       }
       return {
         items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
-          status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
+          status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: newFirstPage ? 'New reply from another client' : 'Congrats on the launch' }], nextCursor: null }],
         nextCursor: 'page-2',
       };
     } });
@@ -3097,6 +3137,14 @@ describe('Growth: Social live published posts', () => {
     expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch');
     expect(byTestId('social.replies')?.textContent).toContain('Second page reply');
     expect(byTestId('social.replies.loadMore')).toBeNull();
+
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    newFirstPage = true;
+    expect(reads).toEqual([{}, { cursor: 'page-2' }]);
+    await page.press(await page.getByRole('tab', { name: 'Replies' }));
+    expect(reads).toEqual([{}, { cursor: 'page-2' }, {}]);
+    expect(byTestId('social.replies')?.textContent).toContain('New reply from another client');
+    expect(byTestId('social.replies')?.textContent).not.toContain('Second page reply');
   });
 
   it('reads the selected reply’s publication metrics once without a Site lookup', async () => {

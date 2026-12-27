@@ -128,7 +128,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const controller = new AbortController();
     inboxControllerRef.current = controller;
     inboxLoadingRef.current = true;
-    setInbox(current => ({ ...current, loading: true, error: null }));
+    setInbox(current => ({ ...current, nextCursor: append ? current.nextCursor : null, loading: true, error: null }));
     void readRepliesInbox(hostApi, controller.signal, cursor).then(
       page => {
         if (controller.signal.aborted) return;
@@ -152,18 +152,16 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   }, [hostApi]);
 
   useEffect(() => {
-    if ((!active || activeTab !== 'replies') && inboxLoadingRef.current) {
-      inboxControllerRef.current?.abort();
-      inboxLoadingRef.current = false;
-      setInbox(current => ({ ...current, loading: false }));
+    if (!active || activeTab !== 'replies') {
+      if (inboxLoadingRef.current) {
+        inboxLoadingRef.current = false;
+        setInbox(current => ({ ...current, loading: false }));
+      }
+      return;
     }
-    return () => { inboxControllerRef.current?.abort(); };
-  }, [active, activeTab]);
-
-  useEffect(() => {
-    if (!active || activeTab !== 'replies' || inbox.loaded || inbox.loading || inbox.error !== null) return;
     loadInboxPage(null, false);
-  }, [active, activeTab, inbox.error, inbox.loaded, inbox.loading, loadInboxPage]);
+    return () => { inboxControllerRef.current?.abort(); };
+  }, [active, activeTab, loadInboxPage]);
 
   const loadMoreInbox = useCallback(() => {
     if (!inbox.nextCursor || inbox.loading) return;
@@ -223,6 +221,13 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     return projectSocialPublished({ posts, accounts, analytics, replies: inbox.items });
   }, [accounts, analytics, inbox.items, inbox.needsHistory, inbox.publications, rows]);
   const projects = useMemo(() => scheduleProjects(rows), [rows]);
+  function rescheduleGroup(row: HistoryRow) {
+    const automationId = row.automation?.automationId;
+    if (!automationId) return [row];
+    return rows.filter(sibling => sibling.automation?.automationId === automationId &&
+      (sibling.id === row.id || sibling.outcome === null));
+  }
+
   const rowsById = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const clock = useMemo(() => ({ now, timeZone, locale }), [now, timeZone, locale]);
   const cloudSites = useMemo(
@@ -519,10 +524,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       editWithAgent: post => openAgent('Review and edit this scheduled post.', post),
       reschedule: post => openAgent('Help me reschedule this missed post.', post),
       rescheduleAccounts: post => {
-        const automationId = rowsById.get(post.id)?.automation?.automationId;
-        if (!automationId) return [];
-        return rows.filter(row => row.automation?.automationId === automationId && (row.id === post.id || row.outcome === null))
-          .map(({ account: { service, accountId } }) => {
+        const row = rowsById.get(post.id);
+        if (!row?.automation?.automationId) return [];
+        return rescheduleGroup(row).map(({ account: { service, accountId } }) => {
             const key = accountKey(accountId, service.localId, service.pluginId);
             const account = accounts.find(candidate => accountKey(candidate.id, candidate.network, candidate.service?.pluginId) === key);
             return account?.displayName ?? accountId;
@@ -531,7 +535,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       relinkFile: post => openAgent('Help me relink the missing attachment for this post.', post),
       nextSlot: (post, localTime) => {
         const row = rowsById.get(post.id);
-        return row ? readNextSlot([row.account], localTime, row.id) : Promise.resolve(null);
+        return row ? readNextSlot(rescheduleGroup(row).map(sibling => sibling.account), localTime, row.id) : Promise.resolve(null);
       },
       saveScheduled: async (post, patch) => {
         const row = rowsById.get(post.id);

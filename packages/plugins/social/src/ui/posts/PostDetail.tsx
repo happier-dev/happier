@@ -85,6 +85,7 @@ function OutcomeForm({ post, reconcile }: {
   post: SocialQueuedPost; reconcile: NonNullable<SocialPostIntents['reconcile']>;
 }) {
   const t = usePluginTranslation();
+  const theme = usePluginTheme();
   const attention = post.attention;
   const known = attention?.kind === 'notConfirmed' ? attention.published ?? [] : [];
   const [posts, setPosts] = useState<readonly SocialPublishedPostRef[]>(
@@ -98,6 +99,8 @@ function OutcomeForm({ post, reconcile }: {
   };
   return <ItemGroup title={t('plugins.social.recovery.title', 'Publication outcome')}
     description={t('plugins.social.recovery.description', 'Check the network and confirm the original send has stopped. Record the post links if it went out.')}>
+    <ContentInset>
+    <Stack gap="medium" style={{ paddingVertical: theme.spacing.medium }}>
     {posts.map((entry, index) => {
       if (known[index]) return <Text key={index} value={entry.url} />;
       const change = (field: 'id' | 'url', value: string) => setPosts(previous =>
@@ -117,6 +120,8 @@ function OutcomeForm({ post, reconcile }: {
         title={t('plugins.social.recovery.failed', 'Mark as failed')} variant="secondary" disabled={busy}
         onPress={() => settle({ status: 'failed' })} />}
     </Row>
+    </Stack>
+    </ContentInset>
   </ItemGroup>;
 }
 
@@ -134,6 +139,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   proposedLocalDay?: string;
 }) {
   const t = usePluginTranslation();
+  const theme = usePluginTheme();
   const [parts, setParts] = useState(post.parts);
   const [expectedRevision] = useState(post.revision);
   const when = useSocialScheduleTime(post.scheduledAt, proposedLocalDay);
@@ -141,7 +147,8 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   const date = mode === 'time' ? when.instant : null;
   const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
   return <ItemGroup title={mode === 'time' ? t('plugins.social.edit.time', 'Schedule') : t('plugins.social.edit.parts', 'Edit post')}>
-    <Stack gap="medium">
+    <ContentInset>
+    <Stack gap="medium" style={{ paddingVertical: theme.spacing.medium }}>
     {mode === 'time' && rescheduleAccounts && rescheduleAccounts.length > 1
       ? <Text tone="secondary" testID="social.edit.sharedSchedule" value={t('plugins.social.edit.sharedSchedule',
         'Changes the scheduled time for {accounts}.', { accounts: rescheduleAccounts.join(', ') })} /> : null}
@@ -152,7 +159,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
         return <Stack key={index} gap="small">
           <TextField label={t('plugins.social.edit.text', 'Text for part {part}', { part: index + 1 })} multiline
             value={part.text} onChange={text => change({ ...part, text })} />
-          {part.media?.map((media, at) => <Row key={at} gap="small" align="center">
+          {part.media?.map((media, at) => <Row key={at} gap="small" align="flex-end">
             <Stack grow><TextField label={t('plugins.social.edit.path', 'Attachment {file} workspace path', { file: at + 1 })}
               value={media.path} autoCapitalize="none" autoCorrect={false}
               onChange={path => change({ ...part, media: part.media?.map((media, slot) =>
@@ -184,6 +191,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
         } finally { setSettlement(result === 'approval_declined' ? result : 'idle'); }
       }} /></Row>
     </Stack>
+    </ContentInset>
   </ItemGroup>;
 }
 
@@ -385,6 +393,7 @@ export function QueuedPostDetail(
       {props.agentEdit}
       {!published && unconfirmed && (unconfirmed.profileUrl || intents.reconcile) ? (
         <DetailsPaneFooter testID="social.detail.footer">
+          <Row gap="small" align="center" wrap>
           {unconfirmed.profileUrl ? <Button
             title={t('plugins.social.action.verify', 'Verify on profile')}
             variant="secondary"
@@ -392,10 +401,11 @@ export function QueuedPostDetail(
           /> : null}
           {intents.reconcile ? <Button title={t('plugins.social.recovery.record', 'Record outcome')}
             onPress={() => setEditor(editor === 'outcome' ? null : 'outcome')} /> : null}
+          </Row>
         </DetailsPaneFooter>
       ) : null}
       {!published && !unconfirmed && <DetailsPaneFooter testID="social.detail.footer">
-        <Row gap="small" align="center">
+        <Row gap="small" align="center" wrap>
           {intents.saveScheduled && editable ? <Button
             title={post.attention?.kind === 'mediaMissing' ? t('plugins.social.action.relink', 'Relink file…') : t('plugins.social.action.edit', 'Edit post…')}
             variant="secondary"

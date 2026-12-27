@@ -1,5 +1,5 @@
 import { useState, type ReactElement } from 'react';
-import { Button, Item, ItemGroup, Row, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Button, ContentInset, Item, ItemGroup, Row, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { accountKey, type SocialAccountFacts } from '../model.js';
 import type { SocialDraftEntry } from '../surfaceData.js';
 import type { SocialDraftStore } from './draftAutosave.js';
@@ -65,11 +65,13 @@ export function SocialDrafts(props: Readonly<{
         );
       })}
       {removed ? (
+        <ContentInset>
         <Row gap="small" align="center" testID="social.drafts.deleted">
           <Text variant="meta" tone="secondary" value={t('plugins.social.drafts.deleted', 'Draft deleted.')} />
           <Button title={t('plugins.social.compose.undoRemove', 'Undo')} variant="plain" size="small" disabled={busy}
             onPress={() => run(() => props.write(removed.slot, removed.draft), null)} testID="social.drafts.undo" />
         </Row>
+        </ContentInset>
       ) : null}
     </ItemGroup>
   );

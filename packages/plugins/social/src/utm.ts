@@ -18,3 +18,7 @@ export function tagGrowthLinks(copy: string, { site, network, publicToken }: Gro
         return url.href + raw.slice(link.length);
     });
 }
+
+/** Whether published copy carries this publication's own link key, which only tagging puts there. */
+export const hasPublicationLink = (copy: string, publicToken: string) =>
+    copy.includes(`${new URLSearchParams({ [ANALYTICS_PUBLICATION_CAMPAIGN_KEY]: publicToken })}`);

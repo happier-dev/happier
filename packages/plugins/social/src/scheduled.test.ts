@@ -520,6 +520,30 @@ describe('Social scheduled publication', () => {
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 
+    it('excludes the edited group and skips a booking on its other account', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const now = Date.parse('2026-03-07T12:00:00Z');
+        const booked = Date.parse('2026-03-07T14:00:00Z');
+        const peer = { ...account, accountId: 'bob' };
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            const group = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+                project, scheduledAt: Date.parse('2026-03-07T15:00:00Z'),
+                targets: [{ account, parts: [{ text: 'Alice copy' }] }, { account: peer, parts: [{ text: 'Bob copy' }] }],
+            }, fixture.context(now)) as { targets: { outcome: { scheduledPostId: string } }[] };
+            await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+                project, scheduledAt: booked, targets: [{ account: peer, parts: [{ text: 'Other booking' }] }],
+            }, fixture.context(now));
+            const excludeScheduledPostId = group.targets[0]!.outcome.scheduledPostId;
+            for (const targets of [[{ account }, { account: peer }], [{ account }]]) {
+                await expect(host.invokeAction(SOCIAL_ACTIONS.nextSlot, {
+                    targets, excludeScheduledPostId, timeZone: 'America/New_York', preferredTimes: ['09:00'],
+                }, fixture.context(now))).resolves.toEqual({ scheduledAt: Date.parse('2026-03-08T13:00:00Z') });
+            }
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
     it('returns only the attention count for both Machine and Home history in one Action', async () => {
         const fixture = harness();
         await fixture.store.put({
@@ -689,6 +713,43 @@ describe('Social scheduled publication', () => {
             expect(ids).toEqual(['visible-publication', 'cloud-visible']);
             expect(fixture.trigger.mock.calls.filter(([id]) => id === 'workflow.trigger.list')).toHaveLength(0);
         } finally { await host.dispose(); }
+    });
+    it('lists Calendar cards in the same network and local day as the requested schedule', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const now = Date.parse('2026-12-20T12:00:00Z');
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        const inside = Date.parse('2026-12-22T02:00:00Z');
+        const outside = Date.parse('2026-12-21T02:00:00Z');
+        try {
+            const { scheduledPostId } = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+                account, project, scheduledAt: outside, parts: [{ text: 'Will move into the range' }],
+            }, fixture.context(now)) as { scheduledPostId: string };
+            await host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, { account, scheduledPostId, scheduledAt: inside }, fixture.context(now));
+            for (const [id, service, publishedAt] of [
+                ['x-inside', account.service, inside],
+                ['x-outside', account.service, outside],
+                ['mastodon-inside', { ...account.service, localId: 'mastodon' }, inside],
+            ] as const) {
+                await fixture.store.put({ id, account: { ...account, service }, scheduledAt: outside, automationId: null,
+                    parts: [{ text: id }], outcome: { status: 'published', publishedAt, posts: [{ id, url: 'https://social.example/1' }] },
+                }, { expectedRevision: 'absent' });
+            }
+            await fixture.store.put({ id: 'inactive', account, scheduledAt: inside, automationId: null, parts: [{ text: 'Unscheduled' }], outcome: null },
+                { expectedRevision: 'absent' });
+
+            const ids: string[] = [];
+            const calendar = { fromDay: '2026-12-21', throughDay: '2026-12-21', timeZone: 'America/New_York',
+                includeScheduled: true, networks: ['x'] };
+            let cursor: string | null = null;
+            do {
+                const page = await host.invokeAction(SOCIAL_ACTIONS.scheduledList, { calendar, ...(cursor ? { cursor } : {}) },
+                    fixture.context(now)) as { items: { id: string }[]; nextCursor: string | null };
+                ids.push(...page.items.map(row => row.id));
+                cursor = page.nextCursor;
+            } while (cursor);
+            expect(ids.sort()).toEqual([scheduledPostId, 'x-inside'].sort());
+        } finally { clock.mockRestore(); await host.dispose(); }
     });
     it('keeps a Cloud schedule and its row intact while a send is active', async () => {
         const fixture = harness();
@@ -1325,7 +1386,8 @@ describe('Social scheduled publication', () => {
             expect(fixture.materialize).not.toHaveBeenCalled();
             grouped.mockClear();
 
-            await fixture.store.put({ id: 'without-goal', account, scheduledAt: 2000, parts, automationId: null,
+            await fixture.store.put({ id: 'without-goal', account, scheduledAt: 2000,
+                parts: [{ text: unset.baseUrl + '?happier_post=' + postKey }], automationId: null,
                 publicToken: postKey, attributionSiteId: unset.id,
                 outcome: { status: 'published', publishedAt: 2000, posts: [{ id: 'public-1', url: 'https://social.example/1' }] },
             }, { expectedRevision: 'absent' });
@@ -1345,7 +1407,8 @@ describe('Social scheduled publication', () => {
             grouped.mockClear();
 
             const secondKey = 'post.7b561f32.1dd8.4e43.a1e8.6cc17303340d';
-            await fixture.store.put({ id: 'second', account, scheduledAt: 2500, parts, automationId: null,
+            await fixture.store.put({ id: 'second', account, scheduledAt: 2500,
+                parts: [{ text: chosen.baseUrl + '?happier_post=' + secondKey }], automationId: null,
                 publicToken: secondKey, attributionSiteId: chosen.id,
                 outcome: { status: 'published', publishedAt: 2500, posts: [{ id: 'public-2', url: 'https://social.example/2' }] },
             }, { expectedRevision: 'absent' });
@@ -2305,7 +2368,7 @@ describe('Social v2 Actions', () => {
                 outcome: { status: 'published', publishedAt: now - 7 * day,
                     posts: [{ id: 'cloud-post', url: 'https://social.example/cloud-post' }] },
             }) });
-            await fixture.store.put({ id: 'tracked', account, scheduledAt: now - 6 * day, parts: [{ text: 'tracked' }],
+            await fixture.store.put({ id: 'tracked', account, scheduledAt: now - 6 * day, parts: [{ text: 'https://site.example/?happier_post=post.tracked' }],
                 automationId: null, publicToken: 'post.tracked', attributionSiteId: 'site-1',
                 outcome: { status: 'published', publishedAt: now - 6 * day, posts: [{ id: 'tracked', url: 'https://social.example/tracked' }] },
             }, { expectedRevision: 'absent' });
@@ -2357,6 +2420,7 @@ describe('Social v2 Actions', () => {
         const site = { id: 'site-1', baseUrl: 'https://site.example', serverId: 'home',
             environmentId: 'production', conversionGoalEvent: 'signup' };
         const measures = [
+            { postKey: 'post.plain', siteClicks: 0, cohortLandings: 0, goals: [] },
             { postKey: 'post.thread', siteClicks: 6, cohortLandings: 6, goals: [{ event: 'signup', count: 2 }] },
             { postKey: 'post.mastodon', siteClicks: 3, cohortLandings: 3, goals: [{ event: 'signup', count: 1 }] },
         ];
@@ -2372,10 +2436,10 @@ describe('Social v2 Actions', () => {
         const host = await fixture.actionHost();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(publishedAt);
         try {
-            const parts = [{ text: 'Read https://site.example' }, { text: 'Follow-up' }];
+            const parts = [{ text: 'Follow-up' }, { text: 'Read https://site.example' }];
             const preview = await host.invokeAction(SOCIAL_ACTIONS.preview, { siteId: site.id, targets: [
-                { account, parts, publicToken: measures[0]!.postKey },
-                { account: mastodon, parts: parts.slice(0, 1), publicToken: measures[1]!.postKey },
+                { account, parts, publicToken: 'post.thread' },
+                { account: mastodon, parts: parts.slice(1), publicToken: 'post.mastodon' },
             ] }, fixture.context(publishedAt)) as { targets: { parts: typeof parts }[] };
             const { targets: [thread, second] } = await host.invokeAction(SOCIAL_ACTIONS.publish, preview,
                 fixture.context(publishedAt)) as { targets: { outcome: unknown }[] };
@@ -2384,10 +2448,22 @@ describe('Social v2 Actions', () => {
             const { items } = await host.invokeAction(SOCIAL_ACTIONS.scheduledList, {},
                 fixture.context(publishedAt)) as { items: { id: string; account: typeof account }[] };
             const savedThread = items.find(item => item.account.service.localId === account.service.localId)!;
+            await fixture.store.put({ id: 'plain', account, scheduledAt: publishedAt, parts: [{ text: 'No links' }],
+                publicToken: 'post.plain', attributionSiteId: site.id, automationId: null,
+                outcome: { status: 'published', publishedAt, posts: [{ id: 'plain', url: 'https://social.example/plain' }] },
+            }, { expectedRevision: 'absent' });
+            for (const scheduledPostId of [savedThread.id, 'plain']) {
+                await expect(host.invokeAction(SOCIAL_ACTIONS.siteVisits, { scheduledPostIds: [scheduledPostId] }, fixture.context(now)))
+                    .resolves.toEqual({ items: [{ scheduledPostId, siteVisits: { status: 'unavailable' } }] });
+            }
             await expect(host.invokeAction(SOCIAL_ACTIONS.publish, {
                 account, scheduledPostId: savedThread.id, startIndex: 1, parts: preview.targets[0]!.parts.slice(1),
             }, fixture.context(publishedAt))).resolves.toMatchObject({ status: 'published', posts: [{ id: '1' }, { id: '3' }] });
 
+            await expect(host.invokeAction(SOCIAL_ACTIONS.siteVisits, { scheduledPostIds: [savedThread.id] }, fixture.context(now)))
+                .resolves.toMatchObject({ items: [{ siteVisits: { status: 'available', count: 6 } }] });
+            const plain = (await fixture.store.get('plain'))!;
+            await fixture.store.put({ ...plain.value, outcome: { status: 'cancelled' } }, { expectedRevision: plain.revision });
             clock.mockReturnValue(now);
             await expect(host.invokeAction(SOCIAL_ACTIONS.weeklyLearning, {}, fixture.context(now)))
                 .resolves.toEqual({ artifactId: 'learning-artifact', posts: 3 });
@@ -2395,6 +2471,7 @@ describe('Social v2 Actions', () => {
             const artifact = getActionSpec('artifact.create').inputSchema.parse(write);
             const markdown = 'body' in artifact ? artifact.body : '';
             expect(markdown).toContain('Provider metrics were available for 3 of 3 eligible publications.');
+            expect(markdown).toContain(new Date(now).toISOString());
             expect(markdown).toContain('Site visits were measured for 2 of 2 eligible publications.');
             expect(markdown.match(/6 site clicks, signup 2/gu)).toHaveLength(1);
             expect(markdown.match(/3 site clicks, signup 1/gu)).toHaveLength(1);

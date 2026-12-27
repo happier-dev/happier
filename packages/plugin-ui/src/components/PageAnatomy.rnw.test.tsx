@@ -15,6 +15,7 @@ import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testS
 import { Button } from './Button.js';
 import { Item, ItemGroup, List } from './List.js';
 import { PushedDetailHeader } from './DetailsPane.js';
+import { ContentInset } from './Layout.js';
 import { PageHeader } from './PageHeader.js';
 import { PluginUiProviderInternal } from './PluginUiProvider.js';
 import { EmptyState } from './State.js';
@@ -299,6 +300,40 @@ describe('plugin page anatomy through the shared page owners', () => {
       try {
         const title = HAPPIER_PAGE_METRICS.pageTextInsetPx - columnEdgePx;
         expect({ columnEdgePx, title: startOf('Summary'), row: startOf('Conversation') }).toEqual({ columnEdgePx, title, row: title });
+      } finally { mount.unmount(); }
+    }
+  });
+
+  it.each(['sheet', 'flat'] as const)('stands a form in a %s section on the edge of the rows around it', (surface) => {
+    for (const columnEdgePx of [0, HAPPIER_PAGE_METRICS.sheetInsetPx, HAPPIER_PAGE_METRICS.pageTextInsetPx]) {
+      const mount = mountPage(
+        <HappierColumnEdgeContext.Provider value={columnEdgePx}>
+          <HappierPageSectionDefaultSurfaceContext.Provider value={surface}>
+            <ItemGroup title="Edit post">
+              <Item title="Auto-plug" />
+              <ContentInset>
+                <View testID="field" />
+                <ContentInset><View testID="nested-field" /></ContentInset>
+                <Item title="Attachment" />
+              </ContentInset>
+            </ItemGroup>
+          </HappierPageSectionDefaultSurfaceContext.Provider>
+        </HappierColumnEdgeContext.Provider>,
+      );
+      const startOf = (start: Element) => {
+        let total = 0;
+        for (let element: Element | null = start; element && element !== mount.container; element = element.parentElement) {
+          const style = getComputedStyle(element);
+          total += (parseFloat(style.marginInlineStart || style.marginLeft) || 0) + (parseFloat(style.paddingInlineStart || style.paddingLeft) || 0);
+        }
+        return total;
+      };
+      const text = (value: string) => startOf([...mount.container.querySelectorAll('*')].find(node => node.childElementCount === 0 && node.textContent === value)!);
+      const box = (testID: string) => startOf(mount.container.querySelector(`[data-testid="${testID}"]`)!);
+      try {
+        const row = text('Auto-plug');
+        expect({ columnEdgePx, field: box('field'), nested: box('nested-field'), item: text('Attachment') })
+          .toEqual({ columnEdgePx, field: row, nested: row, item: row });
       } finally { mount.unmount(); }
     }
   });

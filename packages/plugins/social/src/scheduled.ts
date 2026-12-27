@@ -10,11 +10,12 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js
 import { draftInput } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
-    campaignFields, cloudCredential, closed, collection, historyError, isReconciledFailure, jsonValue, parts, postRefs, publicationFields, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts,
+    campaignFields, cloudCredential, closed, collection, historyError, isReconciledFailure, isSocialQueuePost, jsonValue, parts, postRefs, publicationFields, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts, recordedPublicationTime,
     recordPublication, retainedScheduledPublication, savedPost, scheduledDraftContent, scheduledPosts, scheduledProject, scheduledPublicationClaim,
-    selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, withScheduledDraft, type ScheduledCalendarRange,
+    selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, validatedCalendarDayFilter, withScheduledDraft, type ScheduledCalendarRange,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
+import { socialCalendarDate } from './postDates.js';
 import { provider, publish as publishImmediate, publishCompose, selectedAccount } from './posting.js';
 import { composeAccount, composeTarget, exactComposeAccount, publishComposeInput } from './composePublication.js';
 import { hashParts, localParts, requireMediaDigest, snapshotParts } from './media.js';
@@ -719,6 +720,11 @@ function activeScheduledPost(value: SavedPostValue, triggerRevision: number | un
     return draft ? { ...withScheduledDraft(value, draft), outcome: selectedScheduledOutcome(value, triggerRevision) } : value;
 }
 
+function scheduledCalendarFilter(range: ScheduledCalendarRange) {
+    const matches = validatedCalendarDayFilter(range);
+    return (at: number, network: string) => matches(socialCalendarDate(at, range.timeZone), network);
+}
+
 export async function listScheduled({ cursor, campaign, summary, calendar }: {
     cursor?: string; campaign?: string; summary?: true; calendar?: ScheduledCalendarRange;
 }, context: PluginInvocationContext) {
@@ -727,44 +733,57 @@ export async function listScheduled({ cursor, campaign, summary, calendar }: {
         return countScheduledAttention(campaign, context);
     }
     const { signal, services } = context;
-    if (calendar && cursor !== undefined) throw refusal('invalid_input');
-    const page = calendar ? await readScheduledCalendar(calendar, context) : await readScheduledPostHistoryPage(cursor, context);
+    const publicationRange = calendar?.includeScheduled ? undefined : calendar;
+    if (publicationRange && cursor !== undefined) throw refusal('invalid_input');
+
+    const scheduleRange = calendar?.includeScheduled ? scheduledCalendarFilter(calendar) : undefined;
+    const page = publicationRange ? await readScheduledCalendar(publicationRange, context) : await readScheduledPostHistoryPage(cursor, context);
     if (isPluginActionApprovalRequestCreated(page)) return page;
     const { rows: publications, nextCursor } = page;
     const rows = campaign === undefined ? publications : publications.filter(({ value }) => value.campaign === campaign);
-    const automationIds = calendar ? [] : [...new Set(rows.flatMap(({ value }) => value.automationId ?? []))];
+    const automationIds = publicationRange ? [] : [...new Set(rows.flatMap(({ value }) => value.automationId ?? []))];
     const projection = automationIds.length > 0
         ? await services.actions.execute('workflow.trigger.list', { scope: 'account_inline', automationIds }, { signal }) : { sets: [] };
     if (!('sets' in projection)) return projection;
     const automations = new Map(projection.sets.map(set => [set.automationId, set]));
-    const items = rows.map(({ value, revision }) => {
+    const items = rows.flatMap(({ value, revision }) => {
         const automation = value.automationId === null ? undefined : automations.get(value.automationId);
         const row = value.approvedDrafts ? activeScheduledPost(value, oneShotSchedule(automation)?.revision) : value;
-        return { ...row, revision, parts: draftInput(row.parts), automation: automation ?? null };
+        if (scheduleRange) {
+            const network = row.account.service.localId;
+            const publishedAt = recordedPublicationTime(row.outcome);
+            const published = publishedAt !== undefined && scheduleRange(publishedAt, network);
+            const queued = isSocialQueuePost(row.outcome === null ? null : asObject(row.outcome), automation?.enabled ?? false) &&
+                scheduleRange(row.scheduledAt, network);
+            if (!published && !queued) return [];
+        }
+        return [{ ...row, revision, parts: draftInput(row.parts), automation: automation ?? null }];
     });
     return jsonValue.parse({ items, nextCursor });
 }
 
 export async function nextSlot(request: ReturnType<typeof nextSlotInput.parse>, context: PluginInvocationContext) {
-    const accounts = request.targets.map(exactComposeAccount);
     const { services, signal, invokedAtMs } = context;
     const active = await services.actions.execute('workflow.trigger.list', { scope: 'account_inline' }, { signal });
     if (isPluginActionApprovalRequestCreated(active)) return active;
-    const occupied = new Set<number>();
-    for (const set of active.sets) {
+    const schedules = active.sets.flatMap(set => {
         if (!set.enabled || !set.context?.inlineDefinition?.blocks.some(block =>
-            block.kind === 'action' && block.actionId === socialActionId(SOCIAL_ACTIONS.scheduledPublish))) continue;
+            block.kind === 'action' && block.actionId === socialActionId(SOCIAL_ACTIONS.scheduledPublish))) return [];
         const operands = asObject(set.context.inputs);
-        const targets = Array.isArray(operands.targets) ? operands.targets : [operands];
-        const sameAccount = targets.some(target => {
-            const { scheduledPostId, account, contributedAccount } = asObject(target);
-            if (typeof scheduledPostId !== 'string' || request.excludeScheduledPostId === scheduledPostId) return false;
-            const selected = composeAccount.safeParse(account === undefined ? { contributedAccount } : { account });
-            if (!selected.success) return false;
-            const scheduledAccount = exactComposeAccount(selected.data);
+        const targets = scheduledTargetsSchema.safeParse(operands.targets ?? [operands]);
+        return targets.success ? [{ set, targets: targets.data }] : [];
+    });
+    const edited = request.excludeScheduledPostId === undefined ? undefined : schedules.find(({ targets }) =>
+        targets.some(target => target.scheduledPostId === request.excludeScheduledPostId));
+    const accounts = (edited?.targets ?? request.targets).map(exactComposeAccount);
+    const occupied = new Set<number>();
+    for (const schedule of schedules) {
+        if (schedule === edited) continue;
+        const { set, targets } = schedule;
+        if (!targets.some(target => {
+            const scheduledAccount = exactComposeAccount(target);
             return accounts.some(account => sameQualifiedConnectedAccountRef(account, scheduledAccount));
-        });
-        if (!sameAccount) continue;
+        })) continue;
         for (const trigger of set.triggers) {
             if (trigger.enabled && trigger.kind === 'schedule' && trigger.nextRunAt !== null && trigger.nextRunAt > invokedAtMs) {
                 occupied.add(trigger.nextRunAt);

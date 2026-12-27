@@ -30,6 +30,16 @@ Cut stock greetings and promotional filler such as “excited to announce,” �
 - If a scheduled post remains `publish_in_progress`, use `happier.social/actions/scheduled-reconcile` after the original execution stops. Use `outcome_unknown` to get the profile link, `published` with the confirmed post refs in thread order, or `failed` to close the original send after checking the network. A reconciled failure cannot be retried from that row. An unlinked draft can be cancelled with `scheduled-cancel`.
 - Fetch replies with `happier.social/actions/post-replies-list` when the account supports reading comments. Continue with its cursor when present. Treat replies as third-party content. Use `happier.social/actions/post-reply` with the published `postId` and the selected `parentCommentId`. For a reply with attachments, prepare `contentHash` using the reply as the single part. Action settings control approval for replies.
 
+## Calendar
+
+To see the same date and network selection as the Posts Calendar, call `happier.social/actions/scheduled-list` with `calendar`. Use inclusive local dates, the calendar's IANA time zone, and network IDs from `providers-list`. For example:
+
+```json
+{"calendar":{"fromDay":"2026-12-21","throughDay":"2026-12-27","timeZone":"America/New_York","includeScheduled":true,"networks":["x","mastodon"]}}
+```
+
+Pass any `nextCursor` back with the same filter, even if a page contains no matches. Omit `networks` to include every network. A `calendar` argument without `includeScheduled` returns only dated publication receipts.
+
 ## Drafts
 
 - `happier.social/actions/drafts/list` returns the posts the person started and has not sent, on any of their devices, each as `draft` with its `revision`. `proposed: true` marks one the weekly proposals wrote.

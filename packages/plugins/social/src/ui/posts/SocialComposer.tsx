@@ -842,6 +842,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             ) : null}
             {tag && choices?.length ? (
               <ItemGroup title={t('plugins.social.compose.keywordListPicker', 'Keyword Lists')}>
+                <ContentInset>
                 {choices.map(({ id, name }) => (
                   <Checkbox key={id} label={name} checked={attachedKeywordLists.includes(id)}
                     onChange={checked => setKeywordSelection({
@@ -850,6 +851,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     })}
                   />
                 ))}
+                </ContentInset>
               </ItemGroup>
             ) : null}
             {tag && keywordLists?.status === 'rejected' && !keywordListsUnavailable ? (

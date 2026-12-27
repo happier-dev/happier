@@ -3,8 +3,8 @@ import { normalizePublicMediaDeliveryUrl, type Article } from '../providers/cont
 import { nativeProvider } from '../providerRegistry.js';
 import { missingPostRequirement } from '../providers/partRequirements.js';
 import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
-import { isReconciledFailure, type scheduledPublicationClaim, type StoredAttachment } from '../postRecords.js';
-import { getDateTimeFormatter, socialCalendarDate, zonedDate } from '../postDates.js';
+import { isSocialQueuePost, type scheduledPublicationClaim, type StoredAttachment } from '../postRecords.js';
+import { getDateTimeFormatter, socialCalendarDate, socialCalendarDayFilter, zonedDate } from '../postDates.js';
 
 export { formatSocialDateTime, socialCalendarDate } from '../postDates.js';
 
@@ -433,12 +433,7 @@ export function projectSocialQueue(
         ?? disconnectedPostAccount(post.accountId, post.service)
       : accounts.get(post.accountId);
     if (account === undefined) continue;
-    if (
-      post.outcome?.status === 'published' ||
-      post.outcome?.status === 'cancelled' ||
-      isReconciledFailure(post.outcome)
-    ) continue;
-    if (post.outcome === null && !post.automationEnabled) continue;
+    if (!isSocialQueuePost(post.outcome, post.automationEnabled)) continue;
     const attention = attentionOf(post, account);
     queued.push({
       id: post.id,
@@ -771,13 +766,14 @@ export function projectSocialCalendar(input: Readonly<{
   timeZone: string;
 }>): ReadonlyMap<string, readonly SocialCalendarEntry[]> {
   const { timeZone } = input;
-  const visible = new Set(input.range.days.map((day) => day.date));
-  const wanted = input.networks === null ? null : new Set(input.networks);
+  const first = input.range.days[0];
+  const last = input.range.days.at(-1);
+  if (!first || !last) return new Map();
+  const dayInRange = socialCalendarDayFilter(first.date, last.date, input.networks ?? undefined);
   const days = new Map<string, SocialCalendarEntry[]>();
   const add = (entry: SocialCalendarEntry) => {
-    if (wanted !== null && !wanted.has(entry.account.network)) return;
     const date = socialCalendarDate(entry.at, timeZone);
-    if (!visible.has(date)) return;
+    if (!dayInRange(date, entry.account.network)) return;
     const list = days.get(date) ?? [];
     list.push(entry);
     days.set(date, list);
