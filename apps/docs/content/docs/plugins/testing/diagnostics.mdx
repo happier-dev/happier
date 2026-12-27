@@ -114,9 +114,9 @@ fall back to another daemon. Long messages are shortened in these results. The
 daemon log file retains the full message.
 
 Quiet follow waits for log changes. A transport reconnect reattaches to the
-same selected target and byte cursor. If the daemon's active log is replaced,
-the command explicitly reports that change and reads from the new log's
-beginning; the cursor is not a durable cross-restart delivery receipt. Add
+same selected target and byte cursor. When the daemon rotates or replaces the
+active log, the command reports the cursor reset and resumes from the available
+log. Writes by other plugins can rotate the log during a filtered follow. Add
 `--json` for structured pages, including `logId` and `cursorReset`. Cancellation
 stops only this observer, not plugin work. Authentication, target-currentness,
 or log-reader failures remain errors rather than a silent target change.

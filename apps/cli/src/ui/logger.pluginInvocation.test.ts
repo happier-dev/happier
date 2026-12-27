@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { LOG_FILE_TAIL_WINDOW_BYTES } from '@/utils/logs/logRetention';
+
 import { Logger } from './logger';
 
 const paths: string[] = [];
@@ -70,6 +72,35 @@ describe('plugin invocation structured file sink', () => {
         await expect(cancelled).rejects.toThrow('stop observing');
         logger.appendPluginInvocationLogRecord(pluginInvocationRecord('arrived'));
         await expect(following).resolves.toMatchObject({ records: [{ message: 'arrived' }], hasMore: false });
+    });
+
+    it('rotates and resets a parked filtered follow when only other plugins write', async () => {
+        const path = join(tmpdir(), `happier-plugin-follow-trim-${process.pid}-${Date.now()}.log`);
+        paths.push(path);
+        const record = pluginInvocationRecord('other plugin');
+        const other = { ...record, context: {
+            ...record.context as Record<string, unknown>, plugin: { id: 'other.plugin', version: '1' },
+        } };
+        const line = `${JSON.stringify(other)}\n`;
+        const threshold = 2 * LOG_FILE_TAIL_WINDOW_BYTES;
+        const linesBeforeTrim = Math.ceil(threshold / Buffer.byteLength(line)) - 1;
+        await writeFile(path, line.repeat(linesBeforeTrim));
+        const logger = new Logger({ logFilePath: path, pruneCurrentProcessLogs: false });
+        const controller = new AbortController();
+        const following = logger.waitForPluginInvocationLogRecords({
+            pluginId: 'acme.example', cursor: linesBeforeTrim * Buffer.byteLength(line),
+        }, controller.signal);
+        const result = following.catch(() => null);
+        try {
+            logger.appendPluginInvocationLogRecord(other);
+            const retained = await readFile(path, 'utf8');
+            expect(Buffer.byteLength(retained)).toBeLessThan(threshold);
+            expect(retained.startsWith(line) && retained.endsWith(line)).toBe(true);
+            await expect(result).resolves.toMatchObject({ kind: 'available', cursorReset: true, records: [] });
+        } finally {
+            controller.abort();
+            await result;
+        }
     });
 
     it('resets a cursor explicitly when the active logger is replaced, even when the new file is longer', async () => {
