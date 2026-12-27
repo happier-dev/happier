@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderHook, renderScreen, standardCleanup, createSessionListRenderableSessionFixture } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
+import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { projectLastMobileSurfaceState } from '@/sync/domains/state/navigationUiState';
 import { buildRealmQualifiedMobileSurfaceStorageKey } from '@/sync/domains/settings/mobileSurfacePersistence';
@@ -172,6 +173,39 @@ describe('Projects tree checkout fact demand', () => {
         expect(hook.getCurrent().get(key(refs[0]!))?.attention).toBeNull();
         await hook.unmount();
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('follows Session badges after the mounted checkout learns its Home identity', async () => {
+        arrange();
+        const home = await upsertServerProfile({ serverUrl: 'https://project-badges.example.test' });
+        const canonicalId = 'srv_project_badges';
+        const ref = { id: 'checkout', serverId: home.id, machineId: 'machine', rootPath: '/repo', createdAtMs: 1 };
+        const refs = [ref];
+        const ready = createSessionListRenderableSessionFixture({ id: 'session', serverId: home.id,
+            active: true, activeAt: Date.now(), metadata: { machineId: ref.machineId, path: ref.rootPath },
+        });
+        storage.getState().mergeSessionListRowsForServerScope(home.id, [ready]);
+        const hook = await renderHook(() => useProjectsTreeCheckoutFacts(refs));
+        try {
+            const facts = () => [...hook.getCurrent().values()][0];
+            expect(facts()?.attention).toBeNull();
+
+            await act(async () => {
+                await setServerProfileIdentityForUrl(home.serverUrl, canonicalId);
+            });
+            const working = { ...ready, thinking: true, thinkingAt: Date.now() };
+            await act(async () => storage.getState().mergeSessionListRowsForServerScope(home.id, [working]));
+            expect(storage.getState().sessionListRowsByServerId[canonicalId]?.session?.serverId).toBe(canonicalId);
+            expect(facts()?.attention).toBe('working');
+
+            await act(async () => storage.getState().mergeSessionListRowsForServerScope(home.id, [{
+                ...working, hasPendingPermissionRequests: true, pendingRequestObservedAt: Date.now(),
+            }]));
+            expect(facts()?.attention).toBe('needs-you');
+        } finally {
+            await hook.unmount();
+            await removeServerProfile(home.id);
+        }
     });
 
     it('re-arms an unchanged working fact when a real heartbeat extends its freshness', async () => {

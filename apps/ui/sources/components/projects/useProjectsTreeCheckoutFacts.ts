@@ -4,7 +4,9 @@ import { useShallow } from 'zustand/react/shallow';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { projectLastMobileSurfaceState } from '@/sync/domains/state/navigationUiState';
 import { resolveProjectMobileSurfaceStorageKeys } from '@/sync/domains/settings/mobileSurfacePersistence';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
@@ -74,7 +76,7 @@ function createProjectsTreeCheckoutFactsSource(
         // Read the writer's latest delta with its row publication, not as a
         // separate wake for an index rebuilt on a Home this tree does not read.
         const stopStore = store.subscribe(() => refresh(), {
-            sessions: true, sessionListRowsByServerId: serverIds,
+            sessions: true, sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(serverIds),
             machines: true, machineListByServerId: serverIds, machineListStatusByServerId: serverIds,
             profileScope: true,
         });
@@ -106,12 +108,13 @@ function createProjectsTreeCheckoutFactsSource(
 /** Mount only with the rendered Projects tree; no catalog fetch, SCM discovery or registration. */
 export function useProjectsTreeCheckoutFactsSource(refs: readonly WorkspaceRefV1[]): ProjectsTreeCheckoutFactsSource {
     const store = getStorage();
+    const profilesGeneration = useServerProfilesGeneration(refs.length > 0);
     // Labels, grouping and ordering do not change checkout facts or subscriptions.
     // Opening a checkout does affect its arrival marker, so retain that input too.
     const checkoutInputs = React.useMemo(() => JSON.stringify(refs.map(ref => JSON.stringify([
         workspaceAddressFromRefV2(ref), ref.lastOpenedAtMs != null,
     ])).sort()), [refs]);
-    return React.useMemo(() => createProjectsTreeCheckoutFactsSource(refs, store), [checkoutInputs, store]);
+    return React.useMemo(() => createProjectsTreeCheckoutFactsSource(refs, store), [checkoutInputs, profilesGeneration, store]);
 }
 
 /** Every checkout's facts; re-renders on any change. Per-row readers use `useProjectsTreeCheckoutFactsFor`. */
