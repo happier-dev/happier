@@ -14683,6 +14683,7 @@ const ca = {
     presetNotEligible: "Aquest pool ja no pot fer servir algunes predefinicions.",
     presetNotEligibleDetail: "Treu aquesta predefinició o tria’n una altra.",
     resolveMaximumReached: "Aquest pool ha iniciat totes les màquines permeses i ara cap no pot acceptar una sessió. Tria una altra màquina o augmenta el límit.",
+    resolvedOverfull: "Aquest pool és ple. La teva sessió anirà a la màquina menys ocupada.",
     aMachinePool: "Un pool de màquines",
     availabilityKnown: ({ connected, enabled }: { connected: number; enabled: number }) => connected === 0 ? "Cap màquina en línia" : `${connected} de ${enabled} en línia`,
     fallback: ({ number }: { number: number }) => `Alternativa ${number}`,

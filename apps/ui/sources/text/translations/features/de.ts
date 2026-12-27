@@ -14692,6 +14692,7 @@ const de = {
     presetNotEligible: "Einige Vorlagen kann dieser Pool nicht mehr nutzen.",
     presetNotEligibleDetail: "Entferne diese Vorlage oder wähle eine andere.",
     resolveMaximumReached: "Dieser Pool hat alle erlaubten Rechner gestartet, und keiner kann gerade eine Session annehmen. Wähle einen anderen Rechner oder erhöhe das Limit.",
+    resolvedOverfull: "Dieser Pool ist voll. Deine Session kommt auf seinen am wenigsten ausgelasteten Rechner.",
     aMachinePool: "Ein Rechner-Pool",
     availabilityKnown: ({ connected, enabled }: { connected: number; enabled: number }) => connected === 0 ? "Kein Rechner online" : `${connected} von ${enabled} online`,
     fallback: ({ number }: { number: number }) => `Ausweichstufe ${number}`,

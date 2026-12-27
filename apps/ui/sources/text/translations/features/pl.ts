@@ -14718,6 +14718,7 @@ const pl = {
     presetNotEligible: "Ta pula nie może już używać niektórych ustawień wstępnych.",
     presetNotEligibleDetail: "Usuń to ustawienie lub wybierz inne.",
     resolveMaximumReached: "Ta pula uruchomiła wszystkie dozwolone maszyny i żadna nie może teraz przyjąć sesji. Wybierz inną maszynę albo zwiększ limit.",
+    resolvedOverfull: "Ta pula jest pełna. Twoja sesja trafi na najmniej obciążoną maszynę.",
     aMachinePool: "Pula maszyn",
     availabilityKnown: ({ connected, enabled }: { connected: number; enabled: number }) => connected === 0 ? "Żadna maszyna nie jest online" : `Online: ${connected} z ${enabled}`,
     fallback: ({ number }: { number: number }) => `Zapasowa ${number}`,

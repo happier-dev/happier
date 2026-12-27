@@ -14578,6 +14578,7 @@ const es = {
     presetNotEligible: "Este grupo ya no puede usar algunos preajustes.",
     presetNotEligibleDetail: "Quita este preajuste o elige otro.",
     resolveMaximumReached: "Este grupo ha iniciado todas las máquinas permitidas y ninguna puede aceptar una sesión ahora. Elige otra máquina o aumenta el límite.",
+    resolvedOverfull: "Este grupo está lleno. Tu sesión irá a su máquina menos ocupada.",
     aMachinePool: "Un pool de máquinas",
     availabilityKnown: ({ connected, enabled }: { connected: number; enabled: number }) => connected === 0 ? "Ninguna máquina en línea" : `${connected} de ${enabled} en línea`,
     fallback: ({ number }: { number: number }) => `Alternativa ${number}`,

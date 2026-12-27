@@ -249,6 +249,7 @@ import { useNewSessionComposerDocument } from '@/components/sessions/new/hooks/s
 import { useSourceSessionAccounts } from '@/components/sessions/new/sourceContext/useSourceSessionAccounts';
 import { useNewSessionSourceContext } from '@/components/sessions/new/sourceContext/useNewSessionSourceContext';
 import { readDestinationPoolOrigin, useNewSessionScreenSimplePanelProps } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenSimplePanelProps';
+import type { ResolvedMachinePoolTarget } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
 import { useNewSessionScreenWizardProps } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenWizardProps';
 import { resolveNewSessionConnectedServicesAgent, useNewSessionConnectedServicesAgentOptions } from '@/components/sessions/new/hooks/screenModel/useNewSessionConnectedServicesAgentOptions';
 import { useNewSessionScreenPreflightState } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenPreflightState';
@@ -3398,6 +3399,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         refreshMachineEnvPresence,
     });
 
+    const [overfullPoolTarget, setOverfullPoolTarget] = React.useState<ResolvedMachinePoolTarget | null>(null);
     /**
      * The one commit for "this exact Machine is the authoring target", with
      * optional Pool provenance. The default working directory is not supplied
@@ -3409,11 +3411,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const commitExactMachineTarget = React.useCallback((target: Readonly<{
         serverId: string | null;
         machineId: string | null;
-        poolId?: string;
-    }>) => {
+        poolId?: never;
+        overfull?: never;
+    }> | ResolvedMachinePoolTarget) => {
         const serverId = target.serverId;
         if (!serverId) return;
         releaseFailedCreationThenRef.current(() => {
+            setOverfullPoolTarget(target.overfull ? target : null);
             if (serverId === targetServerId) {
                 markPlacementChosen();
                 setSelectedMachineTarget({
@@ -3506,13 +3510,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             } : undefined,
         });
     }, [commitExactMachineTarget, targetServerId, temporaryComputerTargetBinding, useManagedMachine, managedMachineStartsSession]);
-    const selectMachinePoolTarget = React.useCallback((target: Readonly<{
-        serverId: string;
-        poolId: string;
-        machineId: string;
-    }>) => {
-        commitExactMachineTarget(target);
-    }, [commitExactMachineTarget]);
     const toggleFavoriteMachine = React.useCallback((machine: Machine) => {
         toggleFavoriteMachineId(machine.id);
     }, [toggleFavoriteMachineId]);
@@ -4024,7 +4021,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         useMachinePickerSearch,
         machinePoolGroups,
         machinePoolRequestKey: draftId,
-        selectMachinePoolTarget,
+        selectMachinePoolTarget: commitExactMachineTarget,
         onRefreshMachines: refreshMachineData,
         onRefreshMachinePools,
         onOpenMachinePoolSettings,
@@ -5478,6 +5475,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         homeDir: displayedMachineHomeDir, picked: authoredDirectoryIntent !== null });
     // The start may still work, so this is said before Send and never holds it up.
     const configuredModelMissing = poolMaySupplyLaunchRoute ? undefined : unavailableConfiguredDefaultModel?.modelId;
+    const selectedPoolOverfull = overfullPoolTarget !== null && executionTarget?.kind === 'machine'
+        && executionTarget.selectionOrigin?.poolId === overfullPoolTarget.poolId
+        && executionTarget.target.serverId === overfullPoolTarget.serverId
+        && executionTarget.target.machineId === overfullPoolTarget.machineId;
     const homeCloudConsentNotice = (() => {
         if (connectionStatus || !activeCloudConsentRefusal) return null;
         return (
@@ -5497,6 +5498,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             />
         );
     })();
+    const changeManagedMachine = React.useCallback(() => {
+        setComposerPickerRequest({ kind: 'machine', key: randomUUID() });
+    }, []);
     const composerConnectionStatus = React.useMemo(() => {
         if (cloudAccountMissing && cloudUi && cloudAccountPickerKey) return {
             text: t('newSession.cloudWhere.accountRequired'), wrapText: true, isPulsing: false,
@@ -5510,6 +5514,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
             text: t('newSession.modelMissingFromCatalogMessage', { model: configuredModelMissing }), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('session.providerBinding.chooseModelAction'), onPress: () => requestComposerPicker('model') } };
+        if (!connectionStatus && !launchStatus.line && selectedPoolOverfull) return {
+            text: t('machinePools.resolvedOverfull'), wrapText: true, isPulsing: false,
+            color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
+            action: { label: t('sessionHandoff.failure.chooseAnotherMachine'), onPress: changeManagedMachine } };
         if (connectionStatus?.recovery === 'machine' || !launchStatus.line || (connectionStatus && !agentLaunchRefusal && !startFailureLine)) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
             ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
@@ -5518,8 +5526,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [agentLaunchRefusal, startFailureLine, cloudAccountMissing, cloudAccountPickerKey, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
-        launchStatus.line, openCloudAccountPicker, requestComposerPicker, theme, translateCloud]);
+    }, [agentLaunchRefusal, startFailureLine, changeManagedMachine, cloudAccountMissing, cloudAccountPickerKey, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
+        launchStatus.line, openCloudAccountPicker, requestComposerPicker, selectedPoolOverfull, theme, translateCloud]);
     const crewLeadName = previewCrew?.lead?.label ?? (startRole ? roleDisplayName(startRole) : undefined);
     const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
@@ -5624,11 +5632,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     </> : input?.composerTopContent;
     const navigateToProjectOpen = useNavigateToProjectOpen();
 
-    // A failed one-off's ways forward (owner ruling 2026-12-05): the machine picker, or its step two with the reviewed
-    // values kept. Choosing either replaces the selection, so the next Send starts a fresh creation.
-    const changeManagedMachine = React.useCallback(() => {
-        setComposerPickerRequest({ kind: 'machine', key: randomUUID() });
-    }, []);
+    // A failed one-off can also reopen its configuration with the reviewed values kept.
     const managedOneOffConfiguration = React.useMemo(() => managedOneOffEditContinuation(managedMachineSelection, targetServerId),
         [managedMachineSelection, targetServerId]);
     const configureManagedOneOff = useManagedMachineConfigurator({ serverId: targetServerId ?? '',

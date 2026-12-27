@@ -14677,6 +14677,7 @@ const pt = {
     presetNotEligible: "Este pool não pode mais usar algumas predefinições.",
     presetNotEligibleDetail: "Remova esta predefinição ou escolha outra.",
     resolveMaximumReached: "Este pool já iniciou todas as máquinas permitidas e nenhuma pode aceitar uma sessão agora. Escolha outra máquina ou aumente o limite.",
+    resolvedOverfull: "Este pool está cheio. A sua sessão irá para a máquina menos ocupada.",
     aMachinePool: "Um pool de máquinas",
     availabilityKnown: ({ connected, enabled }: { connected: number; enabled: number }) => connected === 0 ? "Nenhuma máquina online" : `${connected} de ${enabled} online`,
     fallback: ({ number }: { number: number }) => `Alternativa ${number}`,

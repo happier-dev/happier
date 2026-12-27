@@ -17,6 +17,9 @@ import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccou
 /** `managed_preset_unavailable` answers only `purpose: 'managed-preset'`, which this picker never sends. */
 type UnavailableReason = Exclude<Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'], 'managed_preset_unavailable'>;
 
+export type ResolvedMachinePoolTarget = Readonly<{ serverId: string }> &
+    Readonly<Pick<Extract<MachinePoolResolveResultV1, { kind: 'resolved' }>, 'poolId' | 'machineId' | 'overfull'>>;
+
 export type MachinePoolSelectionStatus =
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'resolving'; serverId: string; accountId: string; poolId: string }>
@@ -38,7 +41,7 @@ export function useMachinePoolSelection(params: Readonly<{
     /** The stable draft identity already produced a committed Pool choice before this mount. */
     requestKeyAlreadyConsumed?: boolean;
     scopeKey?: string;
-    onResolved: (target: Readonly<{ serverId: string; poolId: string; machineId: string }>) => void;
+    onResolved: (target: ResolvedMachinePoolTarget) => void;
 }> & PoolSelectionPurpose) {
     const [status, setStatus] = React.useState<MachinePoolSelectionStatus>({ kind: 'idle' });
     const generationRef = React.useRef(0);
@@ -169,6 +172,7 @@ export function useMachinePoolSelection(params: Readonly<{
                         serverId,
                         poolId: settlement.result.poolId,
                         machineId: settlement.result.machineId,
+                        ...(settlement.result.overfull ? { overfull: settlement.result.overfull } : {}),
                     });
                 },
             });

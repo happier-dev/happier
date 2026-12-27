@@ -6448,6 +6448,110 @@ describe('multi-Home Session creation composition', () => {
         }
     });
 
+    it.each([true, undefined] as const)('shows a Pool fullness notice only when the Home reports overfull=%s', async (overfull) => {
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createMachinePoolViewFixture, createMachinePoolPrivateViewFixture } = await import('@/dev/testkit/fixtures/machinePoolFixtures');
+        const { MachinePoolListOutputV1Schema, MachinePoolResolveResultV1Schema } = await import('@happier-dev/protocol/machines/pools/v1');
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const pool = createMachinePoolViewFixture({ memberMachineIds: ['machine-b'] });
+        const other = createHydratedPlainMachineFixture({ id: 'other-machine', accountId: 'account-a',
+            machine: { activeAt: Date.now() } });
+        const draftId = crypto.randomUUID();
+        let reportedOverfull = overfull;
+        let poolResolutions = 0;
+        sessionHttpBoundary = (url, init) => {
+            const { origin, pathname: path } = new URL(url);
+            if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+                return createMachineReadBatchResponseFixture(init.body, id => {
+                    const machine = machineHttpSnapshots.get(origin)?.find(candidate => candidate.id === id);
+                    return machine ? createPlainMachineRowFixture({ id, accountId: 'account-a', machine }) : null;
+                });
+            }
+            if (path === '/v1/machines/pools/list') {
+                return Response.json(MachinePoolListOutputV1Schema.parse({ pools: [createMachinePoolPrivateViewFixture(pool)] }));
+            }
+            if (path === '/v1/machines/pools/resolve') {
+                poolResolutions += 1;
+                return Response.json(MachinePoolResolveResultV1Schema.parse({
+                    kind: 'resolved', poolId: pool.pool.id, machineId: 'machine-b', priorityTier: 0,
+                    ...(reportedOverfull ? { overfull: reportedOverfull } : {}),
+                }));
+            }
+            return coreHttp(path);
+        };
+        accountHttpSettings = { useEnhancedSessionWizard: false };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`pool-fullness-${overfull}`, { applyConnectionManager: true }));
+        await primeMachinePoolsFeature([homeAScopeId], true);
+        routeBoundary.params = { draftId, spawnServerId: homeAScopeId, machineId: 'machine-b' };
+        const fixture = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
+        await fixture.unmount();
+        const machines = [...(machineHttpSnapshots.get(new URL(homeA.serverUrl).origin) ?? []), other];
+        machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, machines);
+        storage.getState().applyMachines(machines, true, { sourceServerId: homeAScopeId });
+        socketBoundary.result = { type: 'success', disposition: 'created', sessionId: 'pool-session',
+            executionTarget: { serverId: homeAScopeId, machineId: 'machine-b' },
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'pool-input' } };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <NewSessionScreen presentation="screen" />
+        </InjectedAuthProvider>);
+        const notice = 'machinePools.resolvedOverfull';
+        const statusText = () => screen.findHostByTestId('agent-input-connection-status-text')?.children ?? [];
+        const poolRow = `new-session-machine-pool-option:${homeAScopeId}:${pool.pool.id}`;
+        const waitForEnabledRow = async (testID: string) => {
+            await vi.waitFor(() => {
+                const host = screen.findHostByTestId(testID);
+                expect(host, testID).not.toBeNull();
+                expect(screen.findAllByTestId(testID).some(node => typeof node.props.onPress === 'function' && node.props.disabled === false),
+                    host ? screen.getTextContent(host) : testID).toBe(true);
+            });
+        };
+        const choosePool = async (label: string) => {
+            await screen.pressByTestIdAsync('agent-input-machine-chip');
+            await waitForEnabledRow(poolRow);
+            await screen.pressByTestIdAsync(poolRow);
+            await vi.waitFor(() => expect(routeBoundary.params.machinePoolId,
+                `${label} (Home resolutions: ${poolResolutions})`).toBe(pool.pool.id));
+            await vi.waitFor(() => expect(screen.findByTestId(poolRow)).toBeNull());
+        };
+        try {
+            const editor = screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function');
+            if (!editor) throw new Error('Expected the mounted New Session editor');
+            await act(async () => editor.props.onChangeText('Start on the resolved machine'));
+            const send = () => screen.findHostByTestId('new-session-composer-send');
+            await vi.waitFor(() => expect(send()?.props.accessibilityState?.disabled,
+                screen.findByType(AgentInput).props.connectionStatus?.text).toBe(false));
+            await choosePool('First Pool choice');
+            if (overfull) {
+                expect(statusText()).toContain(notice);
+                await screen.pressByTestIdAsync('agent-input-connection-recovery');
+                const otherRow = `new-session-machine-option:${other.id}`;
+                await waitForEnabledRow(otherRow);
+                await screen.pressByTestIdAsync(otherRow);
+                await vi.waitFor(() => expect(routeBoundary.params.machineId).toBe(other.id));
+                expect(statusText()).not.toContain(notice);
+                await choosePool('Pool choice after a direct machine');
+                expect(statusText()).toContain(notice);
+                reportedOverfull = undefined;
+                await choosePool('Pool is no longer full');
+                await vi.waitFor(() => expect(statusText()).not.toContain(notice));
+                reportedOverfull = true;
+                await choosePool('Pool fills again');
+                await vi.waitFor(() => expect(statusText()).toContain(notice));
+            } else {
+                expect(statusText()).not.toContain(notice);
+            }
+            await screen.pressByTestIdAsync('new-session-composer-send');
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                executionTarget: { serverId: homeAScopeId, machineId: 'machine-b' },
+                initialInput: { text: 'Start on the resolved machine' },
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it.each([
         { label: 'waits for a cold Pool projection before selecting a Machine', cachedPools: undefined },
         { label: 'retains a hydrated empty Pool projection while refreshing Machine choices', cachedPools: [] },

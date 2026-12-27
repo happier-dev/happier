@@ -14578,6 +14578,7 @@ const zhHans = {
     presetNotEligible: "此池已无法使用部分预设。",
     presetNotEligibleDetail: "移除此预设或选择其他预设。",
     resolveMaximumReached: "此池已启动允许的全部机器，但目前没有一台能接受会话。请选择其他机器，或提高上限。",
+    resolvedOverfull: "此池已满。会话将加入其中最空闲的机器。",
     aMachinePool: "机器池",
     availabilityKnown: ({ connected, enabled }: { connected: number; enabled: number }) => connected === 0 ? "没有在线的机器" : `${enabled} 台中有 ${connected} 台在线`,
     fallback: ({ number }: { number: number }) => `后备 ${number}`,

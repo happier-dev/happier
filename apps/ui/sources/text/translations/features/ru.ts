@@ -14726,6 +14726,7 @@ const ru = {
     presetNotEligible: "Некоторые пресеты этому пулу больше недоступны.",
     presetNotEligibleDetail: "Уберите этот пресет или выберите другой.",
     resolveMaximumReached: "Пул запустил все разрешённые машины, и ни одна сейчас не может принять сессию. Выберите другую машину или увеличьте лимит.",
+    resolvedOverfull: "Пул заполнен. Ваша сессия запустится на наименее загруженной машине.",
     aMachinePool: "Пул машин",
     availabilityKnown: ({ connected, enabled }: { connected: number; enabled: number }) => connected === 0 ? "Нет машин в сети" : `В сети ${connected} из ${enabled}`,
     fallback: ({ number }: { number: number }) => `Резерв ${number}`,

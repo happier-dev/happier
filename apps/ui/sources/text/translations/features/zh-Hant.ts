@@ -14598,6 +14598,7 @@ const zhHant = {
     presetNotEligible: "此集區已無法使用部分預設。",
     presetNotEligibleDetail: "移除此預設或選擇其他預設。",
     resolveMaximumReached: "此集區已啟動允許的全部機器，但目前沒有一台能接受工作階段。請選擇其他機器，或提高上限。",
+    resolvedOverfull: "此集區已滿。工作階段將加入其中最空閒的機器。",
     aMachinePool: "機器集區",
     availabilityKnown: ({ connected, enabled }: { connected: number; enabled: number }) => connected === 0 ? "沒有在線的機器" : `${enabled} 台中有 ${connected} 台在線`,
     fallback: ({ number }: { number: number }) => `後備 ${number}`,

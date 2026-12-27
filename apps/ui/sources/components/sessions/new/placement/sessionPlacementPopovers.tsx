@@ -14,7 +14,7 @@ import {
 } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import type { ServerScopedMachineGroup } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import type { ServerScopedMachinePoolGroup } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
-import { useMachinePoolSelection } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
+import { useMachinePoolSelection, type ResolvedMachinePoolTarget } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
 import type { TemporaryComputerAvailability } from '@/components/sessions/new/hooks/useTemporaryComputerAvailability';
 import type { TemporaryComputerLaunchBlock } from '@/components/sessions/new/hooks/temporaryComputerLaunchReadiness';
 import {
@@ -159,9 +159,7 @@ export type SessionMachineChoiceParams = Readonly<{
   onRefreshMachines?: () => void;
   machinePoolGroups?: ReadonlyArray<ServerScopedMachinePoolGroup>;
   machinePoolRequestKey?: string;
-  selectMachinePoolTarget?: (
-    target: Readonly<{ serverId: string; poolId: string; machineId: string }>,
-  ) => void;
+  selectMachinePoolTarget?: (target: ResolvedMachinePoolTarget) => void;
   /** Instead of resolving the Pool to a Machine now, for a host that keeps the Pool itself. `selectedMachinePool` marks its row. */
   onChooseMachinePool?: (pool: Readonly<{ serverId: string; poolId: string }>) => void;
   selectedMachinePool?: Readonly<{ serverId: string; poolId: string }> | null;

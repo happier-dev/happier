@@ -123,6 +123,7 @@ describe('useMachinePoolSelection', () => {
             poolId: selection.pool.pool.id,
             machineId: 'machine-b',
             priorityTier: 0,
+            overfull: true,
         }));
         const { useMachinePoolSelection } = await import('./useMachinePoolSelection');
         const hook = await renderHook(() => useMachinePoolSelection({
@@ -143,6 +144,7 @@ describe('useMachinePoolSelection', () => {
             serverId: boundary.serverId,
             poolId: selection.pool.pool.id,
             machineId: 'machine-b',
+            overfull: true,
         });
         expect(hook.getCurrent().status).toEqual({ kind: 'idle' });
         await hook.unmount();

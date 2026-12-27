@@ -14638,6 +14638,7 @@ const ja = {
     presetNotEligible: "このプールでは使えなくなったプリセットがあります。",
     presetNotEligibleDetail: "このプリセットを外すか、別のものを選んでください。",
     resolveMaximumReached: "このプールは上限までマシンを起動していますが、今セッションを受けられるものがありません。別のマシンを選ぶか、上限を上げてください。",
+    resolvedOverfull: "このプールは満員です。セッションは最も空いているマシンに入ります。",
     aMachinePool: "マシンプール",
     availabilityKnown: ({ connected, enabled }: { connected: number; enabled: number }) => connected === 0 ? "オンラインのマシンはありません" : `${enabled}台中${connected}台がオンライン`,
     fallback: ({ number }: { number: number }) => `フォールバック ${number}`,

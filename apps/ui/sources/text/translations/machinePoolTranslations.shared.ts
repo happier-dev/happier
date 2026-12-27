@@ -98,6 +98,7 @@ export const en = {
     presetNotEligible: "Some presets can’t be used by this pool anymore.",
     presetNotEligibleDetail: "Remove this preset or choose another one.",
     resolveMaximumReached: "This pool has started all the machines it may, and none can take a session now. Choose another machine, or raise the limit.",
+    resolvedOverfull: "This pool is full. Your session will join its least busy machine.",
     aMachinePool: 'A machine pool',
 };
 

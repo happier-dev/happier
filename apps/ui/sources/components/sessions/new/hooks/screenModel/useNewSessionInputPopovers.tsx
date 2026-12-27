@@ -82,7 +82,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
     remoteWorkspaceWhere?: RemoteWorkspaceWherePopoverProps | null;
     machinePoolGroups: ReadonlyArray<ServerScopedMachinePoolGroup>;
     machinePoolRequestKey: string;
-    selectMachinePoolTarget: (target: Readonly<{ serverId: string; poolId: string; machineId: string }>) => void;
+    selectMachinePoolTarget: NonNullable<SessionMachineChoiceParams['selectMachinePoolTarget']>;
     executionTarget: SessionAuthoringExecutionTargetV2 | null;
     managedMachines?: readonly ManagedMachineSelectionOffer[];
     selectedManagedMachine?: ManagedMachineSelectionDraft | null;
