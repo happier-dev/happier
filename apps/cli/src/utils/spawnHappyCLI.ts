@@ -595,21 +595,20 @@ function readReadyPinnedSnapshotLocations(
 function resolveCurrentPinnedSnapshotLocation(
   entrypoint: string,
   fingerprint: string,
+  manifest: ReturnType<typeof cliDistBuildManifest.readCliDistBuildManifest>['manifest'],
   env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
   workspaceRuntimeIdentityOverride = '',
 ): PreparedPinnedRunnerSnapshotLocation | null {
-  const manifest = cliDistBuildManifest.readCliDistBuildManifest(entrypoint);
-  if (!manifest.ok || manifest.fingerprint !== fingerprint) return null;
   const runtimeRoot = dirname(dirname(entrypoint));
   const runtimeAssetSha256 = resolvePinnedRunnerSnapshotManagedProviderRuntimeIdentity({
     entrypoint,
     runtimeRoot,
-    manifest: manifest.manifest ?? {},
+    manifest: manifest ?? {},
   });
   if (!runtimeAssetSha256) return null;
   const workspaceRuntimeIdentity = String(
     workspaceRuntimeIdentityOverride
-      || manifest.manifest?.workspaceRuntimeIdentity
+      || manifest?.workspaceRuntimeIdentity
       || PINNED_RUNNER_NO_WORKSPACE_RUNTIME_SHA256,
   ).trim().toLowerCase();
   return resolvePinnedSnapshotLocation({
@@ -629,7 +628,7 @@ function resolveReadyPinnedSnapshotLocation(
   if (!/^[a-f0-9]{16}$/u.test(fingerprint)) return null;
   const currentManifest = cliDistBuildManifest.readCliDistBuildManifest(entrypoint);
   if (currentManifest.ok && currentManifest.fingerprint === fingerprint) {
-    const current = resolveCurrentPinnedSnapshotLocation(entrypoint, fingerprint, env);
+    const current = resolveCurrentPinnedSnapshotLocation(entrypoint, fingerprint, currentManifest.manifest, env);
     return current && isPinnedRunnerSnapshotReady(current) ? current : null;
   }
 
@@ -741,12 +740,10 @@ function copyCliDistToPinnedSnapshot(
       // Preserve their existing dist-only pinning path.
     }
   }
-  const location = resolveCurrentPinnedSnapshotLocation(
-    entrypoint,
-    fingerprint,
-    env,
-    sourceWorkspaceRuntime?.fingerprint,
-  );
+  const currentManifest = cliDistBuildManifest.readCliDistBuildManifest(entrypoint);
+  const location = currentManifest.ok && currentManifest.fingerprint === fingerprint
+    ? resolveCurrentPinnedSnapshotLocation(entrypoint, fingerprint, currentManifest.manifest, env, sourceWorkspaceRuntime?.fingerprint)
+    : null;
   if (!location) {
     return { entrypoint: null, refusal: 'no pinned runner snapshot location could be resolved' };
   }

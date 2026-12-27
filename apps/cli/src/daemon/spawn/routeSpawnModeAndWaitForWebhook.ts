@@ -32,7 +32,6 @@ import {
 import { withTakeoverAdmissionCommitRevalidation, type SpawnCommitRevalidation } from './spawnCommitRevalidation';
 import type { ProviderStreamingSanitizer } from '@/providers/spawn/redaction';
 import {
-  isRuntimeBackedHappyCliSubprocess,
   resolveHappyCliSubprocessRuntimeDecision,
   type HappyCliSubprocessLaunchOptions,
 } from '@/utils/spawnHappyCLI';
@@ -241,11 +240,20 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     });
   }
 
+  const liveRunnerSnapshotFingerprints = resolveLiveRunnerSnapshotFingerprints(params.trackedSessionsByKey.values());
+  const runtimeDecision = resolveHappyCliSubprocessRuntimeDecision({
+    environment: params.processEnv,
+    liveRunnerSnapshotFingerprints,
+  });
+  const launchOptions = {
+    preferWindowsPackagedBinary: true,
+    ...(runtimeDecision ? { runtimeDecision } : {}),
+  };
   const sourceDevWorkspaceNames = resolveSourceDevWorkspaceNamesForBackendTarget(params.effectiveBackendTargetV2);
   const sourceDevSharedDepsPreflight = await prepareSourceDevSharedDepsForHappyCliSpawn({
     args,
     processEnv: params.processEnv,
-    launchOptions: { preferWindowsPackagedBinary: true },
+    launchOptions,
     ...(sourceDevWorkspaceNames ? { workspaceNames: sourceDevWorkspaceNames } : {}),
   });
   if (sourceDevSharedDepsPreflight.type === 'error') {
@@ -269,22 +277,16 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     };
   }
 
-  const liveRunnerSnapshotFingerprints = resolveLiveRunnerSnapshotFingerprints(params.trackedSessionsByKey.values());
-  if (isRuntimeBackedHappyCliSubprocess(params.processEnv)) {
+  if (runtimeDecision) {
     await ensureJavaScriptRuntimeExecutable({
       isBunRuntime: isBun(),
       processEnv: params.processEnv,
       currentExecPath: process.execPath,
     });
   }
-  const runtimeDecision = resolveHappyCliSubprocessRuntimeDecision({
-    environment: params.processEnv,
-    liveRunnerSnapshotFingerprints,
-  });
   const runnerLaunchOptions: HappyCliSubprocessLaunchOptions = {
-    preferWindowsPackagedBinary: true,
+    ...launchOptions,
     liveRunnerSnapshotFingerprints,
-    ...(runtimeDecision ? { runtimeDecision } : {}),
   };
 
   const tmuxSpawnResult = await spawnTmuxHostedSessionAndWaitForWebhook({

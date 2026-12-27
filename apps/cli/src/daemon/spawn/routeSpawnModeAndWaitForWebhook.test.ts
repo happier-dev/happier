@@ -345,8 +345,8 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
 
   it('propagates a runtime bootstrap failure before any spawn host starts', async () => {
     await withTempDir('happier-runtime-backed-session-spawn-failure-', async (root) => {
-      const { entrypoint, fingerprint, runtimeStatePath } = writeRuntimeBackedRunnerFixture(root);
       const homeDir = join(root, 'happier-home');
+      const { entrypoint, fingerprint, runtimeStatePath } = writeRuntimeBackedRunnerFixture(homeDir);
       envScope.patch({
         HAPPIER_CLI_SUBPROCESS_RUNTIME: 'bun',
         HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: '1',
