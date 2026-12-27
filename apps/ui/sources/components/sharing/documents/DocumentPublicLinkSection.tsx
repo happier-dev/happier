@@ -191,7 +191,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
             pendingApproval={link.pendingApproval} onRetry={link.reload} onOpenPendingApproval={link.openPendingApproval}
             networkPolicyLabel={networkPolicyLabel} networkConsequenceStatus={networkConsequenceStatus}
             defaultNetworkOff={draftDesignPhotos ? true : undefined}
-            onCreate={link.create} onDelete={link.remove} canReplace={!link.cloudHosted} canConfigureIsolation={!link.cloudHosted}
+            onCreate={link.create} onDelete={link.remove} onRenew={link.renew} canReplace={!link.cloudHosted} canConfigureIsolation={!link.cloudHosted}
             comments={newLinkComments} unpublishedNote={t('shareSheet.publicLink.nothingSharedYet')}
             notice={<>
                 {link.publicationGone ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-gone`} size="line"

@@ -550,8 +550,10 @@ refresh keeps the link, recipient key and existing review Discussion.
 Use matching unreleased Design, Action schema and SDK, execution host, and
 Directory Home builds for refresh. Earlier strict development Action readers
 refuse the new input. A failed Cloud step returns a typed partial failure with
-the saved Home reference. Existing publication and settings requests retain
-their shapes. Stored content requires no migration.
+the saved Home reference. Cloud renewal sends the expiry in a Cloud-only
+settings arm of the same Action and uses the existing Directory owner update.
+Existing publication and comment settings requests retain their shapes.
+Stored content requires no migration.
 
 The App and fixed Account execution host admit Cloud owner operations against
 the Action requester, including agent Session callers. On a linked Home the

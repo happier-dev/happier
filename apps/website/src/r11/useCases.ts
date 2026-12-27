@@ -2692,7 +2692,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Apply the change and refresh the same link',
-                detail: 'Let an agent draft a reply and the revision while you decide. Publish the new revision to the same link. The client sees it on their next visit, and earlier comments stay with the revision they were about. For a Design preview with linked photos, switch off visual network access before updating to embed the photos.',
+                detail: 'Let an agent draft a reply and the revision while you decide. Publish the new revision to the same link. The client sees it on their next visit, and earlier comments stay with the revision they were about. For a Design preview with linked photos, switch off visual network access before updating to embed the photos. For an expired Cloud Design preview, choose a new expiry and renew the same link to keep its address and comments.',
                 featureSlug: '/features/artifacts',
                 featureLabel: 'Artifacts',
                 shot: {

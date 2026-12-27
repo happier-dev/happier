@@ -1552,7 +1552,7 @@ export default {
         ],
         [
           'How do public preview links protect unfinished drafts?',
-          'Viewers see the snapshot you choose to publish. When the latest draft is ready to share, update the existing preview at the same link. On Homes where Cloud link hosting is enabled, you can publish the encrypted snapshot through a connected Happier Cloud Account. Drafts, private comments, revision history, and live team presence stay in Studio.',
+          'Viewers see the snapshot you choose to publish. When the latest draft is ready to share, update the existing preview at the same link. On Homes where Cloud link hosting is enabled, you can publish the encrypted snapshot through a connected Happier Cloud Account. An expired Cloud preview can be renewed at the same address with its existing comments. Drafts, private comments, revision history, and live team presence stay in Studio.',
         ],
         [
           'Does Happier Design cost extra?',

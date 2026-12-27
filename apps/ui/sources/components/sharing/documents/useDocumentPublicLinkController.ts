@@ -25,6 +25,10 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { openDesignCloudPreviewDestination, readPublishedDesignPreviewOnCloud } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
 import { cloudDesignPreviewFailure } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
 
+function publicLinkExpiryDate(days: number): number {
+    return Date.now() + days * 24 * 60 * 60 * 1000;
+}
+
 type PublicLinkAction = 'artifact.public_link.create' | 'artifact.public_link.list' | 'artifact.public_link.update' | 'artifact.public_link.revoke' | 'artifact.public_link.audit' | 'artifact.get' | 'artifact.update';
 /** The owner's link was turned off or replaced elsewhere: asking about it again cannot succeed, the current list can. */
 function isPublicLinkGone(error: unknown): boolean {
@@ -270,7 +274,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 throw new HappyError(t('approvals.staleFailure'), true, { code: 'approval_stale' });
             }
         }
-        const settings = { ...(options.expiresInDays ? { expiresAt: Date.now() + options.expiresInDays * 24 * 60 * 60 * 1000 } : {}),
+        const settings = { ...(options.expiresInDays ? { expiresAt: publicLinkExpiryDate(options.expiresInDays) } : {}),
             ...(options.maxUses ? { maxUses: options.maxUses } : {}), isConsentRequired: options.isConsentRequired,
             ...(options.networkOff && !subject ? { networkOff: true } : {}),
             ...(options.commentMode ? { commentMode: options.commentMode } : {}),
@@ -323,8 +327,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const remove = React.useCallback(async () => {
         if (publication.current) await revoke(publication.current);
     }, [revoke]);
-    /** Guest comment settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
-    const updateComments = React.useCallback(async (settings: PublicShareCommentSettingsV1) => {
+    /** Settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
+    const updateSettings = React.useCallback(async (settings: PublicShareCommentSettingsV1 | { expiresAt: number | null }) => {
         const current = publication.current;
         if (!current) return;
         if (!isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
@@ -344,6 +348,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
             throw error;
         }
     }, [apply, cloudDestination, isCurrent, request]);
+    const renew = React.useCallback((days: number | null) =>
+        updateSettings({ expiresAt: days === null ? null : publicLinkExpiryDate(days) }), [updateSettings]);
     const listAccessLog = React.useCallback(async () => {
         const current = publication.current;
         if (!current || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
@@ -415,7 +421,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
     return { ...state, publicationGone: gone && isCurrent(), issue: state.error ? presentFailure(state.failure) : null, presentFailure, networkPolicy, scopeKey, configurationScope: scope, shareUrl: canManage && issued.current?.shareId === state.publication?.id ? issued.current?.url ?? null : null,
         canChoosePhotoDelivery: subject !== undefined, recordPreviewRefresh, readPreview,
         cloudHosted,
-        readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, updateComments, listAccessLog,
+        readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, updateComments: updateSettings, listAccessLog,
+        renew: cloudHosted ? renew : undefined,
         legacyWorkflowIsPrimary,
         revokeOlderWorkflow: canManage && older && !legacyWorkflowIsPrimary ? () => revoke(older) : undefined,
         refreshWorkflow: workflow && !legacyWorkflowIsPrimary ? refreshWorkflow : undefined,

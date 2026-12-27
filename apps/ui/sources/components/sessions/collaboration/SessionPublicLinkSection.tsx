@@ -222,6 +222,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     onOpenPendingApproval: () => void;
     onCreate: (options: SessionPublicLinkCreateOptions) => Promise<PublicLinkCardPublication | null>;
     onDelete: () => Promise<void>;
+    onRenew?: (expiresInDays: number | null) => Promise<void>;
     canReplace?: boolean;
     canConfigureIsolation?: boolean;
     /** The comment settings a new link starts with; present only when this link can carry comments. */
@@ -254,7 +255,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     const [revoking, setRevoking] = React.useState(false);
     const [mutationFailure, setMutationFailure] = React.useState<PublicLinkCardFailure | null>(null);
     const copyFeedback = useHappierCopyFeedback();
-    // One outward request at a time: a second create would mint a second link and orphan the
+    // One publication submission or withdrawal at a time: a second create would mint a second link and orphan the
     // first, and a second DELETE would surface its 404 after the first succeeded. The refs refuse
     // a same-tick second activation before React has committed the busy state.
     const inFlight = React.useRef(false);
@@ -303,24 +304,30 @@ export function SessionPublicLinkCard(props: Readonly<{
         // `configure` reads the props of the render that opened the setup; it runs once per opening.
     }, [inlineSetup]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const create = async () => {
-        if (creationDisabled || inFlight.current) return;
+    const submitPublication = async (operation: () => Promise<void>) => {
+        if (mutationsDisabled || inFlight.current) return;
         inFlight.current = true;
         setMutationFailure(null);
         setCreating(true);
         try {
-            const options = readOptions(expiry, uses, consent, networkOff, comments);
-            await props.onCreate(props.defaultNetworkOff === undefined ? options : { ...options, networkOff });
-            if (mounted.current) {
-                setConfiguring(false);
-                setNetworkOff(false);
-            }
+            await operation();
         } catch (error) {
             if (mounted.current) setMutationFailure((props.presentFailure ?? presentSessionAccessFailure)(error));
         } finally {
             inFlight.current = false;
             if (mounted.current) setCreating(false);
         }
+    };
+    const create = async () => {
+        if (creationDisabled) return;
+        await submitPublication(async () => {
+            const options = readOptions(expiry, uses, consent, networkOff, comments);
+            await props.onCreate(props.defaultNetworkOff === undefined ? options : { ...options, networkOff });
+            if (mounted.current) {
+                setConfiguring(false);
+                setNetworkOff(false);
+            }
+        });
     };
     const turnOff = async () => {
         if (mutationsDisabled || inFlight.current) return;
@@ -350,6 +357,21 @@ export function SessionPublicLinkCard(props: Readonly<{
 
     const networkChoice = describePublicLinkNetworkChoice(props.networkPolicyLabel);
     const previewUpdate = publicShare && !props.readOnly ? props.updatePreview : undefined;
+    const renew = publicShare && !active && !props.readOnly ? props.onRenew : undefined;
+    const expiryLabelText = t('session.sharing.expiresIn');
+    const expiryControl = <SegmentedTabBar<Expiry>
+            role="radiogroup"
+            tabs={[
+                { id: '7', label: t('session.sharing.days7') },
+                { id: '30', label: t('session.sharing.days30') },
+                { id: 'never', label: t('session.sharing.never') },
+            ]}
+            activeTabId={expiry}
+            onSelectTab={setExpiry}
+            testIDPrefix="session-public-link-expiry"
+            accessibilityLabel={expiryLabelText}
+            disabled={busy}
+        />;
     return (
         <HappierPublicLinkCard
             presentation={props.presentation}
@@ -364,7 +386,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             hiddenLabel={t('session.collaboration.pane.linkHidden')}
             detail={publicShare ? describeSessionPublicLink(publicShare, active ? props.grantsLabel ?? t('session.collaboration.pane.linkGrants') : '', expiryLabel) : ''}
             description={props.description ?? t('session.sharing.publicLinkDescription')}
-            expiresLabel={t('session.sharing.expiresIn')}
+            expiresLabel={expiryLabelText}
             usesLabel={t('session.sharing.maxUsesLabel')}
             consentTitle={t('session.sharing.requireConsent')}
             consentDescription={t('session.sharing.requireConsentDescription')}
@@ -457,6 +479,12 @@ export function SessionPublicLinkCard(props: Readonly<{
                     rightElement={<PublicLinkNetworkSwitch networkOff={networkOff} onNetworkOffChange={setNetworkOff}
                         disabled={mutationsDisabled || previewUpdate.pending} />}
                 /> : null}
+                {renew ? <>
+                    <Item title={expiryLabelText} accessoryLayout="stacked" rightElement={expiryControl} />
+                    <ShareSheetButton testID="session-public-link-renew" label={t('memoryContext.memory.renew')}
+                        emphasis="secondary" disabled={mutationsDisabled} loading={creating}
+                        onPress={() => { void submitPublication(() => renew(expiry === 'never' ? null : Number(expiry))); }} />
+                </> : null}
                 {props.publishedSettings}
             </>}
             commentsControl={comments ? <PublicLinkCommentControls idPrefix="session-public-link-options" settings={comments} disabled={busy}
@@ -476,19 +504,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 disabled={mutationsDisabled}
                 onPress={configure}
             />}
-            expiryControl={<SegmentedTabBar<Expiry>
-                role="radiogroup"
-                tabs={[
-                    { id: '7', label: t('session.sharing.days7') },
-                    { id: '30', label: t('session.sharing.days30') },
-                    { id: 'never', label: t('session.sharing.never') },
-                ]}
-                activeTabId={expiry}
-                onSelectTab={setExpiry}
-                testIDPrefix="session-public-link-expiry"
-                accessibilityLabel={t('session.sharing.expiresIn')}
-                disabled={busy}
-            />}
+            expiryControl={expiryControl}
             usesControl={<SegmentedTabBar<Uses>
                 role="radiogroup"
                 tabs={[

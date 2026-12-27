@@ -76,7 +76,7 @@ describe("stored-content public share owner (real SQLite)", () => {
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it('reads only the admitted Cloud publication revision and its encrypted blob through the Directory route', async () => {
+    it('reads the admitted Cloud revision and renews only the owner’s existing link, preserving its guest address and comments', async () => {
         const key = new Uint8Array(32).fill(61);
         const owner = await prepareArtifactOwner('e2ee', key, 61);
         const artifactId = crypto.randomUUID();
@@ -91,13 +91,26 @@ describe("stored-content public share owner (real SQLite)", () => {
             return { body, blob: { blobId, content: { t: 'encrypted' as const, c: privacyKit.encodeBase64(cipher) } } };
         }
         const { body, blob } = await sealPackage('First frozen package');
+        const lookupId = crypto.randomUUID();
+        const fragmentSecret = 'a'.repeat(43);
+        const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+        const discussionKey = randomBytes(32);
+        const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.ownerId]))).get(owner.ownerId)!.recipient;
+        const discussionEnvelope = await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey, randomBytes,
+        });
+        const wrapGuest = (dataKey: Uint8Array) => sealPublicShareDataKeyV1({ dataKey, secret: fragmentSecret, randomBytes });
         const created = await publishCloudDesignPreview({ artifactId, userId: owner.ownerId, configEnv: process.env,
             authentication: { authority: 'present_user', env: process.env, authenticationEvidence: undefined } }, {
             artifactId, header, body, dataEncryptionKey: owner.dataEncryptionKey,
             expectedOwnerContentPublicKeyFingerprint: owner.expectedOwnerContentPublicKeyFingerprint!,
-            encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret: new Uint8Array(32).fill(62),
-                randomBytes: size => crypto.getRandomValues(new Uint8Array(size)) }),
-            lookupId: crypto.randomUUID(), commentMode: 'off', hideGuestEmail: false, maxUses: 1, blob,
+            encryptedDataKey: wrapGuest(key), lookupId, commentMode: 'open', hideGuestEmail: false, maxUses: 10, blob,
+            reviewKeys: {
+                sealedDiscussionKey: wrapGuest(discussionKey),
+                dataEncryptionKey: discussionEnvelope.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
+                titleContent: { t: 'encrypted', c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Review' }, discussionKey)) },
+            },
         });
         expect(created).toMatchObject({ ok: true });
         if (!created.ok) throw new Error('Cloud publication fixture was refused');
@@ -105,6 +118,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             // Directory sign-in identity is supplied by the authentication boundary in production.
             app.addHook('onRequest', async request => { request.authSignInId = 'directory-fixture'; });
             registerCloudDesignPreviewPublicationRoutes(app);
+            publicShareRoutes(app);
         }, async app => {
             const headers = { 'x-test-user-id': owner.ownerId, 'x-test-auth-token-kind': 'account_directory' };
             const url = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`;
@@ -148,8 +162,60 @@ describe("stored-content public share owner (real SQLite)", () => {
             const current = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=2`, headers });
             expect(current.statusCode, current.body).toBe(200);
             expect(current.json()).toMatchObject({ body: next.body, bodyVersion: 2, blob: next.blob });
-            await expect(db.publicSessionShare.findUniqueOrThrow({ where: { id: created.value.publicShare.id } }))
-                .resolves.toMatchObject({ useCount: 0 });
+            const origin = created.value.viewerOrigin;
+            const guestSecret = 'B'.repeat(43);
+            const fetch: typeof globalThis.fetch = async (input, init) => {
+                const address = new URL(String(input));
+                const result = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url: address.pathname + address.search,
+                    headers: { host: address.host, ...Object.fromEntries(new Headers(init?.headers)) },
+                    ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                return new Response(result.body, { status: result.statusCode });
+            };
+            const guestContent = () => fetch(new URL(`/v1/public-shares/${lookupId}/content`, origin), {
+                headers: { 'x-public-share-guest-secret': guestSecret },
+            });
+            async function openReview(response: Response) {
+                expect(response.status).toBe(200);
+                const content = StoredContentPublicShareReadResponseV1Schema.parse(await response.json());
+                expect(content.content).toMatchObject({ kind: 'artifact', header, body: next.body });
+                return createPublicShareReviewClient({ origin, lookupId, fragmentSecret, guestSecret, consent: false,
+                    encrypted: true, review: PublicShareReviewOpenV1Schema.parse(content.review), fetch, randomBytes });
+            }
+            const firstReview = await openReview(await guestContent());
+            const posted = await firstReview.post({ name: 'Ada', text: 'Keep this review on the renewed link' });
+            if (!posted.ok) throw new Error(`Could not post a Cloud review (${posted.failure})`);
+
+            const shareId = created.value.publicShare.id;
+            const expiresAt = new Date(Date.now() - 1);
+            const expired = await db.publicSessionShare.update({ where: { id: shareId }, data: { expiresAt } });
+            expect((await guestContent()).status).toBe(404);
+
+            const updateUrl = `${url}/${shareId}`;
+            const renewedAt = Date.now() + 7 * 24 * 60 * 60 * 1000;
+            const renew = (accountId: string) => app.inject({ method: 'PATCH', url: updateUrl,
+                headers: { ...headers, 'x-test-user-id': accountId }, payload: { expiresAt: renewedAt } });
+            const otherAccount = await renew(outsider.id);
+            expect(otherAccount.statusCode).toBe(404);
+            expect(otherAccount.json()).toEqual({ error: 'public_share_unavailable' });
+            expect((await guestContent()).status).toBe(404);
+
+            const renewed = await renew(owner.ownerId);
+            expect(renewed.statusCode, renewed.body).toBe(200);
+            expect(CloudDesignPreviewPublicationV1Schema.parse(renewed.json())).toMatchObject({
+                viewerOrigin: origin, bodyVersion: 2,
+                publicShare: { id: shareId, expiresAt: renewedAt, maxUses: 10, useCount: expired.useCount, commentMode: 'open' },
+            });
+            const reopened = await openReview(await guestContent());
+            await expect(reopened.list()).resolves.toMatchObject({ ok: true, value: {
+                comments: [{ id: posted.value.id, opened: { text: 'Keep this review on the renewed link' } }],
+            } });
+
+            const turnedOff = await app.inject({ method: 'DELETE', url: updateUrl, headers });
+            expect(turnedOff.statusCode).toBe(200);
+            const revoked = await renew(owner.ownerId);
+            expect(revoked.statusCode).toBe(404);
+            expect(revoked.json()).toEqual({ error: 'public_share_unavailable' });
+            expect((await guestContent()).status).toBe(404);
         });
     });
 

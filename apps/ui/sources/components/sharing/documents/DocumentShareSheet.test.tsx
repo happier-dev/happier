@@ -296,9 +296,9 @@ async function serveHome(): Promise<void> {
                     return Response.json({ error: 'version-mismatch' }, { status: 409 });
                 }
                 if (request.method === 'PATCH') {
-                    const { commentMode } = CloudDesignPreviewPublicationUpdateV1Schema.parse(request.body);
+                    const { commentMode, expiresAt } = CloudDesignPreviewPublicationUpdateV1Schema.parse(request.body);
                     host.cloudPublication = { ...host.cloudPublication, publicShare: { ...host.cloudPublication.publicShare,
-                        ...(commentMode ? { commentMode } : {}), updatedAt: host.cloudPublication.publicShare.updatedAt + 1 } };
+                        ...(commentMode ? { commentMode } : {}), ...(expiresAt === undefined ? {} : { expiresAt }), updatedAt: host.cloudPublication.publicShare.updatedAt + 1 } };
                 }
                 if (request.method === 'DELETE') {
                     host.cloudPublication = null;
@@ -2124,6 +2124,45 @@ describe('DocumentShareSheet', () => {
             ));
             await settle();
             expect(screen.findByTestId('document-share-link-destination:cloud')).toBeNull();
+        } finally {
+            await screen.unmount();
+            await disconnect();
+        }
+    });
+
+    it('renews an expired Cloud preview in place with the selected expiry', async () => {
+        const disconnect = await connectCloudAccount();
+        const publication = {
+            publicShare: { id: 'existing-cloud-share', subject: { kind: 'artifact' as const, id: CLOUD_PREVIEW_ID },
+                expiresAt: Date.now() - 1, maxUses: 10, useCount: 2, isConsentRequired: true, networkOff: false,
+                createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' as const, commentMode: 'open' as const },
+            viewerOrigin: CLOUD_ENDPOINT, headerVersion: 2, bodyVersion: 6,
+            dataEncryptionKey: 'YQ==', sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+        };
+        host.cloudPublication = publication;
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION };
+        function CloudLink() {
+            const link = useDocumentPublicLinkController({ scope, artifactId: CLOUD_PREVIEW_ID, cloud, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" />;
+        }
+        const screen = await renderScreen(<CloudLink />);
+        try {
+            await settle();
+            expect(screen.getTextContent()).toContain(t('approvals.status.expired'));
+            const renewedAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
+            await screen.pressByTestIdAsync('session-public-link-expiry:30');
+            await screen.pressByTestIdAsync('session-public-link-renew');
+            await settle();
+            expect(host.cloudPublication).toEqual({ ...publication, publicShare: {
+                ...publication.publicShare, expiresAt: renewedAt, updatedAt: 2,
+            } });
+            expect(screen.getTextContent()).not.toContain(t('approvals.status.expired'));
+            expect(screen.findByTestId('session-public-link-renew')).toBeNull();
+            expect(host.cloudRequests.filter(request => request.method !== 'GET')).toEqual([{
+                path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${CLOUD_PREVIEW_ID}/existing-cloud-share`, method: 'PATCH', accountId: CLOUD_ACCOUNT,
+            }]);
+            expect(host.publicRequests).toEqual([]);
         } finally {
             await screen.unmount();
             await disconnect();
