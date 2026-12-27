@@ -173,6 +173,7 @@ export type CommunityIndexActionResultById = {
             summary: string;
             license: string;
             publisherByline: string;
+            status?: 'live' | 'restricted' | 'withdrawn' | undefined;
             expectedWorkflowVersion?: string | undefined;
         };
     } | {
