@@ -55,7 +55,8 @@ export function useSessionWorkOpeners(params: Readonly<{
 
     const { agentActivity } = params;
     const readParentRun = React.useCallback((runId: string) => {
-        const run = agentActivity?.readExecutionRunEntry(runId);
+        if (!agentActivity) return null;
+        const run = agentActivity.readExecutionRunEntry(runId);
         return run ? agentActivity.readSubagentForEntry(run.id) : null;
     }, [agentActivity]);
     const readParentRunPress = React.useCallback((runId: string) => {
