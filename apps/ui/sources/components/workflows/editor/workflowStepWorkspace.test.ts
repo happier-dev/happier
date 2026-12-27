@@ -101,9 +101,7 @@ describe("a step's Workspace (the checkout picker at step scope)", () => {
       kind: 'from_step',
       producer: { blockId: 'check', scope: { kind: 'current' } },
     });
-    expect(subject.read().step.selection?.optionId).toBe(
-      'workspace_from_step:check',
-    );
+    expect(subject.read().step.selection?.optionId).toBe(subject.read().step.fromSteps[1]?.optionId);
   });
 
   it('records the project folder from the checkout row, and the first step has no step to follow', () => {
@@ -125,6 +123,32 @@ describe("a step's Workspace (the checkout picker at step scope)", () => {
     expect(subject.read().step.selection).toBeUndefined();
   });
 
+  it('keeps the previous round selected when reopening and reselecting a Repeat workspace', () => {
+    const workspace = { kind: 'from_step', producer: {
+      blockId: 'find', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' },
+    } } as const;
+    const open = (saved?: typeof workspace) => field(createWorkflowEditorDraft({
+      draftId: 'ws', name: 'Fix', blocks: [{
+        kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+        body: [step('find'), step('check', saved), step('tell')],
+      }],
+    }), 'check');
+    const ordinary = open();
+    ordinary.read().step.fromSteps.find(row => row.blockId === 'find')!.onSelect();
+    const current = ordinary.read().step.selection;
+    const reopened = open(workspace);
+    const saved = reopened.read().step;
+    const rows = saved.fromSteps.filter(row => row.blockId === 'find');
+    expect(rows).toHaveLength(1);
+    expect(saved.selection?.optionId).not.toBe(current?.optionId);
+    expect(rows[0]?.optionId).toBe(saved.selection?.optionId);
+    expect(rows[0]?.label).toContain('scopePreviousIteration');
+    expect(saved.selection?.label).toContain('scopePreviousIteration');
+    expect(saved.fromSteps.find(row => row.blockId === 'tell')?.label).toContain('scopePreviousIteration');
+    rows[0]!.onSelect();
+    expect(workspaceOf(reopened.draft(), 'check')).toEqual(workspace);
+  });
+
   it('keeps a recorded choice whose step was moved after it visible as recorded', () => {
     const subject = field(
       createWorkflowEditorDraft({
@@ -143,7 +167,7 @@ describe("a step's Workspace (the checkout picker at step scope)", () => {
 
     expect(subject.read().step.fromSteps).toEqual([]);
     expect(subject.read().step.selection?.optionId).toBe(
-      'workspace_from_step:check',
+      'from_step:check:{"kind":"current"}',
     );
     expect(subject.read().step.selection?.label).toContain('check');
   });

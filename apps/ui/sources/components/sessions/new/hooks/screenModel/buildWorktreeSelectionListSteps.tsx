@@ -143,7 +143,7 @@ export type WorktreeSelectionStepScope = Readonly<{
     /** Its subtitle names the workflow's current choice. */
     sameAsWorkflow: Readonly<{ subtitle: string; onSelect: () => void }>;
     /** One row per earlier step that leaves a folder; one step selects in place, several open a list. */
-    fromSteps: ReadonlyArray<Readonly<{ blockId: string; label: string; onSelect: () => void }>>;
+    fromSteps: ReadonlyArray<Readonly<{ blockId: string; optionId: string; label: string; onSelect: () => void }>>;
 }>;
 
 export type WorktreeSelectionWorkflowScope = Readonly<{
@@ -155,13 +155,10 @@ export type WorktreeSelectionWorkflowScope = Readonly<{
 export const WORKSPACE_NEW_WORKTREE_OPTION_ID = 'create_git_worktree';
 export const WORKSPACE_SAME_AS_WORKFLOW_OPTION_ID = 'workspace_same_as_workflow';
 export const WORKSPACE_FROM_STEP_OPTION_ID = 'workspace_from_step';
-export function workspaceFromStepOptionId(blockId: string): string {
-    return `${WORKSPACE_FROM_STEP_OPTION_ID}:${blockId}`;
-}
 
 function buildStepScopeSection(scope: WorktreeSelectionStepScope, rowIconColor: string): SelectionListSectionDescriptor {
     const stepRows: SelectionListOption[] = scope.fromSteps.map((step) => ({
-        id: workspaceFromStepOptionId(step.blockId),
+        id: step.optionId,
         label: step.label,
         icon: <Icon name="arrow-right" size={WORKTREE_ROW_ICON_SIZE} color={rowIconColor} />,
         onSelect: step.onSelect,

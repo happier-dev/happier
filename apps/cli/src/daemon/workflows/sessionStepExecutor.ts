@@ -747,7 +747,7 @@ export function renderWorkflowSessionStepInput(params: Readonly<{
 export function createWorkflowSessionStepExecutor(deps: Readonly<{
   credentials: StoredCredentials;
   /** Frozen role block rendered by ORC's canonical role renderer. */
-  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0]) => string | undefined;
+  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0], existing: WorkflowSessionConversation | null) => string | undefined;
   workDepth?: number;
   /** Asks the person before a trigger strangers can write to reaches a Session that changes things by itself. */
   action?: WorkflowActionExecutor;
@@ -1051,7 +1051,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     }).snapshot : null;
     const text = renderWorkflowSessionStepInput({ input: params.input, result: params.step.result,
       ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
-      roleInstructions: deps.resolveRoleInstructions?.(params) });
+      roleInstructions: deps.resolveRoleInstructions?.(params, prepared.existing) });
     const permissionMode = params.execution.permissionMode === null ? null : selectedControls?.permissionMode?.value ?? requestedPermissionCeiling;
     if (!params.observationOnly && params.step.inputMode !== 'none' && prepared.existing
       // Without a mode of its own the input runs in the Session's.
@@ -1684,7 +1684,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
 export function createProductionWorkflowSessionStepExecutor(deps: Readonly<{
   credentials: StoredCredentials;
   workDepth?: number;
-  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0]) => string | undefined;
+  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0], existing: WorkflowSessionConversation | null) => string | undefined;
   resolveFrozenRole?: Parameters<typeof createProductionWorkflowConversationOwner>[0]['resolveFrozenRole'];
   machineId: string;
   machineAdmissionTransport: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>;

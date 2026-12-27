@@ -541,7 +541,7 @@ describe('workflow project target control', () => {
             place: { target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' }, machineName: 'Mac Studio', machines: MACHINES },
             workspace: { value: undefined, onChange: vi.fn(), step: {
                 sameAsWorkflow: { subtitle: 'Workflow default · Project folder', onSelect: sameAsWorkflow },
-                fromSteps: [{ blockId: 'plan', label: 'Plan', onSelect: fromStep }],
+                fromSteps: [{ blockId: 'plan', optionId: 'workspace_from_step:plan', label: 'Plan', onSelect: fromStep }],
                 selection: undefined,
             } },
             anchorRef,

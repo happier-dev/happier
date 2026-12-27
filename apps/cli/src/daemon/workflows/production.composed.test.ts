@@ -4012,6 +4012,58 @@ describe('production workflow coordinator', () => {
     expect(sent[1]).toContain('Child role only');
     expect(sent[1]).not.toContain('Root role only');
   });
+  it.each(['existing_session', 'fresh'] as const)('continues a Session with its original caller limits (%s)', async kind => {
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const sessionId = kind === 'fresh' ? 'run-session' : 'retained-session';
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const first = { agentTarget, conversation: kind === 'fresh' ? { kind } : { kind, sessionId, machineId } } as const;
+    const second = { agentTarget, conversation: { kind: 'from_step', producer: { blockId: onlyStep.id, scope: { kind: 'current' } } } } as const;
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+      { ...onlyStep, execution: first }, { ...onlyStep, id: 'continue', execution: second },
+    ] };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
+        startedBy: 'user', definition, authoredDefinition: definition, inputs: {}, workDepth: 0, metadata: null, machineId,
+        executionTarget: { kind: 'session' }, source: { kind: 'inline' }, origin: { kind: 'direct' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default', callerLimits: { onlyTools: ['Read'] } },
+        frozenChildren: {},
+        materializedLeaves: definition.blocks.map((block, index) => ({
+          authoredWorkspace: { kind: 'inherit' }, sourceKey: '$root', blockId: block.id, kind: 'step',
+          selection: index === 0 ? first : second, executionTarget: { kind: 'session' },
+        })),
+      },
+    }));
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const sent: { sessionId: string; text: string }[] = [];
+    let creationOrigin: import('@happier-dev/protocol').SessionAwarenessOriginV1 | undefined;
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+      execution: { ...productionExecution({
+        enqueue: async request => {
+          sent.push({ sessionId: request.sessionId, text: request.text });
+          return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) };
+        },
+        observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } }),
+      }),
+      resolveExistingSessionConversation: async ({ sessionId: opened }) => ({ sessionId: opened, machineId, directory: '/repo', agentTarget,
+        ...(creationOrigin ? { origin: creationOrigin, workDepth: 1 } : {}) }),
+      sessionStartup: async ({ request }) => {
+        if (request.originKind === 'run_step') creationOrigin = { kind: 'run_step', runId: request.originRunId };
+        return { sessionId };
+      }, action: { executor: createActionExecutor(createUnavailableActionTransportDeps()),
+        buildContext: async execution => buildWorkflowActionContext(execution),
+        observeRun: async () => { throw new Error('unexpected child Run'); } },
+      },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope, accountCurrentness }))
+      .resolves.toEqual({ state: 'succeeded' });
+    expect(sent.map(request => request.sessionId)).toEqual([sessionId, sessionId]);
+    expect(sent.map(request => request.text.includes('only these tools: Read'))).toEqual([kind === 'fresh', kind === 'fresh']);
+  });
   it('accepts the same origin input after sealed durable reload regardless of correspondence field order', async () => {
     const rootId = 'root-origin-reload';
     const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct', originSessionId: 'origin' }, acceptedEnvelope: 'accepted' });

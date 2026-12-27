@@ -48,7 +48,7 @@ it('keeps folder and step workspace choices available without a Git repository',
         workflowScope: {
             newWorktree: { onSelect: vi.fn() },
             step: { sameAsWorkflow: { subtitle: '/folder', onSelect: sameAsWorkflow },
-                fromSteps: [{ blockId: 'producer', label: 'Prepare folder', onSelect: fromStep }] },
+                fromSteps: [{ blockId: 'producer', optionId: 'workspace_from_step:producer', label: 'Prepare folder', onSelect: fromStep }] },
         },
     }));
     try {

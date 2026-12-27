@@ -1673,7 +1673,7 @@ describe('buildWorktreeSelectionListSteps workflow scope (a workflow\'s workspac
         const fromCause = vi.fn();
         const rootStep = await build({ newWorktree: { onSelect: vi.fn() }, step: {
             sameAsWorkflow: { subtitle: 'Project folder', onSelect: sameAsWorkflow },
-            fromSteps: [{ blockId: 'cause', label: 'Find the cause', onSelect: fromCause }],
+            fromSteps: [{ blockId: 'cause', optionId: 'workspace_from_step:cause', label: 'Find the cause', onSelect: fromCause }],
         } });
 
         expect(rootStep.sections[0]?.id).toBe('worktree:step-scope');
@@ -1695,8 +1695,8 @@ describe('buildWorktreeSelectionListSteps workflow scope (a workflow\'s workspac
         const rootStep = await build({ newWorktree: { onSelect: vi.fn() }, step: {
             sameAsWorkflow: { subtitle: 'New worktree', onSelect: vi.fn() },
             fromSteps: [
-                { blockId: 'cause', label: 'Find the cause', onSelect: fromCause },
-                { blockId: 'fix', label: 'Check the fix', onSelect: fromFix },
+                { blockId: 'cause', optionId: 'workspace_from_step:cause', label: 'Find the cause', onSelect: fromCause },
+                { blockId: 'fix', optionId: 'workspace_from_step:fix', label: 'Check the fix', onSelect: fromFix },
             ],
         } });
         const scope = requireStaticSection(rootStep, 'worktree:step-scope');

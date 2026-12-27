@@ -37,6 +37,7 @@ import { parseActionExecuteFailure, readActionErrorCodeV1, SAVED_CONTENT_AUTHORS
 import {
   ApprovalProfileIdV1Schema,
   resolveWorkflowApprovalProfileSelectionV1,
+  workflowStepWritesIntoExistingSessionV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import type { WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -158,6 +159,7 @@ import {
   createWorkflowSessionStepExecutor,
   WorkflowSessionCompositionError,
   workflowConversationUnavailable,
+  type WorkflowSessionConversation,
 } from './sessionStepExecutor';
 import { isAcceptedWorkflowStep, isSessionNamedByHeldWorkflowStart } from './heldWorkflowStepSession';
 import { createWorkflowRunSessionStartupScope } from './workflowSessionStartup';
@@ -3561,8 +3563,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     const { materializedLeaves } = accepted;
     const { sessionStartup: startSession } = params.execution;
-    const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep: creationKey =>
-      isAcceptedWorkflowStep({ runId: claim.runId, creationKey, materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }) }));
+    const isAcceptedStep = (creationKey: string) =>
+      isAcceptedWorkflowStep({ runId: claim.runId, creationKey, materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow });
+    const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep }));
     const freshConversation = createProductionFreshWorkflowSessionConversation({
       credentials: params.execution.credentials,
       serverId: params.execution.serverId,
@@ -3596,12 +3599,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       resolveExistingSessionConversation: params.execution.resolveExistingSessionConversation,
       resolveFrozenRole,
     });
-    const resolveRoleInstructions = (executionParams: Parameters<WorkflowStepExecutor>[0]) => {
+    const resolveRoleInstructions = (executionParams: Parameters<WorkflowStepExecutor>[0], existing?: WorkflowSessionConversation | null) => {
       const role = resolveFrozenRole(executionParams);
-      const conversation = executionParams.conversationBinding?.kind ?? executionParams.execution.conversation?.kind;
+      const conversation = executionParams.conversationBinding ?? executionParams.execution.conversation;
+      const writesIntoExistingSession = workflowStepWritesIntoExistingSessionV1(conversation, () => {
+        if (!existing) return false;
+        const origin = existing.origin;
+        if (origin?.kind === 'run_step') return origin.runId !== claim.runId;
+        const slot = origin?.discussionParticipant?.participantSlotId;
+        return slot === undefined || !isAcceptedStep(slot);
+      });
       // A Session that already exists keeps its own rules.
-      const limits = conversation === 'origin_session' || conversation === 'existing_session' ? undefined
-        : describeWorkflowCallerLimits(accepted.authorization);
+      const limits = writesIntoExistingSession ? undefined : describeWorkflowCallerLimits(accepted.authorization);
       return [role && renderSessionRoleBlockV1({ role, source: 'workflow_step', originKind: 'run_step' }), limits]
         .filter(Boolean).join('\n\n') || undefined;
     };

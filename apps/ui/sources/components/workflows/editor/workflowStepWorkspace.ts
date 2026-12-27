@@ -4,13 +4,16 @@ import type { WorkflowWorkspaceSelection } from '@happier-dev/protocol/workflows
 import {
   WORKSPACE_NEW_WORKTREE_OPTION_ID,
   WORKSPACE_SAME_AS_WORKFLOW_OPTION_ID,
-  workspaceFromStepOptionId,
 } from '@/components/sessions/new/hooks/screenModel/buildWorktreeSelectionListSteps';
-import { listWorkflowProducerOptions } from '@/sync/domains/workflows/workflowAuthoring';
+import { listWorkflowProducerOptions, type WorkflowProducerOption } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
-import { formatWorkflowWorkspaceLabel } from './WorkflowContinuityControls';
+import {
+  formatWorkflowProducerLabel,
+  formatWorkflowWorkspaceLabel,
+  workflowProducerOptionId,
+} from './WorkflowContinuityControls';
 import type {
   WorkflowStepWorkspaceScope,
   WorkflowWhereWorkspace,
@@ -32,17 +35,18 @@ export function buildWorkflowStepWorkspace(
 ): WorkflowWhereWorkspace & Readonly<{ step: WorkflowStepWorkspaceScope }> {
   const { draft, step, write } = params;
   const value = step.execution?.workspace;
-  // An earlier block reached from several scopes (a Repeat's previous round) is one folder row.
-  const seen = new Set<string>();
-  const fromSteps = listWorkflowProducerOptions(draft, step.id)
-    .filter((producer) => {
-      if (seen.has(producer.blockId)) return false;
-      seen.add(producer.blockId);
-      return true;
-    })
+  const selection = stepWorkspaceSelection(draft, value);
+  const producerByBlock = new Map<string, WorkflowProducerOption>();
+  for (const producer of listWorkflowProducerOptions(draft, step.id)) {
+    if (!producerByBlock.has(producer.blockId) || workflowProducerOptionId(producer) === selection?.optionId) {
+      producerByBlock.set(producer.blockId, producer);
+    }
+  }
+  const fromSteps = Array.from(producerByBlock.values())
     .map((producer) => ({
       blockId: producer.blockId,
-      label: producer.label,
+      optionId: workflowProducerOptionId(producer),
+      label: formatWorkflowProducerLabel(draft, producer, producer.label),
       onSelect: () =>
         write({
           kind: 'from_step',
@@ -63,7 +67,7 @@ export function buildWorkflowStepWorkspace(
         onSelect: () => write(undefined),
       },
       fromSteps,
-      selection: stepWorkspaceSelection(draft, value),
+      selection,
     },
   };
 }
@@ -92,7 +96,7 @@ function stepWorkspaceSelection(
       };
     case 'from_step':
       return {
-        optionId: workspaceFromStepOptionId(value.producer.blockId),
+        optionId: workflowProducerOptionId(value.producer),
         label: formatWorkflowWorkspaceLabel(draft, value),
       };
   }

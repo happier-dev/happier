@@ -2,7 +2,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 import * as React from 'react';
 import { View } from 'react-native';
 
-import type { WorkflowConversationSelection, WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowAuthoredProducerRef, WorkflowConversationSelection } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowWorkspaceSelection } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -58,8 +58,8 @@ import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 const NO_EXISTING_SESSIONS: readonly WorkflowExistingSessionOption[] = [];
 const EXISTING_SESSION_OPTION_ID = 'existing_session';
 
-function scopeKey(scope: WorkflowReferenceScope): string {
-    return JSON.stringify(scope);
+export function workflowProducerOptionId(producer: WorkflowAuthoredProducerRef): string {
+    return `from_step:${producer.blockId}:${JSON.stringify(producer.scope)}`;
 }
 
 function blockLabelOf(draft: WorkflowEditorDraft | null | undefined, blockId: string, producerLabel?: string | null): string {
@@ -67,6 +67,11 @@ function blockLabelOf(draft: WorkflowEditorDraft | null | undefined, blockId: st
     if (draft == null) return blockId;
     const block = findWorkflowBlock(draft, blockId);
     return block === null ? blockId : workflowBlockReferenceLabel(block);
+}
+
+export function formatWorkflowProducerLabel(draft: WorkflowEditorDraft | null | undefined, { blockId, scope }: WorkflowAuthoredProducerRef, producerLabel?: string | null): string {
+    const block = blockLabelOf(draft, blockId, producerLabel);
+    return scope.kind === 'previous_iteration' ? `${block} · ${formatWorkflowReferenceScopeLabel(scope)}` : block;
 }
 
 /**
@@ -109,13 +114,9 @@ export function formatWorkflowConversationLabel(params: Readonly<{
         case 'fresh': return t('workflows.conversation.fresh');
         case 'origin_session': return t('workflows.page.inspector.originSession');
         case 'input': return t('workflows.input.workflowInput', { name: conversation.name });
-        case 'from_step': {
-            const { blockId, scope } = conversation.producer;
-            const block = blockLabelOf(params.draft, blockId, params.producerLabel);
-            // The same step can be offered twice inside a repeat: its conversation of this round and of the one before.
-            return t('workflows.conversation.fromStep', { block: scope.kind === 'previous_iteration'
-                ? `${block} · ${formatWorkflowReferenceScopeLabel(scope)}` : block });
-        }
+        case 'from_step': return t('workflows.conversation.fromStep', {
+            block: formatWorkflowProducerLabel(params.draft, conversation.producer, params.producerLabel),
+        });
         case 'existing_session':
             return t('workflows.page.inspector.continues', {
                 // A recorded Session this host cannot list (imported, or no longer
@@ -138,11 +139,11 @@ export function formatWorkflowWorkspaceLabel(
         // One name for the step's inherited Workspace, the checkout picker's own row (WF-REDESIGN-1116).
         case 'inherit': return t('workflows.workspace.sameAsWorkflow');
         case 'project_checkout': return t('workflows.workspace.projectCheckout');
-        case 'from_step': return t('workflows.workspace.fromStep', { block: blockLabelOf(draft, value.producer.blockId, producerLabel) });
+        case 'from_step': return t('workflows.workspace.fromStep', { block: formatWorkflowProducerLabel(draft, value.producer, producerLabel) });
         case 'new_worktree':
             if (value.source.kind === 'original') return t('workflows.workspace.newWorktreeOriginal');
             if (value.source.kind === 'workflow') return t('workflows.workspace.newWorktreeWorkflow');
-            return t('workflows.workspace.newWorktreeStep', { block: blockLabelOf(draft, value.source.producer.blockId, producerLabel) });
+            return t('workflows.workspace.newWorktreeStep', { block: formatWorkflowProducerLabel(draft, value.source.producer, producerLabel) });
     }
 }
 
@@ -163,7 +164,7 @@ export function formatWorkflowContinuitySummary(params: Readonly<{
 
 function conversationOptionId(conversation: WorkflowConversationSelection): string {
     switch (conversation.kind) {
-        case 'from_step': return `from_step:${conversation.producer.blockId}:${scopeKey(conversation.producer.scope)}`;
+        case 'from_step': return workflowProducerOptionId(conversation.producer);
         default: return conversation.kind;
     }
 }
@@ -252,8 +253,7 @@ export function WorkflowContinuityControls(props: Readonly<{
     const conversationFromStep = effectiveConversation?.kind === 'from_step' ? effectiveConversation : null;
     const fromStepProducer = conversationFromStep === null
         ? null
-        : producers.find((option) => option.blockId === conversationFromStep.producer.blockId
-            && scopeKey(option.scope) === scopeKey(conversationFromStep.producer.scope)) ?? null;
+        : producers.find((option) => workflowProducerOptionId(option) === workflowProducerOptionId(conversationFromStep.producer)) ?? null;
 
     /**
      * Branches that resolve to one directory write to it at the same time, and
