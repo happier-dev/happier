@@ -17,13 +17,17 @@ describe('skill library name inventory', () => {
         entries: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(markdown).toString('base64') }] }),
     });
     // Persistence inventory is the external boundary; frontmatter parsing stays real.
-    const store = { list: async () => ({ coverage: 'complete' as const, items: [
+    const items = [
       artifact('skill-lint', 'skills.skill_md_v1', '---\nname: lint\ndescription: Checks changes\n---\nUse it.'),
       artifact('generic', 'bundle.generic_v1', '---\nname: ignored\n---\nGeneral bundle.'),
-    ] }) };
+    ];
+    const store = {
+      list: async () => ({ coverage: 'complete' as const, items: items.map(({ body, ...header }) => header) }),
+      read: async (id: string) => items.find(item => item.artifactId === id) ?? null,
+    };
     await expect(readSkillLibraryItems(store)).resolves.toEqual([{ id: 'skill-lint', name: 'lint' },
       ...FIRST_PARTY_SKILLS_V1.map(skill => ({ id: skill.skillId, name: skill.name }))]);
-    await expect(readSkillLibraryItems({ list: async () => ({ coverage: 'partial', items: [] }) }))
+    await expect(readSkillLibraryItems({ ...store, list: async () => ({ coverage: 'partial', items: [] }) }))
       .rejects.toMatchObject({ code: 'catalog_unavailable' });
   });
   it('uses every transport page for both names and GC/delivery roots, and rejects an unreadable later page', async () => {

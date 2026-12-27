@@ -82,8 +82,9 @@ describe('Account plugin skill sources', () => {
       ]) });
       const page = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(raw);
       expect(page.items.map(item => item.skillId)).toEqual(['written', 'registry', ...FIRST_PARTY_SKILLS_V1.map(skill => skill.skillId)]);
-      const names = await readSkillLibraryCatalog({ ...store, readPluginSkills,
-        list: async () => ({ coverage: 'complete', items: artifacts.map(artifact => ({ ...artifact, artifactId: artifact.id })) }) });
+      const names = await readSkillLibraryCatalog({ readPluginSkills,
+        read: async id => { const artifact = await store.read(id); return artifact ? { ...artifact, artifactId: id } : null; },
+        list: async () => ({ coverage: 'complete', items: artifacts.map(({ id, header }) => ({ artifactId: id, header })) }) });
       expect(names.map(item => item.id)).toEqual(expect.arrayContaining(['written', 'registry', 'happier:happier']));
       await expect(readPluginSkills(undefined, ['plugin:external.skills/guide'])).rejects.toMatchObject({ code: 'skill_content_unavailable' });
     });

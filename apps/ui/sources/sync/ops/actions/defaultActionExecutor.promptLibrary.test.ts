@@ -387,7 +387,7 @@ async function servePromptTransfers() {
             if (!store.organization) throw new Error('Remote fixture Account is unavailable');
             const registry = await createUiRegistryHostV1(account, store.organization, { surface: 'ui', signal: request.signal ?? undefined });
             const skills = createSkillActionExecuteV1({ store, skillRules: { ...store.organization,
-                listSkills: signal => readSkillLibraryCatalog({ list: options => account.listArtifacts(options) }, signal),
+                listSkills: signal => readSkillLibraryCatalog({ list: options => account.listArtifacts(options), read: (id, options) => account.readArtifactContent(id, options) }, signal),
                 ruleWriteContext: () => ({ nowMs: Date.now(), newId: randomUUID }) }, randomId: randomUUID,
                 readRegistryItem: registry.readRegistryItem, readRegistrySource: registry.readRegistrySource,
                 fetchRegistrySkillFiles: registry.filesForPointer,
@@ -1134,7 +1134,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             if (!store.organization) throw new Error('Expected Account catalog');
             const path = '/skills/review';
             const execute = createUiSkillActionExecuteV1(account, store, { ...store.organization,
-                listSkills: signal => readSkillLibraryCatalog({ list: options => account.listArtifacts(options) }, signal),
+                listSkills: signal => readSkillLibraryCatalog({ list: options => account.listArtifacts(options), read: (id, options) => account.readArtifactContent(id, options) }, signal),
                 ruleWriteContext: () => ({ nowMs: Date.now(), newId: randomUUID }),
             }, async () => { throw new Error('Unexpected Session inclusion'); }, async () => ({
                 name: 'review', path, agents: [], pluginOwned: null,
@@ -1185,7 +1185,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const store = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
         if (!store.organization) throw new Error('Expected Account catalog');
         const producer = createSkillActionExecuteV1({ store, skillRules: { ...store.organization,
-            listSkills: signal => readSkillLibraryCatalog({ list: options => account.listArtifacts(options), readPluginSkills: async () => [...pluginSkills] }, signal),
+            listSkills: signal => readSkillLibraryCatalog({ list: options => account.listArtifacts(options), read: (id, options) => account.readArtifactContent(id, options), readPluginSkills: async () => [...pluginSkills] }, signal),
             ruleWriteContext: () => ({ nowMs: Date.now(), newId: randomUUID }) },
             readPluginSkills: async () => [...pluginSkills], randomId: randomUUID,
             includeInSession: async () => ({ ok: true, state: 'on', previous: 'inherit', applyTiming: { t: 'next_turn' } }) });

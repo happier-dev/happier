@@ -28,7 +28,7 @@ import { exportSkillBundlesAsZipV1, skillFileFromBytesV1 } from './skillZipV1.js
 import { FoundSkillBundleV1Schema, type FoundSkillBundleV1 } from './foundSkillTransferV1.js';
 import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from './firstPartySkillsV1.js';
 import { readAvailablePluginSkillItemsV1 } from './readSkillLibraryCatalog.js';
-import { buildSkillListSummaryV1, readSkillListSummaryV1, type SkillListSummaryV1 } from './skillListSummaryV1.js';
+import { buildSkillListSummaryV1, readRevisionedSkillListSummaryV1, type SkillListSummaryV1 } from './skillListSummaryV1.js';
 import { compareSkillUpdateFilesV1, resolveSkillUpdateFilesV1 } from './skillUpdateFilesV1.js';
 import type { ArtifactSavedByV1 } from '../../../artifacts/artifactBinaryV1.js';
 import type { SessionCapabilitiesSetOutputV1 } from '../../../actions/specs/sessionCapabilities.js';
@@ -177,7 +177,7 @@ async function readSkillCatalogContentV1(store: PromptLibraryArtifactStore, sign
   skillIds?: readonly string[], include?: (header: Readonly<Record<string, unknown>>) => boolean) {
   const pages = [];
   for await (const headers of skillHeaderPages(store, signal, skillIds)) pages.push((async () => {
-    const classified = headers.filter(header => !include || include(header.header)).map(header => ({ header, summary: header.revision ? readSkillListSummaryV1(header.header) : null }));
+    const classified = headers.filter(header => !include || include(header.header)).map(header => ({ header, summary: readRevisionedSkillListSummaryV1(header.header, header.revision?.bodyVersion) }));
     const legacy = classified.filter(item => !item.summary);
     const batch = legacy.length && store.readMany ? await store.readMany(legacy.map(item => item.header.id), { signal }) : null;
     if (batch && batch.length !== legacy.length) return fail('library_unavailable');

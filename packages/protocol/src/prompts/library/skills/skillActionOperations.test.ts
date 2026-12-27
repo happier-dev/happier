@@ -587,8 +587,37 @@ describe('skill library Actions', () => {
     expect(result.items.some(item => item.skillId === unrelated.artifactId)).toBe(false);
     expect(requests).toEqual(['skill']);
     requests.length = 0;
-    expect(await readSkillLibraryCatalog({ list })).toContainEqual({ id: created.skillId, name: 'sample' });
+    expect(await readSkillLibraryCatalog({ list, read: async id => id === skill.artifactId ? skill : null })).toContainEqual({ id: created.skillId, name: 'sample' });
     expect(requests).toEqual(['skill']);
+  });
+  it('reads name summaries over two pages and opens only the unsummarized skill', async () => {
+    const h = harness();
+    await h.execute('skills.create', { name: 'sample', files }, { surface: 'ui' });
+    const artifact = h.artifacts.get('skill-1')!;
+    const body = artifact.body!;
+    const summaryRow = { artifactId: artifact.id, header: prepareArtifactHeaderForBodyV1(artifact.header!, body),
+      headerVersion: artifact.revision.headerVersion, bodyVersion: artifact.revision.bodyVersion };
+    const legacy = { ...summaryRow, artifactId: 'legacy', header: artifact.header! };
+    const list = vi.fn(async (options: { includeBody: boolean; cursor?: string }) => {
+      const row = options.cursor ? legacy : summaryRow;
+      return {
+        coverage: 'complete' as const,
+        items: [options.includeBody ? { ...row, body } : row],
+        ...(!options.cursor ? { nextCursor: 'next' } : {}),
+      };
+    });
+    const read = vi.fn(async () => null);
+    const readMany = vi.fn(async (ids: readonly string[]) => ids.map(id => ({
+      status: 'fulfilled' as const, value: id === legacy.artifactId ? { ...legacy, body } : null,
+    })));
+    const store = { list, read, readMany };
+    expect(await readSkillLibraryCatalog(store)).toEqual(expect.arrayContaining([
+      { id: 'skill-1', name: 'sample' }, { id: 'legacy', name: 'sample' },
+    ]));
+    expect(list.mock.calls.map(([options]) => [options.includeBody, options.cursor]))
+      .toEqual([[false, undefined], [false, 'next']]);
+    expect(readMany.mock.calls.map(([ids]) => ids)).toEqual([['legacy']]);
+    expect(read).not.toHaveBeenCalled();
   });
   it('returns an addressed bundle in one read only when full file contents are requested', async () => {
     const h = harness(), stub = FIRST_PARTY_SKILLS_V1[0]!;

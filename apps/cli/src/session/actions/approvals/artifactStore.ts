@@ -303,6 +303,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
         ...accountArtifactStore,
         read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>) =>
           accountArtifactStore.read(artifactId, { ...options, authorizationHeaders }),
+        readMany: (ids: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) =>
+          accountArtifactStore.readMany(ids, { ...options, authorizationHeaders }),
         list: (options: Parameters<typeof accountArtifactStore.list>[0]) =>
           accountArtifactStore.list(options, readAuthorizationAccountMode(authorizationHeaders), authorizationHeaders),
       } : accountArtifactStore;
