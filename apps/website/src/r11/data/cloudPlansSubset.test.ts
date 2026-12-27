@@ -46,10 +46,11 @@ it.each([false, true])('shows the same ladder with catalog Voice gated by produc
   expect(plusColumn).toMatch(/data-fact="monitors"[^>]*><dt>[^<]+<\/dt><dd>5<\/dd>/);
   for (const paid of ['plus', 'pro', 'team']) {
     const column = columns.find(([, id]) => id === paid)?.[2];
-    expect(column).toMatch(voiceLive ? /\d+ voice minutes/ : /Dictation or own setup/);
-    expect(column).toMatch(voiceLive ? /Voice sessions at once<\/dt><dd>1<\/dd>/ : /Voice sessions at once<\/dt><dd>Self-host<\/dd>/);
+    expect(/\d+ voice minutes/.test(column!)).toBe(voiceLive);
+    expect(/Voice sessions at once<\/dt><dd>1<\/dd>/.test(column!)).toBe(voiceLive);
   }
   const page = HTML.replace(/<[^>]+>/g, '');
+  expect(/happier voice|voice sessions/i.test(page)).toBe(voiceLive);
   expect(page.includes('hosted product analytics and Happier Voice')).toBe(voiceLive);
   expect(page.includes('Happier Voice and Always-On process')).toBe(voiceLive);
   expect(page.includes('Your plan includes voice minutes')).toBe(voiceLive);

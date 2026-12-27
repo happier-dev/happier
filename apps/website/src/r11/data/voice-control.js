@@ -8,6 +8,7 @@
 import { head as auiHead, icon as auiIcon, mark as auiMark } from '../engines/aui.js';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme, reduced } from '../engines/runtime.ts';
+import { CATALOG } from './cloudPlans.ts';
 
 const FULL = [2880, 1800];
 /** The same moment on a phone, for the walk: a desktop frame cropped to 390 px loses either the page or the bar. */
@@ -355,7 +356,7 @@ export default {
           label: 'Happier Voice',
           icon: 'voice',
           title: 'Press the key and talk',
-          text: 'Happier runs all of it for you, with no key to paste and no other account to make. It’s included in <a href="/plans">Pro and paid Team plans</a>.',
+          text: `Happier runs all of it for you, with no key to paste and no other account to make.${CATALOG.hostedVoiceAvailable ? ' It’s included in every <a href="/plans">paid plan</a>.' : ''}`,
           points: ['It stops when your minutes are used up, so there’s no surprise bill.'],
           pic: pic('set-hosted', [1080, 540, 1420, 760], [1080, 640, 1000, 640], 'Voice settings with Happier Voice chosen: run by Happier, nothing to set up, with a voice and a language.', [2880, 2200]),
         },
@@ -398,7 +399,7 @@ export default {
       title: 'Questions about voice control',
       items: [
         ['Which computers does it work on?', 'Mac, Windows and Linux, with the Happier desktop app. From an iPhone, iPad or Android device you can use it on any of those computers. On Linux with Wayland, what Happier may see and click depends on your desktop.'],
-        ['Do I need a Pro plan?', 'No. With your own agents, your own keys or local models, voice control works on every plan. Pro and paid Team plans include <a href="/plans">Happier Voice</a>, so there’s nothing to set up.'],
+        ['Do I need a paid plan?', `No. With your own agents, your own keys or local models, voice control works on every plan.${CATALOG.hostedVoiceAvailable ? ' Paid plans include <a href="/plans">Happier Voice</a>, so there’s nothing to set up.' : ''}`],
         ['Can it run without the internet?', 'Yes. Put the speech models and a model that reads images on your own computer, and <a href="/features/self-hosting">host your Home</a> on your own network. Whatever you ask it to do online still needs a connection, of course.'],
         ['What does it see, and what is kept?', 'It sees the tab, window or screen you share, while you share it. Pictures and drawings are kept if you attach them. In a Local Voice call to a session that accepts pictures, the picture is a session attachment. What you said and what it did stay in your Voice history, which you can clear.\nWith Happier Voice, your words and the shared picture are processed outside end-to-end encryption to answer you. With your own key they go to that provider. For session attachments, the selected coding agent handles the picture. Standalone Local Voice can send the shared view with each question to the picture-capable model named when you share. When you have to enter a password, the microphone and the picture pause.'],
         ['Can it get something wrong?', 'Yes. It looks again after each step and tells you when it isn’t sure something worked, but keep an eye on it for things that matter. You can also leave it on See only, so it can show you but never click.'],

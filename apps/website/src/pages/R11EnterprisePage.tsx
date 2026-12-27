@@ -514,7 +514,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         q: 'Do we need a cloud account to use Happier?',
         a: [
             'No. Agents run on machines you already have: your people’s computers and the machines you share with your Team. Connecting your company’s cloud for sandboxes is optional, and that provider bills you directly.',
-            'Happier Cloud charges for always-on connections, managed servers, hosted voice, analytics and retention. Metered features stop at your limit. Happier never bills past your plan.',
+            'Happier Cloud charges for always-on connections, managed servers, analytics and retention. Metered features stop at your limit. Happier never bills past your plan.',
         ],
     },
     {

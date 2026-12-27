@@ -83,13 +83,15 @@ export function catalogWithPublicLimits(raw: unknown) {
   }
   const liveTeam = record(raw.teams) ? raw.teams : null;
   const liveAddOns = record(raw.addOns) ? raw.addOns : null;
+  const hostedVoiceAvailable = record(raw.voiceFeatures)
+    && readServerEnabledBit({ features: raw.voiceFeatures as FeaturesResponse['features'] }, 'voice.happierVoice') === true;
   const extraManagedServer = publishedMonthlyPrices([liveAddOns?.extraManagedServer])[0];
   const voicePack = liveAddOns?.voicePack;
   const catalogVoicePack = BASE_CATALOG.addOns.voicePack;
   const publishedAddOns = {
     extraManagedServer: extraManagedServer !== undefined,
-    extraServerMonitors: record(liveAddOns?.extraServerMonitors),
-    voicePack: record(voicePack)
+    extraServerMonitors: publishedMonthlyPrices([liveAddOns?.extraServerMonitors]).length > 0,
+    voicePack: hostedVoiceAvailable && record(voicePack)
       && voicePack.minutes === catalogVoicePack.minutes
       && voicePack.amountMinor === catalogVoicePack.amountMinor
       && voicePack.currency === catalogVoicePack.currency,
@@ -117,8 +119,6 @@ export function catalogWithPublicLimits(raw: unknown) {
         hostedAnalyticsEventsPerMonthPooled: teamAnalytics,
       }
     : null;
-  const hostedVoiceAvailable = record(raw.voiceFeatures)
-    && readServerEnabledBit({ features: raw.voiceFeatures as FeaturesResponse['features'] }, 'voice.happierVoice') === true;
   const events = (id: string, fallback: number) => livePlans.get(id)?.limits.hostedAnalyticsEventsPerMonth ?? fallback;
   return {
     ...BASE_CATALOG,
@@ -335,7 +335,8 @@ const formatFacts = (analytics: CloudAnalyticsAllowances, copy: typeof PLANS_COP
     servers: {
       label: copy.managedServers,
       sub: copy.managedOnProvider,
-      value: (c) => (c.managedServers > 0 ? { value: substitute(copy.included, { count: count(c.managedServers) }), sub: substitute(copy.extraServerPrice, { price: extraServer }) } : selfHost),
+      value: (c) => (c.managedServers > 0 ? { value: substitute(copy.included, { count: count(c.managedServers) }),
+        ...(PUBLISHED_ADD_ONS.extraManagedServer && { sub: substitute(copy.extraServerPrice, { price: extraServer }) }) } : selfHost),
     },
     cloudComputers: {
       label: copy.cloudComputers,
@@ -398,7 +399,8 @@ export const planFacts = (
   copy: typeof PLANS_COPY = PLANS_COPY,
   locale = 'en-US',
 ): readonly PlanFact[] => {
-  const all = CLOUD_PLAN_COLUMNS.map((c) => c.limits);
+  // Hosted Voice has no row while the production Home doesn't run it.
+  const all = CLOUD_PLAN_COLUMNS.map((c) => (CATALOG.hostedVoiceAvailable ? c.limits : { ...c.limits, voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 }));
   const describe = formatFacts(analytics, copy, locale);
   const printed = planPrintFactIds(all);
   const rest = planCompareFactIds(all).filter((id) => !printed.includes(id));

@@ -17,6 +17,7 @@ beforeAll(async () => {
     ...CATALOG.config,
     baseLimits: CATALOG.free.limits,
     teams: { ...teams, limits: seatPlan.limits },
+    voiceFeatures: { voice: { happierVoice: { enabled: true } } },
     addOns: { ...CATALOG.addOns, extraManagedServer: { ...CATALOG.addOns.extraManagedServer, amountMinor: 417 } },
   });
   cloudPlans = await import('../../data/cloudPlans');
@@ -47,6 +48,21 @@ describe('/plans reads the Happier Cloud catalog', () => {
       .toMatchObject({ publishedAddOns: { extraServerMonitors: false } });
     expect(cloudPlans.catalogWithPublicLimits({ ...publicPlans, addOns: { extraServerMonitors: CATALOG.addOns.extraServerMonitors } }))
       .toMatchObject({ publishedAddOns: { extraServerMonitors: true } });
+  });
+
+  it('shows no price of an extra that is not sold, or not sold in dollars', async () => {
+    const seatPlan = CATALOG.config.plans.find(plan => plan.id === CATALOG.config.teams!.limitsFromPlanId)!;
+    const euro = (offer: object) => ({ ...offer, currency: 'eur' });
+    for (const addOns of [null, { extraManagedServer: euro(CATALOG.addOns.extraManagedServer), extraServerMonitors: euro(CATALOG.addOns.extraServerMonitors) }]) {
+      vi.resetModules();
+      vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { ...CATALOG.config, baseLimits: CATALOG.free.limits,
+        teams: { ...CATALOG.config.teams!, limits: seatPlan.limits }, addOns });
+      const { HTML } = await import('./plans');
+      vi.unstubAllGlobals();
+      const doc = page(HTML);
+      expect(doc.querySelector('[data-addon="extra-server"], [data-addon="extra-monitors"]')).toBeNull();
+      expect(doc.body.textContent).not.toContain('a month each');
+    }
   });
 
   it('shows every Cloud plan side by side, in catalog order, at its catalog price', () => {

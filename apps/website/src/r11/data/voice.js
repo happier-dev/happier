@@ -9,6 +9,7 @@ import { theme, reduced } from '../engines/runtime.ts';
 import { head as auiHead, icon as auiIcon, mark as auiMark, you as auiYou, say as auiSay, spin as auiSpin } from '../engines/aui.js';
 import { paintMarks } from '../engines/marks-r11.js';
 import { reserveHTML } from '../engines/reserve.js';
+import { CATALOG } from './cloudPlans.ts';
 
 // Existing clean 2x lab & real assets (zero leeroy, zero purple new badges)
 const ISLAND = { lab: 'voice/island', size: [2880, 1880] };
@@ -65,7 +66,7 @@ const ENGINES = [
     stages: [
       {
         stage: 'Hear → Think → Speak',
-        text: 'Happier Cloud runs the voice engine for you. There is nothing to install, no provider account to create, and no key to paste. Included with Pro and paid Team plans, with remaining minutes tracked in Plans and prepaid packs when you want extra time.',
+        text: `Happier runs the voice engine for you. There is nothing to install, no provider account to create, and no key to paste.${CATALOG.hostedVoiceAvailable ? ' Included with every paid plan, with remaining minutes tracked in Plans and prepaid packs when you want extra time.' : ''}`,
         chips: [{ icon: 'check', label: 'Nothing to install' }, { icon: 'key', label: 'No keys' }, { icon: 'clock', label: 'Included in Pro & Team' }],
       },
     ],
@@ -762,7 +763,7 @@ export default {
       id: 'pipeline',
       eyebrow: 'Voice engines',
       title: 'Three ways to run the voice engine',
-      lede: 'Run the voice agent on your own hardware, models, and coding agents with no Happier Voice fee, or turn on Happier Voice for a hosted setup included with Pro and paid Team plans. Switch engines any time.',
+      lede: `Run the voice agent on your own hardware, models, and coding agents with no Happier Voice fee, or turn on Happier Voice for a hosted setup${CATALOG.hostedVoiceAvailable ? ' included with every paid plan' : ''}. Switch engines any time.`,
       html: pipelineHTML(),
       mount: mountPipeline,
     },
@@ -1004,7 +1005,7 @@ export default {
         ],
         [
           'Do I need an API key to talk to Happier?',
-          'No. Happier Voice is included with Pro and paid Team plans with no keys to paste, and a self-run pipeline on your own hardware works on any plan. Bring a provider key only when you choose a cloud stage in your own pipeline or a realtime provider you bring.',
+          `No. Happier Voice ${CATALOG.hostedVoiceAvailable ? 'is included with every paid plan with no keys to paste' : 'has no keys to paste'}, and a self-run pipeline on your own hardware works on any plan. Bring a provider key only when you choose a cloud stage in your own pipeline or a realtime provider you bring.`,
         ],
         [
           'Is Voice end-to-end encrypted?',
