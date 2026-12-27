@@ -574,12 +574,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             return (await readEnvironmentMetadata(request)).environment;
         },
         async readEnvironment({ environmentId, targetLinkId, targetLinkScope, context }: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0],
-            metadata?: Awaited<ReturnType<typeof readEnvironmentMetadata>>): Promise<OpenedDeploymentEnvironmentDetailV1> {
+            metadata?: Awaited<ReturnType<typeof readEnvironmentMetadata>>,
+            openEnvironment: typeof readRetainedDeploymentEnvironmentForHost = readDeploymentEnvironmentForHost): Promise<OpenedDeploymentEnvironmentDetailV1> {
             const resolvedMetadata = metadata ?? await readEnvironmentMetadata({ environmentId, context });
             const { environment, targetLinks } = resolvedMetadata;
             let openedLinks: DeploymentEnvironmentDetailV1['targetLinks'] = [];
             let checkLinks = () => {};
-            const detail = await readDeploymentEnvironmentForHost({ environmentId, context }, {
+            const detail = await openEnvironment({ environmentId, context }, {
                 readMetadata: async () => resolvedMetadata,
                 open: async (id, current) => {
                     const selected = targetLinks.find(link => link.id === (targetLinkId ?? environment.runtimeTargetLinkId));
@@ -1277,7 +1278,18 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             || found.environmentId !== input.environmentId || found.operation !== 'teardown') return refuse('deployment_conflict');
         return targetHostReaders.readAnyReceipt({ environmentId: input.environmentId, deploymentId: found.id, context });
     };
+    function readTeardownEnvironment(input: Readonly<{ environmentId: string; targetLinkId?: string;
+        volumes?: DeploymentTeardownInputV1['volumes'] }>, context: ActionExecutorContext,
+        metadata?: Awaited<ReturnType<typeof readEnvironmentMetadata>>) {
+        // The retained-volume Action names the exact former link and the selected volumes.
+        // The opened receipts and native proof still decide which volumes can be deleted.
+        const opener = input.targetLinkId && input.volumes?.length
+            ? readRetainedDeploymentEnvironmentForHost : readDeploymentEnvironmentForHost;
+        return targetHostReaders.readEnvironment({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, context },
+            metadata, opener);
+    }
     const ownServerTeardown = createOwnServerTeardownForHost({ ...targetHost, sendChild, findReceipt: findTeardownReceipt,
+        readEnvironment: request => readTeardownEnvironment(request, request.context),
         captureNativeSetup: host.captureNativeSetup,
         async *readHistoryHeaders(request) {
             yield* readDeploymentReceiptHistoryHeadersForHost(receiptHistoryPages(request, await historyLineage(request)));
@@ -1589,8 +1601,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 environmentId: request.input.environmentId, context: request.context,
             }, environment));
         }
-        const openedEnvironment = await targetHostReaders.readEnvironment({ environmentId: request.input.environmentId,
-            targetLinkId: request.input.targetLinkId, context: request.context }, environment);
+        const openedEnvironment = await readTeardownEnvironment(request.input, request.context, environment);
         const nativeReceipt = admittedTeardownReceipt ? narrowNativeReceipt(admittedTeardownReceipt) : undefined;
         const removed = await (host.teardownBoundary ? injectedTeardown(request, openedEnvironment, nativeReceipt)
             : ownServerTeardown.execute(request, openedEnvironment, nativeReceipt));
@@ -1636,8 +1647,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             // A changed head is only a retry candidate. Storage must resolve the
             // original requestKey and Artifact identity; new stale references
             // cannot pass storage admission. Execution then reads its pinned ref.
-            const environment = await targetHostReaders.readEnvironment({ environmentId: input.environmentId,
-                targetLinkId: input.targetLinkId, context });
+            const environment = await readTeardownEnvironment(input, context);
             onSubject?.(environment.content.name, {
                 kind: 'deploymentEnvironment',
                 serverId: environment.environment.serverId,
@@ -2508,8 +2518,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             if ('dataCreation' in request.input || 'contentArtifactId' in request.input) return dataTeardown.prepare(request);
             try {
                 if (request.input.serverId !== host.serverId) return failure('server_scope_mismatch');
-                const environment = await targetHostReaders.readEnvironment({ environmentId: request.input.environmentId,
-                    targetLinkId: request.input.targetLinkId, context: request.context });
+                const environment = await readTeardownEnvironment(request.input, request.context);
                 const targetLinkId = request.input.targetLinkId ?? environment.environment.runtimeTargetLinkId;
                 if (targetLinkId) {
                     const data = await dataTeardown.prepareProject({ ...request, input: { ...request.input, targetLinkId } }, environment);
@@ -2902,7 +2911,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const input = DeploymentTeardownPreparedInputV1Schema.parse(request.input);
                 if (input.serverId !== host.serverId) return failure('server_scope_mismatch');
                 if ('detachKeepRunning' in input || 'nothingDeployed' in input) return null;
-                const environment = await targetHostReaders.readEnvironment({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, context: request.context });
+                const environment = await readTeardownEnvironment(input, request.context);
                 return await planTeardownChildren({ ...request, input }, environment);
             } catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
         },

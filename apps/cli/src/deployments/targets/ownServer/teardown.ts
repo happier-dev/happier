@@ -40,7 +40,9 @@ import { deploymentTeardownVolumeKey, DeploymentTeardownPreviewV1Schema } from '
 import type { DeploymentTeardownRequestInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 
 type Reference = Pick<DeploymentTeardownInputV1, 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'>;
-type Host = OwnServerDeploymentTargetHostInput & Readonly<{
+type Host = Omit<OwnServerDeploymentTargetHostInput, 'readEnvironment'> & Readonly<{
+    readEnvironment(request: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0]
+        & Pick<DeploymentTeardownInputV1, 'volumes'>): ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>;
     readHistoryHeaders(request: Parameters<NonNullable<OwnServerDeploymentTargetHostInput['readBuildHistory']>>[0]): AsyncIterable<DeploymentReceiptHeaderV1>;
     findReceipt(input: Pick<DeploymentTeardownInputV1, 'environmentId' | 'targetLinkId' | 'requestKey'>,
         context: ActionExecutorContext): Promise<DeploymentReceiptDetailV1 | null>;
@@ -455,7 +457,7 @@ export function createOwnServerTeardownForHost(host: Host) {
             }
             const [receipt, environment] = await Promise.all([
                 host.readReceipt({ environmentId: job.input.environmentId, deploymentId: job.deploymentId, context }),
-                host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.input.targetLinkId, context }),
+                host.readEnvironment({ ...job.input, context }),
             ]);
             const link = select(environment, job.input.targetLinkId);
             if ('errorCode' in link) return link;
@@ -490,7 +492,7 @@ export function createOwnServerTeardownForHost(host: Host) {
     return {
         async preview(input: DeploymentTeardownRequestInputV1, context: ActionExecutorContext) {
             try {
-                const environment = await host.readEnvironment({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, context });
+                const environment = await host.readEnvironment({ ...input, context });
                 const resources = await readVolumes(input, context, environment);
                 if ('errorCode' in resources) return resources;
                 return previewInventory(resources);
@@ -528,7 +530,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                 if ('contentArtifactId' in request || 'dataCreation' in request) return failure('deployment_invalid');
                 if (request.serverId !== host.serverId) return failure('server_scope_mismatch');
                 const environment = requireOpenedDeploymentEnvironmentForHost(
-                    preparedEnvironment ?? await host.readEnvironment({ environmentId: request.environmentId, targetLinkId: request.targetLinkId, context }),
+                    preparedEnvironment ?? await host.readEnvironment({ ...request, context }),
                 );
                 const targetLinkId = request.targetLinkId ?? environment.environment.runtimeTargetLinkId;
                 const link = targetLinkId ? select(environment, targetLinkId, { requiresNative: false })
@@ -668,8 +670,7 @@ export function createOwnServerTeardownForHost(host: Host) {
         async execute(request: DeploymentReceiptDispatchV1, openedEnvironment?: DeploymentEnvironmentDetailV1,
             admittedReceipt?: OwnServerDeploymentReceipt) {
             if (request.actionId !== 'deployments.teardown') return failure('unsupported_action');
-            const environment = openedEnvironment ?? await host.readEnvironment({ environmentId: request.input.environmentId,
-                targetLinkId: request.input.targetLinkId, context: request.context });
+            const environment = openedEnvironment ?? await host.readEnvironment({ ...request.input, context: request.context });
             // A settled receipt replays through the receipt owner without opening a native runtime.
             const settled = admittedReceipt !== undefined && isDeploymentTeardownSettled(admittedReceipt.deployment.state);
             const link = select(environment, request.input.targetLinkId, { settled });
