@@ -13,10 +13,13 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { dispatchActivityNotificationAsync } from './dispatchActivityNotification';
+import type { ExpoPushActivityNotificationSender } from './sendExpoPushActivityNotification';
 
 // The Session client owns this lifetime signal across its original occurrences.
 const pushBySessionLifetime = new WeakMap<AbortSignal, {
   token: string; server: Readonly<{ serverId: string; serverUrl: string }>; sender: PushNotificationClient;
+  /** The latest phone push of each message: a streamed answer is announced once, not once per revision. */
+  messagePushes: Map<string, Promise<boolean>>;
 }>();
 
 /** Capture before daemon IPC so a replacement Account cannot inherit an original's fallback. */
@@ -65,15 +68,27 @@ export function capturePersonalFollowMessageFallback(params: Readonly<{
     let delivery = pushBySessionLifetime.get(params.signal);
     if (!delivery || delivery.token !== credentials.token || delivery.server.serverId !== params.server.serverId
       || delivery.server.serverUrl !== params.server.serverUrl) {
-      delivery = { token: credentials.token, server: params.server,
+      delivery = { token: credentials.token, server: params.server, messagePushes: new Map(),
         sender: new PushNotificationClient(credentials.token, { encryption: credentials.encryption }, params.server.serverUrl, params.server.serverId) };
       pushBySessionLifetime.set(params.signal, delivery);
     }
     const push = delivery.sender;
+    const { messagePushes } = delivery;
+    const messageLocalId = params.sourceMessage.localId;
+    const expoPushSender: ExpoPushActivityNotificationSender = params.evidence.event.kind !== 'message' ? push : {
+      async sendToAllDevicesAsync(title, body, data, options) {
+        // A later revision sends only when the earlier push failed; it waits for that push's real outcome.
+        const earlier = messagePushes.get(messageLocalId);
+        if (earlier && await earlier.catch(() => false)) return false;
+        const sent = push.sendToAllDevicesAsync(title, body, data, { ...options, onPushSettlementPending: undefined });
+        messagePushes.set(messageLocalId, sent);
+        return sent;
+      },
+    };
     // Unaccepted/missing rule contributions cannot confer private eligibility;
     // the incumbent Activity owner reads ordinary explicit Follow policy itself.
     await dispatchActivityNotificationAsync({ operationContext, settings: operationContext.readSnapshot()?.settings,
-      isCurrent, expoPushSender: push, fetchSessionNotificationContext: push.fetchSessionNotificationContext.bind(push),
+      isCurrent, expoPushSender, fetchSessionNotificationContext: push.fetchSessionNotificationContext.bind(push),
       readAccountSessionDeliveryMutedScopes: push.readAccountSessionDeliveryMutedScopes.bind(push),
       ...(terminal ? { acceptSourceFollowDelivery: async () => !!await readSessionFollowOriginalRoutes({ credentials,
         serverHttpBaseUrl: params.server.serverUrl, signal: params.signal, isCurrent, occurrence: terminal }) } : {}),

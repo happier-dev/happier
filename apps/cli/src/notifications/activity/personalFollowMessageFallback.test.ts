@@ -1,3 +1,6 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { Expo } from 'expo-server-sdk';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -82,5 +85,89 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode =>
         sourceTurn: { id: 'host-turn', status: 'failed' } })]);
     expect(sent).toHaveLength(availability === 'current' || availability === 'historical' ? 1 : 0);
     expect(reads.some(path => path.includes('session-follow-rules'))).toBe(false);
+  },
+);
+
+it.each(['accepted', 'rejected', 'muted'] as const)(
+  'sends one phone push for an ordinary streaming original with first revision %s', async first => {
+    const sessionId = 'c333333333333333333333333';
+    const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null };
+    const source = createSessionNotificationContextFixture(sessionId);
+    let muted = first === 'muted';
+    const home = createServer((request, response) => {
+      const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      response.setHeader('content-type', 'application/json');
+      switch (path) {
+        case `/v2/sessions/${sessionId}`:
+          return response.end(JSON.stringify({ session: { ...source, viewer: { ...source.viewer,
+            follow: { follows: true, notificationLevel: null, policy: { preset: 'custom', events: { message: { delivery: 'interrupt' } } } },
+          } } }));
+        case '/v2/account/session-delivery-mutes':
+          return response.end(JSON.stringify({ scopes: muted ? [{ kind: 'sender_session', sessionId }] : [] }));
+        case '/v1/push-tokens':
+          return response.end(JSON.stringify({ tokens: [{ token: 'ExponentPushToken[personal-follow-fixture]' }] }));
+        default:
+          response.statusCode = 404;
+          return response.end('{}');
+      }
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a local TCP Home fixture');
+    const server = { serverId: configuration.activeServerId, serverUrl: `http://127.0.0.1:${address.port}` };
+    const signal = new AbortController().signal;
+    const commit = (localId: string) => {
+      const fallback = capturePersonalFollowMessageFallback({ credentials, server, sessionId,
+        sourceMessage: { localId, seq: localId === 'streamed-answer' ? 7 : 8 },
+        evidence: { v: 1, ownerAccountId: 'account-1', event: { kind: 'message' },
+          facts: { serverId: server.serverId, kind: 'session' } }, signal, isCurrent: async () => true });
+      expect(fallback).not.toBeNull();
+      return fallback!(undefined);
+    };
+    const receiptStarted = Promise.withResolvers<void>();
+    const releaseReceipt = Promise.withResolvers<void>();
+    let original: Promise<void> | undefined;
+    let overlap: Promise<void> | undefined;
+    try {
+      setActiveAccountSettingsSnapshot(createNotificationAccountSnapshotFixture({
+        scopeKey: runWithServerHttpBaseUrl(server.serverUrl, () => resolveAccountSettingsScopeKey(credentials)),
+      }));
+      const submitted = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync')
+        .mockResolvedValue([{ status: 'ok', id: '' }]);
+      if (first !== 'muted') {
+        submitted.mockResolvedValueOnce([{ status: 'ok', id: 'first-receipt' }]);
+        vi.spyOn(Expo.prototype, 'getPushNotificationReceiptsAsync').mockImplementationOnce(async () => {
+          receiptStarted.resolve();
+          await releaseReceipt.promise;
+          return { 'first-receipt': first === 'rejected'
+            ? { status: 'error', message: 'Fixture delivery rejected' }
+            : { status: 'ok' } };
+        });
+        original = commit('streamed-answer');
+        await Promise.race([receiptStarted.promise, original]);
+        expect(submitted).toHaveBeenCalledTimes(1);
+        overlap = commit('streamed-answer');
+        releaseReceipt.resolve();
+        await Promise.all([original, overlap]);
+      } else {
+        await commit('streamed-answer');
+        expect(submitted).not.toHaveBeenCalled();
+        muted = false;
+      }
+      await commit('streamed-answer');
+      await commit('streamed-answer');
+      await commit('next-answer');
+      expect(submitted.mock.calls.flatMap(([messages]) => messages.map(({ title, body, data }) =>
+        [title, body, data?.activityEventLocalId]))).toEqual([
+        ...Array.from({ length: first === 'rejected' ? 2 : 1 }, () =>
+          ['Session has a new message', '', 'streamed-answer']),
+        ['Session has a new message', '', 'next-answer'],
+      ]);
+    } finally {
+      releaseReceipt.resolve();
+      await Promise.allSettled([original, overlap]);
+      await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+    }
   },
 );
