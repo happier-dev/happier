@@ -38,6 +38,23 @@ describe('KeyHint', () => {
         expect(screen.getTextContent()).toContain('⌘N');
     });
 
+    it.each([
+        ['MacIntel', 'Ctrl+1', '⌃1'],
+        ['MacIntel', 'Option+F', '⌥F'],
+        ['Win32', 'Ctrl+1', 'Ctrl+1'],
+        ['Linux x86_64', 'Alt+F', 'Alt+F'],
+    ])('shows the menu shortcut for %s with its spoken label intact (%s)', async (platform, label, face) => {
+        const { KeyHint } = await import('./KeyHint');
+        vi.stubGlobal('navigator', { platform });
+        try {
+            const screen = await renderScreen(<KeyHint label={label} tone="menu" testID="shortcut" />);
+            expect(screen.getTextContent()).toBe(face);
+            expect(screen.findByTestId('shortcut')?.props.accessibilityLabel).toBe(label);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('draws arrows, Return and Escape as their keycap faces wherever a key is shown (shortcut sheet KB1)', async () => {
         const { KeyHint } = await import('./KeyHint');
 

@@ -98,11 +98,18 @@ describe('menu row metrics', () => {
         expect(Object.values(MENU_ROW_METRICS).every((value) => typeof value === 'number')).toBe(true);
     });
 
-    it('resolves identically on iOS and web', async () => {
+    it('keeps phone-sized menu targets on touch web and compacts only precise-pointer menus', async () => {
         const ios = await importItemDensityMetricsForPlatform('ios');
-        const web = await importItemDensityMetricsForPlatform('web');
-
-        expect(ios.MENU_ROW_METRICS).toEqual(web.MENU_ROW_METRICS);
+        try {
+            vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' }));
+            const touch = await importItemDensityMetricsForPlatform('web');
+            vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)' }));
+            const desktop = await importItemDensityMetricsForPlatform('web');
+            expect(touch.MENU_ROW_METRICS.minHeightPx).toBe(ios.MENU_ROW_METRICS.minHeightPx);
+            expect(desktop.MENU_ROW_METRICS.minHeightPx).toBeLessThan(touch.MENU_ROW_METRICS.minHeightPx);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('is tighter than the tightest item row', async () => {

@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform } from 'react-native';
+import { isHappierTouchPrimaryPointer } from '../../environment/interactiveTarget.js';
 import type { HappierPageTextStep } from '../layout/pageText.js';
 import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
+
+// Pick one pitch for the static row styles and their virtualized height estimates.
+const touchMenu = isHappierTouchPrimaryPointer(Platform.OS);
+const rowPadding = touchMenu ? 8 : 5;
 
 /**
  * One transient-menu scale, independent of a collection's density preference. Rows run edge to edge (owner
@@ -16,22 +21,22 @@ import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
 export const HAPPIER_MENU_ROW_METRICS = {
   iconGlyphSizePx: 16,
   iconBoxSizePx: 16,
-  iconMarginRightPx: 12,
+  iconMarginRightPx: touchMenu ? 12 : 8,
   /**
    * An identity mark in a menu row's leading column (an avatar, a Home's mark): centred on the glyph axis and
    * overhanging the 16 column by 4 on each side, so a menu's titles share one edge whether a row leads with a
    * glyph or a mark (PHONE-GEOMETRY-1110: the Home menu's identity row stood 16 right of its glyph rows).
    */
   identityMarkPx: 24,
-  minHeightPx: 36,
-  paddingVerticalPx: 8,
+  minHeightPx: HAPPIER_TYPE_SCALE.label.lineHeight + 2 * rowPadding,
+  paddingVerticalPx: rowPadding,
   paddingHorizontalPx: 12,
   sectionPaddingVerticalPx: 4,
   /**
    * The space between a group hairline and the rows on each side: a row's own padding again, so the words stand as
    * far from the line as from each other (owner 2026-12-12, + menu variant B). Every menu's group divider uses it.
    */
-  groupSeparatorSpacingPx: 8,
+  groupSeparatorSpacingPx: rowPadding,
   /** Between a row's right-aligned value and the glyph after it (a disclosure caret, a check). */
   valueGapPx: 8,
   subtitleGapPx: 0,
@@ -49,7 +54,12 @@ export const HAPPIER_MENU_ROW_SHAPE = Object.freeze({
  * core's `SelectableRow` and a plugin's `Menu` alike, so a row ⋯ menu reads in the app's own type.
  */
 export const HAPPIER_MENU_ROW_TEXT = {
-  label: { weight: 'regular', fontSize: Platform.OS === 'ios' ? 16 : 15, lineHeight: 20, letterSpacing: Platform.OS === 'ios' ? -0.2 : 0 },
+  label: {
+    weight: 'regular',
+    fontSize: touchMenu ? (Platform.OS === 'ios' ? 16 : 15) : HAPPIER_TYPE_SCALE.label.fontSize,
+    lineHeight: HAPPIER_TYPE_SCALE.label.lineHeight,
+    letterSpacing: touchMenu ? (Platform.OS === 'ios' ? -0.2 : 0) : HAPPIER_TYPE_SCALE.label.letterSpacing,
+  },
   // A row's description is the type scale's meta step (LAB-P8 r2), never a menu-only size.
   subtitle: {
     weight: 'regular',

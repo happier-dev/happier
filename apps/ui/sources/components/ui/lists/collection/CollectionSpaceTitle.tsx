@@ -125,12 +125,14 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
               id: SAVE_CHANGES_ITEM,
               testID: `${props.testIDPrefix}-menu-save-changes`,
               title: t('sessionsList.spacesSaveChanges'),
+              icon: <Icon name="floppy-disk" size={ICON_SIZE.sm} color={iconColor} />,
               category: 'actions',
             },
             {
               id: SAVE_AS_ITEM,
               testID: `${props.testIDPrefix}-menu-save-as`,
               title: t('sessionsList.spacesSaveAs'),
+              icon: <Icon name="copy" size={ICON_SIZE.sm} color={iconColor} />,
               category: 'actions',
             },
           ]
@@ -139,6 +141,7 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
               id: EDIT_ITEM,
               testID: `${props.testIDPrefix}-menu-edit`,
               title: t('sessionsList.spacesEdit'),
+              icon: <Icon name="pencil-simple" size={ICON_SIZE.sm} color={iconColor} />,
               category: 'actions',
             },
             // A new view starts from the current one, as Save as does; the strip draws no "+" of its own.
@@ -146,6 +149,7 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
               id: SAVE_AS_ITEM,
               testID: `${props.testIDPrefix}-menu-new`,
               title: t('sessionsList.spacesNew'),
+              icon: <Icon name="plus" size={ICON_SIZE.sm} color={iconColor} />,
               category: 'actions',
             },
           ]),
@@ -153,6 +157,7 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
         id: SHOW_SPACES_ITEM,
         testID: `${props.testIDPrefix}-menu-show-spaces`,
         title: t('sessionsList.spacesShow'),
+        icon: <Icon name="squares-four" size={ICON_SIZE.sm} color={iconColor} />,
         checked: props.spacesEnabled,
         category: 'settings',
       }]),
@@ -160,6 +165,7 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
         id: MANAGE_ITEM,
         testID: `${props.testIDPrefix}-menu-manage`,
         title: t('sessionsList.spacesManage'),
+        icon: <Icon name="gear" size={ICON_SIZE.sm} color={iconColor} />,
         category: 'settings',
       }] : []),
     ],
@@ -208,7 +214,6 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
       search={false}
       separateCategories
       matchTriggerWidth={false}
-      maxWidthCap={280}
       popoverPortalWebTarget="body"
       placement="bottom"
       popoverAnchorAlign="start"

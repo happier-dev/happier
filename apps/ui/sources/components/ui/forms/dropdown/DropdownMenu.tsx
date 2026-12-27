@@ -810,7 +810,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                 : hasSubmenu || item.opensMore
                     ? <Icon name="caret-right" size={16} color={theme.colors.text.secondary} />
                     : item.shortcut && hasHardwareKeyboard
-                        ? <KeyHint label={item.shortcut} />
+                        ? <KeyHint label={item.shortcut} tone="menu" />
                         : null,
             hasSubmenu,
         };

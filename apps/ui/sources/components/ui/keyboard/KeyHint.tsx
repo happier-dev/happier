@@ -2,11 +2,12 @@ import * as React from 'react';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { resolveHappierPointerPlatform } from '@happier-dev/plugin-ui/presentation';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { parseThemeColor } from '@/theme/parseThemeColor';
-import { formatKeybindingCondensed, formatKeycapLabel, splitKeybindingLabel, useKeyboardShortcutHintsShown, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { formatKeybindingCondensed, formatKeybindingInline, formatKeycapLabel, splitKeybindingLabel, useKeyboardShortcutHintsShown, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { resolveThemeSurfaceChromeStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
 import { resolveThemeRaisedEdge } from '@/components/ui/surfaces/themeRaisedEdge';
@@ -23,9 +24,10 @@ export type KeyHintProps = Readonly<{
     /**
      * `attention`: a key on an attention pill — borderless, in its themed ink and well.
      * `onFill`: a key on a filled action, using the surface ink.
-     * Default `neutral`: the bordered keycap of menus and settings.
+     * `menu`: quiet trailing text alongside a menu command.
+     * Default `neutral`: a bordered keycap.
      */
-    tone?: 'neutral' | 'attention' | 'onFill';
+    tone?: 'neutral' | 'attention' | 'onFill' | 'menu';
     testID?: string;
     style?: StyleProp<ViewStyle>;
 }>;
@@ -67,6 +69,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.state.attention.textForeground,
     },
     onFillLabel: { color: theme.colors.surface.base },
+    menuLabel: {
+        ...Typography.variant('meta', 'regular'),
+        ...Typography.tabular(),
+        color: theme.colors.text.tertiary,
+    },
 }));
 
 /**
@@ -88,21 +95,24 @@ export function KeyHint(props: KeyHintProps): React.ReactElement | null {
     const onFillWell = useOnFillWell(props.tone === 'onFill');
     if (props.enabled === false) return null;
     const styles = stylesheet;
+    // A Control-only shortcut (Ctrl+1) has no Command or Option word to identify a Mac.
+    const formatLabel = props.tone !== 'menu' ? formatKeycapLabel
+        : resolveHappierPointerPlatform(Platform.OS) === 'macos' ? formatKeybindingCondensed : formatKeybindingInline;
 
     return (
         <View
             testID={props.testID}
             accessibilityLabel={props.label}
-            style={[styles.container, props.tone !== undefined && props.tone !== 'neutral' ? styles.attentionContainer : null,
+            style={[props.tone === 'menu' ? null : styles.container,
+                props.tone === 'attention' || props.tone === 'onFill' ? styles.attentionContainer : null,
                 onFillWell, props.style]}
         >
             <Text
                 testID={props.testID ? `${props.testID}:label` : undefined}
-                style={[styles.label, props.tone === 'attention' ? styles.attentionLabel : null,
+                style={[props.tone === 'menu' ? styles.menuLabel : styles.label, props.tone === 'attention' ? styles.attentionLabel : null,
                     props.tone === 'onFill' ? styles.onFillLabel : null]}
             >
-                {/* The keycap's face: arrows and Return as glyphs, one owner for every key shown. */}
-                {formatKeycapLabel(props.label)}
+                {formatLabel(props.label)}
             </Text>
         </View>
     );

@@ -472,8 +472,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta', 'semiBold'),
         // The rows' own inset (`SelectableRow` menu rows), so the label starts where its rows start.
         paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
-        paddingTop: theme.space.s12,
-        paddingBottom: theme.space.s4,
+        paddingVertical: MENU_ROW_METRICS.sectionPaddingVerticalPx,
         color: theme.colors.text.secondary,
     },
     categoryHeader: {
@@ -481,8 +480,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
         paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
-        paddingTop: theme.space.s12,
-        paddingBottom: theme.space.s4,
+        paddingVertical: MENU_ROW_METRICS.sectionPaddingVerticalPx,
     },
     categoryHeaderTitle: {
         ...Typography.variant('meta', 'semiBold'),

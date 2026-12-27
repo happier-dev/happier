@@ -162,9 +162,6 @@ const SESSION_LIST_ORGANIZE_MENU_ITEM_ID = 'organize';
 const SESSION_LIST_NEW_SECTION_MENU_ITEM_ID = 'newSection';
 const SESSION_LIST_FILTER_MENU_ITEM_ID = 'filter';
 const SESSION_LIST_SETTINGS_MENU_ITEM_ID = 'settings';
-/** The View menu holds whole placement sentences (lab `clfilter:view`) at the menu's own type size. */
-const VIEW_MENU_OVERLAY_STYLE = { minWidth: 300 } as const;
-
 export const SessionListViewOptionsButton = React.memo(function SessionListViewOptionsButton(props: Readonly<{
     rowLayout: SessionRowLayout;
     placement?: 'top' | 'bottom' | 'left' | 'right';
@@ -316,8 +313,6 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
             showCategoryTitles={true}
             separateCategories
             matchTriggerWidth={false}
-            maxWidthCap={320}
-            overlayStyle={VIEW_MENU_OVERLAY_STYLE}
             popoverPortalWebTarget="body"
             placement={props.placement ?? 'bottom'}
             popoverAnchorAlign="end"
