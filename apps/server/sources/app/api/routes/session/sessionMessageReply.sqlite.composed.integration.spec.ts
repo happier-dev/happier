@@ -6,6 +6,9 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+import { registerSessionListingRoutes } from './registerSessionListingRoutes';
+import { registerSessionFollowRoutes } from './registerSessionFollowRoutes';
+import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -17,7 +20,7 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
-import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationResultV1Schema,
+import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationResultV1Schema, type SessionMessageReplyMutationResultV1,
     deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyProgressV1Schema, SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { enqueuePendingMessageByAuthenticatedMachine, updatePendingMessage, sendPendingDeliveryAsNew, deletePendingMessage, enqueuePendingMessage, discardPendingMessage,
     materializeNextPendingMessage, settlePendingInputAdmission, resolveAcceptedPendingDelivery, blockPendingDelivery } from '@/app/session/pending/pendingMessageService';
@@ -26,7 +29,9 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { buildTrustedHostSessionInputAdmissionV1, withSessionInputRequestV1, withSessionInputAuthorityV1, settleSessionInputRequestV1,
     withSessionInputRequest, withSessionInputAuthority, settleSessionInputRequestV2, deriveWorkflowSessionInputLocalIdV2,
     settleSessionMessageProvenanceV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
-    type SessionInputRequestV1, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+    type SessionInputRequestV1, type SessionInputEnqueueResultV1, SessionInputEnqueueResultV1Schema,
+    SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
 import { machinesRoutes } from '../machines/machinesRoutes';
@@ -853,15 +858,22 @@ describe('original Session input reply custody', () => {
             operationProtocolCapabilities,
             operationProtocolCapabilitiesRevision: 1 } });
         await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: target.id, data: 'encrypted' } });
-        const localId = randomUUID();
+        const localId = 'compact-command';
         const humanOrigin = { sessionId: source.id };
         const request: SessionInputRequestV1 = { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {},
             replyIntent: { mode: 'return', humanOrigin } };
-        const plainContent = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'the human question' },
+        const plainContent = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: '/compact' },
             meta: withSessionInputRequestV1({}, request) } };
         // Encryption is the host boundary: this server never opens the protected envelope.
         const content = encryptionMode === 'plain' ? plainContent : { t: 'encrypted' as const, c: 'encrypted-human-request' };
-        await withAuthenticatedTestApp(app => { registerSessionMessageRoutes(app); sessionPendingRoutes(app); machinesRoutes(app); }, async app => {
+        await withAuthenticatedTestApp(app => {
+            registerSessionMessageRoutes(app);
+            sessionPendingRoutes(app);
+            machinesRoutes(app);
+            registerSessionListingRoutes(app);
+            registerSessionFollowRoutes(app);
+            registerAccountEncryptionRoutes(app);
+        }, async app => {
             const headers = { 'x-test-user-id': account.id };
             const payload = { localId, content, targetMachineId: machine.id, reply: { mode: 'return', humanOrigin } };
             const url = `/v2/sessions/${target.id}/pending`;
@@ -910,30 +922,97 @@ describe('original Session input reply custody', () => {
             expect(await settlePendingInputAdmission({ ...settlement, decision: { ...settlement.decision,
                 validation: { reply: { mode: 'return', humanOrigin: { sessionId: target.id } } } } })).toMatchObject({ ok: false, error: 'conflict' });
             expect(await settlePendingInputAdmission(settlement)).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
-            const committed = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: target.id, localId } } });
-            for (const action of ['begin', 'complete'] as const) expect(await applySessionTurnMutation({ actorUserId: account.id,
-                authentication, mutation: { v: 1, sessionId: target.id, turnId: 'human-answer-turn', mutationId: randomUUID(), action,
-                    observedAt: Date.now(), transcriptAnchors: { userMessageSeqs: [committed.seq] } } })).toMatchObject({ ok: true });
-            await db.sessionPendingMessage.delete({ where: { id: original.id } });
+            const acceptedTurnId = encryptionMode === 'e2ee' ? 'human-answer-turn' : undefined;
+            if (acceptedTurnId) {
+                const committed = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: target.id, localId } } });
+                for (const action of ['begin', 'complete'] as const) expect(await applySessionTurnMutation({ actorUserId: account.id,
+                    authentication, mutation: { v: 1, sessionId: target.id, turnId: acceptedTurnId, mutationId: randomUUID(), action,
+                        observedAt: Date.now(), transcriptAnchors: { userMessageSeqs: [committed.seq] } } })).toMatchObject({ ok: true });
+                await db.sessionPendingMessage.delete({ where: { id: original.id } });
+            } else {
+                expect(await resolveAcceptedPendingDelivery({ actorUserId: account.id, sessionId: target.id, localId,
+                    publisherAuthority })).toMatchObject({ ok: true, didResolve: true });
+            }
             expect(await settlePendingInputAdmission({ ...settlement, decision: { ...settlement.decision,
                 validation: { reply: { mode: 'return', humanOrigin: { sessionId: target.id } } } } })).toMatchObject({ ok: false, error: 'conflict' });
             expect(await db.sessionMessage.count({ where: { sessionId: source.id } })).toBe(0);
-            const recovery = await app.inject({ method: 'GET', url: `/v2/machines/${machine.id}/session-message-replies/pending`, headers });
-            expect(recovery.json()).toMatchObject({ entries: [{ requestSessionId: target.id, requestLocalId: localId,
+            const recover = () => app.inject({ method: 'GET', url: `/v2/machines/${machine.id}/session-message-replies/pending`, headers });
+            expect((await recover()).json()).toMatchObject({ entries: [{ requestSessionId: target.id, requestLocalId: localId,
                 progress: { humanOrigin, outcome: { kind: 'terminal_no_result' } } }] });
             expect((await app.inject({ method: 'POST', url: `/v2/sessions/${target.id}/messages/by-local-id/${localId}/reply`, headers,
                 payload: { kind: 'release' } })).json()).toMatchObject({ ok: true, progress: { disposition: 'return_pending' } });
-            const returnedInputLocalId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: target.id, localId, acceptedTurnId: 'human-answer-turn' });
-            const acknowledge = () => inTx(tx => mutateSessionMessageReplyForMachineInTx(tx, { accountId: account.id,
+            const returnedInputLocalId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: target.id, localId, acceptedTurnId });
+            const acknowledge = (receipt = { requestSessionId: target.id, requestLocalId: localId, returnedInputLocalId }) =>
+                inTx(tx => mutateSessionMessageReplyForMachineInTx(tx, { accountId: account.id,
                 installationId: machine.installationId!, authentication, mutation: { v: 1, machineId: machine.id,
-                    requestSessionId: target.id, requestLocalId: localId, operation: { kind: 'returned', returnedInputLocalId } } }));
+                    requestSessionId: receipt.requestSessionId, requestLocalId: receipt.requestLocalId,
+                    operation: { kind: 'returned', returnedInputLocalId: receipt.returnedInputLocalId } } }));
             expect(await acknowledge()).toMatchObject({ ok: false, error: 'conflict' });
-            await db.sessionPendingMessage.create({ data: { sessionId: source.id, localId: returnedInputLocalId, position: 0,
-                content: encryptionMode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted', c: 'returned-information' },
-                requestedAction: { v: 1, kind: 'enqueue' },
-                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' } } });
+            await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: source.id, data: 'encrypted' } });
+            if (encryptionMode === 'plain') {
+                await db.session.update({ where: { id: source.id }, data: { active: true,
+                    lastActiveAt: new Date(), metadata: JSON.stringify({ machineId: machine.id }) } });
+                const laterLocalId = 'later-request';
+                expect((await app.inject({ method: 'POST', url, headers, payload: { ...payload, localId: laterLocalId,
+                    content: { t: 'plain', v: { ...plainContent.v, content: { type: 'text', text: 'Start a task' } } } } })).statusCode).toBe(200);
+                expect(await materializeNextPendingMessage({ actorUserId: account.id, sessionId: target.id, publisherAuthority,
+                    deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }))
+                    .toMatchObject({ didMaterialize: true, message: { localId: laterLocalId } });
+                expect((await app.inject({ method: 'POST', url: `${url}/${laterLocalId}/delivery/block`, headers, payload: {
+                    reason: 'provider_rejected_before_acceptance',
+                    runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                        code: 'provider_request_rejected', occurredAt: Date.now(),
+                        failureCause: { phase: 'turn_start', failureReason: 'unclassified_provider_error', providerErrorCode: -32000 } },
+                } })).json()).toMatchObject({ ok: true });
+                expect((await recover()).json()).toMatchObject({ entries: [
+                    { requestLocalId: localId, progress: { outcome: { kind: 'terminal_no_result' } } },
+                    { requestLocalId: laterLocalId, progress: { outcome: { kind: 'failed' } } },
+                ] });
+
+                const { recoverSessionMessageRepliesForMachine } = await vi.importActual<{
+                    recoverSessionMessageRepliesForMachine(input: Readonly<{ machineId: string; serverId: string;
+                        credentials: { token: string; encryption: null }; signal: AbortSignal; isCurrent: () => Promise<boolean>;
+                        machineAdmissionTransport: (request: unknown) => Promise<SessionInputEnqueueResultV1>;
+                        markReturned: (receipt: Parameters<typeof acknowledge>[0]) => Promise<SessionMessageReplyMutationResultV1>;
+                    }>): Promise<void>;
+                }>('../../../../../../cli/src/session/services/sessionMessageReply');
+                const { runWithServerHttpBaseUrl } = await vi.importActual<{
+                    runWithServerHttpBaseUrl<T>(origin: string, run: () => Promise<T>): Promise<T>;
+                }>('../../../../../../cli/src/api/client/serverHttpBaseUrl');
+                const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+                    const { pathname, search } = new URL(url);
+                    const response = await app.inject({ method: 'GET', url: pathname + search, headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return { status: response.statusCode, data: response.json() };
+                });
+                try {
+                    const drain = () => runWithServerHttpBaseUrl('http://return-recovery.test', () => recoverSessionMessageRepliesForMachine({
+                        machineId: machine.id, serverId: 'return-recovery', credentials: { token: 'fixture', encryption: null },
+                        signal: new AbortController().signal, isCurrent: async () => true,
+                        machineAdmissionTransport: async request => SessionInputEnqueueResultV1Schema.parse(await enqueuePendingMessageByAuthenticatedMachine({
+                            ...SessionPendingEnqueueByMachineRequestV1Schema.parse(request), accountId: account.id, sourceMachineId: machine.id,
+                        })),
+                        markReturned: acknowledge,
+                    }));
+                    await drain();
+                    await drain();
+                } finally {
+                    get.mockRestore();
+                }
+                expect(await db.sessionPendingMessage.findMany({ where: { sessionId: source.id }, select: { localId: true },
+                    orderBy: { localId: 'asc' } })).toEqual([
+                    returnedInputLocalId, deriveSessionMessageReplyReturnLocalIdV1({ sessionId: target.id, localId: laterLocalId }),
+                ].sort().map(id => ({ localId: id })));
+            } else {
+                const deliverReturn = () => enqueuePendingMessageByAuthenticatedMachine({ accountId: account.id,
+                    sourceMachineId: machine.id, targetMachineId: machine.id, sessionId: source.id, localId: returnedInputLocalId,
+                    content: { t: 'encrypted', c: 'returned-information' }, requestedAction: { v: 1, kind: 'enqueue' } });
+                expect(await deliverReturn()).toMatchObject({ status: 'accepted' });
+                expect(await acknowledge()).toMatchObject({ ok: true });
+                expect(await deliverReturn()).toMatchObject({ status: 'alreadyAccepted' });
+            }
             expect(await acknowledge()).toMatchObject({ ok: true, progress: { disposition: 'returned', humanOrigin, returnedInputLocalId } });
-            expect(await acknowledge()).toMatchObject({ ok: true });
+            expect((await recover()).json()).toMatchObject({ entries: [] });
             await db.session.update({ where: { id: source.id }, data: { archivedAt: new Date() } });
             expect((await app.inject({ method: 'GET', url: `/v2/sessions/${target.id}/messages/by-local-id/${localId}/reply`, headers })).json())
                 .toMatchObject({ status: 'unavailable' });
@@ -960,7 +1039,7 @@ describe('original Session input reply custody', () => {
         expect(await current()).toBe(true);
     });
 
-    it.each(['audience', 'mute'] as const)('finishes an admitted Discussion original after its %s policy changes', async change => {
+    it.each(['audience', 'mute', 'local command'] as const)('finishes an admitted Discussion original (%s)', async change => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const target = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: account.id,
@@ -995,7 +1074,8 @@ describe('original Session input reply custody', () => {
             const reply = { mode: 'return' as const, discussion };
             const request: SessionInputRequestV1 = { ...buildTrustedHostSessionInputAdmissionV1('agent').request,
                 discussionAddressing: discussion, replyIntent: { mode: 'return' } };
-            const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Discuss the question' },
+            const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text',
+                text: change === 'local command' ? '/compact' : 'Discuss the question' },
                 meta: withSessionInputRequestV1({}, request) } };
             return { request, input: { accountId: account.id, sourceMachineId: machine.id, targetMachineId: machine.id,
                 sessionId: target.id, localId: deriveDiscussionFollowInputLocalIdV1(discussion),
@@ -1023,14 +1103,32 @@ describe('original Session input reply custody', () => {
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: target.id, createdByAccountId: account.id,
                 accountId: outsider.id, accessLevel: 'view' } });
-        } else {
+        } else if (change === 'mute') {
             expect(await changeDeliveryMute({ accountId: account.id, receiver: { kind: 'session', sessionId: target.id },
                 scope: { kind: 'source', source: { kind: 'discussion', discussionId } }, operation: 'set', authentication }))
                 .toMatchObject({ ok: true });
         }
         expect(await settlePendingInputAdmission(settlement)).toMatchObject({ ok: true, result: { status: 'accepted', localId: input.localId } });
         expect(await db.sessionMessage.count({ where: { sessionId: target.id, localId: input.localId } })).toBe(1);
-        expect(await enqueuePendingMessageByAuthenticatedMachine(next.input)).toMatchObject({ status: 'rejected' });
+        if (change === 'local command') {
+            expect(await resolveAcceptedPendingDelivery({ actorUserId: account.id, sessionId: target.id, localId: input.localId,
+                publisherAuthority })).toMatchObject({ ok: true, didResolve: true });
+            const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: target.id, localId: input.localId });
+            const publishReturn = () => postDiscussionMessage({ authentication, actorAccountId: account.id, discussionId,
+                producer: { v: 1, kind: 'agent', sessionId: target.id },
+                replyReturn: { serverId: 'home', requestLocalId: input.localId }, terminalReturn: true,
+                request: { localId, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'No result' }] } },
+                    mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: input.reply.discussion.messageId } },
+            });
+            expect(await publishReturn()).toMatchObject({ ok: true, value: { message: { producerV1: {
+                replyReturn: { outcome: 'terminal_no_result' },
+            } } } });
+            expect((await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+                sessionId: target.id, localId: input.localId,
+            } } })).replyProgress).toMatchObject({ disposition: 'returned', returnedInputLocalId: localId });
+        } else {
+            expect(await enqueuePendingMessageByAuthenticatedMachine(next.input)).toMatchObject({ status: 'rejected' });
+        }
     });
 
     it('advertises the registered operation and treats an old input as having no reply obligation', async () => {

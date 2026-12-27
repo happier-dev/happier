@@ -644,6 +644,10 @@ export function sessionMessageReplyEnd(kind: Exclude<SessionMessageReplyOutcomeV
     return kind === 'failed' ? { kind } : { kind };
 }
 
+function isSessionReplyOutcomeWithoutTurn(outcome: SessionMessageReplyOutcomeV1 | undefined): boolean {
+    return outcome?.kind === 'failed' || outcome?.kind === 'cancelled' || outcome?.kind === 'terminal_no_result';
+}
+
 /** Only protected original custody can classify a Discussion publication as an informational return. */
 export async function readSessionInputDiscussionReplyReturnInTx(tx: Tx, params: Readonly<{
     accountId: string; sessionId: string; requestLocalId: string; acceptedTurnId?: string;
@@ -662,7 +666,7 @@ export async function readSessionInputDiscussionReplyReturnInTx(tx: Tx, params: 
     if (!progress?.discussion || (workflow ? !workflowReturn : progress.mode !== 'return' || params.workflow !== undefined)
         || progress.discussion.participantSessionId !== params.sessionId || progress.discussion.discussionId !== params.discussionId
         || progress.discussion.messageId !== params.parentMessageId || progress.acceptedTurnId !== params.acceptedTurnId
-        || !params.acceptedTurnId && (!progress.outcome || !['failed', 'cancelled'].includes(progress.outcome.kind))
+        || !params.acceptedTurnId && !isSessionReplyOutcomeWithoutTurn(progress.outcome)
         || !(workflowReturn ? ['observing', 'inline', 'returned'] : ['return_pending', 'returned']).includes(progress.disposition)
         || params.localId !== deriveSessionMessageReplyReturnLocalIdV1({ sessionId: params.sessionId,
             localId: params.requestLocalId, acceptedTurnId: params.acceptedTurnId })
@@ -1125,7 +1129,7 @@ async function acknowledgeReturnedInputInTx(tx: Tx, original: Original, returned
     const current = original.progress;
     const destinationSessionId = current?.humanOrigin?.sessionId ?? current?.sourceSession?.sourceSessionId;
     if (!destinationSessionId || current?.discussion || !current?.outcome || !['return_pending', 'returned'].includes(current.disposition)
-        || !current.acceptedTurnId && !['failed', 'cancelled'].includes(current.outcome.kind)) return { v: 1, ok: false, error: 'conflict' };
+        || !current.acceptedTurnId && !isSessionReplyOutcomeWithoutTurn(current.outcome)) return { v: 1, ok: false, error: 'conflict' };
     if (returnedInputLocalId !== deriveSessionMessageReplyReturnLocalIdV1({ sessionId: original.sessionId,
         localId: original.localId, acceptedTurnId: current.acceptedTurnId })
         || current.returnedInputLocalId && current.returnedInputLocalId !== returnedInputLocalId) return { v: 1, ok: false, error: 'conflict' };
