@@ -138,7 +138,7 @@ function message(seq: number, opened: boolean): DiscussionOpenedMessageV1 {
     };
 }
 
-function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastReadSeq = 0) {
+function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastReadSeq = 0, archivedAt: number | null = null) {
     const messageSeq = () => rows().at(-1)?.seq ?? 0;
     const readState = vi.fn<DiscussionRepositoryClient['readState']>(async (_discussionId, lastReadSeq) => ({
         kind: 'succeeded',
@@ -164,7 +164,7 @@ function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastRe
         setGrant: vi.fn<DiscussionRepositoryClient['setGrant']>(async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' })),
         removeGrant: vi.fn<DiscussionRepositoryClient['removeGrant']>(async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' })),
         list: vi.fn(async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [summary(messageSeq(), lastReadSeq)], nextCursor: null, incomplete: false } })) as never,
-        get: vi.fn(async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: summary(messageSeq(), lastReadSeq) } })) as never,
+        get: vi.fn(async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: { ...summary(messageSeq(), lastReadSeq), archivedAt } } })) as never,
         read: vi.fn(async (_discussionId: string, input?: { afterSeq?: number }) => {
             const all = rows();
             const page = input?.afterSeq === undefined ? all : all.filter((row) => row.seq > input.afterSeq!);
@@ -440,6 +440,40 @@ describe('DiscussionDetailsView visible read', () => {
         expect(network.mutateReaction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'discussion-a' }), 'message-1',
             { operation: 'remove', equalityToken: token('a') }, undefined);
         await vi.waitFor(() => expect(screen.findByTestId('session-discussion-reactions-message-1:pill:unicode:🚀')?.props['aria-pressed']).toBe(false));
+    });
+
+    it('shows both reactors from the phone message menu and offers Remove only in an active Discussion', async () => {
+        const reaction = { kind: 'unicode', emoji: '🚀' } as const;
+        const own = { actorId: 'viewer', equalityToken: 'A'.repeat(43), reaction };
+        const other = { actorId: 'alice', equalityToken: 'B'.repeat(42) + 'A', reaction };
+        const rows = () => [{ ...message(1, true), reactions: [own, other] }];
+        const archived = installNetwork(rows, 1, 123);
+        const openDetails = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            const menuId = 'session-discussion-message-menu-message-1';
+            await vi.waitFor(() => expect(screen.findByTestId(menuId)).not.toBeNull());
+            const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === menuId)!;
+            expect(menu.props.items.map((item: { id: string }) => item.id)).toContain('reactions');
+            await act(async () => { menu.props.onSelect('reactions'); });
+            expect(screen.findByTestId('session-discussion-reactors-message-1:actor:viewer')).not.toBeNull();
+            expect(screen.findByTestId('session-discussion-reactors-message-1:actor:alice')).not.toBeNull();
+        };
+        const archivedScreen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        await openDetails(archivedScreen);
+        const removeId = 'session-discussion-reactors-message-1:remove:unicode:🚀';
+        expect(archivedScreen.findByTestId(removeId)).toBeNull();
+        expect(archived.mutateReaction).not.toHaveBeenCalled();
+
+        await archivedScreen.unmount();
+        clearDiscussionRepositoryRegistryForTests();
+        const active = installNetwork(rows, 1);
+        active.mutateReaction.mockResolvedValue({ kind: 'succeeded', value: [other] });
+        const activeScreen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        await openDetails(activeScreen);
+        const remove = activeScreen.findByTestId(removeId);
+        expect(remove).not.toBeNull();
+        await act(async () => { remove!.props.onPress(); });
+        expect(active.mutateReaction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'discussion-a' }),
+            'message-1', { operation: 'remove', equalityToken: own.equalityToken }, undefined);
     });
 
     it('replies to a message only through its explicit Reply action, and the Replying-to line clears it', async () => {

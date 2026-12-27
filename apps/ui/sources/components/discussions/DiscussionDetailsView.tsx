@@ -2401,7 +2401,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
             {reactorsTab && reactionPills.length > 0 ? <DiscussionReactorList
                 testID={`session-discussion-reactors-${message.id}`} open anchorRef={reactorsAnchorRef} pills={reactionPills}
                 initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId} resolveAssetUri={resolveReactionAssetUri}
-                onToggle={pickReaction} onClose={() => setReactorsTab(null)} /> : null}
+                onToggle={reactable ? pickReaction : undefined} onClose={() => setReactorsTab(null)} /> : null}
             {decisionOpen && decisionSource ? <SaveMemoryDecisionSheet
                 seed={seedMemoryDecisionFromMessage(decisionSource, textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel))}
                 anchorRef={decisionAnchorRef} onClose={() => setDecisionOpen(false)}
