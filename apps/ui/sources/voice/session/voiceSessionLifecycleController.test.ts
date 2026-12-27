@@ -1684,10 +1684,13 @@ describe('createVoiceSessionLifecycleController', () => {
             const { z } = await import('zod/mini');
             const { localVoicePendingEnqueue, setLocalVoiceHttpResponder } = await import('@/voice/local/localVoiceEngine.testHarness');
             const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+            const { getFocusedSessionAddress, setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+            const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
             const { Modal } = await import('@/modal');
             const settings = state.getState().settings;
             const config = readLocalConversationVoiceSettings(settings.voice);
             state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+                ui: { ...settings.voice.ui, scopeDefault: 'session' },
                 providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: { ...config,
                     conversationMode: 'agent', agent: { ...config.agent, prewarmOnConnect: false },
                     tts: { ...config.tts, autoSpeakReplies: false } } } },
@@ -1706,6 +1709,8 @@ describe('createVoiceSessionLifecycleController', () => {
             const executor = createDefaultActionExecutor();
             const actionContext = { surface: 'ui' as const, serverId: localVoiceHomeId };
             const target = { serverId: localVoiceHomeId, sessionId: 's1' };
+            const previousFocus = getFocusedSessionAddress();
+            const previousLastFocus = useVoiceTargetStore.getState().lastFocusedSessionAddress;
             try {
                 // Create and bind through the ordinary executable Session owner.
                 // Its persisted identity, rather than a candidate pool, owns restart.
@@ -1722,6 +1727,9 @@ describe('createVoiceSessionLifecycleController', () => {
                 expect(carrierId).not.toBe(target.sessionId);
                 expect(await executor.execute('ui.voice_global.end', {
                     expectedAttempt: getVoiceSessionPresentedAttemptId(),
+                }, actionContext)).toMatchObject({ ok: true, result: { status: 'completed' } });
+                expect(await executor.execute('ui.voice_global.dismiss', {
+                    kind: 'ended', expectedAttempt: getVoiceSessionPresentedAttemptId(),
                 }, actionContext)).toMatchObject({ ok: true, result: { status: 'completed' } });
 
 
@@ -1777,9 +1785,16 @@ describe('createVoiceSessionLifecycleController', () => {
                 expect(before).toMatchObject(retained.map(({ localId, reason }) => ({ localId, reason })));
                 const captures = localVoiceSpeechOutputBoundary.fileRecording.start.mock.calls.length;
 
+                setFocusedSessionId(null);
+                useVoiceTargetStore.getState().setLastFocusedSessionAddress(null);
+                expect(await executor.execute('ui.voice_global.get', {}, actionContext))
+                    .toMatchObject({ ok: true, result: { voice: { canStart: false } } });
                 expect(await executor.execute('ui.voice_global.continue_conversation', {
                     conversationSessionAddress: binding.conversationSessionAddress, expectedAttempt: null,
-                }, actionContext)).toMatchObject({ ok: true, result: { status: 'completed' } });
+                }, actionContext)).toMatchObject({ ok: true, result: { status: 'completed', voice: {
+                    target: { kind: 'session', sessionAddress: target },
+                    conversationSessionAddress: binding.conversationSessionAddress,
+                } } });
                 expect(controller.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
                 expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(captures + 1);
                 expect(await sendVoiceSessionComposerText({ conversationSessionId: carrierId, text: 'Fresh question after held inputs',
@@ -1796,6 +1811,8 @@ describe('createVoiceSessionLifecycleController', () => {
             } finally {
                 setLocalVoiceHttpResponder(null);
                 await controller.dispose();
+                setFocusedSessionId(previousFocus?.sessionId ?? null, previousFocus?.serverId);
+                useVoiceTargetStore.getState().setLastFocusedSessionAddress(previousLastFocus);
                 unsubscribe();
                 setVoiceSessionLifecycleController(null);
                 confirm.mockRestore();

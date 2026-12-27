@@ -320,7 +320,9 @@ describe('VoiceHistoryScreen', () => {
       seq: 1, metadata: { ...createSessionFixture().metadata!, name: 'Saved caption',
         ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }) } });
     const row = await createVoiceHistoryListRowFixture(session, { credentials: account.credentials, mode: 'plain' });
-    const unopened = createSessionFixture({ ...session, id: 'leave-history-unopened' });
+    const unopened = createSessionFixture({ ...session, id: 'leave-history-unopened', metadata: {
+      ...session.metadata!, voiceConversationScopeV1: { v: 1, kind: 'session_root', sessionRootId: 'missing-coding-root' },
+    } });
     const unopenedRow = await createVoiceHistoryListRowFixture(unopened, { credentials: account.credentials, mode: 'plain' });
     const request = account.request.getMockImplementation()!;
     const bodyReads: string[] = [];
@@ -375,6 +377,11 @@ describe('VoiceHistoryScreen', () => {
         await route.rerender();
         expect(bodyReads).toEqual([`/v1/sessions/${session.id}/messages`]);
       } finally { await route.unmount(); }
+      await screen.pressByTestIdAsync(`voice-history-conversation-${unopened.id}-continue`);
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('voice-history-action-message')?.props.children)
+          .toBe(t('settingsVoice.history.conversationContinueFailed'));
+      });
     } finally { unregister(); installDisconnectedServerSocketBoundary(); }
   });
 

@@ -16,6 +16,7 @@ import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { Modal } from '@/modal';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t, usePreferredLanguage } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -358,8 +359,15 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   }, [executeAction, showOperationError]);
   const continueConversation = React.useCallback((address: Readonly<{ serverId: string; sessionId: string }>) => {
     setActionMessage(null);
-    void executeAction('ui.voice_global.continue_conversation', { conversationSessionAddress: address, expectedAttempt: null }).catch(error => {
-      showOperationError(error, t('settingsVoice.history.conversationContinueFailed'));
+    const showContinueFailure = (failure: unknown) => showOperationError(failure, resolveActionExecutionErrorMessage(
+      failure, t('settingsVoice.history.conversationContinueFailed'), { closedCodesOnly: true },
+    ));
+    const actionId = 'ui.voice_global.continue_conversation';
+    void executeAction(actionId, { conversationSessionAddress: address, expectedAttempt: null }).then(result => {
+      const outcome = VoiceConversationActionOutputSchemas[actionId].parse(result);
+      if (outcome.status === 'unavailable') showContinueFailure(outcome);
+    }).catch(error => {
+      showContinueFailure(error);
     });
   }, [executeAction, showOperationError]);
   const conversationRows = useVoiceConversationHistoryRows({ query: appliedQuery, onContinue: continueConversation, onOpen: openConversation });
