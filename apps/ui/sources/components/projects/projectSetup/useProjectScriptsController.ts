@@ -148,10 +148,9 @@ export function useProjectScriptsController(
   const [consent, setConsent] = React.useState<
     (ProjectSetupConsent & Readonly<{ scopeKey: string }>) | null
   >(null);
-  // The person's one update choice follows only the preparation it just admitted.
-  const [sharedUpdate, setSharedUpdate] = React.useState<Readonly<{
-    scopeKey: string; operationId: string; reviewedEffectDigest: string;
-    decision: Exclude<ProjectSharedSetupUpdateDecision, 'keep'>;
+  // The person's remember choice follows only the preparation it just admitted.
+  const [rememberChoice, setRememberChoice] = React.useState<Readonly<{
+    key: 'setup' | 'sharedSetupUpdate'; scopeKey: string; operationId: string; reviewedEffectDigest: string;
   }> | null>(null);
   const [reviewOpenScope, setReviewOpenScope] = React.useState<string | null>(null);
   // A held review opens the card; its decision, made here, on another device or on an approval, closes it
@@ -209,7 +208,7 @@ export function useProjectScriptsController(
         return entries.length === Object.keys(previous.values).length ? previous
           : { scopeKey, values: Object.fromEntries(entries) };
       });
-      setCreations(null); setPending(null); setFailure(null); setConsent(null); setSharedUpdate(null); setReviewOpenScope(null); setChoiceRequest(null); setRetained(null);
+      setCreations(null); setPending(null); setFailure(null); setConsent(null); setRememberChoice(null); setReviewOpenScope(null); setChoiceRequest(null); setRetained(null);
     });
     return () => { retirement?.dispose(); lifetime.abort(); runAborts.forEach(cancellation => cancellation.abort()); runAborts.clear(); };
   }, [binding, lifetime, runAborts, scopeKey]);
@@ -369,7 +368,7 @@ export function useProjectScriptsController(
           phase: 'setup',
           ...(skipForInvocation ? { skipForInvocation: true } : {}),
           ...(expectedEffectDigest ? { expectedEffectDigest } : {}),
-          // Only a held run can be remembered; before one exists, the answer counts for this run.
+          // Without This time, the native owner holds this exact review until it has Trust.
           ...(expectedEffectDigest && consentScope === 'thisTime' ? { consentScope } : {}),
         // Run in the review of exactly these commands is the person's one decision.
         }, expectedEffectDigest && consentScope ? { confirmed: true } : undefined).catch((error: unknown) => {
@@ -392,6 +391,9 @@ export function useProjectScriptsController(
       if ('operation' in result) {
         publishAcceptedOperation(binding, result.operation);
         setRetained({ scopeKey, address: { serverId: workspace.serverId, operationId: result.operation.operationId } });
+        if (expectedEffectDigest && consentScope === 'untilChanged' && !heldOperation) {
+          setRememberChoice({ key: 'setup', scopeKey, operationId: result.operation.operationId, reviewedEffectDigest: expectedEffectDigest });
+        }
       }
       onChanged();
       return result;
@@ -417,8 +419,8 @@ export function useProjectScriptsController(
       const operation = result.preparation.operation;
       publishAcceptedOperation(binding, operation);
       setRetained({ scopeKey, address: { serverId: workspace.serverId, operationId: operation.operationId } });
-      if (decision !== 'keep' && request.review.setupReview) setSharedUpdate({ scopeKey,
-        operationId: operation.operationId, reviewedEffectDigest: request.review.setupReview.reviewedEffectDigest, decision });
+      if (decision === 'untilChanged' && request.review.setupReview) setRememberChoice({ key: 'sharedSetupUpdate', scopeKey,
+        operationId: operation.operationId, reviewedEffectDigest: request.review.setupReview.reviewedEffectDigest });
     } else if (result.preparation.kind === 'pendingApproval') {
       // Released standalone review shapes cannot establish retained invocation custody.
       setFailure({ key: 'sharedSetupUpdate', code: 'project_setup_requester_review_unavailable' });
@@ -427,22 +429,22 @@ export function useProjectScriptsController(
   }, [binding, dispatch, execute, lifetime, onChanged, scopeKey, workspace]);
 
   React.useEffect(() => {
-    const choice = sharedUpdate?.scopeKey === scopeKey ? sharedUpdate : null;
+    const choice = rememberChoice?.scopeKey === scopeKey ? rememberChoice : null;
     if (!choice || !binding?.isCurrent() || lifetime.signal.aborted
       || retainedOperation?.snapshot.operationId !== choice.operationId) return;
     const operation = retainedOperation.snapshot;
     if (!operation.setupReview) {
-      if (operation.state === 'succeeded') setSharedUpdate(null);
+      if (operation.state === 'succeeded') setRememberChoice(null);
       else if (operation.state === 'failed' || operation.state === 'cancelled') {
-        setSharedUpdate(null);
-        setFailure({ key: 'sharedSetupUpdate', code: operation.error?.errorCode ?? 'cancelled' });
+        setRememberChoice(null);
+        setFailure({ key: choice.key, code: operation.error?.errorCode ?? 'cancelled' });
       }
       return;
     }
-    setSharedUpdate(null);
-    void dispatch('sharedSetupUpdate', async () => {
+    setRememberChoice(null);
+    void dispatch(choice.key, async () => {
       const result = await decideProjectSetupConsent({ scope: { serverId: binding.serverId, accountId: binding.accountId },
-        workspace, reviewedEffectDigest: choice.reviewedEffectDigest, decision: choice.decision,
+        workspace, reviewedEffectDigest: choice.reviewedEffectDigest, decision: 'untilChanged',
         operation: retainedOperation, signal: lifetime.signal, execute,
         onApprovalPending: registration => requestApprovalRef.current(registration) });
       if (result.kind === 'unavailable' || result.kind === 'changed') {
@@ -453,7 +455,7 @@ export function useProjectScriptsController(
       onChanged();
       return result;
     });
-  }, [binding, dispatch, execute, lifetime, onChanged, retainedOperation, scopeKey, sharedUpdate, workspace]);
+  }, [binding, dispatch, execute, lifetime, onChanged, rememberChoice, retainedOperation, scopeKey, workspace]);
 
   // Add to project file: one structured edit of the canonical document, one guarded write.
   const add = React.useCallback(
@@ -500,7 +502,8 @@ export function useProjectScriptsController(
     chooseForRun,
     prepare,
     decideSharedSetupUpdate,
-    sharedSetupUpdatePending: sharedUpdate?.scopeKey === scopeKey || Boolean(pendingKeys.sharedSetupUpdate),
+    sharedSetupUpdatePending: rememberChoice?.key === 'sharedSetupUpdate' && rememberChoice.scopeKey === scopeKey
+      || Boolean(pendingKeys.sharedSetupUpdate),
     pendingKeys,
     failure,
     consent: heldReview && heldOperation ? { ...heldReview, operation: heldOperation }

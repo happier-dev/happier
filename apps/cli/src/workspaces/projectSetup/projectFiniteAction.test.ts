@@ -1895,6 +1895,26 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
     });
 
+    it('holds a reviewed setup for remembered consent even when invocation approval is waived', async () => {
+        const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const inspected = await inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context, workspace: h.address, context: {} });
+        const expectedEffectDigest = inspected.setupReview?.reviewedEffectDigest;
+        if (!expectedEffectDigest) throw new Error('Expected the native setup preview');
+        h.waiveSetupApproval();
+        try {
+            const result = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', {
+                workspace: h.address, phase: 'setup', expectedEffectDigest,
+            }));
+            await expect.poll(() => h.spawned.length > 0 ? 'launched'
+                : h.operationRuntime.store.get(scope, result.operation.operationId)?.setupReview?.reviewedEffectDigest)
+                .toBe(expectedEffectDigest);
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
     it.each([false, true])('accepts an admitted held decision without rechecking present-user authority (skip=%s)', async skipForInvocation => {
         const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
         const scope = { accountId: 'owner', machineId: 'machine' };

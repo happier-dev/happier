@@ -176,14 +176,17 @@ describe('Project Scripts Setup controls', () => {
             expect(requests).toEqual([
                 { id: 'projects.setup.set', input: { projectRef, workspace, expectedRevision: 3,
                     intent: { kind: 'accept', sourceId: selection.sourceId, expectedSelection: selection } } },
-                { id: 'projects.prepare', input: { workspace, phase: 'setup', expectedEffectDigest: 'effect' } },
+                { id: 'projects.prepare', input: { workspace, phase: 'setup', expectedEffectDigest: 'effect',
+                    ...(decision === 'thisTime' ? { consentScope: decision } : {}) } },
             ]);
-            expect(hook.getCurrent().sharedSetupUpdatePending).toBe(true);
-            // Initial acceptance has no review yet. The existing owner push resumes the person's choice.
-            await act(async () => { actionOperationStore.mergeSnapshots({ serverId, snapshots: [held] }); });
-            await waitForHomeGovernance(() => expect(requests, JSON.stringify(hook.getCurrent().failure)).toHaveLength(3));
-            expect(requests[2]).toEqual({ id: 'projects.prepare', input: { workspace, phase: 'setup',
-                heldOperationId: initial.operationId, expectedEffectDigest: 'effect', consentScope: decision } });
+            if (decision === 'untilChanged') {
+                expect(hook.getCurrent().sharedSetupUpdatePending).toBe(true);
+                // The native owner holds the exact setup before the single saved choice is consumed.
+                await act(async () => { actionOperationStore.mergeSnapshots({ serverId, snapshots: [held] }); });
+                await waitForHomeGovernance(() => expect(requests, JSON.stringify(hook.getCurrent().failure)).toHaveLength(3));
+                expect(requests[2]).toEqual({ id: 'projects.prepare', input: { workspace, phase: 'setup',
+                    heldOperationId: initial.operationId, expectedEffectDigest: 'effect', consentScope: decision } });
+            }
             expect(hook.getCurrent().sharedSetupUpdatePending).toBe(false);
         } finally { await hook.unmount(); }
     });

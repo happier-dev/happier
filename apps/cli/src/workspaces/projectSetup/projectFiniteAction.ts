@@ -733,7 +733,11 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             return selected;
         };
         const preparation = (): Parameters<typeof prepareProjectSetup>[0] => ({ workspace: association.workspace, projectAssociation: association,
-            ...(removal?.requireRememberedConsent ? { requireRememberedConsent: true } : {}),
+            // An exact setup review without a one-time decision waits for remembered consent.
+            // Only the later decision addressing this held invocation can write Trust.
+            ...(removal?.requireRememberedConsent || request.actionId === 'projects.prepare' && request.input.phase === 'setup'
+                && request.input.expectedEffectDigest && request.input.consentScope === undefined
+                ? { requireRememberedConsent: true } : {}),
             ...(removal?.checkoutTeardownConsent ? { checkoutTeardownConsent: removal.checkoutTeardownConsent } : {}),
             ...(admittedTeardown ? { acceptedSetup: admittedTeardown.acceptedSetup,
                 admittedTeardownEnvironment: admittedTeardown.selectedEnvironment } : {}),

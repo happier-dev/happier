@@ -54,7 +54,7 @@ import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttp
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2,
-  ActionOperationGetV2RequestSchema, ActionOperationCancelV1RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
+  ActionOperationGetV2RequestSchema, ActionOperationCancelV1RequestSchema, ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 installDisconnectedServerSocketBoundary();
@@ -2240,6 +2240,33 @@ describe('ProjectScriptsBody setup row', () => {
     // Run in the review of the commands is the person's one decision; nothing asks again.
     expect(showModal.mock.calls.some(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toBe(false);
     await vi.waitFor(() => expect(textOf(screen, 'scripts.setup')).not.toContain('projects.scripts.setup.pending'));
+  });
+
+  it.each(['default', 'Ask'])('remembers an open standalone review after one decision (%s)', async (mode) => {
+    if (mode === 'Ask') shared.actionSettings = { 'projects.prepare': { approvalRequiredSurfaces: ['ui'] } };
+    const digest = 'a'.repeat(64);
+    const setupReview = createProjectSetupReviewFixture(['yarn install'], digest);
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
+      setupReadiness: { kind: 'unprepared', reviewedEffectDigest: digest }, setupReview };
+    const screen = await render('widget', 'scripts.setup');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup'); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('yarn install'));
+    const { startedAt: _startedAt, domainRef: { terminalId: _terminalId, ...domainRef }, ...setup } = setupOperation('running');
+    const accepted = { ...setup, domainRef, state: 'accepted' };
+    const held = { ...accepted, revision: 2, setupReview: {
+      kind: 'pendingApproval', code: 'project_setup_consent_required', ...setupReview,
+    } };
+    shared.responses['projects.prepare'] = { operation: accepted };
+    shared.operationRead.mockImplementation(async () => ({ kind: 'found', operation: shared.trustMutations.length
+      ? { ...accepted, revision: 3 } : held }));
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.review.scope:untilChanged'); });
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.review.run'); });
+    await vi.waitFor(() => expect(shared.calls.filter(call => call.actionId === 'projects.prepare')).toHaveLength(1));
+    await act(async () => { actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [ActionOperationSnapshotV1Schema.parse(held)] }); });
+    await vi.waitFor(() => expect(shared.trustMutations).toEqual([
+      expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({ reviewedEffectDigest: digest }) } }),
+    ]));
+    expect(showModal.mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(0);
   });
 
   it('says so on the Setup row when the computer refuses to start the setup', async () => {
