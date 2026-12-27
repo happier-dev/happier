@@ -609,6 +609,30 @@ describe('local service preview routes', () => {
                 expect(refused.send.mock.calls[0]?.[0]).toMatchObject({ reasonCode: 'session_not_authorized' });
                 revokeAtAdmissionReply = undefined;
             }
+            if (observation === 'refused') {
+                machineFindUnique.mockResolvedValue(facts);
+                const viewerPolicy = createReplyStub();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: { ...resource,
+                    initialPath: { pathname: '/viewer', search: '' }, policy: { allowedMethods: ['GET'], cookiePolicy: 'drop',
+                        compressionPolicy: 'identity', redirectPolicy: 'preserve_host_origin', maxRequestBodyBytes: 1024, maxResponseBodyBytes: 1024 } } }, viewerPolicy);
+                expect(viewerPolicy.statusCode).toBe(201);
+                expect(new URL((viewerPolicy.send.mock.calls[0]?.[0] as { accessUrl: string }).accessUrl).pathname).toBe('/viewer');
+                expect(runtimes.preview.resolvePreview(resource.previewId)).toEqual(resource);
+                const end = async (userId: string) => {
+                    const reply = createReplyStub();
+                    await getRouteHandler(app, 'DELETE', '/v1/local-services/preview/:previewId')({ userId, params: { previewId: resource.previewId } }, reply);
+                    return reply.statusCode;
+                };
+                expect(await end('viewer_1')).toBe(403);
+                expect(runtimes.preview.resolvePreview(resource.previewId)).toEqual(resource);
+                // The starter, and the owner of the computer it runs on, may each end it.
+                expect(await end('starter_1')).toBe(200);
+                expect(runtimes.preview.resolvePreview(resource.previewId)).toBeNull();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: resource }, createReplyStub());
+                expect(await end('user_1')).toBe(200);
+                expect(runtimes.preview.resolvePreview(resource.previewId)).toBeNull();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: resource }, createReplyStub());
+            }
             retire();
             await new Promise<void>((resolve) => setImmediate(resolve));
             expect(runtimes.preview.resolvePreview(resource.previewId)).toEqual(observation === 'retired' ? null : resource);
@@ -1785,6 +1809,30 @@ describe('local service preview routes', () => {
             await getRouteHandler(app, 'GET', '/*')({ params: { '*': '' }, headers: { host: HOST, cookie: cookieHeader } }, denied);
             expect(denied.statusCode).toBe(401);
         }
+    });
+
+    it('forwards a write only from the preview\'s own pages or a client that isn\'t a browser page', async () => {
+        const network = tunnelBoundary();
+        const { app, cookie } = fixture(network.openTunnel);
+        const send = async (method: 'GET' | 'POST', headers: Record<string, string>) => {
+            const before = network.writes.length;
+            const reply = createReplyStub();
+            await getRouteHandler(app, method, '/*')({ method, raw: { url: '/save' }, headers: { host: HOST, cookie, ...headers } }, reply);
+            return { status: reply.statusCode, forwarded: network.writes.length > before };
+        };
+        const other = 'https://preview-2.preview.usercontent.test';
+        for (const headers of [
+            { origin: other, 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'empty' },
+            { origin: 'null', 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'iframe' },
+            { origin: other },
+        ]) expect(await send('POST', headers)).toEqual({ status: 403, forwarded: false });
+        for (const headers of [
+            { origin: 'null', 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'iframe' },
+            { origin: other, 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'document' },
+            { origin: `https://${HOST}` },
+            {},
+        ]) expect(await send('POST', headers)).toMatchObject({ forwarded: true });
+        expect(await send('GET', { 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'empty' })).toMatchObject({ forwarded: true });
     });
 
     it('exchanges a fresh URL token once into a Secure HTTP-only host cookie and tokenless redirect', async () => {

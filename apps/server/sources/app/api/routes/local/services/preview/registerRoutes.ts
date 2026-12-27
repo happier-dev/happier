@@ -36,7 +36,7 @@ import { LINK_ENDED_NOTICE, renderPublicLinkNoticeHtml, wantsLinkNotice } from '
 import { readLocalServiceRequestTarget } from "@/app/local/services/preview/requestTarget";
 import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
 import { LOCAL_SERVICE_APPLICATION_HTTP_METHODS, registerLocalServiceHostRoutes } from '../hostRoutes';
-import { isLocalServiceUpgradeOriginAdmitted, localServiceHostRedirectLocation, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
+import { isLocalServiceHttpRequestOriginAdmitted, isLocalServiceUpgradeOriginAdmitted, localServiceHostRedirectLocation, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
 import { cooperativeProbeRefusalHeaders } from '@/app/local/services/preview/collectorBootstrap';
 import type {
     LocalServicePreviewRuntimeRegistrationInput,
@@ -429,7 +429,12 @@ async function isPreviewLifecycleAuthorized(
 ): Promise<boolean> {
     const userId = readString(request.userId);
     if (!userId) return false;
-    if (preview.serviceTarget) return Boolean(await readLocalServicePreviewAdmission({ accountId: userId, resource: preview }));
+    if (preview.serviceTarget) {
+        // People who may only view the Service open it; its starter and the computer's owner end it.
+        if (purpose === 'unregister' && options.resolvePreviewAccountId?.(preview.previewId) !== userId
+            && options.resolvePreviewCustodianAccountId?.(preview.previewId) !== userId) return false;
+        return Boolean(await readLocalServicePreviewAdmission({ accountId: userId, resource: preview }));
+    }
     if (preview.owner.kind === 'user' && preview.owner.id !== userId) return false;
     if (preview.owner.kind === 'session' && preview.owner.id !== preview.sessionId) return false;
     if (purpose === 'proxy' && preview.sessionId !== undefined) {
@@ -497,6 +502,10 @@ export async function handleLocalServicePreviewHttpRequest(
     });
     if (!access.ok) {
         sendPreviewRefusal(request, reply, 401, "preview_access_denied", access.reasonCode);
+        return undefined;
+    }
+    if (!isLocalServiceHttpRequestOriginAdmitted(request.method, request.headers)) {
+        sendPreviewRefusal(request, reply, 403, "preview_access_denied", "cross_origin_request");
         return undefined;
     }
 

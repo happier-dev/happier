@@ -1328,6 +1328,35 @@ describe("local service public exposure routes", () => {
         await expect(decodeBody(forwardedRequest?.body)).resolves.toBe(JSON.stringify({ name: "preview" }));
     });
 
+    it("refuses a write another preview sends with the viewer's cookie", async () => {
+        const mod = await loadPublicRoutesModule();
+        if (!mod?.registerLocalServicePublicRoutes) throw new Error("Public routes unavailable");
+        const app = createFakeRouteApp();
+        const proxyHttp = vi.fn(async () => ({ ok: true as const }));
+        mod.registerLocalServicePublicRoutes(app as never, {
+            ...publicRouteFixture(),
+            resolvePreview: vi.fn(() => preview),
+            createExposure: vi.fn(() => ({ ok: true as const, exposure })),
+            revokeExposure: vi.fn(),
+            validateAccess: vi.fn(() => ({ ok: true as const, preview })),
+            authorizeSessionAccess: allowSessionAccess(),
+            proxyHttp,
+        });
+        const post = async (headers: Record<string, string>) => {
+            const reply = createReplyStub();
+            await getRouteHandler(app, "POST", "/v1/local-services/public/:exposureId/*")({
+                raw: { url: "/v1/local-services/public/public_preview_1/api/save" },
+                params: { exposureId: "public_preview_1" }, query: {}, method: "POST",
+                headers: { host: "public-preview-1.preview.happier.test", cookie: "happier_public_token=cookie_token_1", ...headers },
+            }, reply);
+            return reply.statusCode;
+        };
+        expect(await post({ origin: "https://other.preview.happier.test", "sec-fetch-site": "same-site", "sec-fetch-dest": "empty" })).toBe(403);
+        expect(proxyHttp).not.toHaveBeenCalled();
+        await post({ origin: "null", "sec-fetch-site": "same-origin", "sec-fetch-dest": "document" });
+        expect(proxyHttp).toHaveBeenCalledTimes(1);
+    });
+
     it("forwards public OPTIONS preflight through the preview adapter after access validation", async () => {
         const mod = await loadPublicRoutesModule();
         expect(mod?.registerLocalServicePublicRoutes).toBeTypeOf("function");

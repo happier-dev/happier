@@ -15,12 +15,16 @@ export function createPreviewRelayDeliveryBoundary(input: Readonly<{
     env: NodeJS.ProcessEnv; machineId: string; custodianAccountId: string; installationId: string;
 }>) {
     const requests: string[] = [];
-    const machine = Object.assign(new EventEmitter(), {
+    // What the worker sends arrives on `incoming`; the Home's own `emit` goes out to the worker.
+    const incoming = new EventEmitter();
+    const machine = {
         id: 'relay_worker_socket', connected: true,
         data: { userId: input.custodianAccountId, clientType: 'machine-scoped',
             machineId: input.machineId, verifiedMachineInstallationId: input.installationId },
         rooms: new Set(getSocketRooms({ userId: input.custodianAccountId, clientType: 'machine-scoped', machineId: input.machineId })),
-    });
+        on: incoming.on.bind(incoming), once: incoming.once.bind(incoming), off: incoming.off.bind(incoming),
+        emit(event: string, envelope: PeerTcpTunnelRelayEnvelope) { io.to(machine.id).emit(event, envelope); },
+    };
     const reply = new TextEncoder().encode('HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 24\r\n\r\n<html>guest bytes</html>');
     const replied = new Set<string>();
     const io = Object.assign(new EventEmitter(), {
@@ -35,7 +39,7 @@ export function createPreviewRelayDeliveryBoundary(input: Readonly<{
                 const { tunnelId, substreamId } = decoded.header;
                 if (replied.has(substreamId)) return;
                 replied.add(substreamId);
-                setImmediate(() => machine.emit(event, {
+                setImmediate(() => incoming.emit(event, {
                     v: 2, scopeUserId: input.custodianAccountId,
                     sender: { kind: 'machine', machineId: input.machineId },
                     recipient: envelope.sender, encoding: 'binary_frame_v2',

@@ -26,7 +26,7 @@ import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewer
 import { resolveLocalServiceTemporaryPreviewTtlMs } from '@/app/local/services/public/policy';
 import { readLocalServicePublicStatus } from './status';
 import { LOCAL_SERVICE_APPLICATION_HTTP_METHODS } from '../hostRoutes';
-import { localServiceHostRedirectLocation, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
+import { isLocalServiceHttpRequestOriginAdmitted, localServiceHostRedirectLocation, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
 import { readLocalServicePublicClientKey } from "@/app/local/services/public/accessAuthorization";
 import {
     createPublicExposureObservabilityEmitter,
@@ -741,6 +741,10 @@ export async function handleLocalServicePublicHttpRequest(
     });
     if (!access.ok) {
         refuseGuest(request, reply, access.reasonCode === "exposure_not_found" ? 404 : 403, access.reasonCode);
+        return undefined;
+    }
+    if (!isLocalServiceHttpRequestOriginAdmitted(request.method, request.headers)) {
+        refuseGuest(request, reply, 403, "cross_origin_request");
         return undefined;
     }
 

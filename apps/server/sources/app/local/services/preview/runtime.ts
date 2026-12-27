@@ -221,7 +221,9 @@ export function createLocalServicePreviewRuntime(
         const previous = resources.get(parsed.data.previewId);
         const custodianAccountId = input.custodianAccountId ?? previous?.custodianAccountId ?? accountId;
         // Minting another viewer URL does not replace the registration observed by in-flight admissions.
-        const resource = previous && isDeepStrictEqual(previous.resource, parsed.data) ? previous.resource : parsed.data;
+        // Another person's opening gets its own link and path; the registration stays its owner's.
+        const openedByViewer = input.viewerAccountId !== undefined && input.viewerAccountId !== previous?.accountId;
+        const resource = previous && (openedByViewer || isDeepStrictEqual(previous.resource, parsed.data)) ? previous.resource : parsed.data;
         const nativeDirect: LocalServicePreviewNativeDirectDescriptorV1 | undefined = input.nativeDirectSupported
             ? { v: 1, kind: 'iroh_preview', previewId: resource.previewId, machineId: resource.machineId } : undefined;
         if (previous && (previous.accountId !== accountId
