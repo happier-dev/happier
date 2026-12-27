@@ -128,10 +128,9 @@ export function projectProviderCatalogForPicker(input: Readonly<{
           ...(withheldUpstreamModels.size > 0 ? { upstreamModels: [...withheldUpstreamModels.values()] } : {}),
         });
       }
-      // Explicit source browsing must retain the owner's typed refusal even
-      // when authorization removes every model from the selectable list.
+      // Exact Machine reads need the connection outcome even with no selectable rows.
       if (rows.length === 0 && !(input.sourceConnectionId === catalog.connectionId
-          && input.observationScope !== 'account' && !catalog.authorization.authorized)) return [];
+          && input.observationScope !== 'account')) return [];
       return [{
         connectionId: catalog.connectionId,
         providerName: catalog.providerName,

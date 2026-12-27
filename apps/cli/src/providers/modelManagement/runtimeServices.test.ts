@@ -1,4 +1,5 @@
-import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { applySessionProviderBindingMetadataV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { TeamCredentialShareRecordUnavailableError } from '@/providers/broker/teamCredentialShareAdmission';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
@@ -80,6 +81,8 @@ import { createRuntimeProviderConnectionServices } from '@/providers/connections
 import { setProviderConnectionGrant } from '@/providers/connections/service/grants';
 import { createRuntimeProviderServices } from '@/providers/probe/runtimeServices';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
+import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import type { ProviderModelSettingsMutationIntent } from '@/providers/connections';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
@@ -330,6 +333,87 @@ it('reconciles an admitted binding for a credentialless external connection on t
     })).resolves.toEqual({ status: 'current' });
   } finally { await fixture.cleanup(); }
 });
+
+it.each(['allowed', 'catalog-only'] as const)(
+  'reopens a saved Codex model after a successful empty custom catalog probe with policy %s', async manualModelPolicy => {
+    const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+    try {
+      await runtime.registry.acquireAgentCatalogEntry('codex');
+      const { lease, happyHomeDir, registry: { contributes: registry } } = runtime;
+      const machineId = 'machine-a';
+      const agentTargetKey = 'agent:happier.agent.codex/codex';
+      const baseUrl = 'https://custom.example/v1';
+      const connectionId = ProviderConnectionIdSchema.parse('pc_custom_reopen');
+      const modelId = 'saved-model';
+      const template = normalizeCustomProviderTemplateV1({ name: 'Custom Responses', protocol: 'openai-responses',
+        baseUrl, catalog: 'probe' });
+      const settings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+        v: 1, id: connectionId, role: 'named', displayName: 'Custom Responses', displayNameMode: 'custom',
+        source: { kind: 'custom', template: { ...template, catalog: { ...template.catalog, manualModelPolicy } } },
+        revision: 1, createdAt: 1, updatedAt: 1,
+      }] });
+      const addresses = ['93.184.216.34'];
+      const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: settings,
+        registry, dnsEvidenceByEndpointUrl: new Map([[baseUrl, addresses]]) });
+      if (resolved.status !== 'resolved') throw new Error(`Custom connection: ${resolved.status}`);
+      const snapshot = providerSnapshot(setProviderConnectionGrant({ settings, connectionId, machineId, scope: 'account',
+        enabled: true, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
+        endpointSetFingerprint: resolved.record.endpointSetFingerprint, now: 1 }));
+      const resolveAddresses = async () => addresses;
+      let modelIds = [modelId];
+      const services = createRuntimeProviderModelManagementServices({
+        machineId, happyHomeDir, registry, featureGate: { isEnabled: () => true },
+        teamCredentialShareAdmission: plainShareAdmission(), getAccountSettingsSnapshot: () => snapshot,
+        acquireRuntimeLease: async () => ({ ...lease, release: async () => undefined }), resolveAddresses,
+        client: createProviderProbeHttpClient({ resolveAddresses, transport: async request => {
+          expect(request.url).toBe(`${baseUrl}/models`);
+          return { status: 200, headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ object: 'list', data: modelIds.map(id => ({ id, object: 'model' })) })) };
+        } }),
+        modelSettingsMutation: async () => { throw new Error('Probe and reopen must not change model settings'); },
+      });
+      const selection = { v: 2, updatedAt: 1, ref: {
+        source: 'account_provider_connection', agentTargetKey, providerConnectionId: connectionId, modelId,
+      } } as const;
+      const admit = (savedSelection: NonNullable<ReturnType<typeof readPersistedProviderResumeState>['selection']>, reopensSession?: true) =>
+        createRuntimeProviderSpawnAuthorizationAttempt({ selection: savedSelection, reopensSession,
+          machineId, agentTargetKey, agentId: 'codex', lease, getAccountSettingsSnapshot: () => snapshot,
+          resolveAddresses, materializationBaseDir: happyHomeDir, sessionId: 'saved-codex-session',
+          readModelProjection: (request, signal) => services.projectModels(request, signal),
+        });
+
+      await expect(services.probe({ machineId, connectionId })).resolves.toMatchObject({ status: 'success', models: [{ id: modelId }] });
+      const first = await admit(selection);
+      if (!first.ok || !('materializeAfterHooks' in first.attempt)) throw new Error(JSON.stringify(first));
+      let saved: ReturnType<typeof readPersistedProviderResumeState>;
+      try {
+        const materialized = await first.attempt.materializeAfterHooks();
+        if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+        saved = readPersistedProviderResumeState(JSON.parse(JSON.stringify(applySessionProviderBindingMetadataV1({
+          modelSelectionIntentV2: selection,
+        }, materialized.sessionBindingMetadata))));
+      } finally { first.attempt.cleanupOnFailure(); }
+      if (!saved.selection) throw new Error('Expected the persisted Codex model selection');
+
+      modelIds = [];
+      await expect(services.probe({ machineId, connectionId }, 'manual_refresh')).resolves.toMatchObject({ status: 'success', models: [] });
+      await expect(services.projectModels({ machineId, agentTargetKey, sourceConnectionId: connectionId,
+        refreshPolicy: 'current_only', mode: 'management' })).resolves.toMatchObject({ status: 'success',
+        groups: [{ connectionId, authorization: { authorized: true }, catalogObserved: true, rows: [] }],
+      });
+      const reopened = await admit(saved.selection, true);
+      try {
+        if (manualModelPolicy === 'catalog-only') {
+          expect(reopened).toMatchObject({ ok: false, error: { code: 'provider_model_not_found', connectionId } });
+        } else {
+          expect(reopened).toMatchObject({ ok: true, attempt: { authorization: {
+            sessionBindingMetadata: { connectionId, model: { id: modelId } },
+          } } });
+        }
+      } finally { if (reopened.ok) reopened.attempt.cleanupOnFailure(); }
+    } finally { await runtime.dispose(); }
+  },
+);
 
 /** What the running Session was started with, before its Provider catalog became unreadable. */
 const runGatewayLaunchBinding = SessionProviderBindingMetadataV1Schema.parse({ v: 1,

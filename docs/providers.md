@@ -4680,6 +4680,11 @@ match. The closed launcher reads the exact saved source required by its
 selected model. Use matching 0.3 App and daemon builds for the combined
 projection.
 
+A successful empty catalog still identifies the saved Provider connection on
+the Machine. A reopened Session can use its saved model ID when both the
+connection and Agent allow unlisted models. A catalog-only connection reports
+the model as missing from the catalog.
+
 In 0.3 development, a managed guest can use its controller's Connected Account
 catalog when Home's exact enrollment names a controller under the same Account.
 This covers dedicated daemon users, guest processes, and opaque Machine presets
