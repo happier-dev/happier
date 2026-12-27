@@ -608,8 +608,80 @@ export function useProviderConnectionEditor(
         if (mutation.error?.connectionId) openSavedConnection(mutation.error.connectionId);
     }, [mutation.error, openSavedConnection]);
 
+    const canValidateDraft = React.useCallback(() => accountStillCurrent() && !endpointEditPending, [accountStillCurrent, endpointEditPending]);
+    const validateDraft = React.useCallback((reportErrors: boolean) => {
+        const previewCredential = managed ? null : authoringPreview?.credential ?? contribution?.credential ?? null;
+        const contributionSecretId = effectiveSecretId;
+        const manualModels = parseProviderManualModelInput(draft.manualModelsText);
+        let contextWindowTokens: number | undefined;
+        let template: ReturnType<typeof buildCustomProviderTemplate> | null = null;
+        if (props.contributionKey) {
+            if (managed ? !managedCanCreate : authoringPreview?.status !== 'resolved') return null;
+            if (previewCredential?.required && !contributionSecretId) {
+                if (reportErrors) {
+                    setLocalError('provider_secret_missing');
+                }
+                return null;
+            }
+        } else {
+            if (!draft.name.trim()) {
+                if (reportErrors) {
+                    setInvalidField('name');
+                    setLocalError('provider_connection_invalid');
+                    nameFieldRef.current?.focus();
+                }
+                return null;
+            }
+            if (!draft.advanced && !draft.baseUrl.trim()) {
+                if (reportErrors) {
+                    setInvalidField('baseUrl');
+                    setLocalError('provider_connection_invalid');
+                    baseUrlFieldRef.current?.focus();
+                }
+                return null;
+            }
+            if (manualModels.rejected.length > 0) {
+                if (reportErrors) {
+                    setManualModelsError(t('settingsProviders.models.invalidModelIds', {
+                        ids: manualModels.rejected.map(entry => entry.value).join(', '),
+                    }));
+                    manualModelsFieldRef.current?.focus();
+                }
+                return null;
+            }
+            if (!props.edit) {
+                const contextWindow = parseProviderModelContextWindow(draft.manualContextWindowText);
+                if (!contextWindow.success) {
+                    if (reportErrors) {
+                        setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
+                        contextWindowFieldRef.current?.focus();
+                    }
+                    return null;
+                }
+                contextWindowTokens = contextWindow.data;
+            }
+            try { template = buildCustomProviderTemplate(draft); }
+            catch {
+                if (reportErrors) {
+                    setLocalError('provider_connection_invalid');
+                }
+                return null;
+            }
+            if (draftRequiresApiKey && !contributionSecretId && !props.edit) {
+                if (reportErrors) {
+                    setInvalidField('apiKey');
+                    setLocalError('provider_secret_missing');
+                    apiKeyControlRef.current?.focus?.();
+                }
+                return null;
+            }
+        }
+        return { contributionSecretId, contextWindowTokens, manualModels, template };
+    }, [authoringPreview, contribution?.credential, draft, draftRequiresApiKey, effectiveSecretId, managed, managedCanCreate, props.contributionKey, props.edit]);
+    const canSave = React.useCallback(() => canValidateDraft() && validateDraft(false) !== null, [canValidateDraft, validateDraft]);
+
     const executeSave = React.useCallback(async (signal: AbortSignal): Promise<boolean> => {
-        if (!accountStillCurrent() || signal.aborted || endpointEditPending) return false;
+        if (!canValidateDraft() || signal.aborted) return false;
         probeGenerationRef.current += 1;
         pendingProbe.current?.abort();
         pendingProbe.current = null;
@@ -619,58 +691,9 @@ export function useProviderConnectionEditor(
         setManualModelsError(null);
         setContextWindowError(null);
         setInvalidField(null);
-        const previewCredential = managed ? null : authoringPreview?.credential ?? contribution?.credential ?? null;
-        const contributionSecretId = effectiveSecretId;
-        const manualModels = parseProviderManualModelInput(draft.manualModelsText);
-        let contextWindowTokens: number | undefined;
-        let template: ReturnType<typeof buildCustomProviderTemplate> | null = null;
-        if (props.contributionKey) {
-            if (managed ? !managedCanCreate : authoringPreview?.status !== 'resolved') return false;
-            if (previewCredential?.required && !contributionSecretId) {
-                setLocalError('provider_secret_missing');
-                return false;
-            }
-        } else {
-            if (!draft.name.trim()) {
-                setInvalidField('name');
-                setLocalError('provider_connection_invalid');
-                nameFieldRef.current?.focus();
-                return false;
-            }
-            if (!draft.advanced && !draft.baseUrl.trim()) {
-                setInvalidField('baseUrl');
-                setLocalError('provider_connection_invalid');
-                baseUrlFieldRef.current?.focus();
-                return false;
-            }
-            if (manualModels.rejected.length > 0) {
-                setManualModelsError(t('settingsProviders.models.invalidModelIds', {
-                    ids: manualModels.rejected.map(entry => entry.value).join(', '),
-                }));
-                manualModelsFieldRef.current?.focus();
-                return false;
-            }
-            if (!props.edit) {
-                const contextWindow = parseProviderModelContextWindow(draft.manualContextWindowText);
-                if (!contextWindow.success) {
-                    setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
-                    contextWindowFieldRef.current?.focus();
-                    return false;
-                }
-                contextWindowTokens = contextWindow.data;
-            }
-            try { template = buildCustomProviderTemplate(draft); }
-            catch {
-                setLocalError('provider_connection_invalid');
-                return false;
-            }
-            if (draftRequiresApiKey && !contributionSecretId && !props.edit) {
-                setInvalidField('apiKey');
-                setLocalError('provider_secret_missing');
-                apiKeyControlRef.current?.focus?.();
-                return false;
-            }
-        }
+        const validated = validateDraft(true);
+        if (!validated) return false;
+        const { contributionSecretId, contextWindowTokens, manualModels, template } = validated;
         try {
             if (props.edit) {
                 // The connection's own update owner: same identity, its bindings and manual models kept.
@@ -728,7 +751,7 @@ export function useProviderConnectionEditor(
             if (accountStillCurrent() && !signal.aborted) setLocalError('provider_connection_invalid');
         }
         return false;
-    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, endpointEditPending, machineId, managed, managedCanCreate, managedChoice, managedDeployment, mutation, openSavedConnection, props.contributionKey, props.edit]);
+    }, [accountStillCurrent, authoringPreview, canValidateDraft, connectionId, contributionDisplayName, contributionEndpointOverrides, draft.manualReasoningEffortLevels, draftRequiresApiKey, enableAfterSaving, machineId, managedChoice, managedDeployment, mutation, openSavedConnection, props.contributionKey, props.edit, validateDraft]);
     const save = React.useCallback((): Promise<boolean> => {
         if (!accountStillCurrent()) return Promise.resolve(false);
         if (saveOperation.current?.promise) return saveOperation.current.promise;
@@ -872,7 +895,7 @@ export function useProviderConnectionEditor(
         await save();
     }, [accountStillCurrent, mutation.retry, save]);
 
-    return { dirtyRef: isDirtyRef, discard: discardAuthoringDraft, save, render };
+    return { dirtyRef: isDirtyRef, discard: discardAuthoringDraft, canSave, save, render };
 
     function render() {
     // A custom endpoint is tested on one computer before it is saved; its editor keeps that scope.

@@ -272,18 +272,19 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
         router.replace(pendingHref as never);
     }, [dirty, layoutMode, pendingHref, router]);
 
+    const validateDraft = React.useCallback((candidate: Draft) => applyAcpBackendUpsertV1({
+        settings,
+        backend: candidate,
+        nowMs: candidate.updatedAt,
+        mode: isNew ? 'create' : 'upsert',
+    }), [isNew, settings]);
+    const canSave = React.useCallback(() => Boolean(settingsLoaded && authority && capturedScope
+        && isEditorCurrent() && validateDraft(effectiveDraft).ok),
+        [authority, capturedScope, effectiveDraft, isEditorCurrent, settingsLoaded, validateDraft]);
     const save = React.useCallback(async (onCreated = props.onCreated): Promise<boolean> => {
         if (!settingsLoaded || !authority || !capturedScope || !isEditorCurrent()) return false;
-        const candidate: Draft = {
-            ...effectiveDraft,
-            updatedAt: Date.now(),
-        };
-        const result = applyAcpBackendUpsertV1({
-            settings,
-            backend: candidate,
-            nowMs: candidate.updatedAt,
-            mode: isNew ? 'create' : 'upsert',
-        });
+        const candidate: Draft = { ...effectiveDraft, updatedAt: Date.now() };
+        const result = validateDraft(candidate);
         if (!result.ok) {
             const nextErrors = describeRefusal(result, candidate, identifiersFollowName);
             const identifiersAtFault = nextErrors.id !== undefined || nextErrors.name !== undefined;
@@ -327,7 +328,7 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
             else setPendingHref(createCustomAcpAgentSettingsRoute(saved.id));
         }
         return true;
-    }, [authority, capturedScope, draft, effectiveDraft, executeAction, identifiersFollowName, isEditorCurrent, isNew, props.onCreated, settings, settingsLoaded]);
+    }, [authority, capturedScope, draft, effectiveDraft, executeAction, identifiersFollowName, isEditorCurrent, isNew, props.onCreated, settingsLoaded, validateDraft]);
 
     const { onDiscard } = props;
     const leave = React.useCallback(() => {
@@ -377,7 +378,7 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
         ? [{ id: 'discard', title: t('settingsAgents.customAcp.discard'), onSelect: discardDraft }]
         : [{ id: 'delete', title: t('common.delete'), onSelect: remove }]), [discardDraft, isNew, remove]);
 
-    return { dirty, dirtyRef, discard, save, render };
+    return { dirty, dirtyRef, discard, canSave, save, render };
 
     function render() {
     if (!isNew && !existing) {

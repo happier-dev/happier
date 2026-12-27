@@ -264,11 +264,13 @@ function ProviderAddFrame({ customEditor, setupEditor, registerDismissGuard, onC
         if (customEditor.dirtyRef.current) customEditor.discard();
         if (setupEditor?.dirtyRef.current) setupEditor.discard();
     };
+    const dirtyEditor = customDirty === setupDirty ? undefined : customDirty ? customEditor : setupEditor;
     const { requestExit } = useAuthoringDraftExitGuard({
         isDirty: dirty,
         isDirtyRef: dirtyRef,
         onDiscard: discard,
-        onSave: customDirty === setupDirty ? undefined : customDirty ? customEditor.save : setupEditor?.save,
+        canSave: dirtyEditor?.canSave,
+        onSave: dirtyEditor?.save,
         onContinue: onClose,
         message: t('settingsProviders.authoring.unsavedDescription'),
     });

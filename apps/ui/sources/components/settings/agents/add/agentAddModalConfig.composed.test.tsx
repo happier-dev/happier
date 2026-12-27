@@ -113,7 +113,19 @@ it('keeps a command draft across modes and asks once on a dirty exit from Browse
     const opened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
     const screen = await renderSettingsView(React.createElement(opened.component, { ...opened.props, onClose: vi.fn() }));
     const commandId = 'settings.acpCatalog.backendEditor.command';
+    const titleId = 'settings.acpCatalog.backendEditor.title';
     await screen.pressByTestIdAsync('agents.add:mode:command');
+    await act(async () => screen.changeTextByTestId(titleId, 'Sample agent'));
+    let invalidDecision: Promise<unknown>;
+    await act(async () => { invalidDecision = Promise.resolve(opened.onDismissRequest?.('shared')); });
+    expect(Modal.alert).toHaveBeenCalledOnce();
+    expect(vi.mocked(Modal.alert).mock.calls[0]?.[2]?.map(button => button.style)).toEqual(['destructive', 'cancel']);
+    await act(async () => {
+        vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.style === 'cancel')?.onPress?.();
+    });
+    await expect(invalidDecision!).resolves.toBe(false);
+    expect(acpWrites()).toBe(0);
+    vi.mocked(Modal.alert).mockClear();
     await act(async () => screen.changeTextByTestId(commandId, 'sample-agent'));
     await screen.pressByTestIdAsync('agents.add:mode:browse');
     expect(Modal.alert).not.toHaveBeenCalled();
@@ -123,6 +135,7 @@ it('keeps a command draft across modes and asks once on a dirty exit from Browse
     let decision: Promise<unknown>;
     await act(async () => { decision = Promise.resolve(opened.onDismissRequest?.('shared')); });
     expect(Modal.alert).toHaveBeenCalledOnce();
+    expect(vi.mocked(Modal.alert).mock.calls[0]?.[2]?.map(button => button.style)).toContain('default');
     await act(async () => {
         vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.style === 'cancel')?.onPress?.();
     });

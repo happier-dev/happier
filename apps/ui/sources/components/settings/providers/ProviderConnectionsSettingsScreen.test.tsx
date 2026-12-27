@@ -1412,6 +1412,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
             await flushHookEffects();
         });
         expect(Modal.alert).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.map(button => button.style)).toEqual(['destructive', 'cancel']);
         await expect(requestDismiss()).resolves.toBe(false);
         expect(Modal.alert).toHaveBeenCalledTimes(1);
         const choose = (style: 'cancel' | 'destructive' | 'default') => vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]

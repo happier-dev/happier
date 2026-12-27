@@ -213,6 +213,7 @@ export function AgentAddModal(props: AgentAddModalProps & Readonly<{
     isDirty: command.dirty,
     isDirtyRef: command.dirtyRef,
     onDiscard: command.discard,
+    canSave: command.canSave,
     onSave: saveDraft,
     onContinue: onClose,
   });
