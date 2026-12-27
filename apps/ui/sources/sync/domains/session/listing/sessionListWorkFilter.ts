@@ -198,32 +198,35 @@ export function compileSessionListSpaceFilter(
     };
 }
 
-/** An absent Run window leaves coverage unknown. Only an advertised refusal makes a Home unsupported. */
+export type WorkflowRunHomeAnswer = 'ready' | 'loading' | 'offline' | 'error';
+
+/** A disabled or unsupported Run source answers with an empty relation. */
 export function resolveWorkflowRunHomeCoverage(input: Readonly<{
     selectedHomeServerIds: readonly string[];
     mountedHomeServerIds: readonly string[];
-    servedHomeServerId: string | null;
-    supportByServerId?: Readonly<Record<string, boolean | null>>;
+    answersByServerId: ReadonlyMap<string, WorkflowRunHomeAnswer>;
     runFactsUnavailable?: boolean;
 }>): Readonly<{
     coversSelection: boolean;
-    unavailableHomes: readonly Readonly<{ serverId: string; reason: 'not_selected' | 'unsupported' }>[];
+    loading: boolean;
+    unavailableHomes: readonly Readonly<{ serverId: string; reason: 'not_selected' | 'offline' | 'error' }>[];
 }> {
-    let coversSelection = true;
-    const unavailableHomes: Array<Readonly<{ serverId: string; reason: 'not_selected' | 'unsupported' }>> = [];
+    let coversSelection = !input.runFactsUnavailable;
+    let loading = false;
+    const unavailableHomes: Array<Readonly<{ serverId: string; reason: 'not_selected' | 'offline' | 'error' }>> = [];
     for (const serverId of input.selectedHomeServerIds) {
-        if (input.servedHomeServerId && areServerProfileIdentifiersEquivalent(serverId, input.servedHomeServerId)) {
-            if (input.runFactsUnavailable) coversSelection = false;
-            continue;
-        }
+        const answer = input.answersByServerId.get(serverId);
+        if (answer === 'ready') continue;
         coversSelection = false;
         if (!input.mountedHomeServerIds.some(home => areServerProfileIdentifiersEquivalent(home, serverId))) {
             unavailableHomes.push({ serverId, reason: 'not_selected' });
-        } else if (input.supportByServerId?.[serverId] === false) {
-            unavailableHomes.push({ serverId, reason: 'unsupported' });
+        } else if (answer === 'offline' || answer === 'error') {
+            unavailableHomes.push({ serverId, reason: answer });
+        } else if (answer === 'loading') {
+            loading = true;
         }
     }
-    return { coversSelection, unavailableHomes };
+    return { coversSelection, loading, unavailableHomes };
 }
 
 /** Run-native evidence shared by strict rules/preview; no list attention admission is a fact. */

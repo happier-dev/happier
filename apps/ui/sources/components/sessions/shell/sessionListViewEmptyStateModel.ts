@@ -181,8 +181,8 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
         const unsupported = input.presentation.unavailableHomes.some(home => home.reason === 'unsupported');
         return {
             mode: hasRows ? 'status' : 'empty',
-            titleKey: !hasRows && filtered ? 'sessionsList.queryNoMatchesLoadedTitle'
-                : recoverable ? 'sessionsList.querySomeHomesUnavailableTitle' : 'sessionsList.queryIncompleteTitle',
+            titleKey: recoverable ? 'sessionsList.querySomeHomesUnavailableTitle'
+                : !hasRows && filtered ? 'sessionsList.queryNoMatchesLoadedTitle' : 'sessionsList.queryIncompleteTitle',
             descriptionKey: recoverable ? 'sessionsList.querySomeHomesUnavailableDescription'
                 : unsupported ? 'sessionsList.queryHomesNeedUpdateDescription'
                     : input.presentation.unavailableHomes.length > 0 ? 'sessionsList.queryHomesNotSelectedDescription' : null,

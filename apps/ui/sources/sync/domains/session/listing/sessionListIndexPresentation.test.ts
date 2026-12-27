@@ -141,29 +141,23 @@ describe('resolveSessionListQueryPresentation', () => {
     };
 
     it.each([
-        { scenario: 'empty capable', phase: 'ready', support: true, served: true, expected: 'ready' },
-        { scenario: 'unreachable', phase: 'offline', support: null, served: false, expected: 'partial' },
-        { scenario: 'loading', phase: 'loading', support: null, served: false, expected: 'initial_loading' },
-        { scenario: 'explicitly incapable', phase: 'ready', support: false, served: false, expected: 'partial' },
-    ] as const)('uses only relevant, known Home capability for the update warning ($scenario)', ({ phase, support, served, expected }) => {
+        { phase: 'ready', answer: 'ready', expected: 'ready' },
+        { phase: 'offline', answer: 'offline', expected: 'partial' },
+        { phase: 'loading', answer: 'loading', expected: 'initial_loading' },
+    ] as const)('presents the selected Run source when it is $answer', ({ phase, answer, expected }) => {
         const home = 'home-a';
         const filter = createSessionListViewFilterDefaults({ homeServerIds: [home] });
         const coverage = resolveWorkflowRunHomeCoverage({
             selectedHomeServerIds: filter.homeServerIds,
             mountedHomeServerIds: [home, 'unrelated-home'],
-            servedHomeServerId: served ? home : null,
-            supportByServerId: { [home]: support, 'unrelated-home': false },
-            runFactsUnavailable: false,
+            answersByServerId: new Map([[home, answer], ['unrelated-home', 'error']]),
         });
-        expect(coverage.coversSelection).toBe(served);
+        expect(coverage.coversSelection).toBe(answer === 'ready');
         const presentation = presentationModule.resolveSessionListQueryPresentation({
             selectedServerIds: [home],
             statesByServerId: { [home]: queryState({ phase }) },
             coverageComplete: phase === 'ready',
             retainedRowCount: 0,
-            workflowRunWindow: served
-                ? { serverId: home, status: 'loaded', hasMore: false, loadingMore: false, loadMoreFailed: false }
-                : undefined,
             workflowRunCoverage: coverage,
         });
         expect(presentation.kind).toBe(expected);
@@ -172,8 +166,6 @@ describe('resolveSessionListQueryPresentation', () => {
             viewContext: { kind: 'global' }, includeInactive: true, hasHiddenInactiveSessions: false, libraryTab: 'active',
         });
         if (phase === 'offline') expect(model).toMatchObject({ mode: 'empty', action: 'retry' });
-        const updateWarning = model.mode !== 'none' && model.descriptionKey === 'sessionsList.queryHomesNeedUpdateDescription';
-        expect(updateWarning).toBe(support === false);
     });
 
     it('makes an empty loaded Runs-only window ready without waiting for Sessions', () => {
@@ -193,7 +185,7 @@ describe('resolveSessionListQueryPresentation', () => {
             statesByServerId: { 'home-a': queryState({ phase: 'error', failureReason: 'network' }) },
             coverageComplete: false,
             retainedRowCount: 0,
-            workflowRunCoverage: { coversSelection: false, unavailableHomes: [{ serverId: 'home-b', reason: 'unsupported' }] },
+            workflowRunCoverage: { coversSelection: true, unavailableHomes: [] },
         })).toEqual({ kind: 'error', retainedRows: false });
     });
 

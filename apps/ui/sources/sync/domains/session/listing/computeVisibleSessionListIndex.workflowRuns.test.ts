@@ -361,18 +361,18 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         });
         expect(visible?.filter(item => item.type === 'workflow_run').map(item => item.runId)).toEqual(['own']);
     });
-    it('keeps unserved Run coverage distinct from Home capability and a complete empty window', () => {
+    it('distinguishes unknown Run facts from an unreachable Home and an answered source', () => {
         const input = {
-            selectedHomeServerIds: ['home'], mountedHomeServerIds: ['home'], servedHomeServerId: null,
+            selectedHomeServerIds: ['home'], mountedHomeServerIds: ['home'],
+            answersByServerId: new Map([['home', 'ready']] as const),
         };
-        expect(resolveWorkflowRunHomeCoverage(input)).toEqual({ coversSelection: false, unavailableHomes: [] });
-        expect(resolveWorkflowRunHomeCoverage({ ...input, supportByServerId: { home: false } })).toEqual({
-            coversSelection: false, unavailableHomes: [{ serverId: 'home', reason: 'unsupported' }],
-        });
-        expect(resolveWorkflowRunHomeCoverage({ ...input, servedHomeServerId: 'home', runFactsUnavailable: true }))
-            .toEqual({ coversSelection: false, unavailableHomes: [] });
-        expect(resolveWorkflowRunHomeCoverage({ ...input, servedHomeServerId: 'home' }))
-            .toEqual({ coversSelection: true, unavailableHomes: [] });
+        expect(resolveWorkflowRunHomeCoverage({ ...input, runFactsUnavailable: true }))
+            .toEqual({ coversSelection: false, loading: false, unavailableHomes: [] });
+        expect(resolveWorkflowRunHomeCoverage({
+            ...input, answersByServerId: new Map([['home', 'offline']]),
+        })).toEqual({ coversSelection: false, loading: false, unavailableHomes: [{ serverId: 'home', reason: 'offline' }] });
+        expect(resolveWorkflowRunHomeCoverage(input))
+            .toEqual({ coversSelection: true, loading: false, unavailableHomes: [] });
     });
     it('uses an Under-filtered Run page as server-proved membership in the list projection', () => {
         const run = summary('descendant-origin', 'user');

@@ -465,7 +465,9 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         if (includesRuns && !resolveWorkflowRunHomeCoverage({
             selectedHomeServerIds: filter.homeServerIds,
             mountedHomeServerIds: homes.mountedServerIds,
-            servedHomeServerId: readsRuns ? homes.activeServerId : null,
+            answersByServerId: new Map(filter.homeServerIds.flatMap(serverId =>
+                readsRuns && homes.activeServerId && areServerProfileIdentifiersEquivalent(serverId, homes.activeServerId)
+                    ? [[serverId, 'ready'] as const] : [])),
         }).coversSelection) { complete = false; settled = false; }
         for (const home of queryHomes) {
             const addresses = states.membershipByServerId[home.serverId];

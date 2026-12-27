@@ -8,6 +8,7 @@ import { CollectionSessionsGroupingSchema } from '@happier-dev/protocol/account/
 import { useOpenUnscopedExternalSessionsBrowse } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { normalizeCredentialScopeServerId } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createWorkflowRunListRowRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
@@ -152,11 +153,19 @@ export function SessionsLibrary() {
     const router = useRouter();
     const navigateToSession = useNavigateToSession();
     const runWindow = pane.workflowRunWindow;
-    const runsById = React.useMemo(() => new Map(runWindow?.rows.map(run => [run.id, run])), [runWindow?.rows]);
-    const runHome = runWindow?.serverId;
-    const runScope = runWindow?.accountLifetime?.scope ?? null;
-    const runOf = React.useCallback((item: SessionListIndexItem) => item.type === 'workflow_run' && item.serverId === runHome
-        ? runsById.get(item.runId) : undefined, [runHome, runsById]);
+    const addressedRunWindows = pane.addressedWorkflowRunWindows;
+    const runsByHome = React.useMemo(() => {
+        const windows = new Map([...addressedRunWindows ?? []].map(([serverId, { lifetime, rows }]) =>
+            [serverId, { scope: lifetime.scope, rows: new Map(rows.map(run => [run.id, run])) }] as const));
+        if (runWindow?.accountLifetime) {
+            windows.set(normalizeCredentialScopeServerId(runWindow.serverId), {
+                scope: runWindow.accountLifetime.scope, rows: new Map(runWindow.rows.map(run => [run.id, run])),
+            });
+        }
+        return windows;
+    }, [addressedRunWindows, runWindow?.accountLifetime, runWindow?.rows, runWindow?.serverId]);
+    const runOf = React.useCallback((item: SessionListIndexItem) => item.type === 'workflow_run'
+        ? runsByHome.get(normalizeCredentialScopeServerId(item.serverId))?.rows.get(item.runId) : undefined, [runsByHome]);
     const runTitle = React.useCallback((item: SessionListIndexItem) => {
         const run = runOf(item);
         return formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run?.metadata), run?.summary?.state);
@@ -195,7 +204,7 @@ export function SessionsLibrary() {
             if (row.session) return <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} />;
             if (row.item.type === 'header') return <SessionsLibraryFolderGlyph />;
             if (row.item.type !== 'workflow_run') return null;
-            return <WorkflowRunRowMark serverId={row.item.serverId} scope={runScope}
+            return <WorkflowRunRowMark serverId={row.item.serverId} scope={runsByHome.get(normalizeCredentialScopeServerId(row.item.serverId))?.scope ?? null}
                 originSessionId={runOf(row.item)?.summary?.origin.originSessionId}
                 dataActive={active} size={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph} />;
         },
@@ -269,7 +278,7 @@ export function SessionsLibrary() {
                         readings={resourceReadings} /> : null })),
         ],
         };
-    }, [active, filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, resourceReadings, runOf, runScope, runTitle]);
+    }, [active, filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, resourceReadings, runOf, runsByHome, runTitle]);
     const foldBranches = React.useMemo(() => {
         const tree = model.tree;
         if (!tree) return undefined;

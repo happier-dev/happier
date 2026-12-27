@@ -61,6 +61,7 @@ import {
 import { useSessionListVirtualizedProjection } from './useSessionListVirtualizedProjection';
 import { resolveSessionSectionDraftAnchor, useSessionSectionDraft, type SessionSectionDraftController, type SessionSectionDraftParent } from '@/components/sessions/organization/useSessionSectionDraft';
 import { normalizeSessionListIdentityDisplay } from './SessionListIdentity';
+import { normalizeCredentialScopeServerId } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SessionItem } from './SessionItem';
 import type { WorkflowRunItemProps } from './row/WorkflowRunItemBody';
 import {
@@ -1064,12 +1065,14 @@ export function useSessionListViewStateFromPaneState(
             otherMatchesTitle: t('sessionsList.searchGroupOtherMatches'),
             resolveSessionRow: (serverId: string | null, sessionId: string) => readSessionListRowForServerId(sessionListRowsByServerId, serverId, sessionId),
             resolveRunOriginSession: (serverId: string, runId: string) => {
-                if (!draftScope || !areServerProfileIdentifiersEquivalent(serverId, draftScope.serverId)) return null;
-                const summary = renderPaneState.workflowRunWindow?.rows.find((row) => row.id === runId)?.summary;
+                const window = renderPaneState.addressedWorkflowRunWindows?.get(normalizeCredentialScopeServerId(serverId))
+                    ?? (areServerProfileIdentifiersEquivalent(serverId, renderPaneState.workflowRunWindow?.serverId)
+                        ? renderPaneState.workflowRunWindow : undefined);
+                const summary = window?.rows.find(row => row.id === runId)?.summary;
                 return resolveWorkflowRunParentSessionId(summary);
             },
         };
-    }, [activeContextualSearchTargets, draftScope, renderPaneState.workflowRunWindow?.rows, sessionListRowsByServerId]);
+    }, [activeContextualSearchTargets, renderPaneState.addressedWorkflowRunWindows, renderPaneState.workflowRunWindow, sessionListRowsByServerId]);
     const searchTrailingAccessory = React.useMemo(() => {
         const queryLength = searchQuery.trim().length;
         const transcriptLoading = memorySearch.isSearchingMemory
@@ -2403,15 +2406,17 @@ export function useSessionListViewStateFromPaneState(
         unscopedSelectionIsUnique,
     ]);
 
+    const addressedRunWindows = renderPaneState.addressedWorkflowRunWindows;
     const selectedWorkflowRunPathname = effectivePathname.startsWith('/workflows/runs/') ? effectivePathname : null;
     const renderWorkflowRunItem = React.useCallback((item: Extract<SessionListIndexItem, { type: 'workflow_run' }>) => (
         <SessionListViewportWorkflowRunItem rowViewport={rowViewport} nodeId={buildSessionListIndexNodeId(item)}
             runId={item.runId} serverId={item.serverId}
+            accountLifetime={addressedRunWindows?.get(normalizeCredentialScopeServerId(item.serverId))?.lifetime}
             density="minimal"
             selected={selectedWorkflowRunPathname !== null && selectedWorkflowRunPathname === `/workflows/runs/${encodeURIComponent(item.runId)}`}
             reportsDepth={item.reportsDepth} treeLevel={resolveSessionListTreeLevel(item)} statusWords={sessionListStatusWords === true}
             activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)} />
-    ), [rowViewport, selectedWorkflowRunPathname, sessionListActiveColorMode, sessionListStatusWords]);
+    ), [addressedRunWindows, rowViewport, selectedWorkflowRunPathname, sessionListActiveColorMode, sessionListStatusWords]);
 
     const pinnedBoards = usePinnedBoardRows(isSessionListKindSwitchAvailable(surfaceOwnership, filterController.fixedShow));
     const virtualizedProjection = useSessionListVirtualizedProjection({

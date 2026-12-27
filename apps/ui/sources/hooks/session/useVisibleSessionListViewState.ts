@@ -4,11 +4,11 @@ import { buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/s
 import { normalizeSessionListBackgroundWorkAttentionMode, type SessionListBackgroundWorkAttentionMode } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { SESSION_LIST_KINDS_V1, canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { useWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { useAddressedWorkflowRunWindows, useWorkflowRunWindow, type AddressedWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useWorkflowFolderAssignments } from '@/components/workflows/library/useWorkflowSections';
 import { areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
-import { resolveWorkflowRunHomeCoverage } from '@/sync/domains/session/listing/sessionListWorkFilter';
+import { resolveWorkflowRunHomeCoverage, type WorkflowRunHomeAnswer } from '@/sync/domains/session/listing/sessionListWorkFilter';
 
 import {
     type SessionListRowChanges,
@@ -64,14 +64,16 @@ import {
     type SessionListLayoutChoice,
 } from '@/sync/domains/session/listing/sessionListLayout';
 import { useSessionListLayoutChoice } from './sessionListLayoutIntent';
-import { useSessionListFeatureHomeSupportByServerId } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
+import { useSessionListFeatureHomeAvailabilityByServerId, useSessionListFeatureHomeSupportByServerId } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { areSessionListGroupOrderMapsEqual } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import { areSessionWorkspaceOrderMapsEqual } from '@/sync/domains/session/listing/sessionWorkspaceOrderStateV1';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { projectSessionListAcceptedProjects } from '@/sync/domains/session/listing/sessionListProjectProjection';
-import { readServerCredentialPresentationAccountId } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readServerCredentialPresentationAccountId, retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { useSessionListRecordingPrivacy } from './useSessionListRecordingPrivacy';
 
 type SessionListGroupOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
@@ -103,6 +105,8 @@ export type VisibleSessionListViewState = Readonly<{
     folderFeatureEnabledServerIds: ReadonlyArray<string>;
     query?: ReturnType<typeof useVisibleSessionListSourceState>['query'];
     workflowRunWindow?: WorkflowRunWindow;
+    addressedWorkflowRunWindows?: ReadonlyMap<string, AddressedWorkflowRunWindow>;
+    retryWorkflowRunHomes?: ReturnType<typeof useAddressedWorkflowRunWindows>['retryFailed'];
     workflowRunCoverage?: ReturnType<typeof resolveWorkflowRunHomeCoverage>;
 }>;
 
@@ -675,7 +679,9 @@ export function useVisibleSessionListViewState(
         return source.some(item => item.type === 'session'
             && !item.projectKey && areProfileIdentifiersEquivalent(item.serverId, activeAccountScope.serverId, resolveScopeId));
     }, [activeAccountScope, source, surfaceDataActive]);
-    const viewerBindings = useServerCredentialAccountScopeBindings(surfaceDataActive ? workFilter.homeServerIds : EMPTY_SERVER_IDS);
+    const credentialStates = useServerCredentialAccountScopeStates(surfaceDataActive ? workFilter.homeServerIds : EMPTY_SERVER_IDS);
+    const viewerBindings = React.useMemo(() => new Map([...credentialStates].flatMap(([serverId, state]) =>
+        state.binding ? [[serverId, state.binding] as const] : [])), [credentialStates]);
     const previousViewerAccountIdsRef = React.useRef<Map<string, string> | null>(null);
     const viewerAccountIdByServerId = React.useMemo(() => {
         const accountIds = new Map<string, string>();
@@ -706,10 +712,7 @@ export function useVisibleSessionListViewState(
         })());
         return filtered.length === 0 ? EMPTY_ATTENTION_SOURCE : filtered;
     }, [options.includeNeedsYouEverywhere, ordinarySourceIndex, surfaceDataActive, viewerBindings]);
-    const renderResolveScopeId = captureServerProfileScopeResolver();
-    const runServerId = activeAccountScope
-        ? renderResolveScopeId(activeAccountScope.serverId)
-        : null;
+    const runServerId = activeAccountScope ? normalizeCredentialScopeServerId(activeAccountScope.serverId) : null;
     const includesWorkflowRuns = canSessionListFilterIncludeRunsV1(workFilter)
         && options.spaceMembership?.membership.mode !== 'manual_only'
         && (!options.spaceMembership || canSessionListFilterIncludeRunsV1(options.spaceMembership.filter));
@@ -720,39 +723,89 @@ export function useVisibleSessionListViewState(
             && (!options.spaceMembership || canSessionListFilterIncludeRunsV1({ ...options.spaceMembership.filter, show: SESSION_LIST_KINDS_V1 }))
         : includesWorkflowRuns;
     const observesRunSupport = surfaceDataActive && options.corpusStorage !== 'archived' && discoversWorkflowRuns;
-    const runSupportByServerId = useSessionListFeatureHomeSupportByServerId(
-        'workflows', workFilter.homeServerIds, observesRunSupport,
-    );
-    const runSelectionId = runServerId === null ? undefined : workFilter.homeServerIds.find(serverId =>
-        areProfileIdentifiersEquivalent(serverId, runServerId, renderResolveScopeId));
+    const mountedHomes = React.useMemo(() => selection.allowedServerIds.length > 0 ? selection.allowedServerIds
+        : selection.activeServerId ? [selection.activeServerId] : EMPTY_SERVER_IDS, [selection.activeServerId, selection.allowedServerIds]);
+    const runHomes = React.useMemo(() => workFilter.homeServerIds.filter(serverId =>
+        mountedHomes.some(home => normalizeCredentialScopeServerId(home) === normalizeCredentialScopeServerId(serverId))),
+    [mountedHomes, workFilter.homeServerIds]);
+    const runAvailability = useSessionListFeatureHomeAvailabilityByServerId('workflows', runHomes, observesRunSupport);
+    const runSelectionId = runServerId === null ? undefined : runHomes.find(serverId =>
+        normalizeCredentialScopeServerId(serverId) === runServerId);
     const workflowRunsEnabled = observesRunSupport && runSelectionId !== undefined
-        && runSupportByServerId[runSelectionId] === true
-        && areProfileIdentifiersEquivalent(runServerId, selection.activeServerId, renderResolveScopeId);
+        && runAvailability[runSelectionId] === true
+        && runServerId === normalizeCredentialScopeServerId(selection.activeServerId);
     const workflowRunUnderSessionId = workFilter.underSessionId ?? options.spaceMembership?.filter.underSessionId;
-    const workflowWindow = useWorkflowRunWindow(workflowRunUnderSessionId ? `under:${workflowRunUnderSessionId}` : 'all', { enabled: workflowRunsEnabled });
-    const workflowRunWindow = workflowRunsEnabled && includesWorkflowRuns ? workflowWindow : undefined;
+    const windowId = workflowRunUnderSessionId ? `under:${workflowRunUnderSessionId}` as const : 'all';
+    const workflowWindow = useWorkflowRunWindow(windowId, { enabled: workflowRunsEnabled });
+    const lifetimes = React.useMemo(() => {
+        const next = new Set<ServerAccountScopeLifetime>();
+        if (observesRunSupport) for (const serverId of runHomes) {
+            if (serverId === runSelectionId || runAvailability[serverId] !== true) continue;
+            const binding = viewerBindings.get(normalizeCredentialScopeServerId(serverId));
+            if (binding?.isCurrent()) next.add(readServerAccountScopeOwnerLifetime(binding));
+        }
+        return [...next];
+    }, [observesRunSupport, runAvailability, runHomes, runSelectionId, viewerBindings]);
+    const { addressedWindows, retryFailed } = useAddressedWorkflowRunWindows(windowId, lifetimes);
+    const addressedWorkflowRunWindows = React.useMemo(() => addressedWindows.length > 0
+        ? new Map(addressedWindows.map(window => [normalizeCredentialScopeServerId(window.lifetime.scope.serverId), window]))
+        : undefined, [addressedWindows]);
+    const workflowRunWindow = workflowRunsEnabled && includesWorkflowRuns && !workflowWindow.unsupported ? workflowWindow : undefined;
+    const answersByServerId = React.useMemo(() => {
+        const answers = new Map<string, WorkflowRunHomeAnswer>();
+        if (!observesRunSupport || !includesWorkflowRuns) return answers;
+        for (const serverId of runHomes) {
+            const availability = runAvailability[serverId];
+            if (availability === false) { answers.set(serverId, 'ready'); continue; }
+            if (availability === 'offline' || availability === 'error') { answers.set(serverId, availability); continue; }
+            const scopeId = normalizeCredentialScopeServerId(serverId);
+            const addressedWindow = addressedWorkflowRunWindows?.get(scopeId);
+            const activeReader = serverId === runSelectionId && workflowRunsEnabled;
+            const status = activeReader ? workflowWindow.status : addressedWindow?.status;
+            if ((activeReader && workflowWindow.unsupported) || status === 'loaded' || status === 'unsupported') {
+                answers.set(serverId, 'ready');
+                continue;
+            }
+            if (status === 'failed') { answers.set(serverId, 'error'); continue; }
+            const credentialState = credentialStates.get(scopeId)?.resolution.kind;
+            answers.set(serverId, credentialState === 'signed_out' || credentialState === 'unavailable' ? 'error' : 'loading');
+        }
+        return answers;
+    }, [addressedWorkflowRunWindows, credentialStates, includesWorkflowRuns, observesRunSupport, runAvailability, runHomes, runSelectionId, workflowRunsEnabled, workflowWindow.status, workflowWindow.unsupported]);
+    const retryWorkflowRunHomes = React.useCallback(async () => {
+        for (const serverId of runHomes) {
+            if (runAvailability[serverId] === true
+                && credentialStates.get(normalizeCredentialScopeServerId(serverId))?.resolution.kind === 'unavailable') {
+                retryServerCredentialAccountScope(serverId);
+            }
+        }
+        const results = await Promise.all([
+            retryFailed(),
+            ...runHomes.filter(serverId => runAvailability[serverId] === 'offline' || runAvailability[serverId] === 'error')
+                .map(async serverId => { await retryServerFeaturesSnapshot({ serverId }); return undefined; }),
+        ]);
+        return results.find(result => result !== undefined);
+    }, [credentialStates, retryFailed, runAvailability, runHomes]);
     const resolveRunCoverage = (runFactsUnavailable: boolean) => {
         if (!observesRunSupport || !includesWorkflowRuns) return undefined;
-        const mountedHomes = selection.allowedServerIds.length > 0 ? selection.allowedServerIds
-            : selection.activeServerId ? [selection.activeServerId] : [];
         return resolveWorkflowRunHomeCoverage({
             selectedHomeServerIds: workFilter.homeServerIds,
             mountedHomeServerIds: mountedHomes,
-            servedHomeServerId: workflowRunsEnabled ? runServerId : null,
-            supportByServerId: runSupportByServerId,
-            runFactsUnavailable: runFactsUnavailable || workflowWindow.rows.some(row => row.summary === null),
+            answersByServerId,
+            runFactsUnavailable: runFactsUnavailable || workflowWindow.rows.some(row => row.summary === null)
+                || addressedWindows.some(window => window.rows.some(row => row.summary === null)),
         });
     };
     const previousWorkflowRunsRef = React.useRef<VisibleSessionListProjectionInputs['workflowRuns']>(EMPTY_WORKFLOW_RUNS);
     const workflowRuns = React.useMemo<VisibleSessionListProjectionInputs['workflowRuns']>(() => {
-        if (!workflowRunsEnabled || !runServerId || workflowWindow.rows.length === 0) {
-            previousWorkflowRunsRef.current = EMPTY_WORKFLOW_RUNS;
-            return EMPTY_WORKFLOW_RUNS;
-        }
-        const next = workflowWindow.rows.flatMap((row) => row.summary ? [{ serverId: runServerId, summary: row.summary }] : []);
-        if (next.length === 0) {
-            previousWorkflowRunsRef.current = EMPTY_WORKFLOW_RUNS;
-            return EMPTY_WORKFLOW_RUNS;
+        const next = addressedWindows.flatMap(({ lifetime, rows }) => {
+            const serverId = normalizeCredentialScopeServerId(lifetime.scope.serverId);
+            return rows.flatMap(row => row.summary ? [{ serverId, summary: row.summary }] : []);
+        });
+        if (workflowRunsEnabled && runServerId) {
+            for (const row of workflowWindow.rows) {
+                if (row.summary) next.push({ serverId: runServerId, summary: row.summary });
+            }
         }
         const previous = previousWorkflowRunsRef.current;
         if (
@@ -763,7 +816,7 @@ export function useVisibleSessionListViewState(
         }
         previousWorkflowRunsRef.current = next;
         return next;
-    }, [runServerId, workflowRunsEnabled, workflowWindow.rows]);
+    }, [addressedWindows, runServerId, workflowRunsEnabled, workflowWindow.rows]);
     const hideInactiveSessions = useSettingsSelector(React.useCallback(settings => (
         options.botsRoster === true || options.corpusStorage === 'archived' ? false
             : workFilter.includeInactive === undefined ? settings.hideInactiveSessions === true : !workFilter.includeInactive
@@ -999,8 +1052,8 @@ export function useVisibleSessionListViewState(
     const runSourceCoverage = resolveRunCoverage(false);
     const groupCoverage = (!workFilter.show.includes('sessions') || query.coverageComplete)
         && (!includesWorkflowRuns || options.corpusStorage === 'archived'
-            || (workflowRunWindow?.status === 'loaded' && !workflowRunWindow.hasMore
-                && !workflowRunWindow.loadingMore && runSourceCoverage?.coversSelection === true))
+            || (runSourceCoverage?.coversSelection === true && !workflowRunWindow?.hasMore
+                && !workflowRunWindow?.loadingMore && !addressedWindows.some(window => window.hasMore)))
         ? 'complete' as const : 'partial' as const;
 
     const recordingHiddenSessionKeys = useSessionListRecordingPrivacy(organizationListViewState, surfaceDataActive);
@@ -1175,7 +1228,7 @@ export function useVisibleSessionListViewState(
                     availableKinds: cachedProjection.availableKinds,
                 } } : undefined;
             const resolveScopeId = captureServerProfileScopeResolver();
-            const projection = !source && (!workflowRunWindow || workflowRunWindow.status === 'loading')
+            const projection = !source && workflowRuns.length === 0 && (!workflowRunWindow || workflowRunWindow.status === 'loading')
                 ? null : buildVisibleSessionListIndex({
                         ...inputs,
                         baseFolderSource,
@@ -1292,8 +1345,7 @@ export function useVisibleSessionListViewState(
     const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, availableKinds: discoveredKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
     const availableKinds = options.discoverAvailableKinds ? options.workKindOptions ?? discoveredKinds : undefined;
     const workflowRunCoverage = React.useMemo(() => resolveRunCoverage(runFactsUnavailable),
-        [includesWorkflowRuns, observesRunSupport, runServerId, runSupportByServerId, selection.activeServerId,
-            selection.allowedServerIds, workFilter.homeServerIds, workflowWindow.rows, workflowRunsEnabled, runFactsUnavailable]);
+        [addressedWindows, answersByServerId, includesWorkflowRuns, mountedHomes, observesRunSupport, runFactsUnavailable, workflowWindow.rows, workFilter.homeServerIds]);
     React.useEffect(() => {
         previousVisibleSessionListIndexRef.current = visibleSessionListIndex;
     }, [visibleSessionListIndex]);
@@ -1315,6 +1367,8 @@ export function useVisibleSessionListViewState(
         folderFeatureEnabledServerIds,
         query,
         workflowRunWindow,
+        addressedWorkflowRunWindows,
+        retryWorkflowRunHomes: workflowRunCoverage?.unavailableHomes.some(home => home.reason === 'offline' || home.reason === 'error') ? retryWorkflowRunHomes : undefined,
         workflowRunCoverage,
-    }), [availableKinds, baseFolderSource, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, visibleSessionListIndex, workflowRunWindow, workflowRunCoverage, workspaceRefs]);
+    }), [addressedWorkflowRunWindows, availableKinds, baseFolderSource, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, retryWorkflowRunHomes, visibleSessionListIndex, workflowRunWindow, workflowRunCoverage, workspaceRefs]);
 }

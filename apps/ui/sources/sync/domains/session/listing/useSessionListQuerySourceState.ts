@@ -238,11 +238,11 @@ type NormalizedQueryHome = Readonly<{
  * aggregate decision over the whole selection is never an admission gate: it would
  * let one loading, disabled or unsupported Home suppress a capable one.
  */
-export function useSessionListFeatureHomeSupportByServerId(
+export function useSessionListFeatureHomeAvailabilityByServerId(
     featureId: FeatureId,
     serverIds: readonly string[],
     enabled: boolean,
-): Readonly<Record<string, boolean | null>> {
+): Readonly<Record<string, boolean | null | 'offline' | 'error'>> {
     const normalizedServerIds = React.useMemo(
         () => [...new Set(serverIds.map((serverId) => serverId.trim()).filter(Boolean))],
         [serverIds],
@@ -252,18 +252,32 @@ export function useSessionListFeatureHomeSupportByServerId(
     });
     const localPolicySettings = useFeatureLocalPolicySettings();
     return React.useMemo(() => {
-        const supportByServerId: Record<string, boolean | null> = {};
+        const supportByServerId: Record<string, boolean | null | 'offline' | 'error'> = {};
         for (const serverId of normalizedServerIds) {
-            supportByServerId[serverId] = resolveSessionListFeatureHomeSupport(
+            const support = resolveSessionListFeatureHomeSupport(
                 featureId,
                 featureSnapshots,
                 serverId,
                 enabled,
                 localPolicySettings,
             );
+            const snapshot = featureSnapshots.snapshotsByServerId[serverId];
+            supportByServerId[serverId] = support === null && enabled && snapshot?.status === 'error'
+                ? snapshot.reason === 'response_status' || snapshot.reason === 'identity_conflict' ? 'error' : 'offline'
+                : support;
         }
         return supportByServerId;
     }, [enabled, featureId, featureSnapshots, localPolicySettings, normalizedServerIds]);
+}
+
+export function useSessionListFeatureHomeSupportByServerId(
+    featureId: FeatureId,
+    serverIds: readonly string[],
+    enabled: boolean,
+): Readonly<Record<string, boolean | null>> {
+    const availability = useSessionListFeatureHomeAvailabilityByServerId(featureId, serverIds, enabled);
+    return React.useMemo(() => Object.fromEntries(Object.entries(availability).map(([serverId, status]) =>
+        [serverId, typeof status === 'string' ? null : status])), [availability]);
 }
 
 export function useSessionListQueryHomeSupportByServerId(

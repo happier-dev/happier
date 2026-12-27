@@ -40,6 +40,8 @@ export type VisibleSessionListPaneState = Readonly<{
     query?: VisibleSessionListViewState['query'];
     queryPresentation?: SessionListQueryPresentation;
     workflowRunWindow?: VisibleSessionListViewState['workflowRunWindow'];
+    addressedWorkflowRunWindows?: VisibleSessionListViewState['addressedWorkflowRunWindows'];
+    retryWorkflowRunHomes?: VisibleSessionListViewState['retryWorkflowRunHomes'];
 }>;
 
 export type VisibleSessionListPaneStateOptions = Readonly<{
@@ -73,10 +75,10 @@ export type VisibleSessionListPaneStateOptions = Readonly<{
 
 /** Both Sessions presenters advance and recover their admitted sources here. */
 export function useSessionListPaneCommands(
-    pane: Pick<VisibleSessionListPaneState, 'query' | 'workflowRunWindow'>,
+    pane: Pick<VisibleSessionListPaneState, 'query' | 'workflowRunWindow' | 'retryWorkflowRunHomes'>,
     sessionsEnabled: boolean,
 ) {
-    const { query, workflowRunWindow: runs } = pane;
+    const { query, workflowRunWindow: runs, retryWorkflowRunHomes } = pane;
     const canContinueRuns = runs?.hasMore === true && !runs.loadingMore && !runs.loadMoreFailed;
     const loadNext = React.useCallback(async () => {
         const runsRead = canContinueRuns ? runs.loadMore() : undefined;
@@ -86,13 +88,16 @@ export function useSessionListPaneCommands(
         return await runsRead;
     }, [canContinueRuns, query, runs, sessionsEnabled]);
     const refresh = React.useCallback(async (failedOnly: boolean) => {
-        const runsRead = runs?.loadMoreFailed ? runs.loadMore()
-            : runs && (!sessionsEnabled || runs.status === 'failed') ? runs.retry() : undefined;
+        const runsRead = Promise.all([
+            retryWorkflowRunHomes?.(),
+            runs?.loadMoreFailed ? runs.loadMore()
+                : runs && (runs.status === 'failed' || !sessionsEnabled && !failedOnly) ? runs.retry() : undefined,
+        ]).then(results => results.find(result => result !== undefined));
         if (!sessionsEnabled) return await runsRead;
         if (query?.active) return await (failedOnly ? query.retry() : query.refresh()) ?? await runsRead;
         await sync.refreshSessions();
         return await runsRead;
-    }, [query, runs, sessionsEnabled]);
+    }, [query, retryWorkflowRunHomes, runs, sessionsEnabled]);
     return { loadNext, refresh, canContinue: canContinueRuns || (sessionsEnabled && query?.hasContinuation === true) };
 }
 
@@ -118,7 +123,7 @@ export function useVisibleSessionListPaneState(
     const { summary: ordinarySummary } = useVisibleSessionListSummaryState(
         storageFilter, options.sessionListSurfaceDataActive !== false && !options.queryOnly,
     );
-    const { visibleSessionListIndex, folderProjection, organizationListViewState, workspaceRefs, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunCoverage } = useVisibleSessionListViewState(storageFilter, {
+    const { visibleSessionListIndex, folderProjection, organizationListViewState, workspaceRefs, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunCoverage, addressedWorkflowRunWindows, retryWorkflowRunHomes } = useVisibleSessionListViewState(storageFilter, {
         layout: options.layout,
         conditionValueCountRequest: activeCountRequest,
         collapseContextKey: options.collapseContextKey,
@@ -146,7 +151,7 @@ export function useVisibleSessionListPaneState(
     );
     const settlingHomeServerId = useSettlingHomeServerId();
     const queryPresentation = React.useMemo<SessionListQueryPresentation | undefined>(() => {
-        if (query?.active === true || workflowRunWindow !== undefined || workflowRunCoverage?.coversSelection === false) {
+        if (query?.active === true || workflowRunWindow !== undefined || workflowRunCoverage !== undefined) {
             return resolveSessionListQueryPresentation({
                 selectedServerIds: (options.queryHomes ?? []).map((home) => home.serverId),
                 statesByServerId: query?.statesByServerId ?? {},
@@ -217,5 +222,7 @@ export function useVisibleSessionListPaneState(
         query,
         queryPresentation,
         workflowRunWindow,
-    }), [activeCountRequest, availableKinds, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, folderProjection, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, queryActive, queryPresentation, sessionTags, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow, workspaceRefs]);
+        addressedWorkflowRunWindows,
+        retryWorkflowRunHomes,
+    }), [activeCountRequest, addressedWorkflowRunWindows, availableKinds, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, folderProjection, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, queryActive, queryPresentation, retryWorkflowRunHomes, sessionTags, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow, workspaceRefs]);
 }

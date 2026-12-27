@@ -105,7 +105,8 @@ function resolveSettledSessionListQueryPresentation(input: Readonly<{
     }>;
 }>): ScopedQueryPresentation {
     const window = input.workflowRunWindow;
-    if (window?.status === 'failed' || window?.loadMoreFailed) {
+    const runCoverage = input.workflowRunCoverage;
+    if ((window?.status === 'failed' || window?.loadMoreFailed) && !runCoverage?.unavailableHomes.length) {
         // A Run failure must not hide an independently failed Session query.
         // Without the Run's producing Home we cannot attribute the combined failure.
         const queryFailures = input.sessionsEnabled === false ? [] : input.selectedServerIds.filter(serverId =>
@@ -113,7 +114,7 @@ function resolveSettledSessionListQueryPresentation(input: Readonly<{
         return { kind: 'error', retainedRows: input.retainedRowCount > 0,
             failedServerIds: window.serverId ? [window.serverId, ...queryFailures] : [] };
     }
-    if (window?.status === 'loading') {
+    if ((window?.status === 'loading' || runCoverage?.loading) && !runCoverage?.unavailableHomes.length) {
         return input.retainedRowCount > 0
             ? { kind: 'refreshing', retainedRows: true }
             : { kind: 'initial_loading' };
@@ -121,18 +122,17 @@ function resolveSettledSessionListQueryPresentation(input: Readonly<{
     const sessions = input.sessionsEnabled === false
         ? { kind: 'ready' as const, complete: true }
         : resolveSessionQueryPresentation(input);
-    if (sessions.kind === 'error' || sessions.kind === 'initial_loading' || sessions.kind === 'refreshing') {
-        return sessions.kind === 'initial_loading' && input.retainedRowCount > 0
-            ? { kind: 'refreshing', retainedRows: true }
-            : sessions;
-    }
-    const runCoverage = input.workflowRunCoverage;
     if (runCoverage && runCoverage.unavailableHomes.length > 0) {
         const unavailableHomes = sessions.kind === 'partial' ? [...sessions.unavailableHomes] : [];
         for (const home of runCoverage.unavailableHomes) {
             if (!unavailableHomes.some((entry) => areServerProfileIdentifiersEquivalent(entry.serverId, home.serverId))) unavailableHomes.push(home);
         }
         return { kind: 'partial', unavailableHomes };
+    }
+    if (sessions.kind === 'error' || sessions.kind === 'initial_loading' || sessions.kind === 'refreshing') {
+        return sessions.kind === 'initial_loading' && input.retainedRowCount > 0
+            ? { kind: 'refreshing', retainedRows: true }
+            : sessions;
     }
     if (window && sessions.kind === 'ready' && (window.hasMore || window.loadingMore)) {
         return { ...sessions, complete: false, hasMore: window.hasMore };
