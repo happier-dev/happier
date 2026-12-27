@@ -2293,6 +2293,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(ctx.signal ? { signal: ctx.signal } : {}),
       });
     } catch (error) {
+      const refusal = !ctx.signal?.aborted && parseActionExecuteFailure(error);
+      if (refusal) return refusal;
       // An ordinary transport observer may leave the durable request for
       // another authenticated surface. A Session-turn Action cannot: once
       // its admitted source lifetime ends, no originating tool invocation

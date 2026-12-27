@@ -217,7 +217,10 @@ export function createCliActionExecutorHarness(
             decision => executor.execute('approval.request.decide', { artifactId: args.artifactId, decision },
               resolveContext({ surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, signal },
                 'approval.request.decide'))));
-          return await Promise.race([pending, notification.then(() => pending)]);
+          return await Promise.race([pending, notification.then(result => {
+            if (result && !result.ok) throw createActionExecuteFailureError(result);
+            return pending;
+          })]);
         } catch (error) {
           observerLifetime.abort();
           throw error;

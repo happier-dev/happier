@@ -22,29 +22,26 @@ import { createCliActionApprovalPresenter } from './createCliActionApprovalPrese
 import { printActionCliSuccessWarning } from './commandPresentation';
 
 const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
-const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+const stderrTty = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
 const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
-const stdout = Object.getOwnPropertyDescriptor(process, 'stdout');
 const stderr = Object.getOwnPropertyDescriptor(process, 'stderr');
 
 function installInteractiveTerminal(input: PassThrough, output: PassThrough): void {
   Object.defineProperties(process, {
     stdin: { configurable: true, value: input },
-    stdout: { configurable: true, value: output },
+    stderr: { configurable: true, value: output },
   });
 }
 
 afterEach(() => {
-  if (stdinTty) Object.defineProperty(process.stdin, 'isTTY', stdinTty);
-  else Reflect.deleteProperty(process.stdin, 'isTTY');
-  if (stdoutTty) Object.defineProperty(process.stdout, 'isTTY', stdoutTty);
-  else Reflect.deleteProperty(process.stdout, 'isTTY');
   vi.restoreAllMocks();
   if (stdin) Object.defineProperty(process, 'stdin', stdin);
   else Reflect.deleteProperty(process, 'stdin');
-  if (stdout) Object.defineProperty(process, 'stdout', stdout);
-  else Reflect.deleteProperty(process, 'stdout');
   if (stderr) Object.defineProperty(process, 'stderr', stderr);
+  if (stdinTty) Object.defineProperty(process.stdin, 'isTTY', stdinTty);
+  else Reflect.deleteProperty(process.stdin, 'isTTY');
+  if (stderrTty) Object.defineProperty(process.stderr, 'isTTY', stderrTty);
+  else Reflect.deleteProperty(process.stderr, 'isTTY');
 });
 
 describe('CLI Action approval presenter', () => {
@@ -81,7 +78,6 @@ describe('CLI Action approval presenter', () => {
     const input = Object.assign(new PassThrough(), { isTTY: true });
     const output = Object.assign(new PassThrough(), { isTTY: true });
     installInteractiveTerminal(input, output);
-    Object.defineProperty(process, 'stderr', { configurable: true, value: output });
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const controller = new AbortController();
     try {
@@ -346,7 +342,7 @@ describe('CLI Action approval presenter', () => {
       value: false,
       configurable: true,
     });
-    Object.defineProperty(process.stdout, 'isTTY', {
+    Object.defineProperty(process.stderr, 'isTTY', {
       value: false,
       configurable: true,
     });

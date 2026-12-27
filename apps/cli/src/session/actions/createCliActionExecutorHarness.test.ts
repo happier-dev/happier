@@ -63,6 +63,8 @@ import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openPro
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { createCliActionApprovalPresenter } from '@/cli/actions/createCliActionApprovalPresenter';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { cleanupSessionResources, type SpawnResourceCleanupByKey } from '@/daemon/sessions/cleanupSessionResources';
 import { createSessionSecretRequestTargetResolver } from '@/daemon/sessions/sessionSecretRequests';
@@ -837,6 +839,63 @@ describe('createCliActionExecutorHarness', () => {
     });
     expect(settled).toEqual(caller === 'original' ? { ok: true, result }
       : { ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
+  });
+
+  it.each(['write refused', 'cancelled'] as const)('leaves the Ask open and releases the terminal observer when %s', async mode => {
+    const artifactId = 'local-blocking-approval';
+    const actionId = 'providers.models.refresh';
+    const input = { machineId: 'machine', connectionId: 'gateway', forceRefresh: true };
+    const refusal = { ok: false as const, errorCode: 'artifact_unavailable', error: 'approval write unavailable' };
+    const cancellation = { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+    const lifetime = new AbortController();
+    let request: ApprovalRequestV1 | ApprovalRequestV2 | undefined;
+    const commit = vi.fn(async () => refusal);
+    const effect = vi.fn(async () => ({ ok: true as const, result: { ok: true } }));
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+    const terminalInput = Object.assign(new PassThrough(), { isTTY: true });
+    const terminalOutput = Object.assign(new PassThrough(), { isTTY: true });
+    const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
+    const stderr = Object.getOwnPropertyDescriptor(process, 'stderr')!;
+    Object.defineProperties(process, {
+      stdin: { configurable: true, value: terminalInput },
+      stderr: { configurable: true, value: terminalOutput },
+    });
+    const prompted = new Promise<void>(resolve => {
+      terminalOutput.on('data', text => { if (String(text).includes('Approve this Action?')) resolve(); });
+    });
+    const present = createCliActionApprovalPresenter({ actionId, json: false, envelopeKind: 'actions_invoke' });
+    const harness = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://approval-home.example.test',
+      onApprovalRequested: present }, {
+      ...createUnavailableActionTransportDeps(),
+      approvalsCreate: async args => { request = args.request; return { artifactId }; },
+      approvalsGet: async () => request ?? null,
+      approvalsUpdate: commit,
+    });
+    const waiting = harness.executor.requestApprovalForAdmittedInvocation({ actionId, input, execute: effect,
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        actionRequestId: 'local-blocking-request', signal: lifetime.signal } });
+    let outcome: Awaited<typeof waiting> | undefined;
+    void waiting.then(value => { outcome = value; }, () => {});
+    try {
+      await vi.waitFor(() => expect(request?.status).toBe('open'));
+      let promptShown = false;
+      void prompted.then(() => { promptShown = true; });
+      await vi.waitFor(() => expect(promptShown).toBe(true));
+      terminalInput.write(mode === 'cancelled' ? '\u0003' : 'y\r');
+      expect(request?.status).toBe('open');
+      await vi.waitFor(() => expect(outcome).toMatchObject(mode === 'cancelled' ? cancellation : refusal));
+      expect(commit).toHaveBeenCalledTimes(mode === 'cancelled' ? 0 : 1);
+      expect(effect).not.toHaveBeenCalled();
+      expect(request?.status).toBe('open');
+      expect(wire.sockets.every(socket => !socket.connected && socket.listenerCount() === 0)).toBe(true);
+    } finally {
+      lifetime.abort();
+      await waiting.catch(() => undefined);
+      Object.defineProperties(process, { stdin, stderr });
+      terminalInput.destroy();
+      terminalOutput.destroy();
+    }
   });
 
   it('settles a waiting terminal when its Session secret target ends', async () => {
