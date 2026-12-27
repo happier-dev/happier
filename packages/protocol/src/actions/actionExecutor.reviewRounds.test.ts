@@ -689,6 +689,25 @@ describe('Review round preparation', () => {
       { surface: 'ui', serverId: 'home' })).resolves.toEqual({ ok: true, result: receipt });
   });
 
+  it('sends a detached New round to its Machine while Voice has another Session in focus', async () => {
+    const receipt = { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
+      reviewRound: { reviewId: 'detached-review', roundOrdinal: 2 } };
+    const executionRunAction = vi.fn<NonNullable<ActionExecutorDeps['executionRunAction']>>(async () => ({ ok: true, result: receipt }));
+    const executor = createActionExecutor({
+      resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+      executionRunCheckProtocolV2: async (_sessionId, request) => ({ ok: true, exactMachineId: request.targetMachineId }),
+      executionRunAction,
+    });
+    const result = await executor.execute('execution.run.action',
+      { sessionId: null, runId: 'previous-run', actionId: 'review.new_round', input: { fresh: true } },
+      { surface: 'voice', serverId: 'home', defaultSessionId: 'focused-session', executionRunTargetMachineId: 'review-machine' });
+    expect(result).toEqual({ ok: true, result: receipt });
+    expect(executionRunAction.mock.calls).toEqual([[
+      null, { runId: 'previous-run', actionId: 'review.new_round', input: { fresh: true } },
+      expect.objectContaining({ targetMachineId: 'review-machine' }),
+    ]]);
+  });
+
   it("sends the person's own choice about paid work with a new round, where the Review runs may not know it", async () => {
     const consents: unknown[] = [];
     const executor = createActionExecutor({

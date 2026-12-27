@@ -19,7 +19,7 @@ import type { ActionExecuteFailure } from './types.js';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { type DelegateStartInputSchema, ExecutionRunActionInputSchema, ExecutionRunStartActionRequestSchema, ExecutionRunStartInputSchema } from '../specs/executionRuns.js';
-import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, resolveSessionControlTarget, resolveSessionIdFromInput } from './sessionScope.js';
+import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, resolveSessionControlTarget } from './sessionScope.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { SavedSecretReferenceV1Schema, SecretReferenceOverlayV1Schema, type AdmittedPresetSecretBindingsV1,
   type SavedSecretReferenceV1 } from '../../profiles/secretReferenceOverlayV1.js';
@@ -287,7 +287,7 @@ export function projectReviewNewRoundRunInvocationV1(actionId: string, input: un
   if (!isReviewNewRoundRunActionV1(actionId, readRecord(input).actionId)) return null;
   const native = ExecutionRunActionInputSchema.safeParse(input);
   if (!native.success) return null;
-  const sessionId = resolveSessionIdFromInput(native.data, context);
+  const sessionId = resolveExecutionRunScope(native.data, context);
   return { actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
     input: { ...readRecord(native.data.input), runId: native.data.runId,
       ...(sessionId ? { sessionId } : { target: { kind: 'detached' } }) } };
