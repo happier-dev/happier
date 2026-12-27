@@ -109,7 +109,8 @@ async function starterHome(serverUrl: string, catalogResponse?: Promise<Response
   }, 'updated', { settings, handleRequest: async path => {
     if (path !== '/starters.json') return null;
     onRead?.();
-    return catalogResponse ?? Response.json(catalog);
+    // Each request gets its own body: a search may ask again after the held answer was read once.
+    return (await catalogResponse)?.clone() ?? Response.json(catalog);
   } });
 }
 
