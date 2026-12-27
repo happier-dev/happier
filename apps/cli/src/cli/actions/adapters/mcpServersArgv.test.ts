@@ -336,6 +336,7 @@ describe('MCP compiled CLI sign-in journey', () => {
     { name: 'canonical JSON app removal with JSON output', argv: ['mcp', 'servers', 'sign-in', '--input-json={"serverId":"server-id","client":null}', '--json'], switched: false },
     { name: 'canonical JSON with a friendly server-name overlay', argv: ['mcp', 'servers', 'sign-in', '--input-json={"client":null}', 'linear', '--no-open'], switched: false },
     { name: 'canonical JSON sign-out on its specified Machine', argv: ['mcp', 'servers', 'sign-out', '--input-json', JSON.stringify({ machineId: 'selected-machine', account: { service, accountId: 'server-id' }, cleanupGroupReferences: true })], switched: false },
+    { name: 'sign-out combines a friendly server name and canonical Machine', argv: ['mcp', 'servers', 'sign-out', 'linear', '--input-json', '{"machineId":"selected-machine"}'], switched: false },
   ])('resolves through the catalog Action and preserves the captured Account: $name', async ({ argv, switched }) => {
     const commands: unknown[] = [];
     const signOut = argv[2] === 'sign-out';

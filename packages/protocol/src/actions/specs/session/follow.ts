@@ -78,11 +78,12 @@ function createSessionFollowActionSpecs() {
       commands: [{ path: ['follow', 'preferences', 'set'], visibility: 'canonical' }],
       inputSchema: SessionFollowPreferencesCliInputSchema,
       bindInput: (value) => {
-        const input = SessionFollowPreferencesCliInputSchema.parse(value);
-        return { defaultRules: { assigned: input.assigned === 'on', direct: input.direct === 'on', team: input.team === 'on', group: input.group === 'on' },
-          ...(input.managerPolicy ? { managerPolicy: input.managerPolicy } : {}),
-          ...(input.runReportPolicy ? { runReportPolicy: input.runReportPolicy } : {}),
-          ...(input.discussionReceivePolicy ? { discussionReceivePolicy: input.discussionReceivePolicy } : {}) };
+        const { assigned, direct, team, group, ...policies } = value as Partial<z.infer<typeof SessionFollowPreferencesCliInputSchema>>;
+        const rules = { assigned, direct, team, group };
+        const defaultRules = Object.fromEntries(Object.entries(rules)
+          .filter(([, state]) => state !== undefined)
+          .map(([key, state]) => [key, state === 'on']));
+        return { ...policies, defaultRules: Object.keys(defaultRules).length === 0 ? undefined : defaultRules };
       },
     },
     placements: [],

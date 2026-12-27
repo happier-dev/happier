@@ -350,10 +350,15 @@ export async function tryHandleMcpServerCliCommand(params: Readonly<{
       return true;
     }
     const current = captured!;
+    const canonicalMachineId = parsed.canonicalBase?.machineId;
     const machineId = await resolveCurrentAccountAdministrationMachine({ token: current.params.credentials.token,
-      serverHttpBaseUrl: current.homeUrl, requestedMachineId: preferredMachineId ?? undefined, signal: params.signal });
+      serverHttpBaseUrl: current.homeUrl,
+      requestedMachineId: preferredMachineId ?? (typeof canonicalMachineId === 'string' ? canonicalMachineId : undefined),
+      signal: params.signal });
     if (!machineId) throw Object.assign(new Error('No machine is online'), { code: 'no_machine_online' });
-    await runCompiledActionCliCommand({ command, argv: composeArgv(machineId), signal: params.signal, deps });
+    await runCompiledActionCliCommand({ command,
+      argv: composeArgv(canonicalMachineId !== undefined && !preferredMachineId ? undefined : machineId),
+      signal: params.signal, deps });
     return true;
   }
   await runCompiledActionCliCommand({ command, argv: composeArgv(preferredMachineId ?? undefined), signal: params.signal, deps,

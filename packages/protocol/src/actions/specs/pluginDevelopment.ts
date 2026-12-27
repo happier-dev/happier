@@ -1,6 +1,7 @@
 import { PLUGIN_DEVELOPMENT_INPUT_FIELDS } from './pluginDevelopmentInputHints.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
 import { phrase } from './approvalPhrase.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PluginUpdatePolicyV1Schema } from '../../marketplace/pluginUpdatePolicyV1.js';
 import { PluginGitCommitV1Schema, PluginGitInstallSourceSchema, PluginGitSourceV1Schema } from '../../plugins/sourceSpecV1.js';
@@ -536,12 +537,13 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
         bindInput: (value: unknown, context: ActionCliBindContext) => {
           const input = PluginInstallCliInputSchema.parse(value);
           if (context.commandPath?.[1] === 'update') {
-            if (!input.pluginId || input.path !== undefined || input.sourceId !== undefined || input.version !== undefined
+            if (input.path !== undefined || input.sourceId !== undefined || input.version !== undefined
               || input.packageName !== undefined || input.kind !== undefined || input.dev !== undefined || input.dryRun !== undefined
               || input.force !== undefined || input.selector !== undefined || input.integrity !== undefined || input.sdkRegistryOrigin !== undefined) {
               throw new Error('Plugin updates accept an installed plugin id and optional Machine selection.');
             }
-            return { source: { kind: 'installed', pluginId: input.pluginId }, ...(input.machineId ? { machineId: input.machineId } : {}) };
+            return { machineId: input.machineId,
+              source: input.pluginId === undefined ? undefined : { kind: 'installed', pluginId: input.pluginId } };
           }
           if (context.commandPath?.includes('marketplace')) {
             if (input.path !== undefined || input.kind !== undefined || input.dev !== undefined
@@ -549,10 +551,11 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
               || input.integrity !== undefined || input.sdkRegistryOrigin !== undefined) {
               throw new Error('Marketplace installs accept an exact source, plugin, version and Machine selection.');
             }
-            return { machineId: input.machineId, source: {
-              kind: 'marketplace', sourceId: input.sourceId, pluginId: input.pluginId, version: input.version,
-              ...(input.packageName ? { packageName: input.packageName } : {}),
-            } };
+            const { sourceId, pluginId, version, packageName } = input;
+            return { machineId: input.machineId,
+              source: [sourceId, pluginId, version, packageName].some(field => field !== undefined)
+                ? { kind: 'marketplace', sourceId, pluginId, version, ...(packageName === undefined ? {} : { packageName }) }
+                : undefined };
           }
           if (input.sourceId !== undefined || input.pluginId !== undefined || input.version !== undefined || input.packageName !== undefined) {
             throw new Error('Marketplace listing fields require plugins marketplace install.');
@@ -573,7 +576,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
         inputSchema: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginUninstallActionInputSchema, { yes: z.optional(z.boolean()) }))),
         flagAliases: [{ path: 'yes', aliases: ['-y'] }],
         bindInput: (value: unknown) => {
-          const input = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginUninstallActionInputSchema, { yes: z.optional(z.boolean()) }))).parse(value);
+          const input = readRecord(value);
           if (input.deleteData && !input.yes) throw new Error('Destructive plugin data removal requires --yes confirmation.');
           const { yes: _yes, ...canonical } = input;
           return canonical;

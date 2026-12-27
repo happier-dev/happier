@@ -1,6 +1,7 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../sessionTargetV1.js';
 import { CapabilityApplyTimingV1Schema } from '../../reach/capabilityApplyTimingV1.js';
 import { SESSION_CAPABILITY_KINDS_V1, SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
@@ -131,7 +132,7 @@ function createSessionCapabilitiesActionSpecsV1() {
       ] }, { path: 'reason', title: 'Reason', widget: 'textarea' }] },
     cli: { commands: (['add', 'remove', 'reset'] as const).map(leaf => ({ path: ['session', 'capabilities', leaf],
       positionalsBeforeLastSegment: ['sessionId'], positionals: ['kind', 'id'], visibility: 'canonical' as const })), inputSchema: sessionCliInput,
-      bindInput: (raw, context) => { const input = sessionCliInput.parse(raw), leaf = context.commandPath?.at(-1);
+      bindInput: (raw, context) => { const input = readRecord(raw), leaf = context.commandPath?.at(-1);
         return { ...input, state: leaf === 'add' ? 'on' : leaf === 'remove' ? 'off' : 'inherit' }; },
     },
   },

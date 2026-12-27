@@ -87,10 +87,15 @@ export function readObjectShape(schema: z.ZodMiniType): Record<string, z.ZodMini
 
 /** Keep each real union arm closed rather than pooling their allowed fields. */
 function readPartialObjectShapes(schema: z.ZodMiniType): readonly Record<string, z.ZodMiniType>[] | null {
+  const def = (schema as { _zod?: { def?: { type?: unknown; options?: unknown; in?: unknown; out?: unknown } } })._zod?.def;
+  if (def?.type === 'pipe') {
+    // Codecs and output transforms declare caller fields on the input side.
+    // Preprocessing can instead leave the input side untyped.
+    const inputShapes = def.in ? readPartialObjectShapes(def.in as z.ZodMiniType) : null;
+    return inputShapes ?? (def.out ? readPartialObjectShapes(def.out as z.ZodMiniType) : null);
+  }
   const shape = readObjectShape(schema);
   if (shape) return [shape];
-  const def = (schema as { _zod?: { def?: { type?: unknown; options?: unknown; out?: unknown } } })._zod?.def;
-  if (def?.type === 'pipe' && def.out) return readPartialObjectShapes(def.out as z.ZodMiniType);
   if (def?.type !== 'union' || !Array.isArray(def.options)) return null;
   const shapes: Record<string, z.ZodMiniType>[] = [];
   for (const option of def.options) {

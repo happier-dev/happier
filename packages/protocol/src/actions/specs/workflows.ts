@@ -156,7 +156,7 @@ export const WorkflowInvocationRetryCliInputV1Schema = lazyZodSchema(() => (<T e
 })));
 
 export function bindWorkflowInvocationRetryCliInputV1(value: unknown): unknown {
-  const { retryInput, ...rest } = WorkflowInvocationRetryCliInputV1Schema.parse(value);
+  const { retryInput, ...rest } = readRecord(value);
   return { ...rest, input: retryInput };
 }
 

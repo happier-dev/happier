@@ -10,6 +10,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '../../connect/connectedServiceBindings.js';
 import { CODEX_RESET_LIMIT_OPTION } from './usageResetReview.js';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 
 const common = {
   safety: 'danger', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'account',
@@ -211,8 +212,12 @@ function createConnectedServiceConfigurationActionSpecs() {
     confirmVerb: { key: 'files.reviewComments.durable.directWriteGrant.revoke', fallback: 'Revoke' }, irreversible: true,
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) }),
       commands: [{ path: ['mcp', 'servers', 'sign-out'], positionals: ['itemId'], visibility: 'canonical' as const }],
-      bindInput: value => { const input = z.strictObject({ itemId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) }).parse(value);
-        return { machineId: input.machineId, account: { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: input.itemId }, cleanupGroupReferences: true }; } },
+      bindInput: value => {
+        const { itemId, machineId } = readRecord(value);
+        return { machineId, ...(itemId === undefined ? {} : {
+          account: { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: itemId }, cleanupGroupReferences: true,
+        }) };
+      } },
     inputHints: { description: 'Disconnect this account and review which resources depend on it. If offered, you can also revoke access at the provider.', fields: [
     { path: 'account', title: 'Account', widget: 'json', required: true },
     { path: 'expectedCredentialRevision', title: 'Presented credential revision', widget: 'text' },
