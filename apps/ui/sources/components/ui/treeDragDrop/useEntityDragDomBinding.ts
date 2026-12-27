@@ -152,7 +152,7 @@ export function useEntityDropDomBinding(runtime: EntityDragDropRuntime | undefin
         if (Platform.OS !== 'web') return;
         const element = node as HTMLElement | null;
         if (!element?.addEventListener) return;
-        const over = (event: DragEvent) => {
+        const hover = (event: DragEvent) => {
             const owner = latest.current.runtime;
             if (!owner || owner.getSnapshot().phase !== 'carrying') return;
             deliverDragPointer(owner, event);
@@ -180,19 +180,22 @@ export function useEntityDropDomBinding(runtime: EntityDragDropRuntime | undefin
         // become browser drop targets only after the canonical owner admits the move.
         const acceptsDelivery = (owner: EntityDragDropRuntime) => owner.getSnapshot().phase === 'carrying'
             && (owner.getSnapshot().admission?.status === 'allowed' || captures());
-        const captureOver = (event: DragEvent) => { if (captures()) { over(event); event.stopPropagation(); } };
+        const captureHover = (event: DragEvent) => { if (captures()) { hover(event); event.stopPropagation(); } };
         const captureDrop = (event: DragEvent) => { if (captures()) drop(event); };
-        const bubbleOver = (event: DragEvent) => over(event);
-        const bubbleDrop = (event: DragEvent) => drop(event);
-        element.addEventListener('dragover', captureOver, true);
+        // A release can follow dragenter on a new DOM child before any dragover reaches it.
+        element.addEventListener('dragenter', captureHover, true);
+        element.addEventListener('dragover', captureHover, true);
         element.addEventListener('drop', captureDrop, true);
-        element.addEventListener('dragover', bubbleOver);
-        element.addEventListener('drop', bubbleDrop);
+        element.addEventListener('dragenter', hover);
+        element.addEventListener('dragover', hover);
+        element.addEventListener('drop', drop);
         detach.current = () => {
-            element.removeEventListener('dragover', captureOver, true);
+            element.removeEventListener('dragenter', captureHover, true);
+            element.removeEventListener('dragover', captureHover, true);
             element.removeEventListener('drop', captureDrop, true);
-            element.removeEventListener('dragover', bubbleOver);
-            element.removeEventListener('drop', bubbleDrop);
+            element.removeEventListener('dragenter', hover);
+            element.removeEventListener('dragover', hover);
+            element.removeEventListener('drop', drop);
         };
     }, []);
 }
