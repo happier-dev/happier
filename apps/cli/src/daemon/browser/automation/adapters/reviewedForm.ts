@@ -150,7 +150,10 @@ export function reviewedClickExpression(
     const [control] = controls;
     if (!mayReview(control)) return 'policy_denied';
     ${check}
-    ${'form' in reviewed ? 'globalThis.happierReviewedForm = { form: control.form, seen: [...fieldErrors(control.form), ...notices()] };' : ''}
+    ${'form' in reviewed ? `globalThis.happierReviewedForm = {
+      form: control.form, seen: [...fieldErrors(control.form), ...notices()],
+      skipValidation: control.form.noValidate || button?.formNoValidate === true,
+    };` : ''}
     if (isSubmit(control)) HTMLElement.prototype.click.call(control);
     else HTMLFormElement.prototype.requestSubmit.call(control.form, sendButton(control.form));
     return 'activated';
@@ -180,7 +183,8 @@ export function reviewedOutcomeExpression(locator: string, form: BrowserReviewed
         || field instanceof HTMLInputElement && !['checkbox', 'radio', 'file'].includes(field.type));
       const emptied = ${hadText} && typed.length > 0 && typed.every(field => field.value === '');
       // Resetting after a send can make required fields invalid again.
-      const blocked = emptied || form.noValidate ? [] : controlsOf(form).filter(field => field.matches(':invalid'))
+      const skipValidation = held?.form === form ? held.skipValidation : form.noValidate;
+      const blocked = emptied || skipValidation ? [] : controlsOf(form).filter(field => field.matches(':invalid'))
         .map(field => [labelOf(field), text(field.validationMessage)].filter(Boolean).join(': '));
       const errors = fieldErrors(form);
       if (blocked.length > 0) return { settled: true, outcome: 'refused', messages: blocked };

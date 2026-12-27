@@ -589,6 +589,41 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.announcements).toEqual([]);
     });
 
+    it('reports a draft notice from the approved Save Draft and refuses an ordinary invalid send', async () => {
+        allowSpokenApproval(true);
+        const form = document.querySelector('form')!;
+        document.querySelector<HTMLInputElement>('#to')!.required = true;
+        await draft.fill('#subject', 'Kickoff notes');
+        form.insertAdjacentHTML('beforeend', '<button id="save" formnovalidate>Save Draft</button>');
+        const save = form.querySelector<HTMLButtonElement>('#save')!;
+        // JSDOM does not apply the clicked submitter's formnovalidate override.
+        save.addEventListener('click', event => {
+            event.preventDefault();
+            form.dispatchEvent(new SubmitEvent('submit', { cancelable: true, submitter: save }));
+        });
+        const submitted: Array<HTMLElement | null> = [];
+        form.addEventListener('submit', event => submitted.push(event.submitter));
+        draft.site.respond = () => { form.insertAdjacentHTML('afterend', '<p role="status">Draft saved</p>'); };
+
+        const approve = async (locator: string) => {
+            const asked = await draft.call('browser.automation.click', { timeoutMs: 2_000,
+                payload: { reviewedClick: { locator, field: { locator: '#to', value: '' } } } });
+            expect(asked).toMatchObject({ ok: true, kind: 'approval_request_created' });
+            draft.readOut();
+            await draft.personSpeaks();
+            return draft.answer(asked.artifactId);
+        };
+
+        expect(await approve('#save')).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
+            details: { status: 'unconfirmed', clicked: true, pageMessages: ['Draft saved'] } });
+        expect(draft.work.read()).toMatchObject({ phase: 'unconfirmed', messages: expect.arrayContaining(['Draft saved']) });
+        expect(document.querySelector<HTMLInputElement>('#subject')!.value).toBe('Kickoff notes');
+
+        expect(await approve('#send')).toMatchObject({ ok: false, details: { status: 'not_sent' } });
+        expect(draft.work.read()).toMatchObject({ phase: 'refused' });
+        expect(submitted).toEqual([save]);
+    });
+
     it('fills, reviews, asks again after a change, sends on a later yes, keeps a refused draft and reports only a send it saw', async () => {
         allowSpokenApproval(true);
         const { work, sent, site } = draft;
