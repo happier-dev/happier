@@ -47,6 +47,7 @@ export const LARGE = [...APPS, ['packages/tests']]; // each group has a loop of 
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
+const ARGUMENT = 100_000; // characters for the tests of one run: Linux takes at most 128 KB in one argument
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 
 /** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
@@ -535,10 +536,15 @@ export async function tests({ entry, sha, tell }) {
     for (const file of seen) { ran.add(file); entry.ran[file] = sha; }
     tell({ events, now: [] });
   };
-  // Those that only name their test files share one run.
-  const together = groups.filter(({ kind }) => kind === 'usual' || kind === 'node');
-  if (together.length) {
-    const { begun, reason } = await launchAll(sha, `--tests ${quote(JSON.stringify(together.map(one => [one.folder, command(one)])))}`, { onStart: i => tell({ now: [together[i].folder] }), onEnd: (i, run) => finish(together[i], run) });
+  // Those that only name their test files share a run, as many as fit in its argument.
+  const argument = all => quote(JSON.stringify(all.map(one => [one.folder, command(one)])));
+  const runs = [];
+  for (const one of groups.filter(({ kind }) => kind === 'usual' || kind === 'node')) {
+    if (runs.length && argument([...runs.at(-1), one]).length <= ARGUMENT) runs.at(-1).push(one);
+    else runs.push([one]);
+  }
+  for (const together of runs) {
+    const { begun, reason } = await launchAll(sha, `--tests ${argument(together)}`, { onStart: i => tell({ now: [together[i].folder] }), onEnd: (i, run) => finish(together[i], run) });
     for (const { group } of together.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
   }
   for (const one of groups) { // a group whose first setup leaves files out adds another

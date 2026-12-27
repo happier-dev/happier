@@ -650,6 +650,18 @@ test('ordinary tests of several packages share one run', async t => {
   assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
 });
 
+test('more files than fit on one command line go in several runs', async t => {
+  const { write, commit, tests } = await repositoryWithTests(t);
+  write('packages/a/vitest.config.ts', 'export default { test: { passWithNoTests: true } };\n');
+  // Linux takes at most 128 KB in one argument.
+  const files = Array.from({ length: 40 }, (_, i) => `packages/a/src/${`${'long'.repeat(50)}/`.repeat(17)}${i}.test.ts`);
+  for (const file of files) write(file, "import { it } from 'vitest';\nit('is there', () => {});\n");
+  commit('test: add many', 'TWO');
+  const { ran, page } = await tests();
+  assert.doesNotMatch(page, /E2BIG/);
+  assert.equal(Object.keys(ran).length, files.length);
+});
+
 test('runs edited tests and retries red and interrupted files without a new landing', async t => {
   const { entry, repo, file, write, commit, tests } = await repositoryWithTests(t);
   file('untouched', "it('has the original input', () => expect(value).toBe(1));");
