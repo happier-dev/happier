@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { actionInputOptionValueKey, isSameActionInputOptionValue } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { MachineSetupToolchainSoftwareChoiceV1Schema } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
+import { MachineSetupToolchainSoftwareChoiceV1Schema, projectMachineSetupToolchainSoftwareOptionsV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import { MachineRecipeReferenceV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 
@@ -80,6 +80,8 @@ import {
 
 /** The catalog row's mark box draws a bare mark at this size (S10 catalogRow), as every kind page does. */
 const ROW_MARK_PX = 26;
+
+const toolchainOfferings = projectMachineSetupToolchainSoftwareOptionsV1();
 
 const isToolchain = (item: StoreSoftwareItem) =>
   MachineSetupToolchainSoftwareChoiceV1Schema.safeParse(item.value).success;
@@ -245,10 +247,7 @@ export function StoreSoftwareRouteListing(props: Readonly<{
 }>) {
   const machines = useSoftwareMachines();
   const scope = useAccountSettingsScope();
-  // Exact selected details are read from a Machine that can answer; with none, the listing still shows what it is.
-  const target = props.reference.target ?? machines.targets.find((entry) => entry.machine.online === true)?.target
-    ?? { scope, machine: null };
-  return <SoftwareListing target={target} initialInputs={props.reference.inputs} openedFor={props.reference.target}
+  return <SoftwareListing target={{ scope, machine: null }} initialInputs={props.reference.inputs} openedFor={props.reference.target}
     item={{ value: props.reference.value, label: t('capabilities.store.kinds.software.title') }}
     machines={machines} pushed={props.pushed} onClose={props.onClose} />;
 }
@@ -270,14 +269,14 @@ export function SoftwareListing(
   const focused = useIsFocused();
   const visible = useLayoutPresentationActive();
   const demand = React.useMemo(() => ({ presented: focused && visible }), [focused, visible]);
+  const targetsDraft = useSoftwareTargetsDraft(props.openedFor);
+  const target = targetsDraft.chosen.values().next().value ?? props.target;
+  const toolchainOffering = toolchainOfferings.find(option => isSameActionInputOptionValue(option.value, props.item.value));
   return (
-    <StoreSoftwareEntry
-      target={props.target}
-      selection={props.item}
-      demand={demand}
-    >
-      {(state) => <SoftwareListingBody {...props} item={state.options.find(option =>
-        isSameActionInputOptionValue(option.value, props.item.value)) ?? props.item} state={state} />}
+    <StoreSoftwareEntry target={target} selection={props.item} demand={demand}>
+      {(state) => <SoftwareListingBody {...props} target={target} targetsDraft={targetsDraft}
+        item={toolchainOffering ?? state.options.find(option =>
+          isSameActionInputOptionValue(option.value, props.item.value)) ?? props.item} state={state} />}
     </StoreSoftwareEntry>
   );
 }
@@ -291,7 +290,7 @@ function SoftwareListingBody(
     onClose: () => void;
     state: StoreSoftwareEntryState;
     initialInputs?: SoftwareInputDraft;
-    openedFor?: StoreSoftwareTarget;
+    targetsDraft: ReturnType<typeof useSoftwareTargetsDraft>;
   }>,
 ): React.ReactNode {
   const { theme } = useUnistyles();
@@ -300,9 +299,7 @@ function SoftwareListingBody(
   const [config, setConfig] = React.useState('');
   // A recipe's schema and presentation hints ask for its inputs; what is typed is the draft.
   const [draft, setDraft] = React.useState<SoftwareInputDraft>(() => props.initialInputs ?? {});
-  // Browsing chooses no Machine for the person: each one they turn on joins the one review. The Store page holds the
-  // choice, so closing this listing and opening it again keeps it.
-  const { chosen, setChosen } = useSoftwareTargetsDraft(props.openedFor);
+  const { chosen, setChosen } = props.targetsDraft;
   const [showOffline, setShowOffline] = React.useState(false);
   // A Machine the person toggled here keeps its row while the listing is open, so turning off an offline one
   // never pulls it out from under them into the fold.
@@ -339,11 +336,10 @@ function SoftwareListingBody(
     hasForm && form.missing === null ? state.configure(packageInputs) : null;
   const firewallRules = hasForm && packageChecked?.ok
     ? readSoftwareFirewallRules(state.machineRecipeDetails?.[0]?.definition, packageInputs) : null;
-  const unsupported = item.disabled === true;
   // A reachability/roster refresh cannot change the exact set the person chose.
   const selectedTargets = [...chosen.values()];
-  const disabledReason = unsupported
-    ? t('capabilities.store.softwarePage.unsupported')
+  const disabledReason = props.target.machine === null
+    ? t('capabilities.store.softwarePage.chooseMachines')
     : state.status === 'failed'
       ? t('capabilities.store.softwarePage.readFailed')
       : !ready
@@ -356,7 +352,7 @@ function SoftwareListingBody(
               })
             : packageChecked && !packageChecked.ok
               ? t('capabilities.store.softwarePage.invalidPackage')
-              : (selectedTargets.length === 0 || props.target.machine === null)
+              : selectedTargets.length === 0
                 ? t('capabilities.store.softwarePage.chooseMachines')
                 : toolchain && !config.trim()
                   ? t('capabilities.store.softwarePage.configLabel')
@@ -447,14 +443,6 @@ function SoftwareListingBody(
                 {...(item.description ? { purpose: item.description } : {})}
                 facts={{ extra: [storeKindWord('software')] }}
               />
-              {unsupported ? (
-                <Text
-                  variant="meta"
-                  style={{ color: theme.colors.status.actionRequired }}
-                >
-                  {t('capabilities.store.softwarePage.unsupported')}
-                </Text>
-              ) : null}
               <CapabilityAddDetailAction />
             </View>
           </BareSectionContent>
@@ -551,7 +539,7 @@ function SoftwareListingBody(
             });
             const row = (entry: SoftwareMachineTarget) => {
               const reason = softwareMachineUnavailableReason(entry.machine);
-              const reachable = reason === null && !unsupported && !unaskable;
+              const reachable = reason === null;
               const on = chosen.has(entry.machine.machineId);
               return (
                 <Item

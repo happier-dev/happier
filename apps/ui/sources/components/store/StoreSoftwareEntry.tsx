@@ -47,12 +47,13 @@ export function StoreSoftwareEntry(props: Readonly<{
         const state = current.native.state;
         if (state.status !== 'ready') return failure(state.errorCode ?? 'unavailable');
         const choice = state.options.find(option => isSameActionInputOptionValue(option.value, current.props.selection.value));
-        if (!choice || choice.disabled) return failure('unavailable');
+        if (!choice) return failure('unavailable');
         const toolchain = MachineSetupToolchainSoftwareChoiceV1Schema.safeParse(choice.value);
         if (toolchain.success) {
             if (typeof inputs !== 'string') return failure('invalid_parameters');
             return { ok: true, setup: { toolchain: { adapterId: toolchain.data.adapterId, config: inputs } } };
         }
+        if (choice.disabled) return failure('unavailable');
         const ref = MachineRecipeReferenceV1Schema.safeParse(choice.value);
         if (!ref.success || !current.recipeKind || !current.declaration || !current.schema?.validate(inputs)
             || !machineRecipeInputConstraintsSatisfiedV1(current.declaration, inputs)) return failure('invalid_parameters');
