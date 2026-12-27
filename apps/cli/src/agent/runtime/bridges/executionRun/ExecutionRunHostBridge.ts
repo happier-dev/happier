@@ -1384,10 +1384,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         return;
       }
       const completedInput = controller.lastInputTurn;
-      if (completedInput?.turnId !== turn.turnId || completedInput.state !== 'completed') return;
+      if (completedInput?.turnId !== turn.turnId) return;
+      if (completedInput.state !== 'completed' && completedInput.state !== 'failed') return;
       const admission = readExecutionRunAnswerAdmission(controller);
       const flushed = await controller.streamWriter?.flushAll({ reason: 'turn-end', admission });
       if (!isCurrent()) return;
+      if (completedInput.state === 'failed') {
+        const session = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
+        if (!session) throw createExecutionRunTranscriptCustodyError();
+        await commitRuntimeTurnFailureMarker({ session, provider: this.parentProvider,
+          event: { turnId: turn.turnId, emittedAtMs: turn.finishedAtMs }, admission });
+        return;
+      }
       const currentInput = controller.lastInputTurn;
       if (currentInput?.turnId !== turn.turnId) return;
       const answer = flushed?.segments.findLast(segment => segment.kind === 'assistant'

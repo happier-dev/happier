@@ -2379,6 +2379,29 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(internals.runs.get(started.runId)).toMatchObject({ runClass: 'long_lived', status: 'running' });
         } finally { await manager.dispose(); await attachment?.release(); }
     }));
+    it('publishes the terminal marker for the answer that was actually decoded', async () => {
+        const { internals, attachment, emitRuntimeEvent, acceptInput, transcriptPublications } = composeRetainedRun();
+        const controller = internals.controllers.get('run-1')!;
+        try {
+            for (const [turnId, output, status] of [
+                ['invalid-turn', 'Ordinary prose', 'failed'],
+                ['valid-turn', '{"answer":"ready"}', 'completed'],
+            ] as const) {
+                await acceptInput(turnId + '-input', turnId);
+                controller.turnResultContract = { kind: 'json', schema: { type: 'object',
+                    properties: { answer: { type: 'string' } }, required: ['answer'] } };
+                controller.buffer = output;
+                emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId });
+                await controller.pendingHostBarrier;
+                expect(controller.lastInputTurn).toMatchObject({ turnId, state: status, ...(status === 'failed'
+                    ? { error: { code: 'invalid_output' } } : { result: { kind: 'json', value: { answer: 'ready' } } }) });
+                expect(transcriptPublications.filter(({ meta, body }) => meta?.runtimeTurnId === turnId
+                    && (body.type === 'turn_failed' || body.type === 'task_complete')).map(({ body }) => body.type))
+                    .toEqual([status === 'failed' ? 'turn_failed' : 'task_complete']);
+            }
+        } finally { await attachment?.release(); }
+    });
+
     it('publishes failed requested output when initial generation completes with malformed prose and preserves it through later discussion', async () => runWithScmAccountScope('retained-input-fixture-account', async () => {
         const { internals, attachment, emitRuntimeEvent, acceptInput } = composeRetainedRun();
         const controller = internals.controllers.get('run-1')!;

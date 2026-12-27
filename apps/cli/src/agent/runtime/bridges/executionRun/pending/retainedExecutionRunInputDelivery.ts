@@ -237,23 +237,6 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
         } else if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') {
             const acceptedInput = controller.currentInputTurn?.turnId === event.turnId ? controller.currentInputTurn
                 : controller.lastInputTurn?.turnId === event.turnId ? controller.lastInputTurn : undefined;
-            // Earlier model deltas can still be queued behind input acceptance on this barrier.
-            if (event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete) {
-                const completed = { turnId: event.turnId, finishedAtMs: event.emittedAtMs,
-                    inputIds: acceptedInput?.inputIds, resultContract: controller.turnResultContract };
-                const publication = appendExecutionRunControllerHostBarrier(
-                    controller, async () => {
-                        const rawText = controller.buffer;
-                        try {
-                            await options.onTurnComplete!({ ...completed, rawText });
-                        } finally {
-                            settleTurnResult(completed.turnId, rawText, completed.resultContract);
-                        }
-                    }, options.onInputTurnUpdated,
-                );
-                controller.pendingHostBarrier = publication;
-                if (acceptedInput) controller.hostCompletionPublication = { turnId: event.turnId, publication };
-            }
             if (event.kind === 'turn-failed' && activeTurnId === event.turnId && options.onTurnFailed) {
                 const failed = { turnId: event.turnId, finishedAtMs: event.emittedAtMs,
                     inputIds: controller.currentInputTurn?.turnId === event.turnId ? controller.currentInputTurn.inputIds : undefined,
@@ -290,6 +273,20 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                         }
                     }, options.onInputTurnUpdated);
                 }
+            }
+            // Record the ended input first. Without earlier queued deltas the barrier starts inline.
+            if (event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete) {
+                const completed = { turnId: event.turnId, finishedAtMs: event.emittedAtMs,
+                    inputIds: acceptedInput?.inputIds, resultContract: controller.turnResultContract };
+                const publication = appendExecutionRunControllerHostBarrier(
+                    controller, async () => {
+                        const rawText = controller.buffer;
+                        settleTurnResult(completed.turnId, rawText, completed.resultContract);
+                        await options.onTurnComplete!({ ...completed, rawText });
+                    }, options.onInputTurnUpdated,
+                );
+                controller.pendingHostBarrier = publication;
+                if (acceptedInput) controller.hostCompletionPublication = { turnId: event.turnId, publication };
             }
             if (activeTurnId === event.turnId) {
                 activeTurnId = null;
