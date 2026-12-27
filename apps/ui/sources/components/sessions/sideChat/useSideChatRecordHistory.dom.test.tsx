@@ -8,6 +8,80 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useSideChatRecordHistory } from './useSideChatRecordHistory';
 
+it.each(['more-first', 'reconnect-first'] as const)('settles More and reconnect when %s', async order => {
+    const sockets = installDisconnectedServerSocketBoundary();
+    const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const added = { sessionId: 'added-while-disconnected', createdAt: 40 };
+    const first = { sessionId: 'newest', createdAt: 30 };
+    const second = { sessionId: 'older', createdAt: 20 };
+    const tail = { sessionId: 'tail', createdAt: 10 };
+    const cursors: unknown[] = [];
+    const releaseRead = createDeferred<void>();
+    let changed = false;
+    const homes = await serveAccountHomes({ homes: [{ key: 'history', serverUrl: 'https://history-in-flight.test', accountId: 'account' }],
+        async route(request) {
+            if (request.path !== SESSION_RECORD_HISTORY_PATH_V1) return undefined;
+            const { cursor } = SessionRecordHistoryRequestV1Schema.parse(request.body);
+            cursors.push(cursor);
+            if (cursors.length === 2) await releaseRead.promise;
+            if (!cursor) {
+                const head = changed ? added : first;
+                return Response.json({ sessions: [head], nextCursor: head });
+            }
+            if (cursor.sessionId === added.sessionId) return Response.json({ sessions: [first], nextCursor: first });
+            if (cursor.sessionId === first.sessionId) return Response.json({ sessions: [second], nextCursor: second });
+            return Response.json({ sessions: [tail], nextCursor: null });
+        },
+    });
+    const root = createRoot(document.createElement('div'));
+    const scope = { serverId: homes.homes.history!.id, accountId: 'account' };
+    let history: ReturnType<typeof useSideChatRecordHistory> | undefined;
+    function Harness() {
+        history = useSideChatRecordHistory(scope, { kind: 'workflow', id: 'record' });
+        return null;
+    }
+    const wake = () => publishHomeAccountChange(scope.serverId, [], { source: 'connected', changesCatchUp: true });
+    const rowIds = () => history?.rows.map(row => row.sessionId);
+    try {
+        await act(async () => root.render(<Harness />));
+        await vi.waitFor(() => expect(history?.nextCursor).toEqual(first));
+        changed = true;
+
+        if (order === 'more-first') {
+            await act(async () => history!.loadNext());
+            await vi.waitFor(() => expect(cursors).toEqual([undefined, first]));
+            await act(async () => { wake(); wake(); });
+        } else {
+            await act(async () => wake());
+            await vi.waitFor(() => expect(cursors).toEqual([undefined, undefined]));
+            // The Switcher disables its existing More control while loading.
+            expect(history?.loading).toBe(true);
+        }
+        expect(cursors).toHaveLength(2);
+        await act(async () => releaseRead.resolve(undefined));
+
+        if (order === 'reconnect-first') {
+            await vi.waitFor(() => expect(history?.loading).toBe(false));
+            expect(rowIds()).toEqual([added.sessionId, first.sessionId]);
+            expect(history?.nextCursor).toEqual(first);
+            await act(async () => history!.loadNext());
+        }
+
+        await vi.waitFor(() => expect(rowIds()).toEqual([added.sessionId, first.sessionId, second.sessionId]));
+        expect(history?.nextCursor).toEqual(second);
+        expect(history?.loading).toBe(false);
+        expect(cursors).toEqual(order === 'more-first'
+            ? [undefined, first, undefined, added, first]
+            : [undefined, undefined, added, first]);
+    } finally {
+        releaseRead.resolve(undefined);
+        await act(async () => root.unmount());
+        await homes.dispose();
+        sockets.dispose();
+    }
+});
+
 it('reconciles the loaded history range on reconnect without dropping its tail or keeping deleted rows', async () => {
     const sockets = installDisconnectedServerSocketBoundary();
     const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');

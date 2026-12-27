@@ -58,14 +58,19 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
         let loadedCursor: SessionRecordHistoryRowV1 | null | undefined;
         // Reconcile only the pushes delivered during the in-flight response.
         let pending: Map<string, RowChange> | null = null;
+        let refreshPending = false;
         let retryRead = () => read();
         async function read(next?: SessionRecordHistoryRowV1, backgroundRefresh = false) {
-            if (pending) return;
+            if (pending) {
+                if (backgroundRefresh) refreshPending = true;
+                return;
+            }
             pending = new Map();
             retryRead = () => read(next, backgroundRefresh);
-            if (!backgroundRefresh) {
-                setState(current => (current.loading && !current.failed ? current : { ...current, loading: true, failed: false }));
-            }
+            setState(current => {
+                const failed = backgroundRefresh && current.failed;
+                return current.loading && current.failed === failed ? current : { ...current, loading: true, failed };
+            });
             try {
                 const tail = backgroundRefresh ? loadedCursor : undefined;
                 let page = await loadRecordSessionHistory({
@@ -108,6 +113,10 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                 if (!lifetime.signal.aborted) setState(current => ({ ...current, loading: false, failed: true }));
             } finally {
                 pending = null;
+                if (refreshPending && !lifetime.signal.aborted) {
+                    refreshPending = false;
+                    void read(undefined, true);
+                }
             }
         }
         const unsubscribe = subscribeHomeAccountChange(event => {
