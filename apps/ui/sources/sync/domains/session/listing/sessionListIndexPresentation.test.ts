@@ -185,7 +185,7 @@ describe('resolveSessionListQueryPresentation', () => {
             statesByServerId: { 'home-a': queryState({ phase: 'error', failureReason: 'network' }) },
             coverageComplete: false,
             retainedRowCount: 0,
-            workflowRunCoverage: { coversSelection: true, unavailableHomes: [] },
+            workflowRunCoverage: { coversSelection: true, loading: false, unavailableHomes: [] },
         })).toEqual({ kind: 'error', retainedRows: false });
     });
 
@@ -229,11 +229,8 @@ describe('resolveSessionListQueryPresentation', () => {
         })).toEqual({ kind: 'refreshing', retainedRows: true });
     });
 
-    it('does not certify unserved Runs Homes as a complete empty result', () => {
-        // The active Account/Home FIN read owner names mounted Homes it cannot
-        // serve as unsupported, and selection names unmounted Homes not_selected.
-        // The presenter does not guess an offline transport state for either.
-        for (const reason of ['unsupported', 'not_selected'] as const) {
+    it('keeps unmounted, offline, and refused Run Homes partial', () => {
+        for (const reason of ['not_selected', 'offline', 'error'] as const) {
             const unavailableHomes = [{ serverId: 'home-b', reason }];
             expect(resolve({
                 selectedServerIds: [],
@@ -241,7 +238,7 @@ describe('resolveSessionListQueryPresentation', () => {
                 coverageComplete: true,
                 retainedRowCount: 0,
                 sessionsEnabled: false,
-                workflowRunCoverage: { coversSelection: false, unavailableHomes },
+                workflowRunCoverage: { coversSelection: false, loading: false, unavailableHomes },
             })).toEqual({ kind: 'partial', unavailableHomes });
             expect(resolve({
                 selectedServerIds: [],
@@ -250,7 +247,7 @@ describe('resolveSessionListQueryPresentation', () => {
                 retainedRowCount: 1,
                 sessionsEnabled: false,
                 workflowRunWindow: { status: 'loaded', hasMore: false, loadingMore: false, loadMoreFailed: false },
-                workflowRunCoverage: { coversSelection: false, unavailableHomes },
+                workflowRunCoverage: { coversSelection: false, loading: false, unavailableHomes },
             })).toEqual({ kind: 'partial', unavailableHomes });
         }
     });
