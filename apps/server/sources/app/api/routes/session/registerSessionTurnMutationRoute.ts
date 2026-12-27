@@ -3,7 +3,7 @@ import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/prot
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
-import { createScopedHttpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
+import { createAccountScopedHttpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { z } from "zod/mini";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
@@ -13,34 +13,10 @@ import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmiss
 import { readSessionTurns } from './readSessionTurns';
 export { readSessionTurns } from './readSessionTurns';
 
-const sessionTurnsEntityTagOnSend = createScopedHttpEntityTagOnSend({
-    varyHeaders: ['Authorization', ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER],
-    resolveScopeKey: (request) => {
-        const authRequest = request as {
-            url?: string;
-            userId?: string;
-            authTokenKind?: string;
-            authAuthority?: string;
-            authMachineId?: string | null;
-            apiTokenPrincipal?: { principalId?: string; credentialId?: string };
-            sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
-        };
-        if (!authRequest.userId) return null;
-        return JSON.stringify([
-            'session-turns:v1',
-            authRequest.url ?? null,
-            authRequest.userId,
-            authRequest.authTokenKind ?? null,
-            authRequest.authAuthority ?? null,
-            authRequest.authMachineId ?? null,
-            authRequest.apiTokenPrincipal?.principalId ?? null,
-            authRequest.apiTokenPrincipal?.credentialId ?? null,
-            authRequest.sessionRuntimePrincipal?.sessionId ?? null,
-            authRequest.sessionRuntimePrincipal?.machineId ?? null,
-            request.headers[ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER] ?? null,
-        ]);
-    },
-});
+const sessionTurnsEntityTagOnSend = createAccountScopedHttpEntityTagOnSend(
+    'session-turns:v1',
+    [ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER],
+);
 
 export function registerSessionTurnMutationRoute(app: Fastify) {
     app.post("/v1/sessions/:sessionId/turns/mutations", {
