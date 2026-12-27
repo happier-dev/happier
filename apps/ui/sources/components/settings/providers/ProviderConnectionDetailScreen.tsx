@@ -249,7 +249,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         accountServerId: serverId,
         accountAddressAvailable,
     } = providerTarget;
-    const { probeProviderConnection, runProviderBatch, accountScope: { resolution } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
+    const { probeProviderConnection, runProviderBatch, accountScope: { resolution, binding } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
     const addressedScope = accountAddressAvailable && resolution.kind === 'bound' ? resolution.scope : null;
     const teamCredentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
         scopeKind: 'spawn',
@@ -333,7 +333,12 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const usageSources = usageDeclaration?.definition.usageSources ?? NO_USAGE_SOURCES;
     const accountProbe = machineId === null && addressedScope !== null && connection?.probeCapability === 'catalog';
     const pickerVisibility = useProviderModelPickerVisibility(connection ? props.connectionId : null,
-        pickerSourceKind ? { kind: pickerSourceKind, serverId, enabled: focused } : undefined);
+        storedConnection && pickerSourceKind ? {
+            kind: pickerSourceKind,
+            serverId,
+            accountLifetime: accountAddressAvailable ? binding : null,
+            selectedOverride: readOwnRecordValue(query.catalog?.modelPickerVisibilityByConnectionId, storedConnection.id) ?? null,
+        } : undefined);
     // The Connection section's Models row opens the connection's Models page (lab PD1).
     const openModels = React.useCallback(() => {
         router.push(providerConnectionModelsRoute(props.connectionId, {

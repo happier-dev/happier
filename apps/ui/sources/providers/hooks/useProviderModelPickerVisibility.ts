@@ -5,6 +5,7 @@ import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { useProviderActionClient, type ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useRetireProviderStateOnAccountChange } from './accountLifetimeRetirement';
 
 /**
@@ -33,6 +34,7 @@ export function useProviderModelPickerVisibility(connectionId: string | null, ow
     enabled?: boolean;
     /** Set by a caller already observing this connection's canonical Account catalog. */
     selectedOverride?: boolean | null;
+    accountLifetime?: ServerAccountScopeLifetime | null;
 }>): ProviderModelPickerVisibility | null {
     const serverId = owner?.serverId;
     const selectedOverride = owner?.selectedOverride;
@@ -54,7 +56,8 @@ export function useProviderModelPickerVisibility(connectionId: string | null, ow
         pendingScope.current = null;
         setOperation(null);
     }, []);
-    const accountLifetime = useRetireProviderStateOnAccountChange(retire);
+    const activeLifetime = useRetireProviderStateOnAccountChange(retire, owner?.accountLifetime?.scope);
+    const accountLifetime = owner?.accountLifetime === undefined ? activeLifetime : owner.accountLifetime;
     const { setProviderModelPickerVisibility, ready, pendingApproval } = useProviderActionClient(serverId ?? null, accountLifetime);
     const scope = React.useMemo(() => ({ accountLifetime, connectionId, serverId }), [accountLifetime, connectionId, serverId]);
     const currentScope = React.useRef<typeof scope | null>(scope);

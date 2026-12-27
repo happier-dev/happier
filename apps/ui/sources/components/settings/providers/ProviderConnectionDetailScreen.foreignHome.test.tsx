@@ -39,6 +39,57 @@ function NavigationBoundary(props: React.PropsWithChildren) {
 }
 
 describe('Provider Detail addressed Account custody', () => {
+    it('edits the addressed Home’s picker visibility and retires the captured control with that Home', async () => {
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
+            name: 'Custom source', baseUrl: 'https://custom-source.test/v1', requiresApiKey: false });
+        const catalog = (displayName: string, shown: boolean) => ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: 'pc_colliding', source: { kind: 'custom', template }, role: 'named',
+                displayName, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            modelPickerVisibilityByConnectionId: { pc_colliding: shown },
+        });
+        const focused = catalog('Focused connection', false);
+        await account.restore({ catalog: focused, serverIdentityId: 'srv_visibility_active', machines: [] });
+        const peerServerId = await account.addHome({ name: 'Peer Home', serverUrl: 'https://visibility-peer.test',
+            serverIdentityId: 'srv_visibility_peer', accountId: 'peer-account', active: false });
+        let peer = catalog('Peer connection', true);
+        let revision = 1;
+        account.home.answer(peerServerId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: () => ({ body: { status: 'present', revision, content: { t: 'plain', v: peer } } }),
+        });
+        account.home.answer(peerServerId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: input => {
+                const mutation = ProviderConnectionsRowMutationV1Schema.parse(input);
+                expect(mutation.expectedRevision).toBe(revision);
+                if (mutation.content?.t !== 'plain') throw new Error('Expected a Plain Account catalog');
+                peer = mutation.content.v;
+                revision += 1;
+                return { body: { status: 'updated', revision, cursor: revision } };
+            },
+        });
+        await account.selectMachine(peerServerId, 'missing-peer-machine');
+        const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
+        const screen = await renderScreen(<NavigationBoundary>
+            <ProviderConnectionDetailScreen connectionId="pc_colliding" />
+        </NavigationBoundary>);
+        const control = () => screen.findAllByTestId('provider-connection-picker-visibility')
+            .find(node => typeof node.props.rightElement?.props?.onValueChange === 'function')
+            ?.props.rightElement.props as { value: boolean; onValueChange: (value: boolean) => void } | undefined;
+
+        await waitForHomeGovernance(() => expect(control()?.value).toBe(true));
+        await React.act(async () => { control()?.onValueChange(false); });
+        await waitForHomeGovernance(() => expect(control()?.value).toBe(false));
+        expect(peer).toMatchObject({ modelPickerVisibilityByConnectionId: { pc_colliding: false } });
+        expect(account.readCatalogRow()).toMatchObject({ revision: 1, content: { t: 'plain', v: focused } });
+
+        const setShown = control()!.onValueChange;
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        await React.act(async () => { await profiles.removeServerProfile(profiles.getServerProfileById(peerServerId)!.id); });
+        await React.act(async () => { setShown(true); });
+        expect(revision).toBe(2);
+        expect(account.catalogMutations).toEqual([]);
+    });
+
     it.each(['Home selection', 'peer Account replacement', 'Home removal'] as const)(
         'retires native name and manual-model drafts on %s without sending them to another Account', async change => {
         const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
