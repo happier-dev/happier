@@ -4806,8 +4806,9 @@ describe("external Action execution authorization", () => {
             const sessionId = crypto.randomUUID();
             const presence = createSessionPublisherPresence();
             const publisher = { data: {} };
-            const room = getAccountSessionSocketRoom(requester.accountId, sessionId);
-            const io = createSocketRoomDiscoveryHarness(async candidate => candidate === room ? [publisher] : []);
+            let agentAccountId = requester.accountId;
+            const io = createSocketRoomDiscoveryHarness(async candidate =>
+                candidate === getAccountSessionSocketRoom(agentAccountId, sessionId) ? [publisher] : []);
             const { app } = await createApp(fixture.team.id, false, input => resolveCurrentSessionMachineFromServer({ io, presence, ...input }),
                 machineSide.daemonTransport, false, routes => {
                     registerSessionCreateOrLoadRoute(routes);
@@ -4818,13 +4819,14 @@ describe("external Action execution authorization", () => {
                 }, true);
             /** The requester's Agent runs on the requester's own Machine, or as a guest on the shared one. */
             let agentHost = requesterFixture;
-            const startAgentSession = async (host: 'own Machine' | 'shared Machine' = 'own Machine') => {
+            const startAgentSession = async (host: 'own Machine' | 'shared Machine' = 'own Machine', accountId = requester.accountId) => {
                 agentHost = host === 'own Machine' ? requesterFixture : fixture;
-                await db.session.create({ data: { id: sessionId, accountId: requester.accountId, tag: crypto.randomUUID(),
+                agentAccountId = accountId;
+                await db.session.create({ data: { id: sessionId, accountId, tag: crypto.randomUUID(),
                     encryptionMode: 'plain', metadata: '{}', active: true, lastActiveAt: new Date() } });
-                await db.accessKey.create({ data: { accountId: requester.accountId, machineId: agentHost.machine.id,
+                await db.accessKey.create({ data: { accountId, machineId: agentHost.machine.id,
                     sessionId, data: 'session-source' } });
-                expect((await presence.registerPublisher({ socket: publisher, binding: { accountId: requester.accountId,
+                expect((await presence.registerPublisher({ socket: publisher, binding: { accountId,
                     machineId: agentHost.machine.id, sessionId }, completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status)
                     .toBe('registered');
             };
@@ -4836,8 +4838,9 @@ describe("external Action execution authorization", () => {
             };
             const mint = async (actionId: string, input: unknown, options: Readonly<{ accountId?: string; agent?: true;
                 signIn?: Parameters<typeof signInFor>[1]; startsWithoutSignIn?: true; movesSessionId?: string;
-                workflowRequesterConfirmation?: unknown }> = {}) => {
+                workflowRequesterConfirmation?: unknown; target?: 'own Machine' }> = {}) => {
                 const accountId = options.accountId ?? requester.accountId;
+                const targetMachineId = options.target === 'own Machine' ? requesterFixture.machine.id : machineId;
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
                 const signIn = options.signIn ?? 'app';
                 const bearer = await signInFor(accountId, signIn);
@@ -4846,13 +4849,13 @@ describe("external Action execution authorization", () => {
                     writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     material: { type: 'dataKey', machineKey: randomBytes(32) }, randomBytes, input,
                     binding: { serverIdentityId: homeId, accountId, authentication: { kind: signIn === 'app' ? 'account' : 'terminal', tokenEpoch: account.tokenEpoch },
-                        actionId, requestId, target: { kind: 'machine', machineId } },
+                        actionId, requestId, target: { kind: 'machine', machineId: targetMachineId } },
                 });
                 const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'agent-turn', callerPermissionMode: 'default',
                     caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
                 const source = { machineId: agentHost.machine.id, installationId: agentHost.machine.installationId! };
                 return { bearer, response: await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-                    headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId, envelope,
+                    headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId: targetMachineId, envelope,
                         ...(actionId === spawnAction && !options.agent ? { restrictedSpawnBeforeActionSelection: [] } : {}),
                         ...(options.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
                         ...(options.movesSessionId ? { movesSessionId: options.movesSessionId } : {}),
@@ -6097,6 +6100,59 @@ describe("external Action execution authorization", () => {
                 expect(started.json()).toMatchObject({ binding: { restrictedSessionSpawnCodec: true, restrictedTarget: true } });
                 const agent = (await shared.mint(spawnAction, shared.spawnInput, { agent: true })).response;
                 expect(agent.json()).toMatchObject({ code: 'pq_account_foreign_machine' });
+            } finally { await app.close(); }
+        });
+
+        it.each(['own Machine', 'shared Machine'] as const)('admits a Session Agent’s detached Review round preflight on its %s', async host => {
+            const { EXECUTION_RUN_CAPABILITY_ID } = await import('@happier-dev/protocol/execution/runs/protocolSupport');
+            const { app, ...shared } = await sharedFullMachine('plain', 'team');
+            try {
+                await shared.registerInstallationKey();
+                const ownMachine = host === 'own Machine';
+                const source = ownMachine ? shared.requesterFixture : shared.fixture;
+                const accountId = ownMachine ? shared.requester.accountId : (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+                if (!ownMachine) await db.teamMembership.create({ data: { teamId: shared.fixture.team.id, accountId, role: 'member' } });
+                await shared.startAgentSession(host, accountId);
+                const options = ownMachine ? { agent: true, accountId, target: 'own Machine' } as const
+                    : { agent: true, accountId, signIn: 'made for the shared Machine' } as const;
+                const target = { kind: 'detached' as const };
+                const review = { target, instructions: 'Review the repository', reviewers: [{ kind: 'engine', engineId: 'codex' }] };
+                const round = { target, runId: crypto.randomUUID(), continuedReviewId: crypto.randomUUID() };
+                const verifyPreflight = async (actionId: 'review.start' | 'review.new_round', input: unknown) => {
+                    const { response } = await shared.mint(actionId, getActionSpec(actionId).inputSchema.parse(input), options);
+                    expect(response.statusCode, response.body).toBe(200);
+                    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                    const { binding } = authorization;
+                    expect(binding).toMatchObject({
+                        actionId, accountId, custodianAccountId: source.account.id,
+                        target: { kind: 'machine', machineId: source.machine.id },
+                        sessionActionOrigin: { caller: { kind: 'session' } },
+                    });
+                    const requestId = crypto.randomUUID();
+                    const params = { capabilityId: EXECUTION_RUN_CAPABILITY_ID };
+                    const verify = (rpcMethod: string, privateKey = source.keyPair.secretKey) => {
+                        const method = `${source.machine.id}:${rpcMethod}`;
+                        const packet = { effectActionId: actionId, target: binding.target, installationId: binding.installationId };
+                        const machineSignature = signExternalActionMachineRpcRequestV1({
+                            authorizationToken: authorization.token, requesterAccountContext: authorization.requesterAccountContext,
+                            ...packet, method, requestId, params, privateKey,
+                        });
+                        const onRefusal = vi.fn();
+                        return verifyExternalActionMachineRpcExecution({ v: 1, authorization, ...packet, machineSignature },
+                            { method, requestId, params, onRefusal }).then(verified => ({ verified, refusal: onRefusal.mock.calls[0]?.[0] }));
+                    };
+                    expect(await verify(RPC_METHODS.CAPABILITIES_DESCRIBE)).toMatchObject({
+                        verified: { effectActionId: actionId, principal: { accountId, authority: 'account_automation' } },
+                        refusal: undefined,
+                    });
+                    const other = ownMachine ? shared.fixture : shared.requesterFixture;
+                    expect((await verify(RPC_METHODS.CAPABILITIES_DESCRIBE, other.keyPair.secretKey)).verified).toBeNull();
+                    expect((await verify(RPC_METHODS.CAPABILITIES_DETECT)).verified).toBeNull();
+                };
+                await verifyPreflight('review.start', review);
+                const foreign = await shared.mint('review.new_round', round, { ...options, signIn: 'app', accountId: shared.fixture.account.id });
+                expect(foreign.response.statusCode).toBe(403);
+                await verifyPreflight('review.new_round', round);
             } finally { await app.close(); }
         });
 

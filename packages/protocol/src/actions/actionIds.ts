@@ -1563,13 +1563,14 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
 } as const);
 
 /**
- * Starting or controlling a Run first asks its computer what it supports. Reading one, answering its permission
- * request and its intent's own actions don't.
+ * The signed Run, Review, Workflow and intent roots that first ask the selected computer what it supports.
  */
 export function isExecutionRunPreflightActionIdV1(actionId: string): boolean {
-  return (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)
-    && !isExecutionRunObservationActionIdV1(actionId)
-    && actionId !== EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && actionId !== 'execution.run.action';
+  return isReviewInitialRunActionIdV1(actionId) || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+    || actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || isIntentRunStartActionIdV1(actionId)
+    || ((ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)
+      && !isExecutionRunObservationActionIdV1(actionId)
+      && actionId !== EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && actionId !== 'execution.run.action');
 }
 
 type ActionFamilyId = (typeof ACTION_ID_FAMILIES_V1)[keyof typeof ACTION_ID_FAMILIES_V1][number];
