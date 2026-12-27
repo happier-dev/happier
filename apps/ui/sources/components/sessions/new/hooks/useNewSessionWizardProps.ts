@@ -178,6 +178,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     composerFileScope?: NewSessionWizardFooterProps['composerFileScope'];
     setSessionPrompt: (v: string) => void;
     handleCreateSession: () => void;
+    requestMachineForSend?: () => void;
     automationSubmit?: NewSessionWizardFooterProps['automationSubmit'];
     automationStatus?: NewSessionWizardFooterProps['automationStatus'];
     newSessionAfterSendMode?: NewSessionWizardFooterProps['newSessionAfterSendMode'];
@@ -604,6 +605,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             composerFileScope: params.composerFileScope,
             setSessionPrompt: params.setSessionPrompt,
             handleCreateSession: params.handleCreateSession,
+            requestMachineForSend: params.requestMachineForSend,
             automationSubmit: params.automationSubmit,
             automationStatus: params.automationStatus,
             newSessionAfterSendMode: params.newSessionAfterSendMode,
@@ -653,6 +655,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.emptyAutocompleteKinds,
         params.emptyAutocompleteSuggestions,
         params.handleCreateSession,
+        params.requestMachineForSend,
         params.automationSubmit,
         params.automationStatus,
         params.newSessionAfterSendMode,

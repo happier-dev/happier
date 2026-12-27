@@ -5252,16 +5252,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
     ]);
     const canCreate = createAdmission.canCreate;
     // With no computer on the Home, Send opens "Which Machine should join?"; the message stays in the composer.
-    const asksForMachine = createAdmission.asksForMachine === true;
+    const requestMachineForSend = createAdmission.asksForMachine ? onOpenAddMachine : undefined;
     const awaitsAgent = createAdmission.awaitsAgent === true;
-    const canSend = canCreate || asksForMachine || awaitsAgent;
+    const canSend = canCreate || requestMachineForSend !== undefined || awaitsAgent;
     const [heldSubmission, setHeldSubmission] = React.useState<Readonly<{ options: Parameters<typeof handleCreateSession>[0] }> | null>(null);
     const submitSession = React.useCallback<typeof handleCreateSession>(async (options) => {
         if (awaitsAgent) return setHeldSubmission({ options });
-        if (!asksForMachine) return handleCreateSession(options);
-        onOpenAddMachine();
+        if (!requestMachineForSend) return handleCreateSession(options);
+        requestMachineForSend();
         options?.onAfterCreatedSettled?.({ status: 'rejected' });
-    }, [asksForMachine, awaitsAgent, handleCreateSession, onOpenAddMachine]);
+    }, [awaitsAgent, handleCreateSession, requestMachineForSend]);
     React.useEffect(() => {
         // The Agent is known now: the existing creation owner consumes this press once, or the line above the card says why not.
         if (!heldSubmission || awaitsAgent || (!canCreate && createAdmission.disabledReason === null)) return;
@@ -5887,6 +5887,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             composerFileScope: newSessionComposerFileScope,
             setSessionPrompt,
             handleCreateSession: submitSession,
+            requestMachineForSend,
             automationSubmit: newSessionAutomation.automationSubmit,
             automationStatus,
             newSessionAfterSendMode,
@@ -5949,6 +5950,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             composerFileScope: newSessionComposerFileScope,
             setSessionPrompt,
             handleCreateSession: submitSession,
+            requestMachineForSend,
             automationSubmit: newSessionAutomation.automationSubmit,
             automationStatus,
             newSessionAfterSendMode,

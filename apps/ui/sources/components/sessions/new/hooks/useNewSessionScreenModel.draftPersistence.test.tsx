@@ -1753,19 +1753,32 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }
     });
 
-    it('answers Send with "Which Machine should join?" while the Home has no computer, and keeps the message', async () => {
+    it.each(['text only', 'workflow context'] as const)('opens Machine recovery and keeps the draft with %s', async (kind) => {
         useRealDraftRepository.value = true;
         activeMachinesState.value = [];
         machineListByServerIdState.value = { 'server-a': [], 'server-b': [] };
-        const hook = await renderNewSessionScreenModel(() => {}, { draftId: 'send-before-machine' });
+        const draftId = 'send-before-machine';
+        if (kind === 'workflow context') {
+            const scope = activeServerAccountScopeState.value;
+            if (!scope) throw new Error('Expected the Workflow fixture Account scope');
+            const { seedAndOpenNewSession } = await import('@/components/sessions/new/newSessionSeedComposer');
+            const { buildWorkflowAgentAuthoringSeed } = await import('@/sync/domains/workflows/workflowAgentAuthoringSeed');
+            const opened = seedAndOpenNewSession({ seed: buildWorkflowAgentAuthoringSeed({ kind: 'create' }),
+                scope, isCurrent: () => true, navigateToNewSession: () => {}, createDraftId: () => draftId });
+            expect(opened.kind).toBe('opened');
+        }
+        const hook = await renderNewSessionScreenModel(() => {}, { draftId });
         await settleNewSessionScreenModel();
         const composer = () => {
             const model = hook.getCurrent();
             if (model.variant !== 'simple') throw new Error('Expected the simple composer');
             return model.simpleProps;
         };
-        await act(async () => { composer().setSessionPrompt('Fix the login page'); });
+        const prompt = kind === 'workflow context' ? `${composer().promptStore.getPrompt()}checks backups` : 'Fix the login page';
+        await act(async () => { composer().setSessionPrompt(prompt); });
         await waitForModelAssertion(() => expect(composer().canCreate).toBe(true));
+        const attachments = () => composer().composerDocument?.readCurrentDocumentSnapshot()?.attachments ?? [];
+        if (kind === 'workflow context') await waitForModelAssertion(() => expect(attachments()).toHaveLength(1));
         modalShowMock.mockClear();
         const { useNewSessionAttachmentsController } = await import('@/components/sessions/new/attachments/useNewSessionAttachmentsController');
         const card = await renderHook(() => useNewSessionAttachmentsController({
@@ -1774,6 +1787,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             promptStore: composer().promptStore,
             isCreating: composer().isCreating,
             handleCreateSession: composer().handleCreateSession,
+            requestMachineForSend: composer().requestMachineForSend,
             selectedProfileId: null,
             targetServerId: composer().targetServerId,
         }));
@@ -1784,7 +1798,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         await act(async () => { card.getCurrent().handleSend(); });
         await waitForModelAssertion(() => expect(modalShowMock).toHaveBeenCalledTimes(2));
         await card.unmount();
-        expect(composer().promptStore.getPrompt()).toBe('Fix the login page');
+        expect(composer().promptStore.getPrompt()).toBe(prompt);
+        if (kind === 'workflow context') expect(attachments()).toHaveLength(1);
         await hook.unmount();
     });
 

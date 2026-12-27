@@ -107,6 +107,7 @@ export function NewSessionComposerCard(input: Readonly<{
         isCreating: props.isCreating,
         promptStore: props.promptStore,
         handleCreateSession: props.handleCreateSession,
+        requestMachineForSend: props.requestMachineForSend,
         automationSubmit: props.automationSubmit,
         selectedProfileId: props.selectedProfileId,
         targetServerId: props.targetServerId,

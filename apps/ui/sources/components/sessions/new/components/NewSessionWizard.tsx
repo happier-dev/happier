@@ -267,6 +267,7 @@ export interface NewSessionWizardFooterProps {
     composerFileScope?: React.ComponentProps<typeof AgentInput>['composerFileScope'];
     setSessionPrompt: (v: string) => void;
     handleCreateSession: (opts?: HandleCreateSessionOptions) => void;
+    requestMachineForSend?: () => void;
     automationSubmit?: NewSessionAutomationSubmit;
     automationStatus?: Omit<NewSessionAutomationStatusLineProps, 'onRetry'>;
     newSessionAfterSendMode?: React.ComponentProps<typeof AgentInput>['newSessionAfterSendMode'];
@@ -434,6 +435,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         isCreating: props.footer.isCreating,
         promptStore: props.footer.promptStore,
         handleCreateSession: props.footer.handleCreateSession,
+        requestMachineForSend: props.footer.requestMachineForSend,
         automationSubmit: props.footer.automationSubmit,
         selectedProfileId: props.profiles.selectedProfileId,
         targetServerId: props.machine.serverId,

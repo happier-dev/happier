@@ -59,6 +59,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         | 'composerFileScope'
         | 'setSessionPrompt'
         | 'handleCreateSession'
+        | 'requestMachineForSend'
         | 'automationSubmit'
         | 'automationStatus'
         | 'newSessionAfterSendMode'

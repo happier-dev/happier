@@ -120,6 +120,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     isCreating: boolean;
     promptStore: NewSessionPromptStore;
     handleCreateSession: HandleCreateSession;
+    requestMachineForSend?: () => void;
     automationSubmit?: NewSessionAutomationSubmit;
     selectedProfileId: string | null;
     targetServerId?: string | null;
@@ -352,6 +353,11 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                     tag: 'NewSessionAttachmentsController.createAutomation',
                 });
             });
+            return;
+        }
+        if (params.requestMachineForSend) {
+            // Connecting a Machine lets the draft resolve its attachment projections on the next Send.
+            params.requestMachineForSend();
             return;
         }
         if (params.textOnlyReason && (getDraftsSnapshot().length > 0 || hasReviewCommentDrafts)) {
@@ -654,6 +660,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         includedReviewCommentDrafts,
         params.composerDocument,
         params.handleCreateSession,
+        params.requestMachineForSend,
         params.automationSubmit,
         params.selectedProfileId,
         params.promptStore,

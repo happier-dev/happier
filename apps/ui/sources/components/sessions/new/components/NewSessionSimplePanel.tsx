@@ -65,6 +65,7 @@ export type NewSessionSimplePanelProps = Readonly<{
     composerFileScope?: React.ComponentProps<typeof AgentInput>['composerFileScope'];
     setSessionPrompt: (v: string) => void;
     handleCreateSession: (opts?: HandleCreateSessionOptions) => void;
+    requestMachineForSend?: () => void;
     automationSubmit?: NewSessionAutomationSubmit;
     automationStatus?: Omit<NewSessionAutomationStatusLineProps, 'onRetry'>;
     newSessionAfterSendMode?: React.ComponentProps<typeof AgentInput>['newSessionAfterSendMode'];
