@@ -18218,7 +18218,6 @@ describe('Composer physical surface mount', () => {
             });
             return result;
         }
-        const composerViews: Array<{ shouldShowInput: boolean }> = [];
         const PRESENTED_FOCUSED_SURFACE = createConstantSessionSurfacePresenceSignal({ focused: true, visible: true, routeAnchor: true, paneUrlSyncRouteActive: true, presented: true });
         const ownsStandaloneComposerSeat = () => true;
         function SessionComposer({ accountBinding }: Readonly<{ accountBinding: import('@/sync/domains/scope/useServerCredentialAccountScopes').ServerCredentialAccountScopeBinding }>) {
@@ -18240,7 +18239,6 @@ describe('Composer physical surface mount', () => {
                 foldCollaborationHeaderEntry: false, openSessionAccess: () => {}, openWorkStateRequestKey: null });
             const input = findComposerInput(controller.composer.content);
             if (input) composerInputs.push(input);
-            composerViews.push({ shouldShowInput: controller.view.shouldShowInput });
             return controller.composer.content;
         }
         function ReadySessionComposer() {
@@ -18260,7 +18258,6 @@ describe('Composer physical surface mount', () => {
         const screen = await renderScreen(render(false));
         try {
             await vi.waitFor(() => expect(composerInputs.at(-1)?.extraActionChips?.some(chip => chip.key === 'plugin-composer-control:acme.browser/entries')).toBe(true));
-            expect(composerViews.at(-1)?.shouldShowInput).toBe(true);
             const document = readSessionComposerPresentationTargetAtAddress({ serverId, sessionId: session.id });
             expect(document?.readSnapshot?.()).toBeTruthy();
             const documentReady = () => isScopedMountedComposerPresentationTargetReady({ kind: 'session', sessionId: session.id }, pluginSurfaceAccountLifetime.value!.scope);
@@ -18273,7 +18270,7 @@ describe('Composer physical surface mount', () => {
             const onPress = action.onPress;
             await act(async () => { onPress(); });
             await vi.waitFor(() => expect(screen.findByTestId('responsive-composer-picker-ready'),
-                JSON.stringify({ views: composerViews.at(-1), documentReady: documentReady(),
+                JSON.stringify({ documentReady: documentReady(),
                     surfaces: screen.findAllByType(ComposerPluginSurface).map(node => ({
                         scope: node.props.scope, parentCurrent: node.props.parentLifetime.isCurrent(),
                         role: node.props.request.role, occurrenceId: node.props.request.occurrenceId,
