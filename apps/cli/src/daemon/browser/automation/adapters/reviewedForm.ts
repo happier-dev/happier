@@ -200,7 +200,7 @@ export function reviewedOutcomeExpression(locator: string, form: BrowserReviewed
     if (held && fresh.length === 0) return { settled: false, outcome: 'unconfirmed', messages: evidence };
     const status = performance.getEntriesByType?.('navigation')[0]?.responseStatus ?? 0;
     // An error page or a sign-in page also replaces the form; neither shows that anything was sent.
-    const accepted = status < 400 && !document.querySelector('input[type="password"]');
+    const accepted = (held || status > 0) && status < 400 && !document.querySelector('input[type="password"]');
     return { settled: true, outcome: accepted ? 'accepted' : 'unconfirmed', messages: evidence };
   })()`;
 }

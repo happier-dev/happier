@@ -72,6 +72,65 @@ function emptyDraft() {
   }
 }
 
+describe('form fields on a managed page', () => {
+  it.each([
+    ['missing option', '<select><option value="old">Old</option><option value="">Empty</option></select>', 'select', 'missing', 'old', false, [], undefined],
+    ['real empty option', '<select><option value="old">Old</option><option value="">Empty</option></select>', 'select', '', '', true, ['input', 'change'], undefined],
+    ['unchanged selection', '<select><option value="old">Old</option></select>', 'select', 'old', 'old', true, [], undefined],
+    ['disabled option', '<select><option value="old">Old</option><option value="new" disabled>New</option></select>', 'select', 'new', 'old', false, [], undefined],
+    ['disabled option group', '<select><option value="old">Old</option><optgroup label="Closed" disabled><option value="new">New</option></optgroup></select>', 'select', 'new', 'old', false, [], undefined],
+    ['multiple selection', '<select multiple><option value="old" selected>Old</option><option value="new" selected>New</option></select>', 'select', 'old', 'old', true, ['input', 'change'], ['old']],
+    ['unchanged multiple selection', '<select multiple><option value="old" selected>Old</option><option value="new">New</option></select>', 'select', 'old', 'old', true, [], ['old']],
+    ['invalid number', '<input type="number" value="21">', 'setValue', 'abc', '21', false, [], undefined],
+    ['whitespace number', '<input type="number" value="21">', 'setValue', '  ', '21', false, [], undefined],
+    ['invalid date', '<input type="date" value="2026-12-27">', 'setValue', '2026-02-31', '2026-12-27', false, [], undefined],
+    ['optional email cleared by whitespace', '<input type="email" value="old@example.test">', 'setValue', '  ', '', true, ['input', 'change'], undefined],
+    ['already empty optional email', '<input type="email">', 'setValue', '  ', '', true, [], undefined],
+    ['text with spaces', '<input value="old">', 'setValue', '  new  ', '  new  ', true, ['input', 'change'], undefined],
+    ['unchanged text', '<input value="old">', 'setValue', 'old', 'old', true, [], undefined],
+  ] as const)('reports and preserves the actual effect for %s', async (_name, html, action, value, expected, ok, events, selected) => {
+    const { execute } = await draftPage(() => {});
+    document.body.innerHTML = html;
+    const field = document.body.firstElementChild as HTMLInputElement | HTMLSelectElement;
+    const seen: string[] = [];
+    for (const event of ['input', 'change']) field.addEventListener(event, () => seen.push(event));
+
+    const result = await execute(action, { locator: field.localName, value });
+    expect({ status: result.status, errorCode: result.errorCode, value: field.value, events: seen }).toEqual({
+      status: ok ? 'succeeded' : 'failed', errorCode: ok ? undefined : 'field_value_rejected', value: expected, events,
+    });
+    if (selected && field instanceof HTMLSelectElement) expect(Array.from(field.selectedOptions, option => option.value)).toEqual(selected);
+  });
+
+  it.each([
+    ['setValue', '<input value="old">'],
+    ['select', '<select><option value="old">Old</option><option value="new">New</option></select>'],
+  ] as const)('checks the live field after %s events', async (action, html) => {
+    const { execute } = await draftPage(() => {});
+    for (const effect of ['rollback', 'wrong replacement', 'correct replacement']) {
+      document.body.innerHTML = html;
+      const field = document.body.firstElementChild as HTMLInputElement | HTMLSelectElement;
+      field.addEventListener('change', () => {
+        if (effect === 'rollback') field.value = 'old';
+        else {
+          const replacement = field.cloneNode(true) as typeof field;
+          replacement.value = effect === 'correct replacement' ? 'new' : 'old';
+          field.replaceWith(replacement);
+        }
+      });
+      const result = await execute(action, { locator: field.localName, value: 'new' });
+      expect(result, effect).toMatchObject(effect === 'correct replacement'
+        ? { status: 'succeeded' }
+        : { status: 'failed', errorCode: 'field_value_rejected' });
+      expect(JSON.stringify(result)).not.toContain('"new"');
+      expect(JSON.stringify(result)).not.toContain('"old"');
+    }
+    document.body.innerHTML = '';
+    await expect(execute(action, { locator: 'input', value: 'new' }))
+      .resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+  });
+});
+
 describe('reviewed submit on a managed page', () => {
   it.each(['session', 'run'])('reuses the recorded approval for a repeated %s MCP order', async caller => {
     const orders: string[] = [];
@@ -450,6 +509,28 @@ describe('reviewed submit on a managed page', () => {
       interactionResult: { kind: 'submission', outcome: 'unconfirmed', messages: ['Sign in'] } });
   });
 
+  it.each([undefined, 0, 200, 422])('reports replacement document status %s without sending again', async status => {
+    const original = Object.getOwnPropertyDescriptor(performance, 'getEntriesByType');
+    Object.defineProperty(performance, 'getEntriesByType', {
+      configurable: true, value: () => [status === undefined ? {} : { responseStatus: status }],
+    });
+    try {
+      let submissions = 0;
+      const { execute, read, send } = await draftPage(() => {
+        submissions += 1;
+        openedPage('<h1>Thank you</h1>');
+      });
+      await execute('setValue', { locator: '#to', value: 'nora@example.test' });
+      await expect(send(await read(), 600)).resolves.toMatchObject({ status: 'succeeded',
+        interactionResult: { kind: 'submission', outcome: status === 200 ? 'accepted' : 'unconfirmed', messages: ['Thank you'] },
+      });
+      expect(submissions).toBe(1);
+    } finally {
+      if (original) Object.defineProperty(performance, 'getEntriesByType', original);
+      else Reflect.deleteProperty(performance, 'getEntriesByType');
+    }
+  });
+
   const show = (html: string) => { document.body.innerHTML = html; };
   const FAILED = '<p role="alert">Something went wrong</p>';
   it.each([
@@ -472,7 +553,6 @@ describe('reviewed submit on a managed page', () => {
       setTimeout(() => show('<p role="status">Message sent</p>'), 150);
     }, 'accepted', ['Message sent']],
     ['the form goes away without a word', () => show('<h1>Inbox</h1>'), 'unconfirmed', ['Inbox']],
-    ['another page opens', () => { openedPage('<h1>Thank you</h1>'); }, 'accepted', ['Thank you']],
     ['another page opens with an alert', () => { openedPage(FAILED); }, 'unconfirmed', ['Something went wrong']],
   ] as const)('reports what the page showed when %s', async (_case, respond, outcome, messages, formEmptied) => {
     const { execute, read, send } = await draftPage(respond);

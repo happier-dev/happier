@@ -137,30 +137,52 @@ function elementCenterExpression(selector: string | ParsedLocator, prepareInput 
 }
 
 function setValueExpression(selector: string | ParsedLocator, value: string): string {
-  const safeValue = JSON.stringify(value);
   return `(() => {
-    const el = ${synthesizeLocatorElementExpression(parseLocator(selector))};
-    if (!el) return false;
-    if (el.value === ${safeValue}) return true;
+    const locate = () => ${synthesizeLocatorElementExpression(parseLocator(selector))};
+    const isField = el => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+    const el = locate();
+    if (!el) return 'selector_not_found';
+    if (!isField(el)) return 'field_value_rejected';
+    const value = ${JSON.stringify(value)};
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (desc && desc.set) { desc.set.call(el, ${safeValue}); } else { el.value = ${safeValue}; }
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    const copy = el.cloneNode(false);
+    try { setter.call(copy, value); } catch { return 'field_value_rejected'; }
+    const expected = copy.value;
+    if (expected === '' && value !== '') {
+      if (value.trim() !== '') return 'field_value_rejected';
+      // Whitespace can normalize to empty in text fields. A control that also
+      // discards ordinary text is rejecting the input, not trimming it.
+      setter.call(copy, 'x');
+      if (copy.value === '') return 'field_value_rejected';
+    }
+    if (el.value === expected) return true;
+    setter.call(el, expected);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
+    const current = el.isConnected ? el : locate();
+    return isField(current) && current.value === expected ? true : 'field_value_rejected';
   })()`;
 }
 
 function selectOptionExpression(selector: string | ParsedLocator, value: string): string {
-  const safeValue = JSON.stringify(value);
   return `(() => {
-    const el = ${synthesizeLocatorElementExpression(parseLocator(selector))};
-    if (!el || !(el instanceof HTMLSelectElement)) return false;
-    if (!el.multiple && el.value === ${safeValue}) return true;
-    el.value = ${safeValue};
+    const locate = () => ${synthesizeLocatorElementExpression(parseLocator(selector))};
+    const el = locate();
+    if (!el) return 'selector_not_found';
+    if (!(el instanceof HTMLSelectElement) || el.matches(':disabled')) return 'field_value_rejected';
+    const value = ${JSON.stringify(value)};
+    const index = Array.from(el.options).findIndex(option =>
+      option.value === value && !option.disabled && !option.closest('optgroup[disabled]'));
+    if (index === -1) return 'field_value_rejected';
+    if (el.selectedIndex === index && el.selectedOptions.length === 1) return true;
+    // The single-value action selects just one option, including on a multiple select.
+    el.selectedIndex = index;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
+    const current = el.isConnected ? el : locate();
+    return current instanceof HTMLSelectElement && current.selectedOptions.length === 1 && current.value === value
+      ? true : 'field_value_rejected';
   })()`;
 }
 
@@ -928,19 +950,16 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           await send('Input.insertText', { text }, point ?? undefined);
           return { ok: true };
         }
-        case 'setValue': {
-          if (!selector) return { ok: false, errorCode: 'unsupported_action' };
-          await targetPoint(selector, false);
-          const value = typeof command.payload.value === 'string' ? command.payload.value : '';
-          const ok = evaluateValue(await read(setValueExpression(selector, value), true));
-          return ok === true ? { ok: true } : { ok: false, errorCode: 'selector_not_found' };
-        }
+        case 'setValue':
         case 'select': {
           if (!selector) return { ok: false, errorCode: 'unsupported_action' };
           await targetPoint(selector, false);
           const value = typeof command.payload.value === 'string' ? command.payload.value : '';
-          const ok = evaluateValue(await read(selectOptionExpression(selector, value), true));
-          return ok === true ? { ok: true } : { ok: false, errorCode: 'selector_not_found' };
+          const expression = command.actionKind === 'setValue' ? setValueExpression : selectOptionExpression;
+          const result = evaluateValue(await read(expression(selector, value), true));
+          if (result === true) return { ok: true };
+          if (result === 'selector_not_found' || result === 'field_value_rejected') return { ok: false, errorCode: result };
+          return { ok: false, errorCode: 'runtime_unavailable' };
         }
         case 'upload': {
           if (!selector || !Array.isArray(command.payload.files)) return { ok: false, errorCode: 'unsupported_action' };

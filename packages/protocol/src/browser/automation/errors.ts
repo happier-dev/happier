@@ -26,6 +26,7 @@ export const BrowserAutomationErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'unsupported_action',
   'user_canceled',
   'user_revoked',
+  'field_value_rejected',
   'debugger_detached',
   'cdp_method_blocked',
   'url_scheme_blocked',
