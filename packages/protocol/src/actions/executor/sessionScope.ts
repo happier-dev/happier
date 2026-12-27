@@ -63,9 +63,9 @@ export function withoutExecutionRunScope(input: unknown): Record<string, unknown
   return request;
 }
 
-/** Which Session is meant is the person's to say, so neither refusal leaves room for a guess or another Action. */
 const sessionReferenceNextStep = {
   ambiguous: 'Nothing was done, because these Sessions all fit. Ask the person which one they mean, naming what differs, such as the project or when it was last used, and wait for their answer. Then use its sessionId and serverId without a name.',
+  incomplete: 'Nothing was done, because the Session list could not be read in full. If the person named a Home, use listSessions on that Home to find the Session ID. Otherwise, retry when the relevant Homes can be read.',
   none: 'Nothing was done, because no Session fits. If the person named it, use listSessions to check how the name is written, then ask which Session they mean if it is still unclear. Do not start one they did not ask for.',
 };
 
@@ -77,7 +77,8 @@ export function projectSessionReferenceFailure(
       details: { candidates: resolution.candidates, nextStep: sessionReferenceNextStep.ambiguous } };
   }
   if (resolution.kind === 'incomplete') {
-    return { ok: false, errorCode: 'session_lookup_incomplete', error: 'session_lookup_incomplete' };
+    return { ok: false, errorCode: 'session_lookup_incomplete', error: 'session_lookup_incomplete',
+      details: { nextStep: sessionReferenceNextStep.incomplete } };
   }
   return { ok: false, errorCode: 'session_not_found', error: 'session_not_found',
     details: { nextStep: sessionReferenceNextStep.none } };

@@ -618,22 +618,24 @@ export function createVoiceToolHandlers(
         return serializeVoiceActionExecuteResult(actionId, actionInputValidationFailure(parsed.error), { canonicalResult });
       }
       const sessionTitle = normalizeId(input.sessionTitle);
+      const requestedServerId = normalizeId(asPlainObject(parsed.data)?.serverId);
+      const scopedServerId = boundAddress?.serverId ?? ctx?.serverId;
+      if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && requestedServerId && scopedServerId
+        && !areServerProfileIdentifiersEquivalent(requestedServerId, scopedServerId)) {
+        return jsonError('server_target_mismatch', 'server_target_mismatch');
+      }
       const resolution = await resolveVoiceActionSessionReferenceFromAdmittedCorpus({
         sessionTitle,
         sessionId: typeof input.sessionId === 'string' ? input.sessionId : undefined,
-        serverId: boundAddress?.serverId ?? ctx?.serverId ?? normalizeId(asPlainObject(parsed.data)?.serverId),
+        serverId: scopedServerId ?? requestedServerId,
         signal: ctx?.signal,
       });
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
       if (resolution.kind !== 'unique') {
-        const failure = projectSessionReferenceFailure(resolution);
-        return serializeVoiceActionExecuteResult(actionId,
-          actionId === SESSION_OPEN_ACTION_ID_V1 && resolution.kind === 'incomplete'
-            ? { ...failure, details: { nextStep: 'I cannot read every session right now, so I cannot verify this session is unique.' } }
-            : failure,
-          { canonicalResult });
+        return serializeVoiceActionExecuteResult(actionId, projectSessionReferenceFailure(resolution), { canonicalResult });
       }
       const { sessionTitle: _title, ...operands } = input;
+      if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) delete operands.serverId;
       input = { ...operands, sessionId: resolution.address.sessionId };
       parameters = input;
       ctx = { ...ctx, serverId: resolution.address.serverId };

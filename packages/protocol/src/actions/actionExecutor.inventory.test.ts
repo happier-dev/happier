@@ -2398,7 +2398,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
     const res = await executor.execute('session.open', { sessionTitle: 'Target Session' });
 
-    expect(res).toEqual({ ok: false, errorCode: 'session_lookup_incomplete', error: 'session_lookup_incomplete' });
+    expect(res).toEqual({ ok: false, errorCode: 'session_lookup_incomplete', error: 'session_lookup_incomplete',
+      details: { nextStep: expect.any(String) } });
     expect(deps.sessionOpen).not.toHaveBeenCalled();
   });
 

@@ -207,8 +207,14 @@ const sessionSendMessageVoiceInputSchema = lazyZodSchema(() => z.union([
     sessionTitle: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
       'The Session name the person said. Include it even when you have its sessionId, or send only the name. If the name does not match, use listSessions to check how it is written.',
     )),
+    serverId: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
+      'With sessionTitle, the ID of the Home the person named.',
+    )),
   }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection),
     z.superRefine((value, ctx) => {
+      if (value.serverId && !value.sessionTitle) {
+        ctx.addIssue({ code: 'custom', input: value.serverId, path: ['serverId'], message: 'A Home qualifier requires a Session title.' });
+      }
       if (value.sessionTitle && value.sessionId !== undefined && typeof value.sessionId !== 'string') {
         ctx.addIssue({ code: 'custom', input: value.sessionId, path: ['sessionId'], message: 'A Session title names one Session.' });
       }

@@ -102,16 +102,22 @@ export async function acquireAdmittedSessionReferenceCorpusOptions(
     state: Readonly<{
         ordinarySessionListMembershipByServerId: Readonly<Record<string, readonly string[] | undefined>>;
     }>,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{ serverId?: string; signal?: AbortSignal }>,
 ): Promise<VoiceSessionCorpusOptions | null> {
-    const paneCorpus = readAdmittedSessionReferenceCorpusOptions(state);
+    const retained = readAdmittedSessionReferenceCorpusOptions(state);
+    const serverId = options?.serverId;
+    const paneCorpus = !serverId ? retained : retained?.knownServerIds?.includes(serverId) ? {
+        knownServerIds: [serverId],
+        coverage: retained.coverage,
+        addresses: retained.addresses?.filter(address => address.serverId === serverId),
+    } : null;
     if (paneCorpus?.coverage === 'complete') return paneCorpus;
 
     // The intended corpus is the pane's Homes or every Home a runtime mounts, fixed before reachability
     // is consulted: an offline/pending mounted Home stays in it as uncovered, so a
     // match on the reachable Homes cannot be called unique. Reachability only
     // decides which members can be read now; it never decides membership.
-    const serverIds = paneCorpus?.knownServerIds?.length ? paneCorpus.knownServerIds : [...new Set(
+    const serverIds = serverId ? [serverId] : paneCorpus?.knownServerIds?.length ? paneCorpus.knownServerIds : [...new Set(
         listServerProfiles()
             .map((profile) => String(profile.id ?? '').trim())
             .filter((serverId) => serverId.length > 0),

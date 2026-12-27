@@ -890,9 +890,9 @@ describe('voice tool handlers', () => {
 
       const harness = await createElevenLabsToolHarness({ spokenDecisions: true });
       harness.beginPersonTurn();
-      await harness.deliverTool('cross-home-open', 'openSession', { sessionTitle: 'Other summary' });
+      await harness.deliverTool('cross-home-open', 'openSession', { sessionTitle: 'Other summary', serverId: homeB });
       await harness.deliverTool('cross-home-send', 'sendSessionMessage', {
-        sessionTitle: 'Other summary', message: 'Please run the checks.',
+        sessionTitle: 'Other summary', serverId: homeB, message: 'Please run the checks.',
       });
       await harness.deliverTool('cross-home-open-id', 'openSession', { sessionId: 's_other', serverId: homeB });
       await harness.deliverTool('cross-home-send-id', 'sendSessionMessage', {
@@ -2662,6 +2662,24 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
   });
 
+  it('opens and sends by title with the Home supplied in the Voice tool arguments', async () => {
+    const reference = { sessionTitle: 'S2 summary', serverId: homeA };
+    storage.getState().applyServerScopedSessionListRows(homeA, [createSessionListRenderableSessionFixture({
+      id: 's2', metadata: { summaryText: reference.sessionTitle, path: '/tmp/s2' },
+    })], { source: 'ordinary', mode: 'append' });
+    retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: 's2' }], complete: true });
+
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
+    const open = JSON.parse(await tools.openSession(reference));
+    const send = JSON.parse(await tools.sendSessionMessage({ ...reference, message: 'Send the notes.', reply: 'none' },
+      { effectId: 'qualified-title-send' }));
+
+    expect(open).toMatchObject({ ok: true, sessionId: 's2' });
+    expect(routerNavigate).toHaveBeenCalledWith(`/session/s2?serverId=${homeA}`, expect.any(Object));
+    expect(send, JSON.stringify(send)).toMatchObject({ ok: true });
+    expectVoicePendingInput('s2', 'Send the notes.');
+  });
+
   it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not beside one that can’t be read', async () => {
     const openMatrixBeside = async (sessionId: string) => {
       retainVoiceSessionReferenceCorpus({ addresses: ['s_matrix', sessionId].map(id => ({ serverId: homeA, sessionId: id })), complete: true });
@@ -3593,6 +3611,21 @@ describe('voice tool handlers', () => {
     const result = JSON.parse(await tools.sendSessionMessage({ sessionId: 'cmw8g2fvf002nmcyaoup36tyj',
       message: 'Reply CEDAR.', reply: 'none' }));
     expect(result).toMatchObject({ ok: false, errorCode });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
+  });
+
+  it('returns the same recovery from Open and Send when an unqualified title cannot be resolved', async () => {
+    retainOrdinaryVoiceSessionReferenceCorpus({ selectedServerIds: [homeA] });
+    failSessionListPage('first');
+    const tools = createVoiceToolHandlers({ currentServerId: homeA, resolveSessionId: () => null });
+    const reference = { sessionTitle: 'Session QA Voice Matrix' };
+
+    const open = JSON.parse(await tools.openSession(reference));
+    const send = JSON.parse(await tools.sendSessionMessage({ ...reference, message: 'Send the notes.' }));
+
+    expect(open).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete', details: { nextStep: expect.any(String) } });
+    expect(send).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete', details: open.details });
+    expect(routerNavigate).not.toHaveBeenCalled();
     expect(pendingEnqueue).not.toHaveBeenCalled();
   });
 

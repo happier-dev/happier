@@ -18,7 +18,7 @@ const { isSessionListQueryHomeOnline, resolveOrdinarySessionListHomeOwner } = aw
 const { resetSessionListPaneRetentionForTests, retainSessionListPaneState } = await import('@/components/sessions/shell/sessionListPaneRetention');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { acquireAdmittedSessionReferenceCorpusOptions } = await import('./admittedSessionReferenceCorpus');
-const { resolveVoiceActionSessionReference } = await import('./resolveVoiceActionSessionReference');
+const { resolveVoiceActionSessionReferenceFromAdmittedCorpus } = await import('./resolveVoiceActionSessionReference');
 const initialState = storage.getState();
 const initialConcurrentFlag = process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
 const NO_ORDINARY_MEMBERSHIP = { ordinarySessionListMembershipByServerId: {} } as const;
@@ -59,9 +59,7 @@ function answerPages(serverId: string, pages: readonly (readonly ListedSession[]
 }
 
 async function resolveReference(reference: Readonly<{ sessionId?: string; sessionTitle?: string }>, signal?: AbortSignal) {
-    const options = await acquireAdmittedSessionReferenceCorpusOptions(storage.getState(), signal ? { signal } : undefined);
-    return resolveVoiceActionSessionReference({ ...reference, ...(signal ? { signal } : {}) },
-        options ? { state: storage.getState(), options } : null);
+    return resolveVoiceActionSessionReferenceFromAdmittedCorpus({ ...reference, signal });
 }
 
 /** The Sessions page is open and has read only its first rows. */
@@ -105,6 +103,17 @@ async function arrangeHomes(twoMounted = true) {
         expect(isSessionListQueryHomeOnline(b)).toBe(true);
     });
     return { a, b };
+}
+
+async function takeSecondaryHomeOffline(serverId: string) {
+    const serverUrl = 'https://voice-corpus-b.test';
+    const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+    if (!credentials) throw new Error('Expected the mounted secondary Home credentials');
+    const { reportServerUnreachable } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+    home.answer(serverId, '/health', { status: 503, body: {} });
+    home.answer(serverId, '/v1/auth/ping', { status: 503, body: {} });
+    reportServerUnreachable(serverUrl, new Error('Home unreachable'), credentials.token);
+    await waitForHomeGovernance(() => expect(isSessionListQueryHomeOnline(serverId)).toBe(false));
 }
 
 beforeEach(async () => {
@@ -200,19 +209,30 @@ describe('acquireAdmittedSessionReferenceCorpusOptions', () => {
     it('keeps an offline mounted Home in the corpus as uncovered instead of dropping it', async () => {
         const { a, b } = await arrangeHomes();
         home.answer(a, '/v2/sessions', { body: page('deploy') });
-        const serverUrl = 'https://voice-corpus-b.test';
-        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
-        if (!credentials) throw new Error('Expected the mounted secondary Home credentials');
-        const { reportServerUnreachable } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
-        // The transport requests a new probe. Only its Home readiness result changes coverage.
-        home.answer(b, '/health', { status: 503, body: {} });
-        home.answer(b, '/v1/auth/ping', { status: 503, body: {} });
-        reportServerUnreachable(serverUrl, new Error('Home unreachable'), credentials.token);
-        await waitForHomeGovernance(() => expect(isSessionListQueryHomeOnline(b)).toBe(false));
+        await takeSecondaryHomeOffline(b);
         expect(resolveOrdinarySessionListHomeOwner(b)).toBe('concurrent');
         await expect(acquireAdmittedSessionReferenceCorpusOptions(NO_ORDINARY_MEMBERSHIP)).resolves.toEqual({
             knownServerIds: [a, b], coverage: 'incomplete', addresses: [{ serverId: a, sessionId: 'deploy' }],
         });
+    });
+    it('resolves a Home-qualified title using only the named Home, even as the other Home goes offline', async () => {
+        const { a, b } = await arrangeHomes();
+        const reference = { sessionTitle: 'Release notes' };
+        const qualified = { ...reference, serverId: a };
+        const found = { kind: 'unique', address: { serverId: a, sessionId: 'release-a' } };
+        const otherPagesRead: number[] = [];
+        answerPages(a, [[{ id: 'release-a', title: reference.sessionTitle }]]);
+        answerPages(b, [[{ id: 'release-b', title: reference.sessionTitle }]], index => otherPagesRead.push(index));
+
+        await expect(resolveVoiceActionSessionReferenceFromAdmittedCorpus(qualified)).resolves.toEqual(found);
+        expect(otherPagesRead).toEqual([]);
+        await expect(resolveReference(reference)).resolves.toMatchObject({ kind: 'ambiguous' });
+        expect(otherPagesRead).toEqual([0]);
+
+        await takeSecondaryHomeOffline(b);
+        await expect(resolveReference(reference)).resolves.toEqual({ kind: 'incomplete' });
+        await expect(resolveVoiceActionSessionReferenceFromAdmittedCorpus(qualified)).resolves.toEqual(found);
+        expect(otherPagesRead).toEqual([0]);
     });
     it('does not count a saved Home that no runtime mounts', async () => {
         const { a, b } = await arrangeHomes(false);
