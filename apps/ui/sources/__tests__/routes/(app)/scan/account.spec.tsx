@@ -1,7 +1,10 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import {
     installScanRouteCommonModuleMocks,
 } from './scanRouteTestHelpers';
@@ -11,15 +14,8 @@ import {
 const routerBackSpy = vi.fn();
 const routerReplaceSpy = vi.fn();
 const routerPushSpy = vi.fn();
-const processTerminalAuthUrlSpy = vi.fn(async (_url: string) => true);
 const promptSpy = vi.fn(async (..._args: unknown[]) => null as string | null);
 const alertAsyncSpy = vi.fn(async (..._args: unknown[]) => undefined);
-
-vi.mock('@/hooks/session/useConnectTerminal', () => ({
-    useConnectTerminal: () => {
-        return { processAuthUrl: processTerminalAuthUrlSpy, isLoading: false };
-    },
-}));
 
 let lastScannerProps: any = null;
 vi.mock('@/components/qr/QrCodeScannerView', () => ({
@@ -57,6 +53,8 @@ installScanRouteCommonModuleMocks({
 
 // The scanner's connection warning reads the app's auth owner; load it after the module mocks above.
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { clearTerminalConnectPresentation, takeTerminalConnectRouteHandoff, terminalConnectResumeHref } = await import('@/auth/terminal/terminalConnectContinuation');
+const { buildTerminalConnectDeepLink } = await import('@/utils/path/terminalConnectUrl');
 function renderScanRoute(element: React.ReactElement, options?: Readonly<{ signedIn?: boolean }>) {
     return renderScreen(<InjectedAuthProvider credentials={null} authenticatedDisplay={options?.signedIn}>{element}</InjectedAuthProvider>);
 }
@@ -68,8 +66,11 @@ describe('/scan/account', () => {
         routerPushSpy.mockClear();
         promptSpy.mockClear();
         alertAsyncSpy.mockClear();
-        processTerminalAuthUrlSpy.mockClear();
         lastScannerProps = null;
+    });
+    afterEach(() => {
+        resetRuntimeFetch();
+        clearTerminalConnectPresentation();
     });
 
     it('asks in the connect family sheet, whose close leaves through the safe fallback', async () => {
@@ -106,23 +107,84 @@ describe('/scan/account', () => {
             expect.arrayContaining([expect.objectContaining({ text: 'connect.showQrInstead' })]),
         );
         expect(routerReplaceSpy).toHaveBeenCalledWith('/settings/add-phone');
-        expect(processTerminalAuthUrlSpy).not.toHaveBeenCalled();
     });
 
-    it('rejects scanned terminal URLs from the account scanner', async () => {
-        const { default: Screen } = await import('@/app/(app)/scan/account');
-
-        await renderScanRoute(<Screen />);
-
-        expect(typeof lastScannerProps?.onScan).toBe('function');
-
-        await act(async () => {
-            await lastScannerProps.onScan('happier://terminal?key=abc&server=https%3A%2F%2Fapi.happier.dev');
+    it.each(['scan', 'paste'] as const)('opens terminal approval without approving on %s', async (entry) => {
+        const home = {
+            v: 1,
+            homeServerIdentityId: 'srv_account_scanner_terminal',
+            canonicalServerUrl: 'https://account-scanner-terminal.example.test',
+            revision: 1,
+            endpoints: [{ kind: 'https', url: 'https://account-scanner-terminal.example.test' }],
+        } satisfies HomeConnectionDescriptorV1;
+        const publicKeyB64Url = Buffer.alloc(32, 1).toString('base64url');
+        const createdAtMs = Date.now();
+        const link = buildTerminalConnectDeepLink({
+            publicKeyB64Url,
+            homeConnectionDescriptor: home,
+            serverUrl: home.canonicalServerUrl,
+            pairing: {
+                secretB64Url: Buffer.alloc(32, 2).toString('base64url'),
+                createdAtMs,
+                expiresAtMs: createdAtMs + 60_000,
+            },
         });
+        const requests: string[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            const method = init?.method ?? 'GET';
+            requests.push(`${method} ${url.pathname}`);
+            if (url.origin !== home.canonicalServerUrl) return new Response(null, { status: 404 });
+            if (url.pathname === '/v1/features' && method === 'GET') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: { serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
+                }));
+            }
+            if (url.pathname === '/v1/auth/request/status' && method === 'GET') {
+                return Response.json({ status: 'pending', supportsV2: true });
+            }
+            return new Response(null, { status: 404 });
+        });
+        const { default: Screen } = await import('@/app/(app)/scan/account');
+        const screen = await renderScanRoute(<Screen />, { signedIn: true });
 
-        expect(alertAsyncSpy).toHaveBeenCalledTimes(1);
-        expect(alertAsyncSpy).toHaveBeenCalledWith('common.error', 'modals.invalidAuthUrl', [{ text: 'common.ok' }]);
-        expect(processTerminalAuthUrlSpy).not.toHaveBeenCalled();
+        if (entry === 'scan') {
+            await act(async () => { await lastScannerProps.onScan(link); });
+        } else {
+            await screen.pressByTestIdAsync('scan-account-enter-url');
+            await act(async () => { screen.changeTextByTestId('restore-pairing-link-input', link); });
+            await act(async () => { await screen.findByTestId('restore-pairing-link-submit')!.props.action(); });
+        }
+
+        expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith(terminalConnectResumeHref());
+        expect(takeTerminalConnectRouteHandoff()?.presentation).toMatchObject({
+            kind: 'ready', request: { publicKeyB64Url },
+        });
+        expect(requests.filter(request => request === 'GET /v1/auth/request/status')).toHaveLength(1);
+        expect(requests.filter(request => request.startsWith('POST '))).toHaveLength(0);
+        expect(alertAsyncSpy).not.toHaveBeenCalled();
+    });
+
+    it('reports an invalid paste only inline', async () => {
+        const { default: Screen } = await import('@/app/(app)/scan/account');
+        const screen = await renderScanRoute(<Screen />, { signedIn: true });
+        await screen.pressByTestIdAsync('scan-account-enter-url');
+        await act(async () => {
+            screen.changeTextByTestId('restore-pairing-link-input', 'not-a-pairing-link');
+        });
+        await act(async () => { await screen.findByTestId('restore-pairing-link-submit')!.props.action(); });
+
+        expect(screen.findAllHostsByTestId('restore-pairing-link-error')).toHaveLength(1);
+        expect(alertAsyncSpy).not.toHaveBeenCalled();
+    });
+
+    it('reports an invalid scan once in an alert', async () => {
+        const { default: Screen } = await import('@/app/(app)/scan/account');
+        const screen = await renderScanRoute(<Screen />, { signedIn: true });
+        await act(async () => { await lastScannerProps.onScan('not-a-pairing-link'); });
+
+        expect(alertAsyncSpy).toHaveBeenCalledExactlyOnceWith('common.error', 'modals.invalidAuthUrl', [{ text: 'common.ok' }]);
+        expect(screen.findByTestId('restore-pairing-link-error')).toBeNull();
     });
 
     it('routes a pasted V2 Home invite as an authenticated add-for-later enrollment', async () => {

@@ -94,7 +94,7 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
             // A legacy account link cannot be approved here; this device's own
             // QR is the recovery the signed-in scanner can actually offer.
             onShowQrInstead: showQrInstead,
-            // Add phone and Don't add close to where the person was, not back to this camera.
+            // Closing the approval returns to where the person was before opening the camera.
             navigateToApproval: router.replace,
         } as const
         : {
@@ -129,7 +129,7 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
                 <PairingConnectionWarning testID={`${props.testIDPrefix}-connection-warning`} />
                 <PairingLinkEntryForm
                     onBack={showScanner}
-                    onSubmit={processAuthUrl}
+                    onSubmit={(link) => processAuthUrl(link, 'paste')}
                     title={null}
                     placeholder={props.manualEntryPlaceholder}
                     backLabel={t('connect.scanItsCodeInstead')}

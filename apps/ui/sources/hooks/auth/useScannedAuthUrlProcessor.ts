@@ -22,7 +22,7 @@ type UseScannedAuthUrlProcessorOptions = UseScannedAuthUrlProcessorCallbacks & (
         homeQrEntryIntent: HomeQrEntryIntent;
         /** Offered from the account-connect guidance only when provided. */
         onShowQrInstead?: () => void;
-        /** How a new device's question opens: a scanner that is done once it read the code gives its place to it. */
+        /** How an approval question opens when the scanner gives up its place. */
         navigateToApproval?: (href: Href) => void;
     }>
     | Readonly<{
@@ -37,14 +37,16 @@ type UseScannedAuthUrlProcessorOptions = UseScannedAuthUrlProcessorCallbacks & (
 
 export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOptions) {
     const router = useRouter();
-    const terminalConnect = useConnectTerminal(options.allowedUrlKind === 'terminal' ? options : undefined);
+    const terminalConnect = useConnectTerminal(options);
 
-    const processAuthUrl = React.useCallback(async (rawUrl: string) => {
+    const processAuthUrl = React.useCallback(async (rawUrl: string, entry: 'scan' | 'paste' = 'scan') => {
         const url = String(rawUrl ?? '').trim();
         if (!url) return false;
 
         const rejectAsInvalid = async () => {
-            await Modal.alertAsync(t('common.error'), t('modals.invalidAuthUrl'), [{ text: t('common.ok') }]);
+            if (entry === 'scan') {
+                await Modal.alertAsync(t('common.error'), t('modals.invalidAuthUrl'), [{ text: t('common.ok') }]);
+            }
             return false;
         };
 
@@ -65,7 +67,7 @@ export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOp
                     openPairing(link.direction, buildExpiredHomeQrRestoreRoutePath(options.homeQrEntryIntent, link.direction));
                     return true;
                 case 'terminal_connect':
-                    return await rejectAsInvalid();
+                    return await terminalConnect.openApproval(link.terminal);
                 case 'account_connect': {
                     const onShowQrInstead = options.onShowQrInstead;
                     const action = await promptAccountConnectApprovalRequired({ showQr: Boolean(onShowQrInstead) });
