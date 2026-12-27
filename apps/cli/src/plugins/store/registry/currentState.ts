@@ -673,12 +673,12 @@ export function createPluginRegistryStateStore(params?: Readonly<{
 
   function projectAccountExecutableSource(input: Readonly<{
     release: PluginAvailabilityReleasePublishActionInputV1['facts'];
-    catalogRecord: PluginStateRecord;
+    generation: PluginRegistryCommitRecord['pluginOccurrenceIds'][string] | undefined;
     enabled: boolean;
     trustState: ReturnType<typeof installationTrustState>;
   }>): PluginAccountExecutableSource | null {
-    const installedRoot = input.catalogRecord.install.installedPath;
-    if (!input.enabled || input.trustState !== 'trusted' || !installedRoot) return null;
+    if (!input.enabled || input.trustState !== 'trusted' || !input.generation) return null;
+    const installedRoot = join(paths.generationsDir, input.generation.immutableGenerationId);
     const { ref, archiveDigestSha256, normalizedManifest, uiSlots } = input.release;
     if (uiSlots.length === 0) return null;
     const accountSlots = derivePluginAccountExecutionArtifactSlots(normalizedManifest.contributes);
@@ -728,7 +728,8 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       const uiArtifacts = Object.freeze((release?.uiSlots ?? []).map(projectPluginMachineUiArtifactV1));
       const trustState = installationTrustState(pluginId, installation, catalogRecord);
       if (release) {
-        const source = projectAccountExecutableSource({ release, catalogRecord, enabled: installation.enabled, trustState });
+        const source = projectAccountExecutableSource({ release, generation: current.commit.pluginOccurrenceIds[pluginId],
+          enabled: installation.enabled, trustState });
         if (source) accountExecutableSources.push(source);
       }
       return Object.freeze({
@@ -2076,7 +2077,8 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         const installation = current.revision.plugins[pluginId];
         const catalogRecord = current.catalog.plugins[pluginId];
         if (!installation?.availability?.portableRelease || !catalogRecord) return [];
-        const source = projectAccountExecutableSource({ release: installation.availability.release, catalogRecord,
+        const source = projectAccountExecutableSource({ release: installation.availability.release,
+          generation: current.commit.pluginOccurrenceIds[pluginId],
           enabled: installation.enabled, trustState: installationTrustState(pluginId, installation, catalogRecord) });
         return source ? [source] : [];
       });
