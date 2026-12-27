@@ -982,7 +982,8 @@ export function useVisibleSessionListViewState(
     const sessionWorkspaceOrderV1 = organizationListViewState.sessionWorkspaceOrderV1;
     const sessionFolders = organizationListViewState.folderPresentation.sessionFoldersV1;
     const hasProjectFolders = React.useMemo(() => sessionFolders.folders.some(folder => folder.workspace !== null), [sessionFolders]);
-    const workspaceRefs = useProjectAccountWorkspaceRefs(surfaceDataActive && (hasVisibleKeylessRows || hasProjectFolders
+    const workspaceRefs = useProjectAccountWorkspaceRefs(surfaceDataActive && (sessionListLayoutChoice === 'projects'
+        || hasVisibleKeylessRows || hasProjectFolders
         || [workFilter, options.spaceMembership?.filter].some(filter => Boolean(filter?.projects
             && filter.projects.include.length + filter.projects.exclude.length > 0))));
     const sessionFolderAssignmentsBySessionKey = organizationListViewState.folderPresentation.sessionFolderAssignmentsBySessionKey;

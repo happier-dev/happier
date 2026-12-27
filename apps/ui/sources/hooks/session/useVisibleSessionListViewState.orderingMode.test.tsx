@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { createStore } from 'zustand/vanilla';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { projectSessionSectionV1, type SessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
 
@@ -7,6 +8,13 @@ import { projectSessionSectionV1, type SessionSectionV1 } from '@happier-dev/pro
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
 
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { getStorage } from '@/sync/domains/state/storage';
+import { registerStorageStateReader, registerStorageStateSubscribe } from '@/sync/domains/state/storageStateReaderBridge';
+import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
+import type { StorageState } from '@/sync/store/types';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionOrganizationProjection } from '@/sync/domains/session/organization/projection';
@@ -300,6 +308,63 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         viewState.sourceStateOptions = [];
         viewState.query = { active: false, statesByServerId: {} };
         viewState.visibleIndexComputeCount = 0;
+    });
+
+    it('moves stamped Sessions to their joined Project while keeping their execution checkout', async () => {
+        const serverId = 'project-home';
+        const scope = createServerAccountScope(serverId, 'viewer-account');
+        if (!scope) throw new Error('Expected an Account scope');
+        captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+        viewState.layout = 'projects';
+        viewState.selection = {
+            ...viewState.selection,
+            activeServerId: serverId,
+            allowedServerIds: [serverId],
+            activeTarget: { kind: 'server', id: serverId, serverId },
+        };
+        const sessions = {
+            lead: makeSessionRow('lead', { projectKey: 'anchor', ownerAccountId: scope.accountId,
+                metadata: { machineId: 'm1', path: '/repo' } }),
+            joined: makeSessionRow('joined', { projectKey: 'checkout', ownerAccountId: scope.accountId,
+                metadata: { machineId: 'm2', path: '/checkout' } }),
+        };
+        viewState.rowsByServerId = { [serverId]: sessions };
+        viewState.source = buildSessionListIndexWithServerScope({
+            sessions, machines: {}, serverScope: { serverId }, layoutV1: 'projects',
+        });
+        const anchor = { id: 'anchor', serverId, machineId: 'm1', rootPath: '/repo', createdAtMs: 1 };
+        const checkout = { id: 'checkout', serverId, machineId: 'm2', rootPath: '/checkout', createdAtMs: 2 };
+        const storage = getStorage();
+        const store = createStore<StorageState>()(() => ({
+            ...storage.getState(),
+            profileScope: scope,
+            projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [anchor, checkout] }),
+        }));
+        registerStorageStateReader(store.getState);
+        registerStorageStateSubscribe(store.subscribe);
+        try {
+            const hook = await renderHook(() => useVisibleSessionListViewState('all'));
+            const index = () => hook.getCurrent().visibleSessionListIndex ?? [];
+            const projectHeaders = () => index().filter(item => item.type === 'header' && item.headerKind === 'project');
+            const checkoutSession = () => index().find(item => item.type === 'session' && item.sessionId === 'joined');
+            expect(projectHeaders()).toHaveLength(2);
+            const executionCheckout = checkoutSession()?.workspace;
+            expect(executionCheckout).toMatchObject({ serverId, machineId: 'm2', rootPath: '/checkout' });
+
+            await act(async () => store.setState({
+                projectAccountRows: createProjectAccountRowsFixture(scope, {
+                    workspaceRefs: [anchor, { ...checkout, projectKey: anchor.id }],
+                }),
+            }));
+
+            expect(projectHeaders()).toHaveLength(1);
+            expect(checkoutSession()?.groupKey).toBe(index().find(item => item.type === 'session' && item.sessionId === 'lead')?.groupKey);
+            expect(checkoutSession()?.workspace).toEqual(executionCheckout);
+            await hook.unmount();
+        } finally {
+            registerStorageStateReader(storage.getState);
+            registerStorageStateSubscribe(storage.subscribe);
+        }
     });
 
     it('forwards authoritative empty-query completeness to the source owner', async () => {
