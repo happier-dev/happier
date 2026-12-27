@@ -1,4 +1,4 @@
-import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, AccountPasswordMutationResponseV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, PasswordMutationPreparationResponseV1Schema, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
+import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, AccountPasswordMutationResponseV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, PasswordMutationPreparationResponseV1Schema, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordEnrollEmailRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
 import { createAccountEncryptionMigrateRequestBindingDigestV1, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionPasswordCredential } from '@happier-dev/protocol/account/encryptionMigrate';
 import { buildE2eeAccountPasswordEnrollRequestV1, buildE2eeAccountPasswordChangeRequestV1, buildE2eeAccountPasswordRemoveRequestV1, createE2eePasswordMutationChallengeProofV1, readE2eePasswordPreparationV1 } from '@happier-dev/protocol/auth/accountSecurityCrypto';
 import { createPasswordCredentialTargetDigestV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
@@ -100,13 +100,13 @@ export async function enrollAccountPassword(
 /** Start the mailbox proof consumed only by first password enrollment. */
 export async function requestAccountPasswordEnrollmentEmail(
     request: ServerFetch,
-    input: Readonly<{ email: string }>,
+    input: Readonly<Omit<AccountPasswordEnrollEmailRequestV1, 'v'>>,
     signal?: AbortSignal,
 ): Promise<void> {
     AccountEmailChangeRequestResponseV1Schema.parse(await call(
         request,
         ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1,
-        { v: 1, email: input.email },
+        { v: 1, ...input },
         signal,
         AccountEmailChangeRequestResponseV1Schema,
     ));
@@ -155,9 +155,10 @@ type E2eePasswordMutationCommon = Readonly<{
 async function preparePasswordMutation(
     request: ServerFetch,
     body: Readonly<Record<string, unknown>>,
+    signal?: AbortSignal,
 ) {
     const prepared = PasswordMutationPreparationResponseV1Schema.parse(
-        await call(request, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, { v: 1, ...body }),
+        await call(request, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, { v: 1, ...body }, signal),
     );
     if (prepared.challenge) {
         await assertChallengeAddressPresence(prepared.challenge.audience, () => readReportedHomeAddress(request));
@@ -184,35 +185,22 @@ function prepareE2eePasswordMutation(request: ServerFetch, input: Readonly<{
  * Only the derived authentication key crosses this request. The prepared verifier
  * can be retained across the external-auth continuation.
  */
-export async function preparePlainAccountPasswordEnroll(
-    request: ServerFetch,
-    input: Readonly<{
-        normalizedNativeEmail: string;
-        newPassword: string;
-        signal?: AbortSignal;
-    }>,
-): Promise<PlainAccountPasswordCredentialV1> {
+type PlainPasswordPreparationInput = Readonly<{
+    normalizedNativeEmail: string;
+    newPassword: string;
+    signal?: AbortSignal;
+}>;
+
+async function preparePlainPasswordEnrollment(request: ServerFetch, input: PlainPasswordPreparationInput) {
     const newPasswordKey = await preparePasswordSignInKey(input.newPassword, input.signal);
-    const prepared = PasswordMutationPreparationResponseV1Schema.parse(await call(
-        request,
-        ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
-        {
-            v: 1,
-            action: 'connect',
-            expectedCredentialRevision: null,
-            normalizedNativeEmail: input.normalizedNativeEmail,
-            newPasswordKey,
-        },
-        input.signal,
-    ));
-    if (!('targetCredential' in prepared)) {
-        throw new HappyError('Account security request failed', false, {
-            kind: 'auth',
-            code: 'credential_inconsistent',
-        });
-    }
+    const prepared = await preparePasswordMutation(request, {
+        action: 'connect',
+        expectedCredentialRevision: null,
+        normalizedNativeEmail: input.normalizedNativeEmail,
+        newPasswordKey,
+    }, input.signal);
     const targetCredential = PlainAccountPasswordCredentialV1Schema.safeParse(
-        prepared.targetCredential,
+        'targetCredential' in prepared ? prepared.targetCredential : undefined,
     );
     if (!targetCredential.success) {
         throw new HappyError('Account security request failed', false, {
@@ -220,7 +208,43 @@ export async function preparePlainAccountPasswordEnroll(
             code: 'credential_inconsistent',
         });
     }
-    return targetCredential.data;
+    return { ...prepared, targetCredential: targetCredential.data };
+}
+
+export async function preparePlainAccountPasswordEnroll(
+    request: ServerFetch,
+    input: PlainPasswordPreparationInput,
+): Promise<PlainAccountPasswordCredentialV1> {
+    return (await preparePlainPasswordEnrollment(request, input)).targetCredential;
+}
+
+export async function prepareKeyedPlainAccountPasswordEnroll(
+    request: ServerFetch,
+    input: PlainPasswordPreparationInput & Pick<E2eePasswordMutationCommon, 'accountId' | 'secret' | 'recoveryLocator' | 'expectedAudience'>
+        & Readonly<{ verificationToken: string }>,
+): Promise<Extract<AccountPasswordEnrollRequestV1, { kind: 'plain' }>> {
+    const { targetCredential, challenge, proofSuite } = await preparePlainPasswordEnrollment(request, input);
+    const reauthentication = await preparedCredentialOrThrow(() => {
+        if (!challenge) throw new Error('password_credential_challenge_missing');
+        return createE2eePasswordMutationChallengeProofV1(
+            input.secret, challenge, input.expectedAudience, {
+                v: 1,
+                action: 'connect',
+                accountId: input.accountId,
+                expectedCredentialRevision: null,
+                normalizedNativeEmail: input.normalizedNativeEmail,
+                newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential),
+            }, getRandomBytes, proofSuite, input.recoveryLocator,
+        );
+    });
+    return {
+        v: 1,
+        kind: 'plain',
+        email: input.normalizedNativeEmail,
+        targetCredential,
+        verificationToken: input.verificationToken,
+        reauthentication,
+    };
 }
 
 /** Prepare first E2EE password enrollment for the shared present-user Action. */

@@ -22,6 +22,7 @@ export const nativePasswordTranslationsEnglish = { en: {
         confirmPassword: 'Confirm password',
         signInFailed: 'That email and password combination did not work.',
         accountVerificationFailed: "We could not verify this Account to change its password. Sign in again or use your recovery key, then try again.",
+        enrollmentProofRequired: "To add a password, use a device that has this Account’s key or verify your Account with a linked sign-in provider.",
         accountDisabledHere: 'This account is disabled on this Home, or it is being deleted. If it is disabled, a Home administrator can re-enable it.',
         notEligible: 'This account cannot sign in to this Home right now.',
         linkExpired: 'This link has expired or was already used. Request a new one.',

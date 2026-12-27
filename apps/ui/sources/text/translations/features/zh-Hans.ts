@@ -14721,6 +14721,7 @@ const nativePasswordTranslations = { 'zh-Hans': {
         confirmPassword: '确认密码',
         signInFailed: '该邮箱与密码的组合无法登录。',
         accountVerificationFailed: "无法验证此账户以更改密码。请重新登录或使用恢复密钥，然后重试。",
+        enrollmentProofRequired: "要添加密码，请使用保存了此账户密钥的设备，或通过已关联的登录提供商验证账户。",
         accountDisabledHere: '此账户在此 Home 上已被停用，或正在删除。如果只是停用，Home 管理员可以重新启用。',
         notEligible: '此账户当前无法登录该Home。',
         linkExpired: '该链接已过期或已被使用。请重新获取。',

@@ -14859,6 +14859,7 @@ const nativePasswordTranslations = { fr: {
         confirmPassword: 'Confirmer le mot de passe',
         signInFailed: 'Cette combinaison e-mail / mot de passe n’a pas fonctionné.',
         accountVerificationFailed: "Nous n’avons pas pu vérifier ce compte pour changer son mot de passe. Reconnecte-toi ou utilise ta clé de récupération, puis réessaie.",
+        enrollmentProofRequired: "Pour ajouter un mot de passe, utilisez un appareil qui possède la clé de ce compte ou vérifiez votre compte auprès d’un fournisseur de connexion associé.",
         accountDisabledHere: 'Ce compte est désactivé sur ce Home ou en cours de suppression. S’il est désactivé, une administration du Home peut le réactiver.',
         notEligible: 'Ce compte ne peut pas se connecter à ce Home pour le moment.',
         linkExpired: 'Ce lien a expiré ou a déjà été utilisé. Demandes-en un nouveau.',

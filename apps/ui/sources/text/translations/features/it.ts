@@ -14834,6 +14834,7 @@ const nativePasswordTranslations = { it: {
         confirmPassword: 'Conferma password',
         signInFailed: 'Questa combinazione di email e password non ha funzionato.',
         accountVerificationFailed: "Non siamo riusciti a verificare questo account per cambiarne la password. Accedi di nuovo o usa la chiave di recupero, poi riprova.",
+        enrollmentProofRequired: "Per aggiungere una password, usa un dispositivo che ha la chiave di questo account o verifica l’account tramite un provider di accesso collegato.",
         accountDisabledHere: 'Questo account è disattivato su questo Home oppure è in corso di eliminazione. Se è disattivato, un’amministrazione del Home può riattivarlo.',
         notEligible: 'Questo account non può accedere a questo Home in questo momento.',
         linkExpired: 'Questo link è scaduto o è già stato usato. Richiedine uno nuovo.',

@@ -14861,6 +14861,7 @@ const nativePasswordTranslations = { pl: {
         confirmPassword: 'Potwierdź hasło',
         signInFailed: 'Ta kombinacja e-maila i hasła nie zadziałała.',
         accountVerificationFailed: "Nie udało się zweryfikować tego konta, aby zmienić hasło. Zaloguj się ponownie lub użyj klucza odzyskiwania i spróbuj jeszcze raz.",
+        enrollmentProofRequired: "Aby dodać hasło, użyj urządzenia z kluczem tego konta lub zweryfikuj konto u powiązanego dostawcy logowania.",
         accountDisabledHere: 'To konto jest wyłączone w tym Home albo jest właśnie usuwane. Jeśli jest wyłączone, administracja Home może je ponownie włączyć.',
         notEligible: 'To konto nie może teraz zalogować się do tego Home.',
         linkExpired: 'Ten link wygasł lub został już użyty. Poproś o nowy.',

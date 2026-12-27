@@ -14826,6 +14826,7 @@ const nativePasswordTranslations = { ca: {
         confirmPassword: 'Confirma la contrasenya',
         signInFailed: 'Aquesta combinació de correu i contrasenya no ha funcionat.',
         accountVerificationFailed: "No hem pogut verificar aquest compte per canviar-ne la contrasenya. Torna a iniciar sessió o utilitza la clau de recuperació i torna-ho a provar.",
+        enrollmentProofRequired: "Per afegir una contrasenya, fes servir un dispositiu que tingui la clau d’aquest compte o verifica el compte amb un proveïdor d’inici de sessió vinculat.",
         accountDisabledHere: 'Aquest compte està desactivat en aquest Home o s’està eliminant. Si està desactivat, una administració del Home el pot tornar a activar.',
         notEligible: 'Aquest compte no pot iniciar la sessió en aquest Home ara mateix.',
         linkExpired: 'Aquest enllaç ha caducat o ja s’ha fet servir. Demana’n un de nou.',

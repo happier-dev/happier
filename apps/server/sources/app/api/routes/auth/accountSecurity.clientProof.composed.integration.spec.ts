@@ -5,9 +5,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import {
+    ACCOUNT_PASSWORD_ENROLL_PATH_V1,
     ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
     PasswordMutationPreparationResponseV1Schema,
     createPasswordMutationChallengeSigningInputV1,
+    createPasswordCredentialTargetDigestV1,
     encodePasswordCredentialFieldV1,
     type PasswordMutationChallengeV1,
     type PasswordWrappedRecoverySecretV1,
@@ -18,7 +20,7 @@ import { auth } from "@/app/auth/auth";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
-import { fetchAccountSecurity, prepareE2eeAccountPasswordChange, submitAccountPasswordChange } from "../../../../../../ui/sources/sync/api/auth/accountSecurity";
+import { enrollAccountPassword, prepareKeyedPlainAccountPasswordEnroll, requestAccountPasswordEnrollmentEmail, fetchAccountSecurity, prepareE2eeAccountPasswordChange, submitAccountPasswordChange } from "../../../../../../ui/sources/sync/api/auth/accountSecurity";
 import { authRoutes } from "./authRoutes";
 import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
 import { deriveNativeEmailPasswordAuthenticationKey } from "../../../../../../cli/src/auth/nativeEmailPasswordCrypto";
@@ -28,6 +30,8 @@ import { derivePasswordAuthenticationKey, preparePasswordSignInKey } from "../..
 import { authenticatePlainPassword, preloginEmailPassword, unlockEmailPassword } from "../../../../../../ui/sources/sync/api/auth/emailPassword";
 import { requestNativeEmailVerification, requestNativePasswordReset, submitNativePasswordReset } from "../../../../../../ui/sources/sync/api/auth/nativeAuthEmail";
 import { requestAccountEncryptionFirstKeyPasswordProof } from "../../../../../../ui/sources/sync/ops/account/accountEncryptionFirstKeyExternalAuth";
+import { createE2eePasswordMutationChallengeProofV1 } from "@happier-dev/protocol/auth/accountSecurityCrypto";
+import { authGetTokenAtEndpoint } from "../../../../../../ui/sources/auth/flows/getToken";
 import type { ServerFetch } from "../../../../../../ui/sources/sync/http/client";
 import { installProductionPasswordKdfWorkerBoundary } from "../../../../../../ui/sources/dev/testkit/mocks/passwordKdfWorker";
 
@@ -48,17 +52,13 @@ describe("Account Security real client proof → registered HTTP consumer", () =
                 HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "true",
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "true",
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+                HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_SERVER_IDENTITY_ID: "srv_security_home" } });
     }, 120_000);
     afterAll(async () => { await harness.close(); });
 
-    it.each(["plain", "e2ee"] as const)("uses only derived keys from new App and CLI sign-ins for a %s Account", async (mode) => {
-        const original = "\ufefffirst password with spaces 🗝";
-        const changed = "changed password with spaces";
-        const reset = "reset password with spaces";
-        const email = `password-client-${mode}@example.test`;
-        const sentBodies: string[] = [];
+    async function openPasswordHome(sentBodies: string[] = []) {
         const mailLinks: string[] = [];
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
@@ -113,6 +113,16 @@ describe("Account Security real client proof → registered HTTP consumer", () =
             if (!link) throw new Error("authentication mail missing");
             return new URL(link).pathname.split("/").at(-1)!;
         };
+        return { app, origin, target, withToken, mailLinks, lastMailToken, request };
+    }
+
+    it.each(["plain", "e2ee"] as const)("uses only derived keys from new App and CLI sign-ins for a %s Account", async (mode) => {
+        const original = "\ufefffirst password with spaces 🗝";
+        const changed = "changed password with spaces";
+        const reset = "reset password with spaces";
+        const email = `password-client-${mode}@example.test`;
+        const sentBodies: string[] = [];
+        const { app, target, withToken, mailLinks, lastMailToken, request } = await openPasswordHome(sentBodies);
         const assertSignIn = async (password: string, accountId: string) => {
             const result = await loginEmailPassword({ target, email, password });
             expect(await auth.verifyToken(result.token)).toMatchObject({ userId: accountId });
@@ -173,6 +183,92 @@ describe("Account Security real client proof → registered HTTP consumer", () =
             await app.close();
         }
     }, 60_000);
+
+    it("adds a password to a Plain Account using its own device key", async () => {
+        const { app, origin, target, withToken, mailLinks, lastMailToken } = await openPasswordHome();
+        const secret = new Uint8Array(32).fill(27);
+        const otherSecret = new Uint8Array(32).fill(28);
+        const email = "plain-device-password@example.test";
+        const password = "a plain device account password";
+        try {
+            const credentials = await authGetTokenAtEndpoint({ ...target, secret });
+            const signIn = await auth.verifyToken(credentials.token);
+            if (!signIn) throw new Error("account sign-in missing");
+            const accountId = signIn.userId;
+            const authenticated = withToken(credentials.token);
+            expect(await fetchAccountSecurity(authenticated)).toMatchObject({
+                encryptionMode: "plain", nativeEmail: null, password: { status: "not_enrolled" },
+            });
+            await requestAccountPasswordEnrollmentEmail(authenticated, { email });
+            expect(mailLinks).toHaveLength(1);
+            const verificationToken = lastMailToken();
+            let preparation: unknown;
+            const audience = { origin, serverIdentityId: target.serverIdentityId };
+            const enrollment = await prepareKeyedPlainAccountPasswordEnroll(async (path, init) => {
+                const response = await authenticated(path, init);
+                if (path === ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1 && response.ok) {
+                    preparation = await response.clone().json();
+                }
+                return response;
+            }, { accountId, secret, expectedAudience: audience, normalizedNativeEmail: email, newPassword: password, verificationToken });
+            const { challenge, proofSuite } = PasswordMutationPreparationResponseV1Schema.parse(preparation);
+            if (!challenge) throw new Error("Plain Account password mutation challenge missing");
+            const mutation = {
+                v: 1, action: "connect", accountId, expectedCredentialRevision: null,
+                normalizedNativeEmail: email, newCredentialDigest: createPasswordCredentialTargetDigestV1(enrollment.targetCredential),
+            } as const;
+            const otherSignIn = await auth.createToken(accountId, undefined, {
+                signIn: "new", kind: "account", authority: "present_user",
+            });
+            const withoutKey = withToken(otherSignIn);
+            await expect(requestAccountPasswordEnrollmentEmail(withoutKey, { email, accountKeyAvailable: false }))
+                .rejects.toMatchObject({ status: 403, code: "reauthentication_required" });
+            expect(mailLinks).toHaveLength(1);
+            const { reauthentication: _reauthentication, ...missingProof } = enrollment;
+            expect((await withoutKey(ACCOUNT_PASSWORD_ENROLL_PATH_V1, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(missingProof),
+            })).status).toBe(400);
+            const foreignProof = await createE2eePasswordMutationChallengeProofV1(
+                otherSecret, challenge, audience, mutation, (length) => new Uint8Array(length).fill(42), proofSuite,
+            );
+            await expect(enrollAccountPassword(withoutKey, { ...enrollment, reauthentication: foreignProof }))
+                .rejects.toMatchObject({ status: 403, code: "reauthentication_required" });
+            const challengeWhere = { id: challenge.challengeId };
+            expect(await db.keyChallengeV2.findUnique({ where: challengeWhere })).toMatchObject({ consumedAt: null });
+            await expect(enrollAccountPassword(authenticated, enrollment)).resolves.toMatchObject({ status: "enrolled" });
+            expect(await db.keyChallengeV2.findUnique({ where: challengeWhere })).toMatchObject({ consumedAt: expect.any(Date) });
+            await expect(enrollAccountPassword(authenticated, enrollment))
+                .rejects.toMatchObject({ status: 409, code: "conflict" });
+            const freshSignIn = await loginEmailPassword({ target, email, password });
+            expect(await auth.verifyToken(freshSignIn.token)).toMatchObject({ userId: accountId });
+            expect(await fetchAccountSecurity(withToken(freshSignIn.token))).toMatchObject({
+                encryptionMode: "plain", nativeEmail: email, password: { status: "enrolled" },
+            });
+        } finally {
+            secret.fill(0);
+            otherSecret.fill(0);
+            vi.unstubAllGlobals();
+            await app.close();
+        }
+    }, 60_000);
+
+    it("refuses enrollment mail when a Plain Account has no usable proof", async () => {
+        const { app, withToken, mailLinks } = await openPasswordHome();
+        try {
+            const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+            const token = await auth.createToken(account.id, undefined, {
+                signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
+            });
+            await expect(requestAccountPasswordEnrollmentEmail(withToken(token), { email: "plain-no-proof@example.test" }))
+                .rejects.toMatchObject({ status: 403, code: "reauthentication_required" });
+            expect(mailLinks).toHaveLength(0);
+        } finally {
+            vi.unstubAllGlobals();
+            await app.close();
+        }
+    });
 
     it.each(["change", "recover"] as const)("accepts the real client %s proof, refuses substitution and replay, and preserves Account keys", async (action) => {
         // Both public keys contain URL-safe alphabet characters, so this test

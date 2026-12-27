@@ -367,6 +367,14 @@ function isAuthMethodActionEnabled(
         && (mode === undefined || action.mode === mode || action.mode === "either")) === true;
 }
 
+/** Use an already resolved Home policy for ordinary method admission. */
+export function isResolvedHomeAuthMethodActionEnabled(
+    result: EffectiveHomeAuthMethodsResult,
+    input: Readonly<{ methodId: string; actionId: AuthMethodActionId; mode?: EffectiveAuthMethodAction["mode"] }>,
+): boolean {
+    return isAuthMethodActionEnabled(findHomeAuthMethodDecision(result, input.methodId), input.actionId, input.mode);
+}
+
 /** Ordinary admission may ask several action questions of one request's policy. */
 export async function captureOrdinaryHomeAuthMethodActions(input: Readonly<{ env: NodeJS.ProcessEnv; methodId: string }>) {
     const decision = await inReadSnapshot(async tx =>
@@ -393,8 +401,7 @@ export async function isEffectiveHomeAuthMethodActionEnabledInTx(
         ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
     });
     if (result.status !== "ready") return false;
-    const ordinaryEnabled = isAuthMethodActionEnabled(findHomeAuthMethodDecision(result, input.methodId),
-        input.actionId, input.mode);
+    const ordinaryEnabled = isResolvedHomeAuthMethodActionEnabled(result, input);
     if (ordinaryEnabled && (!input.admission
         || !("connectionId" in input.admission)
         || input.admission.connectionId === null)) return true;

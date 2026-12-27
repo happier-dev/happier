@@ -628,7 +628,11 @@ owners. It never replaces them:
   authentication and wrapping keys from the root with separate domains.
 - A **Plain** Account stores a `password_verifier` with the KDF parameters and the
   Home's salted scrypt verifier over the derived authentication key. Successful
-  sign-in issues a token and leaves the Account keyless.
+  password sign-in issues a token without transferring any Account key. An
+  existing Plain Account can enroll after mailbox verification using its
+  registered signing key or, for a keyless Account, a linked sign-in provider.
+  Key proof uses the existing one-time password mutation challenge bound to the
+  Account and the prepared credential.
 - An **E2EE** Account also stores the existing recovery secret wrapped with
   AES-256-GCM. Canonical AAD binds the envelope version, purpose, Account signing
   public key, and exact KDF and cipher parameters. The Home receives only the

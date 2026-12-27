@@ -14741,6 +14741,7 @@ const nativePasswordTranslations = { 'zh-Hant': {
         confirmPassword: '確認密碼',
         signInFailed: '此電子郵件與密碼的組合無法登入。',
         accountVerificationFailed: "無法驗證此帳戶以變更密碼。請重新登入或使用復原金鑰，然後再試一次。",
+        enrollmentProofRequired: "若要新增密碼，請使用存有此帳戶金鑰的裝置，或透過已連結的登入提供者驗證帳戶。",
         accountDisabledHere: '此帳戶在此 Home 上已停用，或正在刪除。如果只是停用，Home 管理員可以重新啟用。',
         notEligible: '此帳戶目前無法登入該Home。',
         linkExpired: '此連結已過期或已被使用。請重新取得。',

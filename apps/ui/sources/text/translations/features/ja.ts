@@ -14781,6 +14781,7 @@ const nativePasswordTranslations = { ja: {
         confirmPassword: 'パスワードの確認',
         signInFailed: 'このメールアドレスとパスワードの組み合わせでは認証できませんでした。',
         accountVerificationFailed: "パスワードを変更するためのアカウント確認ができませんでした。再度サインインするか復旧キーを使って、もう一度お試しください。",
+        enrollmentProofRequired: "パスワードを追加するには、このアカウントのキーを持つデバイスを使うか、連携済みのサインインプロバイダーでアカウントを確認してください。",
         accountDisabledHere: 'このアカウントはこの Home で無効になっているか、削除中です。無効の場合は、Home の管理者が再度有効にできます。',
         notEligible: 'このアカウントは現在このHomeにサインインできません。',
         linkExpired: 'このリンクは期限切れか、すでに使用されています。新しいリンクをリクエストしてください。',

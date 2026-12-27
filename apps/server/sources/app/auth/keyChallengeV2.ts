@@ -299,7 +299,9 @@ export async function consumePasswordMutationKeyChallengeInTx(tx: Tx, params: Re
         where: { id: params.mutation.accountId },
         select: { publicKey: true, pqSigningPublicKey: true, encryptionMode: true, status: true },
     });
-    if (!account?.publicKey || account.encryptionMode !== "e2ee" || !isActiveHomeAccountStatus(account.status)) return false;
+    if (!account?.publicKey || !isActiveHomeAccountStatus(account.status)) return false;
+    if (account.encryptionMode !== "e2ee"
+        && !(account.encryptionMode === "plain" && params.mutation.action === "connect")) return false;
     let publicKey: Uint8Array;
     let signature: Uint8Array;
     try {

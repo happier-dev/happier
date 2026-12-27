@@ -19650,6 +19650,14 @@ fields extend the unreleased `KeyChallengeV2` migration in place rather than shi
 add-then-alter history. Nothing here is released, so the released obligations are the
 existing Account, identity, and credential shapes the new tables extend.
 
+Plain password enrollment also accepts the existing Account key challenge proof.
+The Home issues it for the first password on a Plain Account with a registered
+signing key. The Home consumes it with the exact Account, email, and prepared
+credential in the enrollment transaction. The linked-provider proof shape is
+still accepted for keyless Plain Accounts. An optional device hint on the mail
+request lets the Home refuse enrollment early when the App lacks the Account
+key and the Account has no usable provider proof.
+
 The incumbent Account-encryption migration request likewise gains only an optional strict
 prepared `passwordCredential` participant. Released clients cannot have the unreleased
 password row and retain their passwordless transition behavior; current clients with an

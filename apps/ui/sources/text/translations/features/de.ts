@@ -14835,6 +14835,7 @@ const nativePasswordTranslations = { de: {
         confirmPassword: 'Passwort bestätigen',
         signInFailed: 'Diese Kombination aus E-Mail und Passwort hat nicht funktioniert.',
         accountVerificationFailed: "Wir konnten dieses Konto für die Passwortänderung nicht bestätigen. Melde dich erneut an oder verwende deinen Wiederherstellungsschlüssel und versuche es noch einmal.",
+        enrollmentProofRequired: "Verwende zum Hinzufügen eines Passworts ein Gerät mit dem Schlüssel für dieses Konto oder bestätige dein Konto über einen verknüpften Anmeldeanbieter.",
         accountDisabledHere: 'Dieses Konto ist auf diesem Home deaktiviert oder wird gerade gelöscht. Ist es deaktiviert, kann die Home-Administration es wieder aktivieren.',
         notEligible: 'Dieses Konto kann sich derzeit nicht bei diesem Home anmelden.',
         linkExpired: 'Dieser Link ist abgelaufen oder wurde bereits verwendet. Fordere einen neuen an.',

@@ -117,6 +117,13 @@ function readErrorStatus(error: unknown): number | null {
     return null;
 }
 
+export type EmailPasswordFailureContext = Readonly<{
+    homeLabel?: string;
+    offline?: boolean;
+    credentialField?: 'password' | 'currentPassword' | 'accountKey';
+    passwordEnrollmentMail?: boolean;
+}>;
+
 /**
  * Map a native-auth failure onto localized, existence-neutral copy. Unknown
  * addresses, wrong passwords and decoys deliberately converge on one message so
@@ -124,11 +131,7 @@ function readErrorStatus(error: unknown): number | null {
  */
 export function describeEmailPasswordFailure(
     error: unknown,
-    context: Readonly<{
-        homeLabel?: string;
-        offline?: boolean;
-        credentialField?: 'password' | 'currentPassword' | 'accountKey';
-    }> = {},
+    context: EmailPasswordFailureContext = {},
 ): EmailPasswordProblem {
     if (isAbortError(error)) {
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.cancelled' };
@@ -157,6 +160,9 @@ export function describeEmailPasswordFailure(
             messageKey: 'welcome.serverIncompatibleBody',
             params: { serverUrl: context.homeLabel ?? '' },
         };
+    }
+    if (code === 'reauthentication_required' && context.passwordEnrollmentMail) {
+        return { field: 'form', messageKey: 'settingsAccount.nativePassword.enrollmentProofRequired' };
     }
     if (code === 'method_not_available' || code === 'unavailable' || code === 'action_disabled' || code === 'present_user_required'
         || code === 'reauthentication_required' || code === 'password-enrollment-external-auth-unavailable') {

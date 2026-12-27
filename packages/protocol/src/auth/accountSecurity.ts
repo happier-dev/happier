@@ -159,7 +159,10 @@ export const AccountPasswordEnrollRequestV1Schema = lazyZodSchema(() =>
       email: VerifiedEmailWireV1Schema,
       targetCredential: PlainAccountPasswordCredentialV1Schema,
       verificationToken: z.optional(NativeAuthOneTimeBearerV1Schema),
-      reauthentication: AccountExternalAuthProofV1Schema,
+      reauthentication: z.union([
+        AccountExternalAuthProofV1Schema,
+        PasswordMutationChallengeProofV1Schema,
+      ]),
     }),
     z.strictObject({
       v: z.literal(1),
@@ -220,6 +223,8 @@ export const AccountPasswordEnrollEmailRequestV1Schema = lazyZodSchema(() =>
   z.strictObject({
     v: z.literal(1),
     email: VerifiedEmailWireV1Schema,
+    // Optional device capability hint for mail admission. The mutation still requires proof.
+    accountKeyAvailable: z.optional(z.literal(false)),
   }),
 );
 

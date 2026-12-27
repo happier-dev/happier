@@ -16,6 +16,7 @@ import {
     resolveEmailPasswordProblemMessage,
     validateEmailPasswordDraft,
     type EmailPasswordDraft,
+    type EmailPasswordFailureContext,
     type EmailPasswordProblem,
 } from '@/components/account/auth/emailPassword/emailPasswordFormModel';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -34,7 +35,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { maskEmailForNativeAuthPreview } from '@happier-dev/protocol/auth/nativeAuthOneTimeOperation';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
-import type { AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
+import type { AccountPasswordEnrollRequestV1, AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
 import { serverFetch } from '@/sync/http/client';
 import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -43,6 +44,7 @@ import {
     prepareE2eeAccountPasswordChange,
     prepareE2eeAccountPasswordEnroll,
     prepareE2eeAccountPasswordRemove,
+    prepareKeyedPlainAccountPasswordEnroll,
 } from '@/sync/api/auth/accountSecurity';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -80,6 +82,22 @@ type PasswordOutcome = 'set_up' | 'changed' | 'removed';
 type PreparedPlainPasswordEnrollment = NonNullable<Awaited<ReturnType<
     typeof readAccountPasswordEnrollmentExternalAuthProof
 >>>;
+type PlainPasswordEnrollment = Extract<AccountPasswordEnrollRequestV1, { kind: 'plain' }>;
+
+function externalPlainPasswordEnrollment(
+    prepared: PreparedPlainPasswordEnrollment,
+    verificationToken: string,
+): PlainPasswordEnrollment {
+    return {
+        v: 1,
+        kind: 'plain',
+        email: prepared.normalizedNativeEmail,
+        targetCredential: prepared.targetCredential,
+        verificationToken,
+        reauthentication: prepared.externalAuthProof,
+    };
+}
+
 type PendingPlainPasswordEnrollmentOAuth = Readonly<{
     kind: 'oauth';
     provider: string;
@@ -100,7 +118,7 @@ function describePendingVerification(address: string): string {
         : t('settingsAccount.nativePassword.checkYourEmail');
 }
 
-function resolveE2eePasswordExpectedAudience(serverId: string) {
+function resolvePasswordExpectedAudience(serverId: string) {
     const audience = resolveHomeKeyChallengeExpectedAudience({
         kind: 'saved_profile',
         profileRef: serverId,
@@ -393,21 +411,12 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     }, []);
 
     const submitPreparedPlainPasswordEnrollment = React.useCallback(async (
-        prepared: PreparedPlainPasswordEnrollment,
-        verificationToken: string,
+        actionInput: PlainPasswordEnrollment,
         signal: AbortSignal,
     ): Promise<'completed' | 'approval_pending'> => {
         const target = {
             serverId: activeServer.serverId,
             serverUrl: activeServer.serverUrl,
-        };
-        const actionInput = {
-            v: 1 as const,
-            kind: 'plain' as const,
-            email: prepared.normalizedNativeEmail,
-            targetCredential: prepared.targetCredential,
-            verificationToken,
-            reauthentication: prepared.externalAuthProof,
         };
         try {
             await dispatchMutation(signal, () => client.enrollPlainPassword(actionInput, signal));
@@ -515,8 +524,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
             );
         }
         const submission = await submitPreparedPlainPasswordEnrollment(
-            reauthentication,
-            verificationToken,
+            externalPlainPasswordEnrollment(reauthentication, verificationToken),
             signal,
         );
         return submission === 'completed';
@@ -565,7 +573,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
 
     const run = React.useCallback(async (
         operation: (signal: AbortSignal) => Promise<void>,
-        credentialField?: 'password' | 'currentPassword' | 'accountKey',
+        failureContext: Pick<EmailPasswordFailureContext, 'credentialField' | 'passwordEnrollmentMail'> = {},
     ) => {
         if (busy || approvalPending || !scopeKey) return;
         const requestedScopeKey = scopeKey;
@@ -590,7 +598,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     // Named-Home copy ("disabled on X", "update X") is otherwise
                     // rendered with an empty placeholder from this surface.
                     homeLabel: resolveHomeDisplayNameForRelayUrl(activeServer.serverUrl) ?? t('settingsAccount.thisHomeTitle'),
-                    ...(credentialField ? { credentialField } : {}),
+                    ...failureContext,
                 });
                 if (unknownOutcome) setOpenForm(requestedForm);
                 setProblem(nextProblem);
@@ -634,8 +642,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 });
             if (!prepared) return;
             const submission = await submitPreparedPlainPasswordEnrollment(
-                prepared,
-                verificationToken,
+                externalPlainPasswordEnrollment(prepared, verificationToken),
                 signal,
             );
             if (submission === 'approval_pending' || !mountedRef.current || signal.aborted) return;
@@ -720,12 +727,11 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     const passwordPending = pendingEmail !== null && pendingEnrollment;
 
     /**
-     * The recovery secret an E2EE password mutation must wrap and prove with.
-     * A device that already holds it never asks; a data-key-only device asks for
-     * the existing recovery key once per mounted ceremony (02.05 §5.5). The
-     * caller owns the returned copy and wipes it.
+     * Use the key already held on this device when available. Encrypted Account
+     * mutations can also ask for the recovery key once per mounted form.
+     * The caller owns the returned copy and wipes it.
      */
-    const resolveE2eeRecoveryKey = async () => {
+    const resolvePasswordRecoveryKey = async () => {
         if (recoveryCredentials) {
             return {
                 secret: decodeBase64(recoveryCredentials.secret, 'base64url'),
@@ -801,15 +807,21 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         closeForm();
     });
 
+    const requestEnrollmentEmail = (email: string, signal: AbortSignal) =>
+        client.requestPasswordEnrollmentEmail({
+            email,
+            ...(!e2ee && !recoveryCredentials ? { accountKeyAvailable: false as const } : {}),
+        }, signal);
+
     const resendPending = () => run(async (signal) => {
         if (!pendingEmail) return;
         setProblem(null);
         if (pendingEnrollment) {
-            await client.requestPasswordEnrollmentEmail({ email: pendingEmail }, signal);
+            await requestEnrollmentEmail(pendingEmail, signal);
         } else {
             await client.requestEmailChange({ email: pendingEmail }, signal);
         }
-    });
+    }, { passwordEnrollmentMail: pendingEnrollment });
 
     const continuePasswordEnrollment = () => {
         const pendingOAuth = pendingPlainPasswordOAuth;
@@ -822,7 +834,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
             );
             if (!completed || !mountedRef.current || signal.aborted) return;
             await completePlainPasswordEnrollment();
-        }, 'password');
+        }, { credentialField: 'password' });
     };
 
     const submitPasswordForm = () => run(async (signal) => {
@@ -842,12 +854,34 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
             setProblem(null);
             if (!enrolled && !e2ee) {
                 if (!enrollmentVerificationToken) {
-                    await client.requestPasswordEnrollmentEmail({ email: validated.normalizedEmail }, signal);
+                    await requestEnrollmentEmail(validated.normalizedEmail, signal);
                     if (!mountedRef.current) return;
                     setPendingEmail(validated.normalizedEmail);
                     setPendingEnrollment(true);
                     closeForm();
                     props.passwordApproval?.onComplete('verification_sent');
+                    return;
+                }
+                if (recoveryCredentials) {
+                    const key = await resolvePasswordRecoveryKey();
+                    if (!key) return;
+                    try {
+                        const enrollment = await prepareKeyedPlainAccountPasswordEnroll(serverFetch, {
+                            accountId,
+                            normalizedNativeEmail: validated.normalizedEmail,
+                            newPassword: validated.password,
+                            verificationToken: enrollmentVerificationToken,
+                            expectedAudience: resolvePasswordExpectedAudience(activeServer.serverId),
+                            secret: key.secret,
+                            ...(key.locator ? { recoveryLocator: key.locator } : {}),
+                            signal,
+                        });
+                        const submission = await submitPreparedPlainPasswordEnrollment(enrollment, signal);
+                        if (submission === 'completed') await completePlainPasswordEnrollment();
+                    } finally {
+                        key.secret.fill(0);
+                        key.locator?.fill(0);
+                    }
                     return;
                 }
                 const target = {
@@ -907,8 +941,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     }
                 }
                 const submission = await submitPreparedPlainPasswordEnrollment(
-                    reauthentication,
-                    enrollmentVerificationToken,
+                    externalPlainPasswordEnrollment(reauthentication, enrollmentVerificationToken),
                     signal,
                 );
                 if (submission === 'approval_pending') return;
@@ -918,7 +951,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 const enrollmentToken = props.verificationToken ?? null;
                 if (!enrolled && !enrollmentToken) {
                     // Prove the mailbox before asking for any recovery secret.
-                    await client.requestPasswordEnrollmentEmail({ email: validated.normalizedEmail }, signal);
+                    await requestEnrollmentEmail(validated.normalizedEmail, signal);
                     if (!mountedRef.current) return;
                     setPendingEmail(validated.normalizedEmail);
                     setPendingEnrollment(true);
@@ -927,10 +960,10 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     return;
                 }
                 const expectedAudience =
-                    resolveE2eePasswordExpectedAudience(
+                    resolvePasswordExpectedAudience(
                         activeServer.serverId,
                     );
-                const key = await resolveE2eeRecoveryKey();
+                const key = await resolvePasswordRecoveryKey();
                 if (!key) return;
                 const { secret, locator } = key;
                 const recoveryLocator = locator ? { recoveryLocator: locator } : {};
@@ -982,10 +1015,10 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
             setProblem(null);
             if (e2ee) {
                 const expectedAudience =
-                    resolveE2eePasswordExpectedAudience(
+                    resolvePasswordExpectedAudience(
                         activeServer.serverId,
                     );
-                const key = await resolveE2eeRecoveryKey();
+                const key = await resolvePasswordRecoveryKey();
                 if (!key) return;
                 const { secret, locator } = key;
                 const recoveryLocator = locator ? { recoveryLocator: locator } : {};
@@ -1020,7 +1053,9 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         } else {
             await reload();
         }
-    }, e2ee ? 'accountKey' : openForm === 'remove_password' || enrolled ? 'currentPassword' : 'password');
+    }, openForm === 'change_password' && enrollmentProvesMailboxFirst
+        ? { passwordEnrollmentMail: true }
+        : { credentialField: e2ee ? 'accountKey' : openForm === 'remove_password' || enrolled ? 'currentPassword' : 'password' });
 
     const cancelPasswordForm = () => {
         if (!enrolled && !e2ee && props.verificationToken) {

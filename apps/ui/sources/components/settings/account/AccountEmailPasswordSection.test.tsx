@@ -108,9 +108,9 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function setupHome(mode: 'plain' | 'e2ee' = 'plain', enrolled = true, linked = false) {
+async function setupHome(mode: 'plain' | 'e2ee' = 'plain', enrolled = true, linked = false, keyOnDevice = mode === 'e2ee') {
     const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }),
-        ...(mode === 'e2ee' ? { secret: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' } : {}) };
+        ...(keyOnDevice ? { secret: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' } : {}) };
     homeId = await homes.addHome({ name: 'Home A', serverUrl: 'https://home-a.example.test', serverIdentityId: 'srv_home_a',
         accountId: 'account-a', accountEncryptionMode: mode, credentials, currentAccount: true });
     homes.answer(homeId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
@@ -169,11 +169,15 @@ async function fillPasswords(current = true, email = false) {
     });
 }
 
-function answerPlainPreparation() {
-    const targetCredential = PlainAccountPasswordCredentialV1Schema.parse({ v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
+function createPlainPasswordTarget() {
+    return PlainAccountPasswordCredentialV1Schema.parse({ v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
         v: 1, algorithm: 'scrypt', parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
         salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)), digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
     } } });
+}
+
+function answerPlainPreparation() {
+    const targetCredential = createPlainPasswordTarget();
     homes.answer(homeId, 'POST /v1/auth/entry', { body: AuthEntryProjectionV1Schema.parse({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions: [{ kind: 'authenticate', methodId: 'github',
             action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'GitHub' } }],
@@ -429,7 +433,7 @@ it.each(['plain', 'e2ee'] as const)('requests exact-Account mailbox verification
     await screen!.pressByTestIdAsync('settings-account-change-password-submit');
     await vi.waitFor(() => expect(screen?.findByTestId('settings-account-pending-email-actions')).not.toBeNull());
     const request = homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1)[0]!;
-    expect(AccountPasswordEnrollEmailRequestV1Schema.parse(request.input)).toEqual({ v: 1, email: 'person@example.test' });
+    expect(AccountPasswordEnrollEmailRequestV1Schema.parse(request.input)).toEqual({ v: 1, email: 'person@example.test', ...(mode === 'plain' ? { accountKeyAvailable: false } : {}) });
     expect(request.token).toBe(connection!.credentials.token);
     expect(homes.requestsFor(ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1)).toHaveLength(0);
     expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_PATH_V1)).toHaveLength(0);
@@ -452,18 +456,33 @@ it('prefills the Vault checkout address and only requests ordinary verification 
     await screen!.pressByTestIdAsync('settings-account-change-password-submit');
     await vi.waitFor(() => expect(screen?.findByTestId('settings-account-pending-email-actions')).not.toBeNull());
     expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1)[0]?.input)
-        .toEqual({ v: 1, email: 'vault-buyer@example.test' });
+        .toEqual({ v: 1, email: 'vault-buyer@example.test', accountKeyAvailable: false });
     expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_PATH_V1)).toHaveLength(0);
 });
 
-it('carries the mailbox verification bearer and stable Home audience through real E2EE enrollment preparation', async () => {
-    await setupHome('e2ee', false);
+it('shows the proof requirement on the email step if the Home refuses enrollment', async () => {
+    await setupHome('plain', false);
+    homes.answer(homeId, `POST ${ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1}`, {
+        status: 403, body: AccountSecurityServerErrorV1Schema.parse({ error: 'reauthentication_required' }),
+    });
+    await renderSection({ connectIntent: true, prefilledEmail: 'person@example.test' });
+    await vi.waitFor(() => expect(screen?.findByTestId('settings-account-password-enroll-email')).not.toBeNull());
+    await screen!.pressByTestIdAsync('settings-account-change-password-submit');
+    await vi.waitFor(() => expect(screen?.getTextContent()).toContain(copy.enrollmentProofRequired));
+    expect(screen?.findByTestId('settings-account-new-password')).toBeNull();
+    expect(screen?.findByTestId('settings-account-pending-email-actions')).toBeNull();
+});
+
+it.each(['plain', 'e2ee'] as const)('uses the device key for %s enrollment after mailbox verification', async mode => {
+    await setupHome(mode, false, false, true);
     homes.answer(homeId, `POST ${ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1}`, { select: input => {
         const request = PasswordMutationPreparationRequestV1Schema.parse(input);
-        if (!('newE2eePassword' in request)) throw new Error('Expected locally prepared envelope');
-        const targetCredential = E2eeAccountPasswordCredentialV1Schema.parse({ v: 1, kind: 'e2ee_password_envelope', envelope: request.newE2eePassword.envelope,
-            authVerifier: { v: 1, hash: { v: 1, algorithm: 'scrypt', parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
-                salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)), digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)) } } });
+        expect(request).toMatchObject({ action: 'connect', normalizedNativeEmail: 'person@example.test' });
+        const targetCredential = 'newE2eePassword' in request
+            ? E2eeAccountPasswordCredentialV1Schema.parse({ v: 1, kind: 'e2ee_password_envelope', envelope: request.newE2eePassword.envelope,
+                authVerifier: { v: 1, hash: { v: 1, algorithm: 'scrypt', parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
+                    salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)), digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)) } } })
+            : createPlainPasswordTarget();
         return { body: PasswordMutationPreparationResponseV1Schema.parse({ targetCredential, challenge: PasswordMutationChallengeV1Schema.parse({
             v: 1, challengeId: 'enroll-challenge', nonce: 'nonce', issuedAt: '2026-11-17T10:00:00.000Z', expiresAt: '2026-11-17T10:05:00.000Z',
             audience: { origin: 'https://home-a.example.test', serverIdentityId: 'srv_home_a' }, expectedAccountId: 'account-a',
@@ -479,7 +498,12 @@ it('carries the mailbox verification bearer and stable Home audience through rea
     await screen!.pressByTestIdAsync('settings-account-change-password-submit');
     await vi.waitFor(() => expect(screen?.getTextContent()).toContain(copy.passwordSetUp));
     expect(AccountPasswordEnrollRequestV1Schema.parse(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_PATH_V1)[0]?.input))
-        .toMatchObject({ kind: 'e2ee', verificationToken, proof: { challengeId: 'enroll-challenge' } });
+        .toMatchObject({
+            kind: mode,
+            verificationToken,
+            [mode === 'e2ee' ? 'proof' : 'reauthentication']: { challengeId: 'enroll-challenge' },
+        });
+    expect(native.openAuthSession).not.toHaveBeenCalled();
     expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1)).toHaveLength(0);
     expect(JSON.stringify(homes.requests)).not.toContain(password);
 });

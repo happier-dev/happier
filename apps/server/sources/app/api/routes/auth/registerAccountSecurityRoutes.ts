@@ -19,8 +19,8 @@ import { resolveAuthEmailReadiness } from "@/app/auth/email/resolveAuthEmailDeli
 import { createHomeAuthEmailDelivery } from "@/app/auth/email/homeAuthEmailDelivery";
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { consumePasswordMutationKeyChallengeInTx, issuePasswordMutationKeyChallengeV1 } from "@/app/auth/keyChallengeV2";
-import { checkAccountRetainsLoginRouteForDecisions, readAccountLoginViabilityFactsAfterProviderRemovalInTx } from "@/app/auth/methods/effectiveAccountLoginMethods";
-import { captureHomeAuthenticationAvailabilityForWithdrawalInTx, isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { buildAccountLoginViabilityFactsAfterProviderRemoval, checkAccountRetainsLoginRouteForDecisions, readAccountLoginViabilityFactsAfterProviderRemovalInTx, resolveEffectiveAccountLoginMethodsForDecisions } from "@/app/auth/methods/effectiveAccountLoginMethods";
+import { captureHomeAuthenticationAvailabilityForWithdrawalInTx, isEffectiveHomeAuthMethodActionEnabledInTx, isResolvedHomeAuthMethodActionEnabled, resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { prepareE2eeAccountPasswordCredentialV1, preparePlainAccountPasswordCredentialV1, verifyAccountPasswordAuthenticationKey } from "@/app/auth/password/accountPasswordCredentialPreparation";
 import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBoundToAccount } from "@/app/auth/password/e2eePasswordCredentialAccountBinding";
 import { replaceAccountPasswordCredentialAtRevisionInTx } from "@/app/auth/password/recoveryRotationPasswordCredential";
@@ -35,6 +35,7 @@ import {
     acquireAccountSessionOwnerMetadataFencesInTx,
     AccountSessionOwnerMetadataFenceAccountNotFoundError,
 } from "@/app/encryption/accountSessionOwnerMetadataFence";
+import { isTrulyKeylessPlainAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
@@ -146,10 +147,13 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             credential: prepared?.credential ?? null,
             transitionRequestDigest: "transitionRequestDigest" in body ? body.transitionRequestDigest ?? null : null,
         });
-        const challenge = account.encryptionMode === "e2ee"
+        const requiresChallenge = account.encryptionMode === "e2ee"
+            || (account.encryptionMode === "plain" && account.publicKey !== null
+                && body.action === "connect" && prepared?.credential.kind === "password_verifier");
+        const challenge = requiresChallenge
             ? await issuePasswordMutationKeyChallengeV1({ env: requestHomeEnv, mutation: passwordMutation })
             : null;
-        if (account.encryptionMode === "e2ee" && !challenge) return reply.code(503).send({ error: "challenge_unavailable" });
+        if (requiresChallenge && !challenge) return reply.code(503).send({ error: "challenge_unavailable" });
         const proofPolicy = challenge && account.pqSigningPublicKey !== null
             ? { proofSuite: "ml-dsa-65" as const }
             : {};
@@ -261,27 +265,40 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         const recipient = normalizeVerifiedEmail(request.body.email);
         if (!recipient) return reply.code(400).send({ error: "invalid_request" });
         if (!await isEmailDeliveryReady()) return reply.code(503).send({ error: "email_delivery_unavailable" });
-        const eligible = await inTx(async (tx) => {
+        const eligible = await inReadSnapshot(async (tx) => {
             const account = await tx.account.findUnique({
                 where: { id: request.userId },
                 select: {
                     status: true,
                     encryptionMode: true,
-                    AccountIdentity: { where: { provider: "email" }, select: { id: true } },
+                    publicKey: true,
+                    contentPublicKey: true,
+                    contentPublicKeySig: true,
+                    AccountIdentity: { select: { provider: true, eligibilityStatus: true } },
                     AccountPasswordCredential: { select: { accountId: true } },
                 },
             });
             if (!account || account.status !== "active") return "inconsistent" as const;
-            if (account.AccountIdentity.length > 0 || account.AccountPasswordCredential) return "conflict" as const;
+            if (account.AccountIdentity.some(({ provider }) => provider === "email")
+                || account.AccountPasswordCredential) return "conflict" as const;
             if (account.encryptionMode !== "plain" && account.encryptionMode !== "e2ee") return "inconsistent" as const;
-            const available = await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                env: requestHomeEnv,
+            const methods = await resolveEffectiveHomeAuthMethodsInTx(tx, { env: requestHomeEnv });
+            if (methods.status !== "ready" || !isResolvedHomeAuthMethodActionEnabled(methods, {
                 methodId: "email_password",
                 actionId: "connect",
                 mode: account.encryptionMode === "plain" ? "keyless" : "keyed",
-            });
-            return available ? "ok" as const : "unavailable" as const;
+            })) return "unavailable" as const;
+            if (account.encryptionMode === "e2ee"
+                || (account.publicKey !== null && request.body.accountKeyAvailable !== false)) return "ok" as const;
+            if (isTrulyKeylessPlainAccountRow(account)) {
+                const facts = buildAccountLoginViabilityFactsAfterProviderRemoval({
+                    ...account, hasPasswordCredential: false, identities: account.AccountIdentity,
+                }, { env: requestHomeEnv, excludedProviderId: null, identityEligibility: "current" });
+                if (resolveEffectiveAccountLoginMethodsForDecisions(methods.decisions, facts).viable) return "ok" as const;
+            }
+            return "reauthentication_required" as const;
         });
+        if (eligible === "reauthentication_required") return reply.code(403).send({ error: eligible });
         if (eligible !== "ok") return reply.code(409).send({
             error: eligible === "inconsistent" ? "credential_inconsistent" : eligible,
         });
@@ -335,14 +352,14 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                     || mailboxOperation.consumer.accountId !== request.userId) return "reauthentication" as const;
             }
             if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, { env: requestHomeEnv, methodId: "email_password", actionId: "connect", mode: body.kind === "plain" ? "keyless" : "keyed" })) return "unavailable" as const;
-            if (body.kind === "plain") {
-                const passwordMutation = mutation({
-                    action: "connect",
-                    accountId: request.userId,
-                    revision: null,
-                    email: normalized.normalizedEmail,
-                    credential: body.targetCredential,
-                });
+            const passwordMutation = mutation({
+                action: "connect",
+                accountId: request.userId,
+                revision: null,
+                email: normalized.normalizedEmail,
+                credential: body.targetCredential,
+            });
+            if (body.kind === "plain" && !("challengeId" in body.reauthentication)) {
                 const proof = await consumeAccountPasswordEnrollmentExternalAuthProofInTx(tx, {
                     accountId: request.userId,
                     requestDigest: createPasswordCredentialMutationDigestV1(passwordMutation),
@@ -351,8 +368,8 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                 if (!proof.ok || proof.provider === "email_password") return "reauthentication" as const;
             } else {
                 const accepted = await consumePasswordMutationKeyChallengeInTx(tx, {
-                    mutation: mutation({ action: "connect", accountId: request.userId, revision: null, email: normalized.normalizedEmail, credential: body.targetCredential }),
-                    proof: body.proof,
+                    mutation: passwordMutation,
+                    proof: body.kind === "e2ee" ? body.proof : body.reauthentication,
                     env: requestHomeEnv,
                 });
                 if (!accepted) return "reauthentication" as const;

@@ -14820,6 +14820,7 @@ const nativePasswordTranslations = { pt: {
         confirmPassword: 'Confirmar senha',
         signInFailed: 'Essa combinação de e-mail e senha não funcionou.',
         accountVerificationFailed: "Não foi possível verificar esta conta para alterar a palavra-passe. Inicia sessão novamente ou usa a chave de recuperação e tenta de novo.",
+        enrollmentProofRequired: "Para adicionar uma palavra-passe, use um dispositivo que tenha a chave desta conta ou verifique a conta com um fornecedor de início de sessão associado.",
         accountDisabledHere: 'Esta conta está desativada neste Home ou está a ser eliminada. Se estiver desativada, uma administração do Home pode reativá-la.',
         notEligible: 'Esta conta não pode entrar neste Home no momento.',
         linkExpired: 'Este link expirou ou já foi usado. Solicite um novo.',

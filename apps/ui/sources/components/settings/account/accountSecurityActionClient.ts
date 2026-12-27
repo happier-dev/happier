@@ -1,4 +1,4 @@
-import { AccountEmailChangeRequestResponseV1Schema, AccountPasswordMutationResponseV1Schema, AccountSecurityGetResponseV1Schema, type AccountEmailChangeRequestResponseV1, type AccountPasswordMutationResponseV1, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
+import { AccountEmailChangeRequestResponseV1Schema, AccountPasswordMutationResponseV1Schema, AccountSecurityGetResponseV1Schema, type AccountEmailChangeRequestResponseV1, type AccountPasswordMutationResponseV1, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordEnrollEmailRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
 import type { PasswordEnvelopeKdfV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { derivePasswordAuthenticationKey, preparePasswordSignInKey } from '@/auth/password/preparePasswordCredential';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -26,7 +26,7 @@ export type AccountSecurityActionClient = Readonly<{
     rotateRecoveryKey(scope: Readonly<{ serverId: string; accountId: string }>): Promise<Readonly<{ status: 'rotated' | 'cancelled' }>>;
     enrollPlainPassword(input: Extract<AccountPasswordEnrollRequestV1, Readonly<{ kind: 'plain' }>>, signal?: AbortSignal): Promise<AccountPasswordMutationResponseV1>;
     enrollE2eePassword(input: Extract<AccountPasswordEnrollRequestV1, Readonly<{ kind: 'e2ee' }>>, signal?: AbortSignal): Promise<AccountPasswordMutationResponseV1>;
-    requestPasswordEnrollmentEmail(input: Readonly<{ email: string }>, signal?: AbortSignal): Promise<void>;
+    requestPasswordEnrollmentEmail(input: Readonly<Omit<AccountPasswordEnrollEmailRequestV1, 'v'>>, signal?: AbortSignal): Promise<void>;
     changePlainPassword(input: Readonly<{
         expectedCredentialRevision: number;
         currentPassword: string;
@@ -95,7 +95,7 @@ export class AccountSecurityActionApprovalPendingError extends HappyError {
 export function createAccountSecurityActionClient(dependencies: Readonly<{
     execute?: AccountSecurityExecute;
     requestEnrollmentEmail?: (
-        input: Readonly<{ email: string }>,
+        input: Readonly<Omit<AccountPasswordEnrollEmailRequestV1, 'v'>>,
         signal?: AbortSignal,
     ) => Promise<void>;
     resolveServerId?: () => string;
@@ -103,7 +103,7 @@ export function createAccountSecurityActionClient(dependencies: Readonly<{
     const execute = dependencies.execute ?? createFrontDoorActionExecute();
     const resolveServerId = dependencies.resolveServerId ?? (() => getActiveServerSnapshot().serverId);
     const requestEnrollmentEmail = dependencies.requestEnrollmentEmail
-        ?? (async (input: Readonly<{ email: string }>, signal?: AbortSignal) => {
+        ?? (async (input: Readonly<Omit<AccountPasswordEnrollEmailRequestV1, 'v'>>, signal?: AbortSignal) => {
             await requestAccountPasswordEnrollmentEmail(serverFetch, input, signal);
         });
 
