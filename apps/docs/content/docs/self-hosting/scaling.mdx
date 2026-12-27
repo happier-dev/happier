@@ -222,6 +222,14 @@ See the [PgBouncer feature matrix](https://www.pgbouncer.org/features.html) and
 [configuration reference](https://www.pgbouncer.org/config.html) for the pooling
 mode contracts and connection limits.
 
+## PostgreSQL backup and recovery
+
+Keep PostgreSQL base backups and a continuous archive of its write-ahead logs
+(WAL) off-host. Use `pg_basebackup` and PostgreSQL's WAL archiving, or your managed
+PostgreSQL service's equivalent. Test [point-in-time recovery](https://www.postgresql.org/docs/current/continuous-archiving.html)
+by restoring to a chosen time on a separate database host. Keep Happier API and
+worker processes disconnected from the restored database during the drill.
+
 ## Related
 
 - [Server quickstart](/self-hosting/quickstart)
