@@ -15,7 +15,6 @@ function getStorage(): MMKV {
 const KEY_RECORD = 'record';
 const KEY_RECORD_PREFIX = 'record:v2';
 const KEY_SERVER_RECORD_PREFIX = 'record:server:v1';
-const knownServerScopedKeys = new Set<string>();
 
 function resolveIntentServerUrl(value: PendingSetupIntent): string | null {
     return normalizePendingServerUrl(value.relayUrl) ?? getActivePendingServerUrl();
@@ -38,23 +37,6 @@ function readRecord(key: string): PendingSetupIntent | null {
     return record;
 }
 
-function dropMismatchedServerScopedIntent(activeServerScopedKey: string | null): void {
-    const store = getStorage();
-    const storageKeys = typeof (store as unknown as { getAllKeys?: unknown }).getAllKeys === 'function'
-        ? (store as unknown as { getAllKeys: () => string[] }).getAllKeys()
-        : [];
-    const keys = new Set([...storageKeys, ...knownServerScopedKeys]);
-    for (const key of keys) {
-        if (!key.startsWith(`${KEY_SERVER_RECORD_PREFIX}:`)) continue;
-        if (activeServerScopedKey && key === activeServerScopedKey) continue;
-        const record = readRecord(key);
-        if (!record) continue;
-        store.delete(key);
-        knownServerScopedKeys.delete(key);
-        console.debug('[pendingSetupIntent] dropped server-scoped setup intent after relay URL mismatch');
-    }
-}
-
 /**
  * An intent written before an account was known (pre-auth, or before the profile loaded) belongs
  * to the first account that reads it on this Home, never to the next one: move the record, byte
@@ -65,7 +47,6 @@ function adoptServerScopedIntent(serverScopedKey: string, accountScopedKey: stri
     const raw = store.getString(serverScopedKey);
     if (raw) store.set(accountScopedKey, raw);
     store.delete(serverScopedKey);
-    knownServerScopedKeys.delete(serverScopedKey);
 }
 
 export function setPendingSetupIntent(value: PendingSetupIntent): void {
@@ -78,16 +59,11 @@ export function setPendingSetupIntent(value: PendingSetupIntent): void {
     if (activeScope) {
         store.set(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope), JSON.stringify(record));
         const serverScopedKey = resolveActiveServerScopedKey();
-        if (serverScopedKey) {
-            store.delete(serverScopedKey);
-            knownServerScopedKeys.delete(serverScopedKey);
-        }
+        if (serverScopedKey) store.delete(serverScopedKey);
         emitPendingSetupIntentChanged();
         return;
     }
-    const serverScopedKey = pendingServerScopedKey(KEY_SERVER_RECORD_PREFIX, serverUrl);
-    store.set(serverScopedKey, JSON.stringify(record));
-    knownServerScopedKeys.add(serverScopedKey);
+    store.set(pendingServerScopedKey(KEY_SERVER_RECORD_PREFIX, serverUrl), JSON.stringify(record));
     emitPendingSetupIntentChanged();
 }
 
@@ -105,9 +81,6 @@ export function getPendingSetupIntent(): PendingSetupIntent | null {
         }
         return record;
     }
-    if (activeScope) {
-        dropMismatchedServerScopedIntent(serverScopedKey);
-    }
     return null;
 }
 
@@ -118,10 +91,7 @@ export function clearPendingSetupIntent(): void {
         store.delete(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope));
     }
     const serverScopedKey = resolveActiveServerScopedKey();
-    if (serverScopedKey) {
-        store.delete(serverScopedKey);
-        knownServerScopedKeys.delete(serverScopedKey);
-    }
+    if (serverScopedKey) store.delete(serverScopedKey);
     const legacy = store.getString(KEY_RECORD);
     if (!legacy) {
         emitPendingSetupIntentChanged();

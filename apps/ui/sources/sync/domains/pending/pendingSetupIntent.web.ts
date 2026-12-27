@@ -43,30 +43,6 @@ function readRecord(storage: Storage, key: string): PendingSetupIntent | null {
     }
 }
 
-function listStorageKeys(storage: Storage): string[] {
-    const keys: string[] = [];
-    for (let index = 0; index < storage.length; index += 1) {
-        const key = storage.key(index);
-        if (typeof key === 'string') keys.push(key);
-    }
-    return keys;
-}
-
-function dropMismatchedServerScopedIntent(storage: Storage, activeServerScopedKey: string | null): void {
-    for (const key of listStorageKeys(storage)) {
-        if (!key.startsWith(`${STORAGE_KEY_SERVER_PREFIX}:`)) continue;
-        if (activeServerScopedKey && key === activeServerScopedKey) continue;
-        const record = readRecord(storage, key);
-        if (!record) continue;
-        try {
-            storage.removeItem(key);
-            console.debug('[pendingSetupIntent] dropped server-scoped setup intent after relay URL mismatch');
-        } catch {
-            // ignore storage failures
-        }
-    }
-}
-
 /**
  * An intent written before an account was known (pre-auth, or before the profile loaded) belongs
  * to the first account that reads it on this Home, never to the next one: move the record, byte
@@ -121,9 +97,6 @@ export function getPendingSetupIntent(): PendingSetupIntent | null {
             adoptServerScopedIntent(storage, serverScopedKey, serverAccountScopedStorageKey(STORAGE_KEY_PREFIX, activeScope));
         }
         return record;
-    }
-    if (activeScope) {
-        dropMismatchedServerScopedIntent(storage, serverScopedKey);
     }
 
     const legacy = readRecord(storage, STORAGE_KEY) ?? readRecord(storage, LEGACY_MMKV_STORAGE_KEY);

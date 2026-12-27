@@ -278,9 +278,8 @@ describe('pendingSetupIntent.web', () => {
         expect(getPendingSetupIntent()).toBe(adopted);
     });
 
-    it('debug-logs and drops an unauthenticated pending setup intent when auth lands on a different relay URL on web', async () => {
+    it('keeps a setup started on one Home for its sign-in after another signed-in Home was read on web', async () => {
         const { clearPendingSetupIntent, setPendingSetupIntent, getPendingSetupIntent } = await importFreshWeb();
-        const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
 
         await activateServerWithoutAccount('https://relay-a.example.test');
         clearPendingSetupIntent();
@@ -293,10 +292,13 @@ describe('pendingSetupIntent.web', () => {
         await activateServerAccount('https://relay-b.example.test', 'account-a');
 
         expect(getPendingSetupIntent()).toBeNull();
-        expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('[pendingSetupIntent] dropped server-scoped setup intent'));
 
-        await activateServerWithoutAccount('https://relay-a.example.test');
-        expect(getPendingSetupIntent()).toBeNull();
+        await activateServerAccount('https://relay-a.example.test', 'account-a');
+        expect(getPendingSetupIntent()).toEqual({
+            branch: 'thisComputer',
+            phase: 'awaiting_auth',
+            relayUrl: 'https://relay-a.example.test',
+        });
     });
 
     it('keeps setup intent payloads isolated by active account on web', async () => {
