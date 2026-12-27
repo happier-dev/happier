@@ -124,6 +124,7 @@ function WakeRow(
     <Item
       testID={props.testID}
       title={t('managedRetention.wake')}
+      subtitle={keep.costs?.starting}
       showChevron={false}
       rightElement={
         <Switch

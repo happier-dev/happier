@@ -342,6 +342,7 @@ function KeepField(props: InnerProps) {
         <Item
           testID={`${props.testID}:wake`}
           title={t('managedRetention.wake')}
+          subtitle={props.costs?.starting}
           showChevron={false}
           disabled={props.disabled}
           rightElement={

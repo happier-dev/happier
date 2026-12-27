@@ -12,6 +12,28 @@ installSettingsViewCommonModuleMocks({ text: async () => vi.importActual<typeof 
 afterEach(() => standardCleanup());
 
 describe('retained wake choices', () => {
+    it('shows the starting cost beside both compact wake switches only when known', async () => {
+        const price = t('managedRetention.startingBills', { price: '$0.12/h' });
+        const keep = {
+            policy: { retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' } as const, wakeOnAcceptedMessage: false },
+            inherited: false, canWake: true, consequence: () => 'Kept', onChange: vi.fn(), onReset: vi.fn(),
+        };
+        const render = (starting?: string) => {
+            const props = { ...keep, costs: starting ? { starting } : undefined };
+            return <>
+                <ManagedMachineKeepControl {...props} presentation="field" testID="keep" />
+                <ManagedMachinePolicySection description="Keep" keep={props}
+                    compactSummary={{ summary: 'Stop after 1 h unused', onPress: vi.fn() }} testID="policy" />
+            </>;
+        };
+        const screen = await renderScreen(render(price));
+        expect(screen.findByTestId('keep:wake:switch')).not.toBeNull();
+        expect(screen.findByTestId('policy.wake')).not.toBeNull();
+        expect(screen.getTextContent().split(price)).toHaveLength(3);
+        await screen.update(render());
+        expect(screen.getTextContent()).not.toContain(price);
+        await screen.unmount();
+    });
     it('offers the input wake beside a Stop rule on the compact detail, never beside Always on or a destruction rule', async () => {
         const onChange = vi.fn();
         const stop = { kind: 'unused', afterMs: 3_600_000, effect: 'stop' } as const;
