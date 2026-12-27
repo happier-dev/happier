@@ -183,10 +183,9 @@ function TopConsumersBody(
       ? (summary.summary?.cpu.busyPct ?? null)
       : null;
   const binding = processes.accountBinding;
-  const stale = answer !== null && processes.status === 'error';
   const unavailableReason = facts.online === null ? t('common.unknown') : facts.online === false
     ? t('machineProcesses.states.offlineTitle', { machine: facts.name })
-    : stale
+    : processes.heldCaptureAtMs !== null
       ? t('machineProcesses.menu.unavailable', { machine: facts.name })
       : null;
   const controller = useProcessesController({

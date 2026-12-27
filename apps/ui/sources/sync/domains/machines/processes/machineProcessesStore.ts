@@ -12,6 +12,11 @@ export type MachineProcessesClients = Readonly<{
     watchClient(input: MachineProcessesWatchInput): Promise<MachineProcessesRpcResult<MachineProcessesWatchResultV1>>;
 }>;
 export const EMPTY_MACHINE_PROCESSES_STATE: MachineProcessesState = { status: 'loading', answer: null };
+
+export function readHeldMachineProcessesCapture(state: MachineProcessesState): number | null {
+    return state.status !== 'ready' && state.answer?.state === 'live' ? state.answer.capturedAtMs : null;
+}
+
 type ProcessUpdate = Readonly<{ kind: 'answer'; answer: MachineProcessesAnswerV1 }> | Readonly<{ kind: 'failure'; failure: MachineDaemonRpcFailure }>;
 function retainRows<T extends Pick<ProcessRowV1, 'ref'>>(old: T[], next: T[]): T[] {
     return retainKeyedRows(old, next, row => row.ref, { freeze: false }) as T[];

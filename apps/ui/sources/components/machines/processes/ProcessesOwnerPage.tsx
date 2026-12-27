@@ -116,7 +116,7 @@ export function ProcessesOwnerPage(
     // Presence chooses the state card; a failed request blocks the actions, as on the tree.
     unavailableReason: online === null ? t('common.unknown') : !online
       ? t('machineProcesses.states.offlineTitle', { machine: machineName })
-      : pageOnline === false ? t('machineProcesses.menu.unavailable', { machine: machineName }) : null,
+      : processes.heldCaptureAtMs !== null || pageOnline === false ? t('machineProcesses.menu.unavailable', { machine: machineName }) : null,
     focusAfter: () => {},
   });
   const view = React.useMemo(
@@ -303,7 +303,7 @@ export function ProcessesOwnerPage(
                   size="small"
                   display="secondary"
                   title={t('machineProcesses.menu.stopSession')}
-                  disabled={!pageOnline}
+                  disabled={controller.unavailableReason !== null}
                   onPress={() => {
                     controller.stop(owner);
                     back();
@@ -317,7 +317,7 @@ export function ProcessesOwnerPage(
               size="small"
               display="destructive"
               title={t('machineProcesses.menu.killTree')}
-              disabled={!pageOnline}
+              disabled={controller.unavailableReason !== null}
               onPress={() => controller.killTree(owner)}
             />
           ) : null}

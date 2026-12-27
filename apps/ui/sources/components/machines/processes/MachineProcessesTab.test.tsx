@@ -962,13 +962,18 @@ describe('MachineProcessesTab', () => {
     }
   });
 
-  it('says once, in its freshness chip, that the machine stopped answering, and keeps the rows', async () => {
+  it.each(['transport', 'read_failed'] as const)('shows when the held rows were captured after a %s failure', async failure => {
     let lists = 0;
+    const answer = createProcessesAnswer();
     const { screen } = await mount({
+      answer,
       reply: (rpc) => {
         if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_LIST) lists += 1;
         // The machine answers the first read, then stops answering.
-        if (rpc.method === RPC_METHODS.DAEMON_PROCESSES_WATCH) return Promise.reject(new Error('timeout'));
+        if (rpc.method === RPC_METHODS.DAEMON_PROCESSES_WATCH) return failure === 'transport' ? Promise.reject(new Error('timeout')) : {
+          changed: true, answer: { ...answer, capturedAtMs: answer.capturedAtMs + 1_000,
+            state: 'unavailable', reason: 'read_failed', owners: [], leftBehind: [] },
+        };
         return undefined;
       },
     });
@@ -980,6 +985,11 @@ describe('MachineProcessesTab', () => {
     expect(screen.findByTestId('machine-processes-live')).toBeNull();
     expect(screen.getTextContent()).not.toContain('Live');
     expect(screen.findByTestId('machine-processes-row-o:session:refactor')).not.toBeNull();
+    const menu = screen.root.findAll(node => node.props.testID === 'machine-processes-menu-o:service:website' && Array.isArray(node.props.items))[0];
+    expect(menu?.props.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'stop', disabled: true }),
+      expect.objectContaining({ id: 'kill-tree', disabled: true }),
+    ]));
     const before = lists;
     await act(async () => {
       screen.pressByTestId('machine-vitals-retry');

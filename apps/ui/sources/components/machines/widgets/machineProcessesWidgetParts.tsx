@@ -54,8 +54,8 @@ export function readMachineProcessesWidgetFreshness(
   const answer = readMachineProcessesWidgetAnswer(processes);
   if (online === false) return { kind: 'offline', ...(answer ? { heldAt: answer.capturedAtMs } : {}) };
   if (online === null) return { kind: 'live' };
-  return answer && processes.status === 'error'
-    ? { kind: 'stale', at: answer.capturedAtMs }
+  return processes.heldCaptureAtMs !== null
+    ? { kind: 'stale', at: processes.heldCaptureAtMs }
     : { kind: 'live' };
 }
 

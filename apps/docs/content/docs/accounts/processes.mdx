@@ -241,10 +241,11 @@ and its CPU baseline are dropped. A daemon restart also loses them. The app can
 keep last-known rows during this app session, but does not restore them after
 an app restart; offline rows are not current evidence for a destructive Action.
 
-If a read fails or the native process helper is missing on macOS or Windows,
-Happier shows unavailable facts rather than an empty live machine. Use **Retry**
-or **Open Doctor**, check the machine's runtime installation and connection, and
-refresh before acting. Linux reads its process facts without that native helper.
+If a read fails, Happier keeps the last captured rows when available and shows
+their **As of** time with **Retry**. Stop and Kill stay unavailable until a
+current read succeeds. If the native process helper is missing on macOS or
+Windows, use **Open Doctor** to check the machine's runtime installation and
+connection. Linux reads its process facts without that native helper.
 
 ## Related
 

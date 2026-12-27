@@ -262,7 +262,7 @@ function MachineProcessesTree(
     [paramsSort, setParams],
   );
 
-  const stale = answer !== null && processes.status === 'error';
+  const { heldCaptureAtMs } = processes;
   // The tab's one freshness chip (lab `rp` ST 2–3): Live or Paused while sampling, "As of 10:42 · Retry" once the
   // machine stopped answering, "As of …" offline. Rows stay at full strength; the cause is said once, here.
   const capturedAtMs = answer?.capturedAtMs ?? null;
@@ -270,11 +270,11 @@ function MachineProcessesTree(
   const freshness = React.useMemo((): MachineFreshness => {
     if (online === null) return { kind: 'none' };
     if (online === false) return capturedAtMs !== null ? { kind: 'offline', at: capturedAtMs } : { kind: 'none' };
-    if (stale && capturedAtMs !== null) return { kind: 'stale', at: capturedAtMs, onRetry: retryProcesses };
+    if (heldCaptureAtMs !== null) return { kind: 'stale', at: heldCaptureAtMs, onRetry: retryProcesses };
     if (capturedAtMs === null) return processes.status === 'loading' && !processes.paused
       ? { kind: 'checking', at: null } : { kind: 'none' };
     return processes.paused ? PAUSED : LIVE;
-  }, [capturedAtMs, online, processes.paused, processes.status, retryProcesses, stale]);
+  }, [capturedAtMs, heldCaptureAtMs, online, processes.paused, processes.status, retryProcesses]);
   const freshnessInBar = props.barAccessoryShown === true;
   const freshnessKey = freshnessKeyOf(serverId, machineId);
   React.useLayoutEffect(() => {
@@ -285,7 +285,7 @@ function MachineProcessesTree(
   // Actions follow whether the Machine answers requests: presence chooses the state card, a failed request blocks them.
   const unavailableReason = online === null ? t('common.unknown') : online === false
     ? t('machineProcesses.states.offlineTitle', { machine: machineName })
-    : stale || pageOnline === false
+    : heldCaptureAtMs !== null || pageOnline === false
       ? t('machineProcesses.menu.unavailable', { machine: machineName })
       : null;
 

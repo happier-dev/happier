@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { EMPTY_MACHINE_PROCESSES_STATE, machineProcessesStore, EMPTY_SCOPED_MACHINE_PROCESSES_STATE,
-    readSessionSummaryAvailability, scopedMachineProcessesFacet, scopedMachineProcessesResourceKey,
+    readHeldMachineProcessesCapture, readSessionSummaryAvailability, scopedMachineProcessesFacet, scopedMachineProcessesResourceKey,
     scopedMachineProcessesStore, type ScopedMachineProcessesStoreKey,
     type SessionSummaryLiveTotal, type SessionSummaryReading } from './machineProcessesStore';
 import type { MachineProcessesKey, MachineProcessesScopedKey } from './machineProcessesRpc';
@@ -38,7 +38,7 @@ export function useMachineProcesses(input: Omit<MachineProcessesKey, 'accountId'
         else retryTarget();
     }, [active, key, retryTarget]);
     return React.useMemo(() => {
-        const view = { active, paused: !active, retry, accountBinding: binding };
+        const view = { active, paused: !active, retry, accountBinding: binding, heldCaptureAtMs: readHeldMachineProcessesCapture(state) };
         if (!state.answer && offline) return { ...state, ...view, status: 'unavailable' as const };
         if (!state.answer && credentialResolution !== 'resolving' && credentialResolution !== 'bound') {
             return { ...state, ...view, status: 'error' as const,
