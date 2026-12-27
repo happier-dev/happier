@@ -385,7 +385,7 @@ describe('client scope Actions through canonical mounted owners', () => {
     const view = { kind: 'sessionsLibrary' } as const;
     const context = resolveSessionListViewContextDefaults(view, ['home-a'], 'all');
     let tab: SessionsLibraryTab = 'archived';
-    const continued = vi.fn(async () => {});
+    const continued = vi.fn(async () => undefined);
     const address = { serverId: 'home-a', runtimeAccountId: 'account-a' };
     const hook = await renderHook(() => useSessionListViewFilters({ ...context, viewContext: view,
       accountScopeResolutions: new Map([['home-a', { kind: 'bound', scope: { serverId: 'home-a', accountId: 'account-a' } }]]),

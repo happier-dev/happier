@@ -364,7 +364,7 @@ describe('Provider usage presentation demand', () => {
         const { providerConnectionUsageAuthority } = await import('./useProviderConnectionUsage');
         const { readAccountProviderDeclaration } = await import('@/providers/catalog/accountProviderDeclarations');
         const declaration = readAccountProviderDeclaration(contributionKey, { kind: 'account' });
-        const grant = { v: 1 as const, connectionId: 'pc_a', connectionSecurityFingerprint: 'connection', confirmedAt: 1 };
+        const grant = { v: 1 as const, connectionId: catalog.connections[0]!.id, connectionSecurityFingerprint: 'connection', confirmedAt: 1 };
         expect(providerConnectionUsageAuthority({ sources: declaration!.definition.usageSources!, declaration,
             connection: catalog.connections[0]!, machineId: 'machine-a', grants: {
                 accountGrants: on.account ? [grant] : [],
