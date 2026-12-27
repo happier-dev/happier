@@ -137,6 +137,22 @@ describe('refresh credential route', () => {
             const retry = await bootstrap();
             expect(retry.statusCode, retry.body).toBe(200);
             expect(retry.json().refreshCredential).toBe(first.json().refreshCredential);
+
+            // Once renewed, the access token no longer obtains the credential. A lost renewal answer
+            // is repeated to the credential it was asked with, at the first renewal and at a later one.
+            const renew = (refreshCredential: string) => app.inject({ method: 'POST', url: ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
+                payload: { refreshCredential } });
+            let presented = first.json<{ refreshCredential: string }>().refreshCredential;
+            for (let renewal = 1; renewal <= 2; renewal += 1) {
+                const renewed = await renew(presented);
+                expect(renewed.statusCode, renewed.body).toBe(200);
+                const refused = await bootstrap();
+                expect(refused.statusCode, refused.body).toBe(401);
+                const repeated = await renew(presented);
+                expect(repeated.statusCode, repeated.body).toBe(200);
+                expect(repeated.json().refreshCredential).toBe(renewed.json().refreshCredential);
+                presented = renewed.json<{ refreshCredential: string }>().refreshCredential;
+            }
         } finally {
             await app.close();
         }

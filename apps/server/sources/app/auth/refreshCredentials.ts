@@ -106,14 +106,15 @@ export async function issueRefreshCredentialInTx(tx: Tx, signInId: string, conte
     const attemptIssue = async (): Promise<string | null> => {
         const row = await tx.accountSignIn.findUnique({
             where: { id: signInId },
-            select: { refreshCredentialDigest: true, refreshCredentialContext: true,
+            select: { refreshCredentialDigest: true, refreshCredentialGeneration: true, refreshCredentialContext: true,
                 createdAt: true, lastSeenAt: true,
                 refreshCredentialSwappedAt: true, refreshCredentialGraceSealed: true },
         });
         if (!row) throw new Error('Sign-in unavailable during refresh credential issuance');
         if (isIdleForRefresh(row.lastSeenAt, row.createdAt, new Date())) throw new RefreshCredentialBootstrapRefusedError();
         if (row.refreshCredentialDigest) {
-            if (row.refreshCredentialContext !== serializedContext || !row.refreshCredentialSwappedAt
+            // Only the first answer is repeated here; a renewal repeats its own to the credential it was asked with.
+            if (row.refreshCredentialGeneration !== 0 || row.refreshCredentialContext !== serializedContext || !row.refreshCredentialSwappedAt
                 || !row.refreshCredentialGraceSealed || Date.now() - row.refreshCredentialSwappedAt.getTime() > 60_000) {
                 throw new RefreshCredentialBootstrapRefusedError();
             }
