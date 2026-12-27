@@ -67,7 +67,7 @@ import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/s
 import { mintExternalActionExecutionAuthorization } from '../../../../../../cli/src/api/externalActionAuthorizationHttp';
 import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { projectSessionActionIssuerRefusal } from '../../../../../../cli/src/api/externalActionIssuerRefusal';
-import { prepareExternalActionHandoffContinuationAuthorization, prepareExternalActionHandoffPreflightAuthorization } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { prepareAdmittedExternalActionHandoffCarrier, prepareExternalActionHandoffContinuationAuthorization, prepareExternalActionHandoffPreflightAuthorization } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -19581,18 +19581,30 @@ describe("external Action execution authorization", () => {
                 sourceMachineId: fixture.machine.id, targetMachineId: receiver.id, targetInstallationId: receiver.installationId!,
                 carrierPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
             };
-            const sourceEffect = vi.fn(async (_event: string, packet: { params: unknown }) => {
-                expect(packet.params).toMatchObject({ handoffId: claim.handoffId, sessionId: claim.sessionId,
+            const admissionDrain = createDaemonAdmissionDrain();
+            const exportHandlers = new Map<string, (params: unknown) => Promise<unknown>>();
+            let exportAllowed = true;
+            registerMachineDirectTransferExportRpcHandlers({
+                admissionDrain,
+                rpcHandlerManager: { registerHandler: (method, handler) => {
+                    exportHandlers.set(method, async params => await handler(params as never));
+                } },
+                prepareExportSession: async request => {
+                    if (!exportAllowed) throw Object.assign(new Error('Export refused'), { code: 'handoff_export_forbidden' });
+                    expect(request).toMatchObject({ handoffId: claim.handoffId, sessionId: claim.sessionId,
                     actorAccountId: fixture.account.id, exporter: { machineId: claim.sourceMachineId },
                     receiver: { machineId: claim.targetMachineId, installationId: claim.targetInstallationId },
-                });
-                expect(packet.params).not.toHaveProperty('root');
-                const expiresAt = Date.now() + 60_000;
-                return { success: true, transferId: 'owned-agent-bundle', sizeBytes: 1,
-                    manifestHash: 'published-digest', expiresAt,
-                    endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:7777/transfer', authorizationToken: 'publication-token', expiresAt }],
-                };
+                    });
+                    expect(request).not.toHaveProperty('root');
+                    const expiresAt = Date.now() + 60_000;
+                    return { transferId: 'owned-agent-bundle', sizeBytes: 1,
+                        manifestHash: 'published-digest', expiresAt,
+                        endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:7777/transfer', authorizationToken: 'publication-token', expiresAt }],
+                    };
+                },
             });
+            const sourceEffect = vi.fn(async (_event: string, packet: { params: unknown }) =>
+                await exportHandlers.get(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE)!(packet.params));
             const sourceTarget = { id: 'owned-source-daemon', data: { userId: fixture.account.id, clientType: 'machine-scoped',
                 machineId: fixture.machine.id, verifiedMachineInstallationId: fixture.machine.installationId },
                 timeout: () => ({ emitWithAck: sourceEffect }) };
@@ -19614,11 +19626,25 @@ describe("external Action execution authorization", () => {
                 ephemeralPublicKeyBase64Url: claim.carrierPublicKey, iroh: { initiator: { machineId: receiver.id },
                     target: { machineId: fixture.machine.id }, operationKind: 'finite_transfer' },
             } } });
+            exportAllowed = false;
+            expect((await redeem(receiverKeys.secretKey)).statusCode).toBe(401);
+            exportAllowed = true;
+            const resume = admissionDrain.beginTemporaryDrain();
+            const draining = await redeem(receiverKeys.secretKey);
+            expect(draining.statusCode, draining.body).toBe(503);
+            expect(draining.json()).toEqual({ error: 'transport_unavailable', allowServerRelay: false });
+            const origin = await app.listen({ port: 0, host: '127.0.0.1' });
+            await expect(prepareAdmittedExternalActionHandoffCarrier({
+                owned: { handoffId: claim.handoffId, sessionId: claim.sessionId, sourceMachineId: claim.sourceMachineId },
+                installation: { machineId: receiver.id, installationId: claim.targetInstallationId, privateKey: receiverKeys.secretKey },
+                installedAccountToken: token, serverHttpBaseUrl: origin, carrierPublicKey: claim.carrierPublicKey,
+            })).resolves.toEqual({ kind: 'unavailable', allowServerRelay: false });
+            resume();
             await db.machine.update({ where: { id: receiver.id }, data: { operationProtocolCapabilities: {} } });
             const unavailable = await redeem(receiverKeys.secretKey);
             expect(unavailable.statusCode, unavailable.body).toBe(503);
             expect(unavailable.json()).toMatchObject({ error: 'transport_unavailable' });
-            expect(sourceEffect).toHaveBeenCalledTimes(1);
+            expect(sourceEffect).toHaveBeenCalledTimes(4);
             expect([response.json().allowServerRelay, unavailable.json().allowServerRelay]).toEqual([false, false]);
         } finally {
             vi.unstubAllEnvs();

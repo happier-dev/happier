@@ -130,8 +130,11 @@ export function registerMachineDirectTransferExportRpcHandlers(params: Readonly<
             return { success: false, error: 'Invalid workspace seed export purpose' } satisfies DirectTransferExportPrepareResponse;
         }
         if (params.admissionDrain?.isQuiescing()) {
-            return { success: false, error: params.admissionDrain.isFinalShutdown()
-                ? 'The daemon is shutting down.' : 'The daemon is draining.' } satisfies DirectTransferExportPrepareResponse;
+            return {
+                success: false,
+                error: params.admissionDrain.isFinalShutdown() ? 'The daemon is shutting down.' : 'The daemon is draining.',
+                ...(request.t === 'session_handoff_finite_export_v1' ? { errorCode: 'transport_unavailable' } : {}),
+            } satisfies DirectTransferExportPrepareResponse;
         }
 
         try {
