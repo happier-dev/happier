@@ -738,7 +738,7 @@ function createResolutionRuntime(
           ...(row.replyOutcome ? { reply: StrictJsonValueSchema.parse(row.replyOutcome) } : {}) },
         ...(row.blockKind === 'action' && row.execution?.kind === 'action' ? { actionId: row.execution.actionId } : {}),
       });
-      const entries: (ReturnType<typeof sourceOf> & { value: WorkflowJsonValue })[] = [];
+      const entries: (Omit<ReturnType<typeof sourceOf>, 'source'> & { source: WorkflowJsonValue; value: WorkflowJsonValue })[] = [];
       if (path.length === 0 && (record.container || record.frame)) {
         const pending = [record];
         while (pending.length) {
