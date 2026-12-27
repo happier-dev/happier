@@ -944,17 +944,6 @@ export async function startDaemon(
       getApiMachineForSessions: () => apiMachineForSessions,
       readTeamCredentialQuota: request => readRecipientTeamCredentialQuota(request),
     });
-    machineResourcesPolicy = createMachineResourcesPolicyRuntime({
-      port: {
-        read: async () => apiMachine?.getMachineMetadataSnapshot() ?? { status: 'unavailable' },
-        compareAndSwap: async input => apiMachine
-          ? apiMachine.compareAndSwapMachineMetadata(input) : { status: 'unavailable' },
-      },
-      readVolumeCapacityBytes: () => {
-        const disk = machineVitals?.latest()?.disk;
-        return disk?.reported ? disk.volumes.map(volume => volume.totalBytes) : [];
-      },
-    });
     const { configureLanguageServerHost } = await import('@/lsp/languageServerHost');
     configureLanguageServerHost({
       readPolicy: () => machineResourcesPolicy?.read() ?? { status: 'unavailable' },
@@ -976,6 +965,17 @@ export async function startDaemon(
     });
     const storageVitals = createDaemonStorageVitalsBindings(machineVitalsReader, machineVitals);
     homeTransportCancellation.signal.addEventListener('abort', storageVitals.close, { once: true });
+    machineResourcesPolicy = createMachineResourcesPolicyRuntime({
+      port: {
+        read: async () => apiMachine?.getMachineMetadataSnapshot() ?? { status: 'unavailable' },
+        compareAndSwap: async input => apiMachine
+          ? apiMachine.compareAndSwapMachineMetadata(input) : { status: 'unavailable' },
+      },
+      readVolumeCapacityBytes: async () => {
+        await storageVitals.refreshVolumes();
+        return storageVitals.readVolumes().map(volume => volume.totalBytes);
+      },
+    });
     const machineVitalsReadiness = machineVitals.start();
     daemonKeepAwake = createDaemonKeepAwake({ policy: machineResourcesPolicy, power: storageVitals });
     await Promise.all([machineVitalsReadiness, daemonKeepAwake.start()]);

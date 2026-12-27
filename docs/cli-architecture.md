@@ -12422,8 +12422,9 @@ the current policy/revision on contention. There is no separate alert-policy
 setter. The UI's `useMachineResourcesPolicy` sends minimal section patches and
 returns to stored truth after failed saves. Alert durations, CPU thresholds and
 disk thresholds store plain numbers, including custom values; presets are not
-persistence enums. The Account's machine-offline consent is separate from this
-share-wide policy. In development source it is stored in the Account's
+persistence enums. Saving an absolute disk threshold reads volume capacity through
+Storage on demand, even with Machine monitoring off. The Account's machine-offline
+consent is separate from this share-wide policy. In development source it is stored in the Account's
 `machineOfflineAlertsV1.machineIds` and changed through keyed `settings.set`
 at `notifications.machineOffline` (`key` is the Machine id, `value` is Boolean),
 not through daemon resource-policy RPC. Account and device alert-policy

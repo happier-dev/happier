@@ -14,7 +14,7 @@ export type MachineResourcesPolicyRuntime = Readonly<{
 }>;
 export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
   port: MachineMetadataFieldPortV1;
-  readVolumeCapacityBytes?: () => readonly number[];
+  readVolumeCapacityBytes?: () => Promise<readonly number[]>;
   readGuardCeilingCapability?: () => Promise<MachineGuardStateV1['capabilities']['ceiling']>;
 }>): MachineResourcesPolicyRuntime {
   let snapshot: MachineResourcesPolicyGetResultV1 = { status: 'unavailable' };
@@ -50,7 +50,7 @@ export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
       }
       const threshold = parsed.data.patch.alerts?.disk?.threshold;
       if (threshold && 'freeBytes' in threshold) {
-        const capacities = dependencies.readVolumeCapacityBytes?.() ?? [];
+        const capacities = await dependencies.readVolumeCapacityBytes?.() ?? [];
         if (!capacities.length) return { status: 'unavailable', reason: 'volume_capacity_unavailable' };
         if (!capacities.some(totalBytes => threshold.freeBytes <= totalBytes)) return { status: 'unsupported', reason: 'disk_threshold_exceeds_volume_capacity' };
       }
