@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from "@happier-dev/protocol/sessions/organization/constants";
 import { SessionOrganizationSnapshotRequestSchema } from "@happier-dev/protocol/sessions/organization/snapshot";
 
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -11,7 +12,6 @@ import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { hashSessionOrganizationKey } from "./hashKeys";
 import { filterValidSessionOrganizationOrderEntries } from "./organizationOrderValidation";
 import {
-    fetchSessionFolderAssignmentsForSessions,
     fetchSessionOrganizationSnapshot,
     fetchSessionTagAssignmentsForAdmittedSessionsInTx,
 } from "./organizationQueries";
@@ -142,7 +142,7 @@ describe("session organization scale (P2029) & snapshot deduplication contracts 
         expect(result.get(sessionIds[1_049]!)).toEqual([tagB.id]);
     });
 
-    it("handles N=1,050 sessions in fetchSessionFolderAssignmentsForSessions without P2029 and enforces access", async () => {
+    it("batches 1,050 selected Session folders and excludes unreadable Sessions from the snapshot", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const foreign = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const sessionIds = Array.from({ length: 1_050 }, (_, i) => `sess-fld-${String(i).padStart(4, "0")}`);
@@ -181,13 +181,20 @@ describe("session organization scale (P2029) & snapshot deduplication contracts 
             ],
         });
 
-        const rows = await fetchSessionFolderAssignmentsForSessions({
-            accountId: owner.id,
-            sessionIds: [...sessionIds, foreignSessionId],
-            authentication,
-        });
+        const selected = [...sessionIds, foreignSessionId];
+        const assignments = [];
+        for (let offset = 0; offset < selected.length; offset += SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS) {
+            const snapshot = await fetchSessionOrganizationSnapshot({
+                accountId: owner.id,
+                request: SessionOrganizationSnapshotRequestSchema.parse({
+                    assignmentSessionIds: selected.slice(offset, offset + SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS),
+                }),
+                authentication,
+            });
+            assignments.push(...snapshot.folderAssignments);
+        }
 
-        expect(rows).toEqual([
+        expect(assignments).toEqual([
             { sessionId: sessionIds[0]!, folderId: folder.id },
             { sessionId: sessionIds[1_049]!, folderId: folder.id },
         ]);

@@ -9,7 +9,6 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from "@/app/session/access/sessionAccess";
 import {
     createSessionOrganizationSnapshot,
@@ -77,50 +76,6 @@ export async function fetchSessionOrganizationPinnedSessionIds(
         tx,
         await createVisibleUnarchivedOrganizationSessionWhere(tx, accountId, authentication),
     ));
-}
-
-export async function fetchSessionFolderAssignmentsForSessions(params: Readonly<{
-    accountId: string;
-    sessionIds: readonly string[];
-    authentication: SessionAccessAuthentication;
-}>): Promise<SessionFolderAssignmentRecord[]> {
-    if (params.sessionIds.length === 0) return [];
-
-    return await captureReadSnapshot(async (tx) => {
-        const sessionWhere = await buildSessionAccessWhere({ tx, accountId: params.accountId, capability: 'readTranscript', mode: 'effective_access_v1', authentication: params.authentication });
-        const ids = [...new Set(params.sessionIds)].sort();
-        const assignments: SessionFolderAssignmentRecord[] = [];
-        for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
-            assignments.push(...await tx.sessionFolderAssignment.findMany({
-                where: {
-                    accountId: params.accountId,
-                    sessionId: { in: ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE) },
-                    session: sessionWhere,
-                },
-                orderBy: { sessionId: "asc" },
-                select: { sessionId: true, folderId: true },
-            }));
-        }
-        return assignments;
-    });
-}
-
-export function createSessionFolderAssignmentSessionWhere(params: Readonly<{
-    accountId: string;
-    folderIds: readonly string[];
-    archived: boolean;
-    cursorWhere?: Prisma.SessionWhereInput;
-}>): Prisma.SessionWhereInput {
-    return {
-        archivedAt: params.archived ? { not: null } : null,
-        ...(params.cursorWhere ?? {}),
-        sessionFolderAssignments: {
-            some: {
-                accountId: params.accountId,
-                folderId: { in: [...params.folderIds] },
-            },
-        },
-    };
 }
 
 function createFolderAssignmentWhere(sessionWhere: Prisma.SessionWhereInput, params: Readonly<{
