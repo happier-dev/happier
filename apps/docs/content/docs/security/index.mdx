@@ -103,15 +103,16 @@ all older devices have already signed out. If this device also signed in before
 the update, sign in again first. The group disappears after you confirm the
 group sign-out or choose **Sign out everywhere**.
 
-To sign out of the current Home on this device in 0.3, open **Settings →
-Account**, choose **Sign out of this Home** (or **Sign out of** followed by
-your Home's name), and confirm **Sign out**. In 0.2, use **Log out**. On the
-CLI, run `happier auth logout`. If your Home is unreachable, local logout still
-completes and Happier tells you that it could not confirm Home sign-out. Another
-signed-in device can revoke that sign-in. In the unreleased 0.3 CLI,
-`happier auth logout` asks first only when that computer may hold the only copy of
-your recovery key. With `--all`
-it always asks.
+In 0.3, open **Settings → Account**, choose **Sign out of this Home** (or
+**Sign out of** followed by your Home's name), and confirm **Sign out**. If
+this was your only signed-in Home, Happier returns to the sign-in screen. In
+0.2, use **Log out**.
+
+On the CLI, run `happier auth logout`. If your Home is unreachable, local logout
+still completes and Happier tells you that it could not confirm Home sign-out.
+Another signed-in device can revoke that sign-in. In the unreleased 0.3 CLI,
+`happier auth logout` asks first only when that computer may hold the only copy
+of your recovery key. With `--all` it always asks.
 
 A CLI paired to a Machine can sign out its own device with `happier auth logout`.
 If `happier auth devices sign-out` returns `present_user_required`, open
