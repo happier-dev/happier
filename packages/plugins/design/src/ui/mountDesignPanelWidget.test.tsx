@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
-import { DesignPanelCandidateSchema } from '../workflows/designPanelResults.js';
+import {
+    DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DesignPanelCandidateSchema,
+    designPanelImproveEvaluationProjection,
+} from '../workflows/designPanelResults.js';
 import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, type SessionInputHandoffResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import { ComposerTransactionV1Schema, type ComposerSnapshotV1, type PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
@@ -33,6 +36,7 @@ import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/desi
 import { DESIGN_DETAILS_ID, DESIGN_PANEL_CARD_ID, designPlacements } from './designPage.js';
 import { mountDesignPanelWidget, type DesignPanelVariantRef } from './mountDesignPanelWidget.js';
 import { designDisplayedRevision } from './designDisplayedRevision.js';
+import { designPanelMixDraft } from './designPanelMixDraft.js';
 
 const runId = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ab';
 const session = { serverId: 'home', sessionId: 'design-session' };
@@ -1324,7 +1328,8 @@ describe('mounted Design panel result', () => {
         });
     });
 
-    it('saves Keep unchanged from the mounted card part menu and adopts the saved revision', async () => {
+    it.each(['Keep unchanged', 'Ask the agent about this', 'Comment'] as const)(
+        'asks me to reselect a part after its displayed revision changed before %s', async label => {
         const panel = await createDesignMixFixture({ targetSession: session });
         onTestFinished(panel.dispose);
         const { ref, revision, frameId } = pinned('destination');
@@ -1357,20 +1362,45 @@ describe('mounted Design panel result', () => {
                 deviceState,
             },
         }));
-        const picker = element.querySelector<HTMLElement>('[aria-label*="Enter opens a part"]')!;
-        for (const key of ['ArrowDown', 'Enter']) {
-            await act(async () => picker.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
-        }
-        const keep = element.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Keep unchanged"]');
-        expect(keep).not.toBeNull();
-        await act(async () => keep!.click());
-        expect(panel.revisions.get(ref.artifactId)?.bodyVersion).toBe(revision.bodyVersion + 1);
-        const node = panel.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes[layerId]!;
-        expect(node).toMatchObject({ kind: 'element', attributes: expect.objectContaining({ 'data-design-lock': 'full' }) });
         const displayed = designDisplayedRevision({ deviceState });
-        await expect(displayed.read(ref, revision, { signal: lifetime.signal })).resolves.toMatchObject({
-            revision: panel.revisions.get(ref.artifactId), refinement: { showing: 'refined' },
-        });
+        const openPartMenu = async () => {
+            const picker = element.querySelector<HTMLElement>('[aria-label*="Enter opens a part"]');
+            expect(picker).not.toBeNull();
+            for (const key of ['ArrowDown', 'Enter']) {
+                await act(async () => picker!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+            }
+        };
+        const pressPartAction = async () => {
+            const action = [...element.querySelectorAll<HTMLButtonElement>('button')].find(button =>
+                button.getAttribute('aria-label') === label || button.textContent?.trim() === label);
+            expect(action, label).toBeDefined();
+            await act(async () => action!.click());
+        };
+        panel.advance(ref.artifactId, work('The new header still has the same part ID'));
+        const newer = panel.revisions.get(ref.artifactId)!;
+        await displayed.write(ref, newer, { signal: lifetime.signal });
+        const drawing = () => element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+        expect(drawing()).toContain('Existing design');
+        await openPartMenu();
+        await pressPartAction();
+        expect.soft(panel.revisions.get(ref.artifactId)).toEqual(newer);
+        expect.soft(element.querySelector('textarea')).toBeNull();
+        expect(element.querySelector('[role="alert"]')?.textContent).toContain('Select the part in the current version');
+        expect(drawing()).toContain('The new header still has the same part ID');
+
+        await openPartMenu();
+        await pressPartAction();
+        if (label === 'Keep unchanged') {
+            expect(panel.revisions.get(ref.artifactId)?.bodyVersion).toBe(newer.bodyVersion + 1);
+            const node = panel.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes[layerId]!;
+            expect(node).toMatchObject({ kind: 'element', attributes: expect.objectContaining({ 'data-design-lock': 'full' }) });
+            await expect(displayed.read(ref, revision, { signal: lifetime.signal })).resolves.toMatchObject({
+                revision: panel.revisions.get(ref.artifactId), refinement: { showing: 'refined' },
+            });
+        } else {
+            expect(element.querySelector('textarea')?.getAttribute('aria-label')).toBe(
+                label === 'Comment' ? 'Comment' : 'Feedback for the agent');
+        }
     });
 
     it('releases the exact Run wait when the host unmounts', async () => {
@@ -1494,7 +1524,7 @@ describe('Design Panel journeys from the mounted card', () => {
     });
 
     /** Two finished designs of one Panel, a device that keeps drafts, and the real Mix and Artifact Actions. */
-    async function mixedDesigns() {
+    async function mixedDesigns(beforeApply?: () => Promise<void>) {
         const native = await createDesignMixFixture({ targetSession });
         onTestFinished(native.dispose);
         native.titles.set('destination', 'Pricing');
@@ -1529,6 +1559,7 @@ describe('Design Panel journeys from the mounted card', () => {
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
                 if (id === DESIGN_ACTION_IDS.mixApply) {
+                    await beforeApply?.();
                     applied.push(input);
                     return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
                 }
@@ -1544,6 +1575,68 @@ describe('Design Panel journeys from the mounted card', () => {
     const editorOf = (surface: Journey) => surface.element.querySelector<HTMLElement>('#work');
     /** The person goes to the other pane. */
     const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+
+    it('offers to follow the remaining design after a saved Mix and an interrupted watch', async () => {
+        const { native, applied, hostApi } = await mixedDesigns();
+        native.titles.set('second', 'Second');
+        const variants = ['destination', 'first', 'second'].map((artifactId, index) => {
+            const source = pinned(artifactId);
+            return { index, status: 'completed', results: { variant: {
+                variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+            } } };
+        });
+        const readInvocations = (count: number) => WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1,
+            invocationDetails: variants.slice(0, count).map(({ index, results }) => ({
+                index: { id: `variant-${index}`, runId, sequence: String(index + 1), parentRecordId: null,
+                    memberOrdinal: String(index), attempt: '0', contentRevision: '1', lifecycle: 'completed', createdAt: at, updatedAt: at },
+                parentRevision: 1,
+                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: `variant-${index}`,
+                    invocationPath: { blockId: 'variant', scope: [{ kind: 'iteration', blockId: 'variants', index }] }, result: results.variant },
+            })),
+        });
+        let availableVariants = 2;
+        const terminal = Promise.withResolvers<unknown>();
+        const waits: AbortSignal[] = [];
+        let watch: Parameters<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['watchResource']>[1] | undefined;
+        const card = await mountJourney(runId, {
+            ...hostApi,
+            async readResource() { return { bytes: new TextEncoder().encode(JSON.stringify(readInvocations(availableVariants))) }; },
+            async watchResource(reference, listener) {
+                if (typeof reference !== 'string' && 'hostRead' in reference && reference.hostRead === 'workflow.run.invocations.list') watch = listener;
+                return { subscriptionId: 'panel-run', dispose() {} };
+            },
+            executeAction: (async (id: string, value: unknown, options?: { signal?: AbortSignal }) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ inputs: { engines: [{}, {}, {}] } });
+                if (id === 'workflow.run.wait') {
+                    waits.push(options!.signal!);
+                    return terminal.promise;
+                }
+                return hostApi.executeAction!(id, value as import('@happier-dev/plugin-sdk').JsonValue, options);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        });
+        expect(watch).toBeDefined();
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(card.element, 2)?.click());
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Mix');
+        await card.click('Apply to Pricing');
+        expect(applied).toHaveLength(1);
+        expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+
+        await act(async () => watch!({ version: 1, subscriptionId: 'panel-run', kind: 'complete', diagnostics: [] }));
+        expect(waits[0]?.aborted).toBe(true);
+        availableVariants = 3;
+        await card.click('Load again');
+        expect(waits.filter(signal => !signal.aborted)).toHaveLength(1);
+        expect(findVariantTab(card.element, 3)?.getAttribute('aria-label')).toBe('Second #3');
+        await act(async () => findVariantTab(card.element, 1)?.click());
+        expect(card.element.textContent).toContain('You refined Pricing · version 2');
+        await act(async () => terminal.resolve({ observation: 'terminal', matchedCondition: 'terminal', run: run(true), result: { variants } }));
+        expect(findVariantTab(card.element, 3)?.getAttribute('aria-label')).toBe('Second #3');
+        expect(card.element.textContent).toContain('You refined Pricing · version 2');
+        expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+    });
 
     it('selects parts for one Mix in the card and in its pinned Details, and applies both', async () => {
         const { native, applied, reads, hostApi, openSurface } = await mixedDesigns();
@@ -1583,6 +1676,84 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(reads.at(-1)).toEqual({ artifactId: 'first', revision: native.revisions.get('first') });
     });
 
+    it.each(['add', 'replace', 'cancel', 'remove incompatible'] as const)(
+        'retires an old Mix preview or refusal after the other pane changes its draft (%s)', async change => {
+        const { native, applied, hostApi, openSurface } = await mixedDesigns();
+        const original = native.rows.get('destination')!;
+        original.frames[frameId]!.layerTree = importDesignHtml('<header>A plan</header><main>More of the plan</main>');
+        if (change === 'remove incompatible') native.rows.get('first')!.frames[frameId]!.stylesheet = '.section { color: red; }';
+        const card = await mountJourney(runId, hostApi);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(card.element, 2)?.click());
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, hostApi, openSurface.mock.lastCall![1]);
+        await card.click('Mix');
+        expect(card.element.textContent).toContain(change === 'remove incompatible' ? 'stylesheet' : 'Back to parts');
+
+        if (change === 'remove incompatible') await details.pick(['ArrowDown', ' ']);
+        else if (change === 'add') {
+            await act(async () => findVariantTab(details.element, 1)?.click());
+            await details.pick(['ArrowDown', 'ArrowRight', ' ']);
+        } else {
+            await details.click('Cancel');
+            if (change === 'replace') {
+                await details.click('Select parts');
+                await details.pick(['ArrowDown', ' ']);
+            }
+        }
+        await comeBack();
+        expect(card.element.textContent).not.toContain('Back to parts');
+        expect(card.element.querySelector('[role="alert"]')).toBeNull();
+        expect(picking(card)).toBe(change !== 'cancel');
+        expect(applied).toEqual([]);
+
+        const reopened = await mountJourney(runId, hostApi);
+        const expected = change === 'add' ? [2, 1] : change === 'replace' ? [0, 1] : change === 'remove incompatible' ? [1, 0] : [0, 0];
+        for (const [index, count] of expected.entries()) {
+            if (count) expect(selectedIn(reopened, index + 1)).toContain(`${count} selected`);
+            else expect(selectedIn(reopened, index + 1)).not.toContain('selected');
+        }
+        if (change === 'add') {
+            await card.click('Mix');
+            await card.click('Apply to Pricing');
+            expect(applied).toHaveLength(1);
+            expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+            expect(card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('First selected section');
+        }
+    });
+
+    it('keeps new picks made in Details while the card applies an earlier Mix', async () => {
+        const finishApply = Promise.withResolvers<void>();
+        const { native, applied, hostApi, openSurface } = await mixedDesigns(() => finishApply.promise);
+        native.rows.get('destination')!.frames[frameId]!.layerTree = importDesignHtml('<header>A plan</header><main>More of the plan</main>');
+        const card = await mountJourney(runId, hostApi);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(card.element, 2)?.click());
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, hostApi, openSurface.mock.lastCall![1]);
+        await card.click('Mix');
+        await card.click('Apply to Pricing');
+        expect(applied).toEqual([]);
+
+        await act(async () => findVariantTab(details.element, 1)?.click());
+        await details.pick(['ArrowDown', 'ArrowRight', ' ']);
+        expect(selectedIn(details, 1)).toContain('2 selected');
+        await act(async () => finishApply.resolve());
+        expect(applied).toHaveLength(1);
+        expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+        expect(card.element.textContent).toContain('Applied');
+        expect(card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('First selected section');
+        await card.click('Back to parts');
+        const reopened = await mountJourney(runId, hostApi);
+        expect(picking(reopened)).toBe(true);
+        expect(selectedIn(reopened, 1)).toContain('2 selected');
+        expect(selectedIn(reopened, 2)).toContain('1 selected');
+    });
+
     it.each(['pane', 'phone'] as const)('starts and cancels selecting parts from Details on a %s and keeps the design open', async place => {
         const { hostApi, openSurface } = await mixedDesigns();
         const width = window.innerWidth;
@@ -1619,6 +1790,52 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(selectedIn(card, 1)).not.toContain('selected');
     });
 
+    it('keeps refused Mix selections available to retry on return', async () => {
+        const { hostApi, openSurface } = await mixedDesigns();
+        let storageUnavailable = false;
+        const host = {
+            ...hostApi,
+            async deviceState(request, options) {
+                if (storageUnavailable && request.operation !== 'read') {
+                    return { status: 'unavailable', reason: 'storage_unavailable' } as const;
+                }
+                return hostApi.deviceState!(request, options);
+            },
+        } satisfies typeof hostApi;
+        const picks = (surface: Journey) => surface.element.querySelectorAll('.dpc-pick:not(.at)');
+        const card = await mountJourney(runId, host);
+        await card.click('Select parts');
+
+        storageUnavailable = true;
+        await card.pick(['ArrowDown', ' ']);
+        await comeBack();
+        expect(picking(card)).toBe(true);
+        expect(picks(card)).toHaveLength(1);
+        const cardRetry = card.element.querySelector<HTMLButtonElement>('[role="alert"] button');
+        expect(cardRetry?.disabled).toBe(false);
+
+        storageUnavailable = false;
+        await act(async () => cardRetry!.click());
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, host, openSurface.mock.lastCall![1]);
+        expect(picks(details)).toHaveLength(1);
+
+        storageUnavailable = true;
+        await details.click('Cancel');
+        await comeBack();
+        expect(picking(details)).toBe(true);
+        expect(picks(details)).toHaveLength(1);
+        const detailsRetry = details.element.querySelector<HTMLButtonElement>('[role="alert"] button');
+        expect(detailsRetry?.disabled).toBe(false);
+
+        storageUnavailable = false;
+        await act(async () => detailsRetry!.click());
+        expect(picking(details)).toBe(false);
+        await comeBack();
+        expect(picking(card)).toBe(false);
+        expect(picks(card)).toHaveLength(0);
+    });
+
     it('follows a Mix the card opens and cancels while Details stands beside it', async () => {
         const { hostApi, openSurface } = await mixedDesigns();
         const card = await mountJourney(runId, hostApi);
@@ -1630,6 +1847,57 @@ describe('Design Panel journeys from the mounted card', () => {
         await card.click('Cancel');
         await comeBack();
         expect(picking(details)).toBe(false);
+        expect(details.element.querySelector('[aria-label="Design canvas"]')).not.toBeNull();
+    });
+
+    it('starts picking on the improvement round pinned in Details even after choosing another on the card', async () => {
+        const { native, hostApi, openSurface } = await mixedDesigns();
+        const { ref, revision } = pinned('destination');
+        native.advance(ref.artifactId, work('The later round'));
+        const latest = native.revisions.get(ref.artifactId)!;
+        const id = 'saved-improvement';
+        const invocations = WorkflowInvocationListResultV1Schema.parse({
+            invocations: [], parentRevision: 1, invocationDetails: [{
+                index: { id, runId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+                    contentRevision: '1', lifecycle: 'completed', createdAt: at, updatedAt: at },
+                parentRevision: 1,
+                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: id,
+                    invocationPath: { blockId: DESIGN_PANEL_KEEP_BEST_ID,
+                        scope: [{ kind: 'iteration', blockId: DESIGN_PANEL_IMPROVE_LOOP_ID, index: 0 }] },
+                    result: designPanelImproveEvaluationProjection.parse({
+                        decision: 'done', better: true, reason: 'More precise', basis: 'rendered', notes: [], best: { revision: latest },
+                    }),
+                },
+            }],
+        });
+        const host: typeof hostApi = {
+            ...hostApi,
+            async readResource() { return { bytes: new TextEncoder().encode(JSON.stringify(invocations)) }; },
+            executeAction: (async (actionId: string, value: unknown) => actionId === WORKFLOW_RUN_GET_ACTION_ID_V1
+                ? get({ finished: true, inputs: { improve: { ref, revision, frameId, rounds: 1 } } })
+                : hostApi.executeAction!(actionId, value as import('@happier-dev/plugin-sdk').JsonValue)) as NonNullable<typeof hostApi.executeAction>,
+        };
+        const card = await mountJourney(runId, host);
+        const tabs = (surface: Journey) => [...surface.element.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+        await card.click('Open in Details');
+        expect(openSurface.mock.lastCall?.[1]).toMatchObject({ revision, round: { runId, round: 0 } });
+        const details = await mountJourney(runId, host, openSurface.mock.lastCall![1]);
+        await act(async () => tabs(card)[1]!.click());
+        expect(tabs(card)[1]?.getAttribute('aria-selected')).toBe('true');
+        await details.click('Select parts');
+        expect(tabs(details)[0]?.getAttribute('aria-selected')).toBe('true');
+        expect(details.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Existing design');
+
+        await details.pick(['ArrowDown', ' ']);
+        await act(async () => tabs(details)[1]!.click());
+        expect(tabs(details)[1]?.getAttribute('aria-selected')).toBe('true');
+        expect(details.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('The later round');
+        await details.pick(['ArrowDown', ' ']);
+        const signal = new AbortController().signal;
+        const draft = await designPanelMixDraft(host, targetSession.sessionId, runId, { signal }).read();
+        expect(draft?.parts.map(part => part.source.revision)).toEqual([revision, latest]);
+        await details.click('Cancel');
+        expect(editorOf(details)?.hasAttribute('inert')).toBe(false);
         expect(details.element.querySelector('[aria-label="Design canvas"]')).not.toBeNull();
     });
 
@@ -2237,7 +2505,17 @@ describe('Design Panel journeys from the mounted card', () => {
             } } };
         });
         let handoffAttempts = 0;
+        const displayed = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
         const page = await mountJourney(runId, {
+            async deviceState(request) {
+                if (request.operation === 'update') {
+                    const value = displayed.get(request.key);
+                    const prior = value && typeof value === 'object' && !Array.isArray(value) ? value : request.initial;
+                    displayed.set(request.key, { ...prior, ...request.set });
+                }
+                if (request.operation === 'write') displayed.set(request.key, request.value);
+                return { status: 'ready', value: displayed.get(request.key) ?? null };
+            },
             version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
             presentActionFailure,
             executeAction: (async (id: string, input: unknown) => {
@@ -2314,6 +2592,7 @@ describe('Design Panel journeys from the mounted card', () => {
         if (applyFirst) {
             expect(envelope.destination.revision).toEqual(native.revisions.get('destination'));
             expect(native.rows.get('destination')?.frames[frameId]?.layerTree).toEqual(tree);
+            expect(delivery.input.text).toContain('Your refinement');
             // The confirmation floats over the card, so it gives way to the person's next press.
             const confirmation = page.element.querySelector('#status');
             expect(confirmation?.textContent).toBe('Sent to your Session.');
@@ -2322,6 +2601,11 @@ describe('Design Panel journeys from the mounted card', () => {
             await page.click('Back to parts');
             expect(findVariantTab(page.element, 2)?.getAttribute('aria-label')).not.toContain('selected');
             expect(findVariantTab(page.element, 3)?.getAttribute('aria-label')).not.toContain('selected');
+            await open(1);
+            await page.click('Implement');
+            const fromCard = native.sends[1] as typeof delivery;
+            expect(fromCard.input.text).toBe(delivery.input.text);
+            expect((await deliveredFrame(native)).destination).toEqual(envelope.destination);
         } else {
             expect(native.rows.get('destination')).toEqual(original);
         }
@@ -2420,6 +2704,7 @@ describe('Design Panel journeys from the mounted card', () => {
             await page.click('Implement');
             expect(native.sends).toHaveLength(1);
             const sent = native.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
+            expect(sent.input.text).toContain('Your refinement');
             const resolved = (await native.resolveAttachment(sent.input.attachments![0]!)).attachments[0];
             expect(resolved?.status).toBe('ready');
             if (resolved?.status !== 'ready' || !resolved.context) return;

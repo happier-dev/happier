@@ -4,7 +4,7 @@
  * Studio opening is one `openSurface` to the hosted `design-studio` page with its route and, from a Project, its facts.
  */
 import { act, cloneElement, useState, type ReactElement } from 'react';
-import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
+import type { PluginAccountActionContext, ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
@@ -24,6 +24,7 @@ import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment'
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { designBlockActions, DESIGN_BLOCK_ACTION_IDS } from '../../actions/designBlockActions.js';
 import { readOpenedDesignBreakpoints } from '../../actions/designWorkBreakpoints.js';
 import { designWorkDocument } from '../../artifacts/designWorkCreation.js';
 import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
@@ -2134,6 +2135,51 @@ describe('Project Design tab (native)', () => {
     }));
     await vi.waitFor(() => expect(studioRoot.textContent).toContain('Use the approved spacing.'));
     expect(studioRoot.textContent).not.toContain('Use draft spacing.');
+  });
+
+  it('refreshes the saved component library in a retained Project tab', async () => {
+    const tab = keptTab(renderProject);
+    const published = artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', system, 2).artifact;
+    let head = published;
+    const read = (input: Record<string, unknown>) => ({ artifact: input.revision ? published : head });
+    const mutationContext = {
+      accountScope: { serverId: 'home', accountId: 'person' },
+      signal: new AbortController().signal,
+      services: { actions: { async execute(id: string, value: Record<string, unknown>) {
+        if (id === 'artifact.get') return read(value);
+        expect(id).toBe('artifact.update');
+        const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+        expect(update.expectedRevision).toEqual(head.revision);
+        if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected inline System content.');
+        head = { ...head, body: update.body, revision: { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 } };
+        return { artifactId: head.artifactId, revision: head.revision };
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const view = await mount(tab.surface, respond({ 'artifact.get': read }), { target });
+    const componentCover = () => testIds('design.project.components.notice.cover.frame');
+    const files = () => document.querySelector('[data-testid="design.project.files"]')?.textContent;
+    const publishedFiles = files();
+    expect(publishedFiles).toBeTruthy();
+    expect(componentCover()).toHaveLength(0);
+
+    const ref = { serverId: 'home', artifactId: 'northstar' };
+    act(() => tab.present(false));
+    await designBlockActions[DESIGN_BLOCK_ACTION_IDS.put].run({
+      ref, expectedRevision: head.revision, blockId: 'notice', title: 'Release notice',
+      layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: 'Ready' } } },
+    }, mutationContext);
+    act(() => tab.present(true));
+    await view.settle();
+    expect(componentCover()).toHaveLength(1);
+    expect(files()).toBe(publishedFiles);
+
+    act(() => tab.present(false));
+    await designBlockActions[DESIGN_BLOCK_ACTION_IDS.delete].run({
+      ref, expectedRevision: head.revision, blockId: 'notice',
+    }, mutationContext);
+    act(() => tab.present(true));
+    await view.settle();
+    expect(componentCover()).toHaveLength(0);
   });
 
   it('keeps an unavailable Project attachment intact with Retry and Change', async () => {

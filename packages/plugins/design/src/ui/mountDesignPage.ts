@@ -26,7 +26,7 @@ import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './editor/designNavigation.js';
 import type { DesignPanelMix } from './designPanelCard.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
-import { designPanelMixDraft } from './designPanelMixDraft.js';
+import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
 import { designActionFailureWords, errorMessage, presentDesignActionFailure, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
@@ -668,6 +668,17 @@ export async function mountDesignPage(context: RenderContext) {
             if (selecting || runUnreadable) return;
             void mixDraft?.read().then(draft => { if (draft?.selecting && !readSignal.aborted) selectParts(); });
         };
+        function startMix() {
+            void mixDraft?.update({ selecting: true }).then(result => {
+                if (readSignal.aborted) return;
+                if (result.status === 'unavailable') {
+                    showStatus(designMixDraftSaveFailure(), startMix);
+                    return;
+                }
+                showStatus('');
+                selectParts();
+            });
+        }
         function selectParts() {
             if (selecting || !panelRunId || !sessionId) return;
             selecting = true;
@@ -688,7 +699,7 @@ export async function mountDesignPage(context: RenderContext) {
                 onPanelActive = followMix;
             }
             detachView = close;
-            void openPanel(sessionId, { host: page, signal: AbortSignal.any([signal, shown.signal]), panelRunId, artifactId,
+            void openPanel(sessionId, { host: page, signal: AbortSignal.any([signal, shown.signal]), panelRunId, artifactId, round: input.round,
                 onDone(failure) {
                     // The card reports this from its own render; leave it before unmounting it.
                     queueMicrotask(() => {
@@ -792,10 +803,7 @@ export async function mountDesignPage(context: RenderContext) {
                     ...(panelRunId && sessionId && !input.round && !frozen && !signedInLink ? {
                         onRegenerate: () => { void regenerate(panelRunId, sessionId); },
                     } : {}),
-                    ...(mixDraft ? { onSelectParts() {
-                        void mixDraft.update({ selecting: true });
-                        selectParts();
-                    } } : {}),
+                    ...(mixDraft ? { onSelectParts: startMix } : {}),
                     ...(target.kind === 'app' && !studioProject && !signedInLink ? { onBack: goHome } : {}),
                 },
                 // The pushed room for this work; a host without presence simply shows nobody.
@@ -951,7 +959,7 @@ export async function mountDesignPage(context: RenderContext) {
         const mixDraft = panelRunId ? panelMixDraft(id, panelRunId) : undefined;
         const dispose = mountDesignPanelWidget({
             ...(mixDraft ? { mixDraft } : {}),
-            ...(details ? { inDetails: { artifactId: details.artifactId, onDone: details.onDone } } : {}),
+            ...(details ? { inDetails: { artifactId: details.artifactId, round: details.round, onDone: details.onDone } } : {}),
             element: card, signal: panelSignal, session, selfAccountId: accountId,
             launchInput: details ? { panelRunId: details.panelRunId, session } : launchInput, executeAction,
             presentFailure: failureWords,
@@ -1073,7 +1081,7 @@ export async function mountDesignPage(context: RenderContext) {
                 }
                 async function adoptRevision(revision: ArtifactRevisionV1) {
                     appliedRevision = revision;
-                    controls.clearSelection();
+                    await controls.clearSelection();
                     await displayed.write(input.destination.ref, revision, { ...options, round: candidate?.round }, 'refined', original);
                     if (candidate) await controls.refresh(candidate, revision);
                     controls.notice({ tone: 'done', text: say('plugins.design.ui.theMixIsNowRevision', 'The Mix is now version {bodyVersion} of {title}.', { bodyVersion: revision.bodyVersion, title }) });
@@ -1139,7 +1147,7 @@ export async function mountDesignPage(context: RenderContext) {
                         run(async () => {
                             if (appliedRevision) {
                                 const saved = await controls.readPinned({ ...input.destination, revision: appliedRevision });
-                                await sendToAgent(saved, composed.frame.frameId);
+                                await sendToAgent(saved, composed.frame.frameId, original);
                                 return;
                             }
                             const handoff = await deliverToAgent(projectNativeJsonValueForTransport({

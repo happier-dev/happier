@@ -956,7 +956,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
       ? props.variants.slice(0, props.variants.indexOf(focus)).reverse().find(({ status }) => status === 'ready') : undefined;
     const keepFrom = kept ? { title: kept.title, onPress: () => props.onKeepImproving!(kept.id) } : undefined;
     const partOf = (layerId: string) =>
-      focusWork && focus.frameId ? designMixPart(focusWork, focus.frameId, layerId, focus.index) : null;
+      focusWork && focus.frameId ? designMixPart(focusWork, focus.frameId, layerId, focus.index, focus.selectionPin) : null;
     const { onSelectToMix, onLockPart, onFeedbackPart } = props;
     const pressed = !selecting && part?.variantId === focus.id ? part.part : null;
     const lockFrame = pressed ? focusWork?.frames[pressed.frameId] : undefined;

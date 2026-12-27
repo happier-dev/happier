@@ -1,8 +1,9 @@
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiDeviceStateResultV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { z } from 'zod/v4';
 
 import { DesignPinnedFrameSchema } from '../artifacts/designExplore.js';
 import type { DesignMixPart } from './editor/designNavigation.js';
+import { say } from './designText.js';
 
 const draftSchema = z.object({
     selecting: z.boolean(),
@@ -23,12 +24,12 @@ export function designPanelMixDraft(host: Pick<PluginUiHostApi, 'deviceState'>, 
             const result = await host.deviceState?.({ operation: 'read', ...scope }, options).catch(() => undefined);
             return result?.status === 'ready' ? draftSchema.safeParse(result.value).data : undefined;
         },
-        async update({ selecting, parts }: DraftUpdate) {
-            const result = await host.deviceState?.({
+        async update({ selecting, parts }: DraftUpdate): Promise<PluginUiDeviceStateResultV1> {
+            if (!host.deviceState) return { status: 'unavailable', reason: 'scope_unavailable' };
+            return host.deviceState({
                 operation: 'update', ...scope, initial: { selecting: false, parts: [] },
                 set: { selecting, ...(parts ? { parts: parts.map(part => ({ ...part })) } : {}) },
-            }, options).catch(() => undefined);
-            return result?.status === 'ready';
+            }, options).catch((): PluginUiDeviceStateResultV1 => ({ status: 'unavailable', reason: 'storage_unavailable' }));
         },
         /** Card and Details can stand side by side; a change made in the other one is read when the person comes to this one. */
         onReturn(listener: () => void, signal: AbortSignal) {
@@ -36,6 +37,10 @@ export function designPanelMixDraft(host: Pick<PluginUiHostApi, 'deviceState'>, 
             document.documentElement.addEventListener('pointerenter', listener, { signal });
         },
     };
+}
+
+export function designMixDraftSaveFailure() {
+    return say('plugins.design.ui.thatChangeWasntSavedTry', 'That change wasn’t saved. Try again.');
 }
 
 export type DesignPanelMixDraft = ReturnType<typeof designPanelMixDraft>;

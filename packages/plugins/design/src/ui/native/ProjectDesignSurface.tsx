@@ -670,31 +670,50 @@ export function ProjectDesignPage({
   );
 
   const loadSystem = useCallback(
-    async (current: ProjectSourceV1 | undefined, sourceReady?: Promise<void>) => {
-      systemRead.current?.abort();
+    async (current: ProjectSourceV1 | undefined, options?: {
+      sourceReady?: Promise<void>;
+      retained?: { card: SystemCard; signal: AbortSignal };
+    }) => {
+      const { sourceReady, retained } = options ?? {};
       const attachment = readProjectDesignSystemAttachmentV1(current);
+      if (retained && (retained.card.scope.projectSourceId !== current?.id ||
+        retained.card.artifactId !== attachment?.ref.artifactId ||
+        retained.card.scope.revision.bodyVersion !== attachment?.revision.bodyVersion)) return;
+      systemRead.current?.abort();
       if (!current || !attachment) {
         setSystem({ state: 'none' });
         return;
       }
       const request = new AbortController();
       systemRead.current = request;
-      setSystem({ state: 'loading' });
+      const { signal, dispose } = mergeAbortSignals([request.signal, retained?.signal]);
+      if (!retained) setSystem({ state: 'loading' });
       const scope = {
         projectSourceId: current.id,
         revision: { bodyVersion: attachment.revision.bodyVersion },
       };
       try {
-        const options = { signal: request.signal };
         const library = await readDesignSystemDocument(
-          execute, artifactBinary, attachment.ref.artifactId, { projectSourceId: current.id }, options,
+          execute, artifactBinary, attachment.ref.artifactId, { projectSourceId: current.id }, { signal },
         );
+        const libraryFields = {
+          blocks: library.system.blocks ?? [],
+          ...repoRevisionOf(library.system.provenance, project.checkout),
+        };
+        if (retained) {
+          const { repoRevision: _previousRepoRevision, ...publishedFields } = retained.card;
+          if (!signal.aborted) setSystem({
+            state: 'ready',
+            card: { ...publishedFields, ...libraryFields, componentModes: designSystemFace(library.system).modes },
+          });
+          return;
+        }
         const published = library.revision.bodyVersion === scope.revision.bodyVersion
           ? library
-          : await readDesignSystemDocument(execute, artifactBinary, attachment.ref.artifactId, scope, options);
+          : await readDesignSystemDocument(execute, artifactBinary, attachment.ref.artifactId, scope, { signal });
         const face = designSystemFace(published.system);
         if (sourceReady) await sourceReady;
-        if (request.signal.aborted) return;
+        if (signal.aborted) return;
         setSystem({
           state: 'ready',
           card: {
@@ -703,19 +722,21 @@ export function ProjectDesignPage({
             title: published.title,
             provenance: provenanceOf(published.system, project.name),
             face,
-            blocks: library.system.blocks ?? [],
+            ...libraryFields,
             componentModes: published === library ? face.modes : designSystemFace(library.system).modes,
-            ...repoRevisionOf(library.system.provenance, project.checkout),
           },
         });
       } catch (error) {
+        if (retained) return;
         if (sourceReady) await sourceReady;
-        const message = await errorText(hostApi, error, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'), request.signal);
-        if (request.signal.aborted) return;
+        const message = await errorText(hostApi, error, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'), signal);
+        if (signal.aborted) return;
         setSystem({ state: 'failed', message });
+      } finally {
+        dispose();
       }
     },
-    [execute, artifactBinary, project.name, project.checkout],
+    [execute, artifactBinary, project.name, project.checkout, hostApi],
   );
 
   /** Shows the newest Project Source: this page's own read, its own change, or one the App was told about. */
@@ -762,14 +783,17 @@ export function ProjectDesignPage({
     void loadWorks();
     // Read the addressed System while the Project loads, then publish only its current attachment.
     const sourceReady = loadSource().catch(() => undefined);
-    void loadSystem(source, sourceReady);
+    void loadSystem(source, { sourceReady });
     return () => {
       lifetime.abort();
       systemRead.current?.abort();
       worksRead.current?.abort();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- one read per fact when the tab opens
-  useReadOnReturn((signal) => void loadWorks(undefined, signal));
+  useReadOnReturn((signal) => {
+    void loadWorks(undefined, signal);
+    if (system.state === 'ready') void loadSystem(shownSource.current, { retained: { card: system.card, signal } });
+  });
 
   const updateProjectBreakpoints = async (next: readonly number[] | null, undo = false) => {
     if (!source || savingBreakpoints) return;
