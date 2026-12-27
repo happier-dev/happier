@@ -8,6 +8,7 @@ import { resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAc
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { sqlTextSetSubquery } from '@/storage/storageSql';
+import { SQLITE_UNICODE_LOWER_FUNCTION } from '@/storage/sqliteDriverAdapter';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { resolveProjectSourceAdmissionInTx } from './projectSourceService';
@@ -277,15 +278,17 @@ export function projectSourceListFiltersSql(input: ProjectSourcesListInputV1): P
     const filters: Prisma.Sql[] = [];
     if (input.cursor) filters.push(prismaRuntime.sql`${column('id')} > ${input.cursor}`);
     if (input.audience) filters.push(contains('audience', input.audience));
-    const query = input.query?.trim().toLocaleLowerCase();
+    const query = input.query?.trim();
     if (query) {
         const provider = dialect();
         const repositoryName = provider === 'postgres' ? prismaRuntime.sql`${column('repository')} #>> '{repository,nameWithOwner}'`
             : prismaRuntime.sql`json_extract(${column('repository')}, '$.repository.nameWithOwner')`;
         const text = provider === 'mysql' ? prismaRuntime.sql`JSON_UNQUOTE(${repositoryName})` : repositoryName;
-        const needle = `%${query.replace(/[!%_]/g, value => `!${value}`)}%`;
+        const lower = prismaRuntime.raw(provider === 'sqlite' ? SQLITE_UNICODE_LOWER_FUNCTION : 'LOWER');
+        const term = provider === 'sqlite' ? query.toLowerCase() : query.toLocaleLowerCase();
+        const needle = `%${term.replace(/[!%_]/g, value => `!${value}`)}%`;
         filters.push(either([column('name'), text, column('defaultRef'), column('subdir')]
-            .map(value => prismaRuntime.sql`LOWER(${value}) LIKE ${needle} ESCAPE '!'`)));
+            .map(value => prismaRuntime.sql`${lower}(${value}) LIKE ${needle} ESCAPE '!'`)));
     }
     return filters.length ? prismaRuntime.sql`${prismaRuntime.join(filters, ' AND ')}` : prismaRuntime.sql`1 = 1`;
 }

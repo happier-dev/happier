@@ -966,6 +966,37 @@ describe('Source catalog real SQLite owner', () => {
         if (!page.ok || !page.coverage.nextCursor) return;
         expect(await inTx(tx => listProjectSourcesInTx(tx, member.id, { serverId, query: 'acme/repo', limit: 1, cursor: page.coverage.nextCursor }))).toMatchObject({ ok: true, sources: [expect.objectContaining({ id: [first.id, second.id].sort()[1] })], coverage: { complete: true, nextCursor: null } });
     });
+    it('finds both spellings of an accented Source name across SQLite pages', async () => {
+        const owner = await account();
+        const names = ['Équipe Service', 'équipe Tools', 'Equipe Plain'];
+        const sources = [];
+        for (const name of names) {
+            const result = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: crypto.randomUUID(), name, repository,
+            }));
+            if (!result.ok) throw new Error(result.error);
+            sources.push(result.source);
+        }
+        const [first, second] = sources.slice(0, 2).map(row => row.id).sort();
+
+        await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+            for (const spelling of ['Équipe', 'équipe']) {
+                const query = new URLSearchParams({ serverId, query: spelling, limit: '1' });
+                const headers = { 'x-test-user-id': owner.id };
+                const page = await app.inject({ method: 'GET', url: `/v1/projects/sources?${query}`, headers });
+                expect(page.statusCode, page.body).toBe(200);
+                expect(page.json()).toMatchObject({
+                    ok: true, sources: [{ id: first }], coverage: { complete: false, nextCursor: first },
+                });
+                query.set('cursor', page.json().coverage.nextCursor);
+                const continuation = await app.inject({ method: 'GET', url: `/v1/projects/sources?${query}`, headers });
+                expect(continuation.statusCode, continuation.body).toBe(200);
+                expect(continuation.json()).toMatchObject({
+                    ok: true, sources: [{ id: second }], coverage: { complete: true, nextCursor: null },
+                });
+            }
+        });
+    });
     it('limits a Team Source page to its addressed Team admission and consumes the actual continuation', async () => {
         const [owner, member, guest] = await Promise.all([account(), account(), account()]);
         const team = await db.team.create({ data: { name: 'Addressed Source Team', memberships: { create: [
