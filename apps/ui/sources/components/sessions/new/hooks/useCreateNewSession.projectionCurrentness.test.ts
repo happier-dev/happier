@@ -606,11 +606,8 @@ describe('shared guest Send through the screen action caller', () => {
         try {
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
             const { Modal } = await import('@/modal');
-            // The first start on another person's Machine asks once what its owner may see; this person presses Start.
-            vi.mocked(Modal.alertAsync).mockImplementationOnce(async (_title, _body, buttons) => { buttons?.at(-1)?.onPress?.(); });
             await act(async () => { await startCreation(hook, {}); });
-            expect(vi.mocked(Modal.alertAsync).mock.calls.map(([title]) => title)).toEqual([
-                'machines.sharing.accessClass.scopedStartTitle(owner=Guest owner)']);
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
             expect(spawnRequests).toHaveLength(1);
             expect(spawnRequests[0]).toMatchObject({ teamCredentialBindings: [teamBinding] });
             expect(purposeRowReadCount).toBe(0);

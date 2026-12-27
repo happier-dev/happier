@@ -1694,12 +1694,15 @@ Plain Accounts remain keyless. This admission extension is development-only and
 does not establish loaded-runtime or released verification for these flows.
 
 These seals carry the requester’s Account-wide sign-in to the admitted
-Machine installation. Home vouches for the receiving key. The 2026-11-23
-owner rule allows the use of an admitted Machine held by another person without
-a separate confirmation for sign-in delivery. The first-use notice called for
-by that rule still needs verification across callers. Existing target, action
-and Account custody checks continue to govern admission. The Machine’s
-custodian can inspect sign-in material delivered there.
+Machine installation. Home vouches for the receiving key. In 0.3 development,
+the app tells the requester once in the background after the Home accepts a
+Session start on another person's Machine that carries no Happier sign-in.
+When a start carries the requester's sign-in and they haven't been told about
+it, the app asks and offers Restrict when available for their grants. The CLI
+prints a first-use line and continues without asking. A CLI notice about
+sending the sign-in counts as having told the requester in the app. An explicit
+Ask still requires an answer. Existing target, Action and Account custody checks
+govern admission. The Machine’s custodian can inspect sign-in material delivered there.
 
 The installed terminal runtime consumes these same admitted original requester
 ports for an accepted Project standalone shell and an exact own local Session

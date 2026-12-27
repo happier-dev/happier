@@ -3944,12 +3944,6 @@ describe('captured Account Action response decoding', () => {
         const firstUse = vi.mocked(Modal.alertAsync);
         firstUse.mockClear();
         const result = await approveGuestSessionStart({ captured, row, actionArgs, requestId, olderAsk });
-        if (olderAsk) {
-            expect(firstUse).toHaveBeenCalledWith(
-                t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Custodian' }), expect.any(String), expect.any(Array));
-            expect(homes.requestsFor(actionPath)).toHaveLength(0);
-            return;
-        }
         expect(firstUse).not.toHaveBeenCalled();
         expect(result, JSON.stringify({ failure: result.ok ? (result.result as { execution?: unknown }).execution : result, routes: homes.requests.map(row => row.path) })).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
         expect(homes.requestsFor(actionPath)).toHaveLength(1);

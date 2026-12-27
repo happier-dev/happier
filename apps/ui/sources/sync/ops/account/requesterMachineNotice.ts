@@ -27,7 +27,7 @@ type NoticeAccount = Pick<LazyActionAccountContext,
 
 /** The admitted Action proceeds independently of the notice. */
 export function tellRequesterMachineUseOnce(
-    account: NoticeAccount, serverIdentityId: string, machineId: string,
+    account: NoticeAccount, serverIdentityId: string, machineId: string, sendsSignIn = true,
 ): void {
     void (async () => {
         const shouldContinue = account.accountLifetime.isCurrent;
@@ -35,50 +35,42 @@ export function tellRequesterMachineUseOnce(
         const { compareAndSet } = createAccountKvJsonTransport({
             credentials: account.credentials, request: account.request, shouldContinue, encryption, key: requesterMachineNoticeKey(machineId),
         });
-        if (await recordRequesterMachineNotice(compareAndSet) && shouldContinue()) {
-            presentRequesterMachineNotice({ serverId: account.serverId, serverIdentityId, machineId });
+        if (await recordRequesterMachineNotice(compareAndSet, { sendsSignIn }) && shouldContinue()) {
+            presentRequesterMachineNotice({ serverId: account.serverId, serverIdentityId, machineId, sendsSignIn });
         }
     })().catch(() => { /* The next use can claim an unwritten notice. */ });
 }
 
-/**
- * Before the first use of another person's Machine, say what that person can see (owner ruling 12-10, wording
- * 3.11–3.13). A Full use hands over a sign-in made for that Machine and offers Restricted; a start the Home made scoped
- * (`startsScoped`, PQ-PATH2 U5) says what the Sessions expose and only asks to Start. An encrypted Account's scoped
- * start on a Full Machine brings such a sign-in too, and the question says so; every other scoped start brings none.
- * The Account KV told-once row is the memory, so an answer on any device counts. Continue and Restrict both record
- * it, so the same news isn't told again; Cancel leaves it unrecorded. A yes to a start without a sign-in doesn't cover
- * one that brings it. An unreadable row asks rather than skipping.
- */
-export async function askBeforeFirstMachineUse(account: NoticeAccount, params: Readonly<{
-    serverId: string; machineId: string; owner: string; canRestrict: boolean; startsScoped: boolean; fullAccess: boolean;
-}>): Promise<'told' | 'continue' | 'restrict' | 'dismissed'> {
-    const { accountMode, encryption } = await account.resolveAccountEncryption();
+/** Decide whether the start keeps the sign-in here, or ask before its first delivery. */
+export async function discloseFirstRequesterMachineUse(account: NoticeAccount, params: Readonly<{
+    serverId: string; machineId: string; owner: string; canRestrict(): Promise<boolean>; startsScoped: boolean;
+    fullAccess: boolean; signal?: AbortSignal;
+}>): Promise<'without_sign_in' | 'told' | 'continue' | 'restrict' | 'dismissed'> {
+    // An encrypted Full start is scoped to the Session and also brings the sign-in made for that Machine.
+    const scopedAccount = params.startsScoped && params.fullAccess ? await account.resolveAccountEncryption(params.signal) : undefined;
+    if (params.startsScoped && scopedAccount?.accountMode !== 'e2ee') return 'without_sign_in';
+    const { encryption } = scopedAccount ?? await account.resolveAccountEncryption(params.signal);
     const transport = createAccountKvJsonTransport({ credentials: account.credentials, request: account.request,
         shouldContinue: account.accountLifetime.isCurrent, encryption, key: requesterMachineNoticeKey(params.machineId) });
     const row = await transport.read().catch(() => null);
-    const sendsSignIn = !params.startsScoped || params.fullAccess && accountMode === 'e2ee';
-    if (wasToldOfRequesterMachineUse(row?.value, sendsSignIn)) return 'told';
+    if (wasToldOfRequesterMachineUse(row?.value, true)) return 'told';
     const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
     const machine = keepHyphenatedNameTogether(readDisplayedMachineName(record) ?? params.machineId);
     // The buttons' callbacks set it; a plain annotation would narrow it to 'dismissed' at the read below.
     let answer = 'dismissed' as 'continue' | 'restrict' | 'dismissed';
-    const cancel = { text: t('common.cancel'), style: 'cancel' as const };
-    if (params.startsScoped) await Modal.alertAsync(
-        t('machines.sharing.accessClass.scopedStartTitle', { owner: params.owner }),
-        t('machines.sharing.accessClass.scopedStartBody', { owner: params.owner, machine, sendsSignIn }),
-        [cancel, { text: t('machines.sharing.accessClass.scopedStartContinue'), onPress: () => { answer = 'continue'; } }],
-    );
-    else await Modal.alertAsync(
-        t('machines.sharing.accessClass.firstUseTitle', { owner: params.owner }),
-        t('machines.sharing.accessClass.firstUseBody', { owner: params.owner, machine }),
+    await Modal.alertAsync(
+        params.startsScoped ? t('machines.sharing.accessClass.scopedStartTitle', { owner: params.owner })
+            : t('machines.sharing.accessClass.firstUseTitle', { owner: params.owner }),
+        params.startsScoped ? t('machines.sharing.accessClass.scopedStartBody', { owner: params.owner, machine, sendsSignIn: true })
+            : t('machines.sharing.accessClass.firstUseBody', { owner: params.owner, machine }),
         [
-            cancel,
-            ...(params.canRestrict ? [{ text: t('machines.sharing.accessClass.firstUseRestrict'), onPress: () => { answer = 'restrict'; } }] : []),
-            { text: t('machines.sharing.accessClass.firstUseContinue'), onPress: () => { answer = 'continue'; } },
+            { text: t('common.cancel'), style: 'cancel' },
+            ...((await params.canRestrict()) ? [{ text: t('machines.sharing.accessClass.firstUseRestrict'), onPress: () => { answer = 'restrict'; } }] : []),
+            { text: t(params.startsScoped ? 'machines.sharing.accessClass.scopedStartContinue' : 'machines.sharing.accessClass.firstUseContinue'),
+                onPress: () => { answer = 'continue'; } },
         ],
     );
-    if (answer !== 'dismissed') await recordRequesterMachineNotice(transport.compareAndSet, { sendsSignIn }).catch(() => false);
+    if (answer !== 'dismissed') await recordRequesterMachineNotice(transport.compareAndSet, { sendsSignIn: answer === 'continue' }).catch(() => false);
     return answer;
 }
 

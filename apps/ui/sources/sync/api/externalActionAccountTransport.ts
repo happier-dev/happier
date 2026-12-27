@@ -703,6 +703,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
+    startsWithoutSignIn?: ExternalActionExecutionAuthorizationRequestV1['startsWithoutSignIn'];
     movesSession?: MovedSessionStart;
     copiesSession?: CopiedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
@@ -1062,7 +1063,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             admittedPreset: params.invocation?.admittedPresetSecretBindingsV1,
             // The Session gets the person's sign-in there, and with it their tool servers can start.
             toolServers: createUiStartToolServerReader(account, spawnMachineId,
-                encryptedRestrictedSpawn && foreignGuest && custody.accessClass === 'full', params.signal)(spawnInput.agentTarget),
+                encryptedRestrictedSpawn && foreignGuest && !params.startsWithoutSignIn && custody.accessClass === 'full', params.signal)(spawnInput.agentTarget),
             readAgentDefinition: async definitionId => {
                 const { catalog } = await readAcpCatalogInContext(account, params.signal);
                 return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
@@ -1317,7 +1318,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
             ...(encryptedRestrictedSpawn ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
             ...(params.movesSession ? { movesSessionId: params.movesSession.sessionId } : {}),
-            ...(plainRecapMove ? { startsWithoutSignIn: true as const } : {}),
+            ...(params.startsWithoutSignIn || plainRecapMove ? { startsWithoutSignIn: true as const } : {}),
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
         const notLeft = await params.movesSession?.leave();
         if (notLeft) return notLeft;
@@ -2137,6 +2138,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     runResumeReceipt?: string;
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
+    startsWithoutSignIn?: ExternalActionExecutionAuthorizationRequestV1['startsWithoutSignIn'];
     movesSession?: MovedSessionStart;
     copiesSession?: CopiedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
@@ -2356,7 +2358,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface })) {
         return refuseActionOnSessionWithoutRequesterSignInV1();
     }
-    const restrictedSpawn = custody?.sessionStart === 'scoped' && params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
+    const restrictedSpawn = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        && (custody?.sessionStart === 'scoped' || params.startsWithoutSignIn === true);
     // Another person's Machine receives a Session only through the handoff Home signed, also from one of this person's own.
     const handoffTargetId = foreignCustody ? undefined : params.handoffAdmission?.targetMachineId;
     const handoffTargetOwnerId = handoffTargetId && !readCurrentOwnActionMachine(account, handoffTargetId)
@@ -2422,6 +2425,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),
         ...(params.restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
+        ...(params.startsWithoutSignIn ? { startsWithoutSignIn: params.startsWithoutSignIn } : {}),
         ...(params.movesSession ? { movesSession: params.movesSession } : {}),
         ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
@@ -2438,7 +2442,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(needsCustody && custody?.installationId ? { machineCustody: {
             ...(params.sessionTarget ? { sessionReceiverMachineId: params.machineId } : {}),
             accountMode, installationId: custody.installationId, ...(custody.installationPublicKey ? { installationPublicKey: custody.installationPublicKey } : {}),
-            custodian: custody.custodian, ...(custody.sessionStart ? { sessionStart: custody.sessionStart } : {}),
+            custodian: custody.custodian, ...(restrictedSpawn ? { sessionStart: 'scoped' as const } : {}),
             ...(custody.accessClass ? { accessClass: custody.accessClass } : {}),
         } } : {}),
         ...(params.signal ? { signal: params.signal } : {}),

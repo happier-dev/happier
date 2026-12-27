@@ -101,6 +101,7 @@ export function presentRequesterMachineNotice(
     serverId: string;
     serverIdentityId: string;
     machineId: string;
+    sendsSignIn?: boolean;
   }>,
 ): void {
   const key = requesterMachineNoticeId(params);
@@ -109,15 +110,18 @@ export function presentRequesterMachineNotice(
   const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
   const machine = readMachineNameBesideOwner(record) ?? keepHyphenatedNameTogether(params.machineId);
   const owner = record?.access?.custodian.displayName?.trim() || null;
-  // The glance, not the badge popover's full account: whose Machine (the badge's own "Runs on" words), then what
-  // that means in two sentences. It is told when the Machine is first used, before any one Session runs.
   const title = formatRequesterRunsOn(owner, machine);
+  const visibility = owner
+    ? t('machineRequester.osVisibility', { owner, machine })
+    : t('machineRequester.osVisibilityUnnamed', { machine });
   publishPresentationNotice({
     key,
     severity: 'info',
     sticky: true,
     emphasis: title,
     // No action beside it: the text keeps the notice's full width; the Runs-on badge links the help page.
-    message: `${title}\n${t('machineRequester.toldOnce')}`,
+    message: `${title}\n${params.sendsSignIn === false
+      ? `${visibility} ${t('machines.sharing.accessClass.scopedStartNoSignIn')}`
+      : t('machineRequester.toldOnce')}`,
   });
 }

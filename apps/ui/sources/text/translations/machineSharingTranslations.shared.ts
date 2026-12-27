@@ -95,6 +95,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             scopedStartTitle: (parameters: Readonly<{ owner: string }>) => format(copy.accessClass.scopedStartTitle, parameters),
             scopedStartBody: ({ sendsSignIn, ...parameters }: Readonly<{ owner: string; machine: string; sendsSignIn: boolean }>) => format(copy.accessClass.scopedStartBody,
                 { ...parameters, given: format(sendsSignIn ? copy.accessClass.scopedStartSignIn : copy.accessClass.scopedStartNoSignIn, parameters) }),
+            scopedStartNoSignIn: copy.accessClass.scopedStartNoSignIn,
             scopedStartContinue: copy.accessClass.scopedStartContinue,
         },
         fallback: {

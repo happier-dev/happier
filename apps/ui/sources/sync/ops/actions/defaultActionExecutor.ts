@@ -329,7 +329,7 @@ import { captureLazyActionAccountContext, captureApprovalSettlementAccount, with
 import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { projectRequesterSessionSpawnRefusal, readRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
-import { askBeforeFirstMachineUse } from '@/sync/ops/account/requesterMachineNotice';
+import { discloseFirstRequesterMachineUse, tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { createUiArtifactAction, type ArtifactSignedInLinkOpenSink, type ArtifactViewCapture } from './artifactActionDeps';
@@ -1315,7 +1315,8 @@ function deferActionPort<T>(create: () => T): () => T {
       if (disposition?.kind === 'refused' && 'failure' in disposition) return disposition.failure;
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
-      let startsScoped = disposition?.sessionStart === 'scoped';
+      let startsWithoutSignIn = (context as UiActionExecutorContext).startsWithoutSignIn;
+      let startsScoped = startsWithoutSignIn === true || disposition?.sessionStart === 'scoped';
       const approval = context.presentUserApproval;
       const approvedAsk = approval?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && approval.artifactId
         && approval.artifactId === context.approvedActionReplay?.artifactId && approval.requestId === actionRequestId
@@ -1326,16 +1327,14 @@ function deferActionPort<T>(create: () => T): () => T {
         || disclosure.effectiveAccessClass !== disposition.accessClass?.effective)) {
         return { ok: false as const, errorCode: 'approval_stale', error: 'The computer’s access changed. Ask to start the Session again.', effectAttempted: false };
       }
-      // The first use of another person's Machine is asked about in the app. A start the Home made scoped says what that
-      // person can see; a Full use also offers Restrict where the Home has that choice, which narrows the person's own share first.
-      const restrictableSources = startsScoped ? [] : disposition?.kind === 'requester' && disposition.accessClass?.effective === 'full'
-        ? disposition.accessClass.restrictableSources : null;
-      if (!(approvedAsk && disclosure) && disposition?.kind === 'requester' && restrictableSources && context.surface === 'ui') {
-        const answer = await askBeforeFirstMachineUse(accountContext, { serverId, machineId: executionTarget.machineId,
+      if (context.surface === 'ui' && !startsWithoutSignIn && !(approvedAsk && disclosure) && disposition?.kind === 'requester' &&
+        (startsScoped || disposition.accessClass?.effective === 'full')) {
+        const fullAccess = disposition.accessClass?.effective === 'full';
+        const restrictableSources = disposition.accessClass?.effective === 'full' ? disposition.accessClass.restrictableSources : [];
+        const answer = await discloseFirstRequesterMachineUse(accountContext, { serverId, machineId: executionTarget.machineId,
           owner: disposition.disclosure.custodian.displayName || disposition.disclosure.custodian.accountId,
-          canRestrict: restrictableSources.length > 0 && await isRuntimeFeatureEnabled({ featureId: 'machines.restrictedChoice',
-            scope: { scopeKind: 'spawn', serverId }, ...(signal ? { signal } : {}) }), startsScoped,
-          fullAccess: disposition.accessClass?.effective === 'full' });
+          canRestrict: async () => restrictableSources.length > 0 && await isRuntimeFeatureEnabled({ featureId: 'machines.restrictedChoice',
+            scope: { scopeKind: 'spawn', serverId }, ...(signal ? { signal } : {}) }), startsScoped, fullAccess, signal });
         accountContext.assertCurrent();
         if (answer === 'dismissed') return { type: 'error' as const, code: 'cancelled' as const, retryable: false as const };
         if (answer === 'restrict') for (const principal of restrictableSources) {
@@ -1346,11 +1345,13 @@ function deferActionPort<T>(create: () => T): () => T {
             return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
           }
         }
-        startsScoped ||= answer === 'restrict';
+        if (answer === 'without_sign_in' || answer === 'restrict') {
+          startsWithoutSignIn = true;
+          startsScoped = true;
+        }
       }
-      // A scoped start carries no sign-in, so the owner's Machine can't run the person's Before rules. The core
-      // executor runs them here, with their Action settings, and calls back without a press; any other start still
-      // meets them at its receiver.
+      // A scoped start runs the person's Before rules in the core executor, with their Action settings. The core
+      // calls back without a press. An ordinary start meets those rules at its receiver.
       const teamPresetController = scopedController && scopedController.custodian.accountId !== accountContext.accountId;
       const accountMode = startsScoped || teamPresetController ? await accountContext.resolveAccountMode(signal) : undefined;
       // Only an encrypted start tells the Home which rules were checked.
@@ -1359,8 +1360,10 @@ function deferActionPort<T>(create: () => T): () => T {
       const ownRulesHere = startsScoped || teamPresetController && accountMode === 'plain';
       accountContext.assertCurrent();
       if (press && ownRulesHere) {
-        const admitted: ActionExecuteResult = await executor.execute('session.spawn_new', input, confirmInFlow
-          ? bindPresentUserActionConfirmation('session.spawn_new', input, context) : context);
+        const confirmedContext = confirmInFlow ? bindPresentUserActionConfirmation('session.spawn_new', input, context) : context;
+        const admitted: ActionExecuteResult = await executor.execute('session.spawn_new', input, {
+          ...confirmedContext, ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
+        });
         return admitted.ok ? readForwardedSpawnResult(admitted.result) : admitted;
       }
       const managedContinuation = context?.invocationServices?.managedContinuation;
@@ -1398,6 +1401,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...((context as UiActionExecutorContext).recoverScopedSessionStart
             ? { recoverScopedSessionStart: (context as UiActionExecutorContext).recoverScopedSessionStart } : {}),
           ...(restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection } : {}),
+          ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
           ...from,
           ...(invocation ? { invocation } : {}),
           ...(managedContinuation ? { managedContinuation } : {}),
@@ -1414,6 +1418,10 @@ function deferActionPort<T>(create: () => T): () => T {
           return execution;
         }
         const result = readForwardedSpawnResult(execution.result);
+        if (startsWithoutSignIn && 'type' in result
+          && (result.type === 'success' || result.type === 'pending' && result.outcome === 'accepted')) {
+          tellRequesterMachineUseOnce(accountContext, accountContext.serverIdentityId ?? serverId, executionTarget.machineId, false);
+        }
         if ('type' in result && result.type === 'error' && agentTarget) await refreshMachineAgentsAfterLaunchRefusal({
           accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
           target: agentTarget, failureCode: 'launchError' in result ? result.launchError?.code ?? result.code : result.code, signal,
@@ -7343,6 +7351,8 @@ export type UiActionExecutorContext = import('@/components/plugins/surfaces/plug
   newWorkflowTriggerId?: AutomationTriggerId;
   /** Local Session creation copy. The receiving Action's review still owns effects and confirmation. */
   sessionCreationReview?: import('@/sync/domains/state/persistence').NewSessionDraft['creationReview'];
+  /** The disclosure decision for this Start, carried through its core callback. */
+  startsWithoutSignIn?: true;
   /** The draft's private recovery read, used only by the encrypted scoped Start transport. */
   recoverScopedSessionStart?: import('@/sync/api/externalActionAccountTransport').RecoverScopedSessionStart;
   /** Local read-aloud presentation only; never serialized into Action custody. */

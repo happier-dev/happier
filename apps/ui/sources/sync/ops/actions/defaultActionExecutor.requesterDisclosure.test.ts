@@ -1161,10 +1161,10 @@ describe('requester credential disclosure at the human Action front door', () =>
             .toEqual(restrict ? [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT] : []);
     });
 
-    // PQ-PATH2 U5: a start the Home makes scoped carries no sign-in. Its first use says what the owner can see, on Full
-    // and Restricted alike, never that the sign-in is stored there, and offers no Restrict: the start is already scoped.
-    // 'restricted, then Full': that yes was to a start without a sign-in, so a later start that brings one is asked about.
-    it.each(['full', 'restricted', 'restricted, then Full', 'dismissed', 'told'] as const)('tells the person once before their first start that keeps their Account closed (%s)', async choice => {
+    it.each([
+        'full', 'restricted', 'restricted, then Full', 'told', 'raised before send', 'refused then accepted',
+        'owner share required', 'nested owner share required', 'access denied',
+    ] as const)('starts without waiting for a first-use answer when no sign-in travels (%s)', async choice => {
         // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
         await loadSyncSingletonForTests();
         const thenFull = choice === 'restricted, then Full';
@@ -1178,7 +1178,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const principal = { kind: 'team' as const, teamId: 'team' };
-        let accessClass = choice === 'restricted' || thenFull ? 'restricted' as const : 'full' as const;
+        let accessClass: 'restricted' | 'full' = choice === 'restricted' || thenFull || choice === 'raised before send' ? 'restricted' : 'full';
         let startsScoped = true;
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
@@ -1186,64 +1186,105 @@ describe('requester credential disclosure at the human Action front door', () =>
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
         answerMachineAccessClass(serverId, machine, () => accessClass, () => startsScoped);
-        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
-            machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
-            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: accessClass,
-                ...(startsScoped ? { sessionStart: 'scoped' } : {}) },
-            ownAccessSources: [{ principal, displayName: 'Shared with Bob', accessClass: 'full', selfRestricted: accessClass === 'restricted' }],
-        } }) });
+        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => {
+            if (choice === 'owner share required') return { body: { kind: 'refused', code: 'machine_owner_share_required' } };
+            if (choice === 'access denied') return { body: { kind: 'refused', code: 'access_denied' } };
+            const body = {
+                machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
+                access: choice === 'nested owner share required'
+                    ? { custodian, role: 'use', resourceMode: 'e2ee', accessState: 'refused', reason: 'machine_owner_share_required' }
+                    : { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: accessClass,
+                        ...(startsScoped ? { sessionStart: 'scoped' } : {}) },
+                ownAccessSources: [{ principal, displayName: 'Shared with Bob', accessClass: 'full', selfRestricted: accessClass === 'restricted' }],
+            };
+            if (choice === 'raised before send') {
+                accessClass = 'full';
+                startsScoped = false;
+            }
+            return { body };
+        } });
         const noticeKey = requesterMachineNoticeKey('alice-machine');
         const noticeWrites = answerAccountKvRows(serverId, choice === 'told' ? [{ key: noticeKey,
             value: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: true }))) }] : []);
-        // The Home's own scoped answer is proved at the Home; here only whether the start is asked for matters.
         let minted = 0;
-        harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: () => {
+        const sentWithoutSignIn: (true | undefined)[] = [];
+        harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
             minted += 1;
-            return { status: 403, body: { error: 'credential_scope_denied' } };
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            sentWithoutSignIn.push(mint.startsWithoutSignIn);
+            if (choice === 'refused then accepted' && minted === 1 || thenFull && !startsScoped) {
+                return { status: 403, body: { error: 'credential_scope_denied' } };
+            }
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({
+                v: 1, token: 'requester-disclosure-root',
+                installationRecipient: installationRecipientAnswerFixture(installation, 'alice-installation'),
+                binding: {
+                    accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
+                    machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
+                    accountEncryptionMode: 'plain', actionId: 'session.spawn_new', requestId: mint.envelope.requestId,
+                    target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
+                    ...(startsScoped || mint.startsWithoutSignIn ? { restrictedTarget: true } : {}),
+                },
+            }) };
+        } });
+        harness.answer(serverId, '/v1/actions/session.spawn_new', { select: body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(executionAuthorization?.binding.restrictedTarget).toBe(true);
+            expect(openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
+                purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+                serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey) })).toBeNull();
+            return { body: { v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId,
+                execution: { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } } } };
         } });
         const { t } = await import('@/text');
-        const agrees = choice === 'full' || choice === 'restricted' || thenFull;
-        choiceAnswer.text = agrees ? t('machines.sharing.accessClass.scopedStartContinue') : null;
         const start = (attempt: string) => createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
             directory: { kind: 'path', path: '/workspace/project' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         }), { surface: 'ui', serverId, actionRequestId: `scoped-first-start-${choice}${attempt}` });
         const result = await start('');
-        if (choice === 'told') {
-            expect(choiceAnswer.asked).toEqual([]);
-        } else {
-            expect(choiceAnswer.asked.map(({ title, buttons }) => ({ title, buttons }))).toEqual([{
-                title: t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' }),
-                buttons: [t('common.cancel'), t('machines.sharing.accessClass.scopedStartContinue')] }]);
-            expect(choiceAnswer.asked[0]?.message).toContain('Alice');
-            // A plain Account's scoped start brings no sign-in, on Full either.
-            expect(choiceAnswer.asked[0]?.message?.replaceAll('\u2060', '')).toBe(t('machines.sharing.accessClass.scopedStartBody',
-                { owner: 'Alice', machine: 'alice-machine', sendsSignIn: false }));
+        expect(choiceAnswer.asked).toEqual([]);
+        if (choice === 'owner share required' || choice === 'nested owner share required' || choice === 'access denied') {
+            expect(minted).toBe(0);
+            expect(noticeWrites).toEqual([]);
+            if (choice === 'access denied') {
+                expect(result).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+                return;
+            }
+            expect(result).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required', effectAttempted: false });
+            const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+            expect(resolveActionExecutionFailureMessage(result, 'Start failed')).toBe('The owner has to share this computer with you first.');
+            return;
         }
-        expect(minted, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
-        if (choice === 'dismissed') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
-        // Start records the Account-wide row, so another device or the CLI doesn't tell it again.
-        expect(noticeWrites).toEqual(agrees ? [noticeKey] : []);
-        // The start is checked here first; that asks the Machine about the folder, and only after the person went on.
-        expect(machineDispatch.mock.calls.map(([call]) => call.method))
-            .toEqual(choice === 'dismissed' ? [] : [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]);
+        expect(minted, JSON.stringify(result)).toBe(1);
+        if (choice === 'raised before send') expect(sentWithoutSignIn).toEqual([true]);
+        if (choice === 'refused then accepted') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+            expect(noticeWrites).toEqual([]);
+        } else {
+            expect(result).toMatchObject({ ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } });
+        }
+        if (choice === 'raised before send') return;
+        if (choice !== 'refused then accepted') {
+            await vi.waitFor(() => expect(noticeWrites).toEqual(choice === 'told' ? [] : [noticeKey]));
+        }
+        await expect(start('-repeat')).resolves.toMatchObject({ ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } });
+        await vi.waitFor(() => expect(noticeWrites).toEqual(choice === 'told' ? [] : [noticeKey]));
+        expect(minted).toBe(2);
+        expect(choiceAnswer.asked).toEqual([]);
+        expect(noticeWrites).toEqual(choice === 'told' ? [] : [noticeKey]);
         if (!thenFull) return;
         accessClass = 'full';
         startsScoped = false;
-        await start('-again-restricted-answer');
-        expect(choiceAnswer.asked.map(({ title }) => title)).toEqual([t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' }),
-            t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })]);
         choiceAnswer.text = t('machines.sharing.accessClass.firstUseContinue');
-        await start('-yes');
-        expect(choiceAnswer.asked).toHaveLength(3);
-        await start('-told');
-        expect(choiceAnswer.asked).toHaveLength(3);
+        await start('-first-sign-in');
+        expect(choiceAnswer.titles).toEqual([t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })]);
+        await start('-repeat-sign-in');
+        expect(choiceAnswer.titles).toHaveLength(1);
     });
 
-    // An encrypted Restricted start, and any start by a post-quantum Account, carries no sign-in, so the person's Before rules are settled here and the Home
-    // signs the result. `[]` means no rule holds this start; rules nobody could read hold it no more than on the person's own computer.
-    it.each(['restricted', 'own-restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum'] as const)('sends the checked Before rules with an encrypted start that carries no sign-in (%s)', async scenario => {
+    // On an encrypted scoped start, the person's Before rules are settled here and the Home signs the result. Full can also send a sign-in. `[]` means no rule holds this start; rules nobody could read hold it no more than on the person's own computer.
+    it.each(['restricted', 'own-restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum'] as const)('sends the checked Before rules with an encrypted scoped start (%s)', async scenario => {
         // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
         await loadSyncSingletonForTests();
         // One Home per case: an Action index already read for this Account would answer the unreadable case.
@@ -1253,7 +1294,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const serverId = await harness.addHome({ name: 'Team Home', serverUrl: `https://encrypted-restricted-${scenario}.test`,
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
         const features = createRootLayoutFeaturesResponse({
-            features: { machines: { enabled: true, accessClassRead: { enabled: true }, restrictedChoice: { enabled: scenario === 'answers-restrict' } } },
+            features: { machines: { enabled: true, accessClassRead: { enabled: true }, restrictedChoice: { enabled: scenario === 'answers-restrict' || scenario === 'full-post-quantum' } } },
             capabilities: { serverIdentity: { serverIdentityId: homeId }, guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } },
         });
         Reflect.set(features.features, 'workflows', { enabled: true });
@@ -1311,17 +1352,16 @@ describe('requester credential disclosure at the human Action front door', () =>
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         }), { surface: 'ui', serverId, actionRequestId: `encrypted-restricted-${scenario}` });
         const scopedTitle = t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' });
-        expect(choiceAnswer.titles).toEqual(own ? [] : scenario === 'answers-restrict'
-            ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })] : [scopedTitle]);
+        expect(choiceAnswer.titles).toEqual(scenario === 'answers-restrict'
+            ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })] : scenario === 'full-post-quantum' ? [scopedTitle] : []);
         // Only a start on a Full Machine brings the sign-in made for that Machine, and the person is told before it goes.
-        if (!own && scenario !== 'answers-restrict') {
+        if (scenario === 'full-post-quantum') {
             const scopedBody = choiceAnswer.asked.find(({ title }) => title === scopedTitle)?.message?.replaceAll('\u2060', '');
             expect(scopedBody).toBe(t('machines.sharing.accessClass.scopedStartBody',
-                { owner: 'Alice', machine: 'alice-machine', sendsSignIn: scenario === 'full-post-quantum' }));
+                { owner: 'Alice', machine: 'alice-machine', sendsSignIn: true }));
         }
-        // An encrypted guest's Full start is scoped already, so there is nothing to restrict.
         expect(choiceAnswer.asked.some(({ buttons }) => buttons.includes(t('machines.sharing.accessClass.firstUseRestrict'))))
-            .toBe(scenario === 'answers-restrict');
+            .toBe(asks);
         expect(sent, JSON.stringify(result)).toEqual([[]]);
         expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     });

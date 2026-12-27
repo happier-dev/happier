@@ -1,5 +1,5 @@
 import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { MachineAccessGrantsListResultV1Schema, type AccessibleMachineAccessV1, type MachineAccessRefusalV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OWNER_SHARE_REQUIRED, MachineAccessGrantsListResultV1Schema, type AccessibleMachineAccessV1, type MachineAccessRefusalV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -65,10 +65,16 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
     const unavailable = { kind: 'refused' as const, result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: true } };
     if (!parsed.success) return unavailable;
     const access = parsed.data;
-    if ('kind' in access) return { kind: 'refused', accessRefusal: access, result: {
-        type: 'error', code: access.code === 'machine_unavailable' ? 'target_unavailable' : 'permission_denied', retryable: false,
-    } };
-    if (access.machineId !== params.machineId || access.custodian.accountId !== access.access.custodian.accountId) return unavailable;
+    if (!('kind' in access) && (access.machineId !== params.machineId || access.custodian.accountId !== access.access.custodian.accountId)) return unavailable;
+    const refusalCode = 'kind' in access ? access.code : access.access.reason;
+    if (refusalCode === MACHINE_OWNER_SHARE_REQUIRED) {
+        return { kind: 'refused', failure: { ok: false, errorCode: refusalCode, error: refusalCode, effectAttempted: false } };
+    }
+    if ('kind' in access) {
+        return { kind: 'refused', accessRefusal: access, result: {
+            type: 'error', code: access.code === 'machine_unavailable' ? 'target_unavailable' : 'permission_denied', retryable: false,
+        } };
+    }
     if (access.access.accessState !== 'ready') return { kind: 'refused', result: {
         type: 'error', code: access.access.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied', retryable: false,
     } };
