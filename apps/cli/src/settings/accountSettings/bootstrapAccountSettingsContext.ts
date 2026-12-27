@@ -1123,6 +1123,8 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       logRefreshFailure('[accountSettings] background refresh failed; using cache', err);
       return base;
     });
+    // Fast callers can keep the starting snapshot without observing its refresh.
+    void whenRefreshed.catch(() => undefined);
     return { ...base, whenRefreshed };
   }
 

@@ -1547,6 +1547,28 @@ describe('bootstrapAccountSettingsContext', () => {
     });
   });
 
+  it('keeps the fast Settings caller alive when it does not await a refused refresh', async () => {
+    const result = await bootstrapAccountSettingsContext({
+      credentials: createTokenOnlyCredentialsStub(),
+      mode: 'fast',
+      refresh: 'force',
+      nowMs: 1_000_000,
+      deps: {
+        resolveCachePath: () => '/tmp/server/account.settings.cache.json',
+        readCache: async () => null,
+        fetchFromServer: async () => ({
+          settingsContent: { t: 'encrypted', c: 'retained-e2ee-settings' },
+          settingsVersion: 14,
+        }),
+        writeCache: async () => {},
+        applySideEffects: () => {},
+      },
+    });
+    expect(result.source).toBe('none');
+    // Let the background rejection settle without attaching a handler in this caller.
+    await new Promise<void>(resolve => setImmediate(resolve));
+  });
+
   it('does not replace unopenable encrypted settings with defaults', async () => {
     await expect(bootstrapAccountSettingsContext({
       credentials: createCredentialsStub(),
