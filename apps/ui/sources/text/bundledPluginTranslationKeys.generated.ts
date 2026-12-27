@@ -384,6 +384,7 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.kind.uptime-kuma'
     | 'machineServices.healthSetup.kind.uptime-kuma.subtitle'
     | 'machineServices.healthSetup.loopback.hint'
+    | 'machineServices.healthSetup.loopback.refused.homeDescription'
     | 'machineServices.healthSetup.loopback.sameMachine'
     | 'machineServices.healthSetup.monitor.about'
     | 'machineServices.healthSetup.monitor.gatusTemplate'
@@ -12108,6 +12109,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.kind.uptime-kuma",
   "machineServices.healthSetup.kind.uptime-kuma.subtitle",
   "machineServices.healthSetup.loopback.hint",
+  "machineServices.healthSetup.loopback.refused.homeDescription",
   "machineServices.healthSetup.loopback.sameMachine",
   "machineServices.healthSetup.monitor.about",
   "machineServices.healthSetup.monitor.gatusTemplate",

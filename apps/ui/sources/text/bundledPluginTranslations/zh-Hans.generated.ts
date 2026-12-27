@@ -386,6 +386,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.kind.uptime-kuma": "Uptime Kuma",
   "machineServices.healthSetup.kind.uptime-kuma.subtitle": "Import one monitor’s failure and recovery",
   "machineServices.healthSetup.loopback.hint": "只有在服务所在的机器上运行检查时，才能使用 127.0.0.1 等环回地址。",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "在「部署」中打开你的应用，在「设置」→「检查和警报」中添加检查，使其在同一台机器上运行。也可以输入此 Home 能访问的地址。",
   "machineServices.healthSetup.loopback.sameMachine": "检查在服务所在的机器上运行，可检测服务是否已停止。路由和防火墙问题不在此检查范围内。",
   "machineServices.healthSetup.monitor.about": "Happier uses this monitor’s updates. After saving, reveal its address here and set the provider to send JSON with POST.",
   "machineServices.healthSetup.monitor.gatusTemplate": "In Gatus, use the custom POST body: {\"endpointGroup\":\"[ENDPOINT_GROUP]\",\"endpointName\":\"[ENDPOINT_NAME]\",\"status\":\"[ALERT_TRIGGERED_OR_RESOLVED]\"}. Set Content-Type to application/json.",
