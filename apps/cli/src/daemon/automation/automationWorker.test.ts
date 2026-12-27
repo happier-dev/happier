@@ -400,6 +400,50 @@ describe('automationWorker', () => {
     } finally { await worker.stop(); }
   });
 
+  it('retries a failed custody report for the same queued Run without another wake', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    mockPost.mockClear();
+    const now = Date.now();
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-missing-requester-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    let reports = 0;
+    mockPost.mockImplementation(async (url: string) => {
+      if (!url.endsWith('/runs/guest-run/requester-custody-unavailable')) {
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      }
+      if (++reports === 1) throw { response: { status: 503 } };
+      return { data: { recorded: true } };
+    });
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterHomeServerIdentityId: 'srv_guest_home', requesterWorkAttributionV1: {
+        serverId: configuration.activeServerId, accountId: 'custodian', machineId: 'machine-1', installationId: 'installation' } });
+    try {
+      await vi.waitFor(() => expect(mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim'))).toBe(true));
+      await settleRequestDispatch();
+      mockPost.mockClear();
+      worker.handleServerUpdate({ id: 'missing-guest-wake', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId: 'guest-run', automationId: 'automation', requesterScope: { kind: 'workflow_trigger', id: 'missing' },
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      await vi.advanceTimersByTimeAsync(0);
+      await settleRequestDispatch();
+      expect(reports).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      // The retry reads requester custody from disk before sending its report.
+      await vi.waitFor(() => expect(reports).toBe(2));
+      await settleRequestDispatch();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settleRequestDispatch();
+      expect(reports).toBe(2);
+      expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'))).toEqual([]);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['matching', 'different'] as const)('binds pre-retained guest trigger catch-up to the captured Home (%s identity)', async homeIdentity => {
     const now = Date.now();
     process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-catchup-${now}-${Math.random()}`);

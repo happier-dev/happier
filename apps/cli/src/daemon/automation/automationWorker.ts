@@ -883,8 +883,8 @@ export function startAutomationWorker(params: {
       if (requesterWake) {
         requester = await acquireRequester(requesterWake.scope);
         if (!requester) {
-          consumeRequesterWake(requesterWake);
           if (requesterWake.runId) await reportMissingRequesterCustody(requesterWake.runId);
+          consumeRequesterWake(requesterWake);
           return;
         }
       }
