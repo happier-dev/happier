@@ -1152,6 +1152,8 @@ describe('Growth worker SQLite execution', () => {
             id: 'gsc-sync-state:sc-domain:example.com',
             value: { property: 'sc-domain:example.com', latestFinalDate: previousFinalDate },
         }])).toEqual({ ok: true });
+        // Placing and seeding the site signal too; count only what the sync itself signals.
+        await db.accountChange.deleteMany({ where: { accountId: requester.id, kind: 'pluginDomain' } });
         const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
             const url = String(request);
             if (url.includes('oauth2.googleapis.com/token')) return new Response(JSON.stringify({ access_token: 'gsc-token',
