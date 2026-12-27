@@ -194,7 +194,7 @@ describe('configuration env url fallback', () => {
     expect(configMod.configuration.activeServerDir).toBe(join(homeDir, 'servers', 'cloud'));
   });
 
-  it('uses HAPPIER_ACTIVE_SERVER_ID override for active server scope without changing URL selection', async () => {
+  it('assigns no Home routes to an unknown environment ID', async () => {
     const homeDir = createTempDirSync('happier-cli-config-active-scope-');
     tempDirs.push(homeDir);
     const settingsFile = join(homeDir, 'settings.json');
@@ -221,13 +221,15 @@ describe('configuration env url fallback', () => {
     process.env.HAPPIER_HOME_DIR = homeDir;
     process.env.HAPPIER_ACTIVE_SERVER_ID = 'stack_main__id_default';
     delete process.env.HAPPIER_SERVER_URL;
+    delete process.env.HAPPIER_LOCAL_SERVER_URL;
+    delete process.env.HAPPIER_PUBLIC_SERVER_URL;
     delete process.env.HAPPIER_WEBAPP_URL;
 
     const configMod = await import('./configuration');
     configMod.reloadConfiguration();
     expect(configMod.configuration.activeServerId).toBe('stack_main__id_default');
-    expect(configMod.configuration.serverUrl).toBe('https://api.selfhost.example.test/v1');
-    expect(configMod.configuration.webappUrl).toBe('https://app.selfhost.example.test');
+    expect(configMod.configuration.serverUrl).toBe('');
+    expect(configMod.configuration.apiServerUrl).toBe('');
   });
 
   it('prefers the persisted active server id when multiple saved profiles share the env-selected URL', async () => {

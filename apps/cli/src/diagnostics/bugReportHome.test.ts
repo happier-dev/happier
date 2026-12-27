@@ -31,6 +31,7 @@ type ReportCase = {
   target: string;
   credential: CredentialLabel;
   environmentHome?: true;
+  environmentIdOnly?: 'saved' | 'unknown';
   requester?: true;
   noActiveHome?: true;
   session?: true;
@@ -45,6 +46,8 @@ const cases: ReportCase[] = [
   { name: 'the chosen path on the same origin', prefix: ['--server', 'home-b'], target: sameOriginUrl, credential: 'second' },
   { name: 'an address without a saved sign-in', prefix: ['--server-url', unsignedUrl], target: unsignedUrl, credential: 'none' },
   { name: 'a gateway root whose legacy id belongs to a saved path', prefix: ['--server-url', legacyGatewayRoot], target: activeUrl, credential: 'first', session: true },
+  { name: 'a saved Home selected only by environment ID', target: otherUrl, credential: 'second', environmentIdOnly: 'saved', session: true },
+  { name: 'an unknown Home selected only by environment ID', target: activeUrl, credential: 'none', environmentIdOnly: 'unknown' },
   { name: 'the environment Home with an API token', target: otherUrl, credential: 'invocation', environmentHome: true },
   { name: 'the environment Home with stored sign-in and a Session', target: otherUrl, credential: 'second', environmentHome: true, session: true },
   { name: 'the environment Home with a requester Session sign-in', target: otherUrl, credential: 'requester', environmentHome: true, requester: true, session: true },
@@ -57,7 +60,7 @@ const cases: ReportCase[] = [
 ];
 
 it.each(cases)('routes a report for $name', async ({
-  prefix = [], target, credential, environmentHome, requester, session, savedUrlChange, movedDaemonHome, noActiveHome,
+  prefix = [], target, credential, environmentHome, environmentIdOnly, requester, session, savedUrlChange, movedDaemonHome, noActiveHome,
 }) => {
   const env = createEnvKeyScope([
     'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',
@@ -113,6 +116,10 @@ it.each(cases)('routes a report for $name', async ({
         env.patch(movedChildEnv);
         reloadConfiguration();
       }
+      if (environmentIdOnly) {
+        env.patch({ HAPPIER_ACTIVE_SERVER_ID: environmentIdOnly === 'saved' ? savedId : 'not-saved' });
+        reloadConfiguration();
+      }
       if (environmentHome) {
         env.patch({ HAPPIER_SERVER_URL: requester ? savedUrl : target });
         reloadConfiguration();
@@ -162,7 +169,7 @@ it.each(cases)('routes a report for $name', async ({
         ...(session ? ['--session-id', 'report-session'] : []),
         '--include-diagnostics', '--include-daemon-logs', '--accept-privacy-notice', '--export', outputPath];
       const runReport = () => dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
-      if (noActiveHome) {
+      if (noActiveHome || environmentIdOnly === 'unknown') {
         const errorOutput = vi.spyOn(console, 'error').mockImplementation(() => {});
         const exit = new Error('CLI exited');
         const exitProcess = vi.spyOn(process, 'exit').mockImplementation(() => { throw exit; });

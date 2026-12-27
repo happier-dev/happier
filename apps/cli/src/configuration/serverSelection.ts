@@ -275,12 +275,15 @@ export function resolveServerSelection(params: Readonly<{
   }
 
   if (params.persisted && !params.persisted.noActiveHome) {
-    const active = params.persisted.servers[params.persisted.activeServerId];
+    const activeServerId = resolveActiveServerId(params.persisted.activeServerId);
+    const active = Object.hasOwn(params.persisted.servers, activeServerId)
+      ? params.persisted.servers[activeServerId]
+      : undefined;
     if (active) {
       const canonical = normalizeServerUrl(active.serverUrl);
       const apiServerUrl = resolveServerProfileApiUrl(active);
       return {
-        activeServerId: resolveActiveServerId(active.id),
+        activeServerId,
         serverUrl: canonical,
         apiServerUrl: normalizeUrl(params.envLocalServerUrl) ?? apiServerUrl,
         webappUrl: normalizeUrl(params.envWebappUrl) ?? active.webappUrl,
@@ -288,7 +291,9 @@ export function resolveServerSelection(params: Readonly<{
     }
   }
 
-  const defaultHome = params.persisted?.noActiveHome ? undefined : policyHome ?? buildDefaultProfile.home;
+  // A saved configuration with an unmatched explicit ID has no selected address.
+  const noSelectedHome = params.persisted !== null && (params.persisted.noActiveHome || params.envActiveServerId !== null);
+  const defaultHome = noSelectedHome ? undefined : policyHome ?? buildDefaultProfile.home;
   return {
     activeServerId: resolveActiveServerId(defaultHome ? deriveServerIdFromUrl(defaultHome.url) : ''),
     serverUrl: defaultHome?.url ?? '',
