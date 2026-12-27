@@ -1169,6 +1169,16 @@ describe('skill library Actions', () => {
     expect(await h.execute('skills.install', { source: { kind: 'upload', files }, dryRun: true }, { surface: 'ui' })).not.toHaveProperty('items.0.outsideReferences');
     expect(await h.execute('skills.install', { source }, { surface: 'ui' })).toMatchObject({ skillIds: ['skill-1'] });
   });
+  it.each([
+    ['notes', 'notes/a.md', 'invalid_path'],
+    ['notes/a.md', 'notes', 'invalid_path'],
+    ['notes.md', 'Notes.md', 'duplicate_path'],
+  ])('refuses colliding upload paths %s and %s before saving', async (first, second, code) => {
+    const h = harness();
+    const source = { kind: 'upload', files: [...files, ...[first, second].map(path => ({ ...files[0]!, path }))] };
+    expect(await h.execute('skills.install', { source }, { surface: 'ui' })).toMatchObject({ ok: false, code });
+    expect(h.artifacts.size).toBe(0);
+  });
   it('upload preview is inert, reports modes, and commit Off writes no enabled rule', async () => {
     const h = harness(); const source = { kind: 'upload', files: [...files, { path: 'scripts/run.sh', contentBase64: 'eA==', contentKind: 'utf8', unixMode: 0o755 }] };
     expect(await h.execute('skills.install', { source: { kind: 'upload', files: [...files, { path: 'a:b', contentBase64: 'eA==', contentKind: 'utf8' }] } }, { surface: 'ui' }))

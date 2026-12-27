@@ -1,6 +1,6 @@
 import { decodeBase64 } from '../../crypto/base64.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema, validatePromptBundleBodyV1AgainstSchemaId } from './promptBundleShapeV1.js';
+import { PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema, validateStoredPromptBundleBodyV1AgainstSchemaId } from './promptBundleShapeV1.js';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from './promptDocV2.js';
 import { MemoryDocArtifactHeaderV1StoredSchema, MemoryDocBodyV1StoredSchema, renderMemoryDocV1 } from './memoryDocV1.js';
 import type { PromptStackEntryV1, PromptStacksV1 } from './promptStacksV1.js';
@@ -225,7 +225,7 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
         const header = createStoredReadSchema(PromptBundleArtifactHeaderV1Schema).parse(artifact.header);
         const parsed = createStoredReadSchema(PromptBundleBodyV1Schema).safeParse(bodyJson);
         if (!parsed.success) throw new PromptStackPreparationError('malformed', ref);
-        if (!validatePromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: header.bundleSchemaId, body: parsed.data }).ok) fail('malformed');
+        if (!validateStoredPromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: header.bundleSchemaId, body: parsed.data }).ok) fail('malformed');
         const skill = parsed.data.entries.find(candidate => candidate.path === 'SKILL.md' && candidate.contentKind === 'utf8');
         if (!skill) throw new PromptStackPreparationError('malformed', ref);
         try { text = new TextDecoder().decode(decodeBase64(skill.contentBase64, 'base64')); }
