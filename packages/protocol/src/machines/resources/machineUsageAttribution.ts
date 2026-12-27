@@ -28,24 +28,30 @@ export function attributeMachineUsage(
     memoryBytes: totals.happier.memoryBytes,
     cpuPercent: totals.happier.cpuPercent ?? null,
   };
+  // A left-behind process without a reading may use any part of the remainder; an empty group uses none.
+  const missing = totals.leftBehind.processCount > 0 ? null : 0;
+  const leftBehind = {
+    memoryBytes: totals.leftBehind.memoryBytes ?? missing,
+    cpuPercent: totals.leftBehind.cpuPercent ?? missing,
+  };
   const used = machine?.usedMemoryBytes ?? null;
   const busy = machine?.cpuBusyPercent ?? null;
   return {
     happier,
     everythingElse: {
       memoryBytes:
-        used === null || happier.memoryBytes === null
+        used === null || happier.memoryBytes === null || leftBehind.memoryBytes === null
           ? null
           : Math.max(
               0,
-              used - happier.memoryBytes - (totals.leftBehind.memoryBytes ?? 0),
+              used - happier.memoryBytes - leftBehind.memoryBytes,
             ),
       cpuPercent:
-        busy === null || happier.cpuPercent === null
+        busy === null || happier.cpuPercent === null || leftBehind.cpuPercent === null
           ? null
           : Math.max(
               0,
-              busy - happier.cpuPercent - (totals.leftBehind.cpuPercent ?? 0),
+              busy - happier.cpuPercent - leftBehind.cpuPercent,
             ),
     },
   };
