@@ -290,11 +290,14 @@ describe('managed phone Home certificate admission', () => {
         );
     });
 
-    it('admits an ordinary Home on the iOS development simulator without waiting on ManagedApp', async () => {
+    it.each([true, false])('admits an ordinary Home on an iOS simulator, whose ManagedApp never answers (development build: %s)', async development => {
         platform.os = 'ios';
         platform.isDevice = false;
-        vi.stubGlobal('__DEV__', true);
-        boundary.readManagedOrganizationPolicy.mockRejectedValue(new Error('ManagedApp unavailable on the simulator'));
+        vi.stubGlobal('__DEV__', development);
+        boundary.readManagedOrganizationPolicy.mockReturnValue(new Promise(() => {}));
+        const { initializeMobileOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+        // The boot awaits this read before it selects a Home, so a pending one keeps the App on its opening mark.
+        expect(initializeMobileOrganizationPolicy()).toBeUndefined();
         const { prepareHomeClientCertificateEndpoint } = await import('./runtime');
 
         await expect(prepareHomeClientCertificateEndpoint(home, null)).resolves.toBeNull();

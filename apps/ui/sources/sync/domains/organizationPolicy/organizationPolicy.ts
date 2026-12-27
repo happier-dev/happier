@@ -88,9 +88,9 @@ export function initializeMobileOrganizationPolicy(): Promise<void> | undefined 
     if (mobileRead) return mobileRead;
     const native = homeClientCertificateNative;
     if (!native?.readManagedOrganizationPolicy || (Platform.OS !== 'ios' && Platform.OS !== 'android')) return;
-    // The local iOS development simulator cannot receive a managed app deployment.
-    // ManagedApp can keep its first configuration read pending there.
-    if (Platform.OS === 'ios' && __DEV__ && isDevice === false) return;
+    // No iOS simulator can receive a managed app deployment, and ManagedApp never answers
+    // its first configuration read there, in a Release build either.
+    if (Platform.OS === 'ios' && isDevice === false) return;
     const kind = Platform.OS === 'ios' ? 'ios_managed' : 'android_managed';
     const read = native.readManagedOrganizationPolicy.bind(native);
 
