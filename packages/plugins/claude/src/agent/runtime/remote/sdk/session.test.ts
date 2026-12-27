@@ -1709,6 +1709,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     });
     const observed: unknown[] = [];
     operations.subscribeProviderEvents((event) => observed.push(event));
+    const usage: unknown[] = [];
+    operations.subscribeUsageObservation(observation => usage.push(observation));
     try {
       operations.beginProviderTurn();
       await operations.sendProviderTurnPrompt('continue work');
@@ -1721,10 +1723,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         expect(observed).toContainEqual(expect.objectContaining({
           kind: 'context-compaction', compactionId: 'sdk-compact-1', phase: 'completed', trigger: 'automatic', tokenCountAfter: 941,
         }));
-        expect(observed.filter(event => (event as { body?: { type?: string } }).body?.type === 'token_count'))
-          .toEqual([expect.objectContaining({
-            body: expect.objectContaining({ contextSnapshot: expect.objectContaining({ usedTokens: 941 }) }),
-          })]);
+        expect(usage).toEqual([expect.objectContaining({
+          source: 'claude-sdk-context-usage',
+          contextSnapshot: expect.objectContaining({ usedTokens: 941 }),
+        })]);
       });
     } finally { await operations.disposeProviderSession(); }
   });
@@ -2877,7 +2879,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     });
     const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
       permissionMode: 'default', happierSessionId: 'happy-sidechain-usage', initialModelId: 'claude-sonnet-4-6' });
-    const observations: Array<Readonly<{ source: string; modelId: string | null }>> = [];
+    const observations: unknown[] = [];
     const effectiveModels: string[] = [];
     operations.subscribeUsageObservation(observation => observations.push(observation));
     operations.subscribeEffectiveModel(evidence => effectiveModels.push(evidence.modelId));
@@ -2937,11 +2939,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         capabilities: { reasoningControls: 'unknown' },
       },
     });
-    const observations: Array<{
-      source: string;
-      modelId: string | null;
-      cost: Readonly<Record<string, unknown>> | null;
-    }> = [];
+    const observations: unknown[] = [];
     operations.subscribeUsageObservation((observation) => observations.push(observation));
 
     try {
@@ -4311,16 +4309,16 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     const ctx = createPluginContextFixture(terminalHost.service, events.service, {
       exec: exec.service,
     });
-    const runtime = expectRuntimeEnvelope(createClaudeAgentSdkTurnOperations({
+    const operations = createClaudeAgentSdkProviderOperations({
       ctx,
       directory: '/tmp/claude-project',
       launchEnv: {},
       permissionMode: 'default',
       happierSessionId: 'happy-session-1',
       publishTranscriptMessages: true,
-    })).operations;
-    const runtimeEvents: unknown[] = [];
-    runtime.subscribeRuntimeEvents((event) => runtimeEvents.push(event));
+    });
+    const usage: unknown[] = [];
+    operations.subscribeUsageObservation(observation => usage.push(observation));
 
     const contextRequests = () => exec.written.filter((record) =>
       (record as { request?: { subtype?: string } }).request?.subtype === 'get_context_usage') as Array<{
@@ -4344,8 +4342,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     };
 
     try {
-      runtime.beginTurnLifecycle();
-      await runtime.sendTurnPrompt('measure context');
+      operations.beginProviderTurn();
+      await operations.sendProviderTurnPrompt('measure context');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(1));
       if (contextSource !== 'result iterations') {
         const root = { type: 'stream_event', session_id: 'claude-provider-session-1', parent_tool_use_id: null };
@@ -4386,41 +4384,36 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
             cacheReadInputTokens: 5_000, cacheCreationInputTokens: 1_000, contextWindow: 200_000 },
         },
       });
-      await runtime.waitForTurnCompletion();
+      await operations.waitForProviderTurnCompletion();
       expect(contextRequests()).toHaveLength(0);
       await vi.waitFor(() => {
-        expect(runtimeEvents).toContainEqual(expect.objectContaining({
-          kind: 'transcript-agent-message-committed',
-          agentId: 'claude',
-          body: expect.objectContaining({
-            type: 'token_count',
-            contextSnapshot: expect.objectContaining({
-              usedTokens: contextSource === 'result iterations' ? 48_000 : 37_410,
-              windowTokens: 200_000,
-              source: 'provider_turn',
-              categories: null,
-            }),
+        expect(usage).toContainEqual(expect.objectContaining({
+          source: 'claude-sdk-result',
+          contextSnapshot: expect.objectContaining({
+            usedTokens: contextSource === 'result iterations' ? 48_000 : 37_410,
+            windowTokens: 200_000,
+            source: 'provider_turn',
+            categories: null,
           }),
         }));
       }, { timeout: 2_000 });
 
-      const refresh = runtime.updateSessionRuntimeConfig({
+      const refresh = operations.updateProviderConfiguration({
         configOption: { id: 'context_usage_refresh', value: 1 },
       });
       await vi.waitFor(() => expect(contextRequests()).toHaveLength(1));
       await respond(contextRequests()[0]!.request_id, 49_000);
       await expect(refresh).resolves.toMatchObject({ status: 'applied' });
       await vi.waitFor(() => {
-        expect(runtimeEvents).toContainEqual(expect.objectContaining({
-          body: expect.objectContaining({
-            contextSnapshot: expect.objectContaining({ usedTokens: 49_000 }),
-          }),
+        expect(usage).toContainEqual(expect.objectContaining({
+          source: 'claude-sdk-context-usage',
+          contextSnapshot: expect.objectContaining({ source: 'provider_live', usedTokens: 49_000 }),
         }));
       });
       expect(contextRequests()).toHaveLength(1);
     } finally {
       vi.useRealTimers();
-      await runtime.resetOrDisposeRuntime().catch(() => undefined);
+      await operations.disposeProviderSession();
     }
   });
 
@@ -7031,21 +7024,6 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           body: { type: 'message', message: 'READY-FROM-CLAUDE' },
         }),
         expect.objectContaining({
-          kind: 'transcript-agent-message-committed',
-          sessionId: 'happy-session-1',
-          agentId: 'claude',
-          localId: 'claude-sdk-result-usage-result-usage-1',
-          body: expect.objectContaining({
-            type: 'result',
-            uuid: 'result-usage-1',
-            total_cost_usd: 0.123,
-          }),
-          meta: {
-            source: 'claude-agent-sdk-result-usage',
-            modelId: 'claude-sonnet-4-6',
-          },
-        }),
-        expect.objectContaining({
           kind: 'tool-call',
           sessionId: 'happy-session-1',
           turnId: 'claude-agent-sdk-turn-1',
@@ -7067,12 +7045,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           turnId: 'claude-agent-sdk-turn-1',
         }),
       ]));
-      expect(runtimeEvents).not.toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          localId: 'claude-sdk-result-usage-result-usage-1',
-          body: expect.objectContaining({ result: 'READY-FROM-CLAUDE' }),
-        }),
-      ]));
+      expect(runtimeEvents).not.toContainEqual(expect.objectContaining({
+        localId: 'claude-sdk-result-usage-result-usage-1',
+      }));
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }

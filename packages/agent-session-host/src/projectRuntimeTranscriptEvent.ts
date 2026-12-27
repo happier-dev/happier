@@ -733,7 +733,10 @@ async function projectRuntimeTranscriptEventContent(
     }
   }
   if (event.kind === 'usage-observed') {
-    const context = event.context?.source === 'provider_live' ? event.context : undefined;
+    // ACP usage_update projects occupancy and capacity independently as they change.
+    const context = event.context?.source === 'provider_live'
+      || (event.context?.source === 'provider_turn' && event.source !== ACP_USAGE_UPDATE_SOURCE)
+      ? event.context : undefined;
     const projection = event.source === ACP_USAGE_UPDATE_SOURCE && !context
       ? getSessionTranscriptProjection(params.session) : undefined;
     const previous = projection?.acpContextUsage;

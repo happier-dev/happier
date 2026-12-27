@@ -30,6 +30,11 @@ import {
 import { createCodexAppServerRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime';
 import { createCodexNativeAppServerSessionRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/native';
 import type { DisposableCodexAppServerClient } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/client';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { computeContextPercentUsed } from '@happier-dev/protocol/usage/contextUsage';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 
 type EnqueueAgentMessageCommitted = NonNullable<
   RuntimeTranscriptProjectionSession['enqueueAgentMessageCommitted']
@@ -184,7 +189,103 @@ describe('projectRuntimeTranscriptEvent', () => {
     expect(state.latestUsage?.contextSnapshot).toEqual(context);
   });
 
-  it('shows how full the context is when the Agent reports it together with its paid tokens', async () => {
+  it.each([
+    { accounting: 'available', resultTokens: { inputTokens: 7_400, cacheReadInputTokens: 28_000, cacheCreationInputTokens: 2_000, outputTokens: 10 } },
+    { accounting: 'missing', resultTokens: {} },
+  ])('restores completed Claude SDK context with $accounting accounting', async ({ resultTokens }) => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+    const { createNativeAgentSessionUsageObserver } = await import('../../registry/engineRegistry/nativeAgentSession');
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const sessionId = 'claude-context';
+    const providerSessionId = 'provider-session-fixture';
+    const model = 'claude-haiku-4-5';
+    const cwd = '/tmp/happier-claude-context';
+    const operations = createClaudeAgentSdkTurnOperations({ ctx, directory: cwd, launchEnv: {}, permissionMode: 'default',
+      happierSessionId: sessionId, initialProviderSessionId: providerSessionId, publishTranscriptMessages: true });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const runtime = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd }, context);
+    const stored: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+    const bodies: CommittedAgentMessageBody[] = [];
+    const session: RuntimeTranscriptProjectionSession = {
+      sessionId,
+      enqueueAgentMessageCommitted: async (provider, body, opts) => {
+        bodies.push(body);
+        const seq = stored.length + 1;
+        const row = normalizeRawMessage(opts.localId, opts.localId, opts.createdAt ?? seq,
+          buildAcpAgentMessageEnvelope({ provider, body }), { seq });
+        if (row) stored.push(row);
+        return { persisted: true, delivered: true, committedSequence: seq };
+      },
+    };
+    const usageEvents: Extract<AgentSessionRuntimeEventV1, { kind: 'usage-observed' }>[] = [];
+    const writes: Promise<unknown>[] = [];
+    const subscription = runtime.watch(event => {
+      if (event.kind !== 'usage-observed' || !event.context) return;
+      const canonical = AgentSessionRuntimeEventV1Schema.parse(event);
+      if (canonical.kind !== 'usage-observed') throw new Error('Expected canonical usage');
+      usageEvents.push(canonical);
+      writes.push(projectRuntimeTranscriptEvent({ session, provider: 'claude', event: canonical }));
+    });
+    try {
+      operations.beginProviderTurn('turn-1');
+      await operations.sendProviderTurnPrompt('Hello');
+      const emitStream = (event: unknown) => exec.emit({ type: 'stream_event', session_id: providerSessionId, event });
+      await emitStream({ type: 'message_start', message: { id: 'request-1', model,
+        usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 } } });
+      await emitStream({ type: 'message_delta', usage: { input_tokens: 7_400, cache_read_input_tokens: 28_000,
+        cache_creation_input_tokens: 2_000, output_tokens: 10 } });
+      await emitStream({ type: 'message_stop' });
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, uuid: 'result-private-id', session_id: providerSessionId,
+        usage: { iterations: [] }, modelUsage: { [model]: { ...resultTokens, contextWindow: 200_000 } } });
+      await operations.waitForProviderTurnCompletion({ timeoutMs: null });
+      await Promise.all(writes);
+
+      expect(usageEvents).toHaveLength(1);
+      const sample = usageEvents[0]!;
+      const reading = sample.context!;
+      expect(reading).toMatchObject({ usedTokens: 37_410, source: 'provider_turn', windowTokens: 200_000 });
+      expect(bodies).toEqual([{ type: 'token_count', contextSnapshot: reading }]);
+      expect(stored[0]?.localId).not.toContain('result-private-id');
+      const publish = vi.fn();
+      const observeUsage = createNativeAgentSessionUsageObserver({ provider: 'claude', publish }, () => true);
+      if ('inputTokens' in resultTokens) {
+        expect(sample).toMatchObject({
+          observationId: 'claude-usage-result-private-id',
+          accounting: { nativeSessionId: providerSessionId, replayObservationId: 'claude-usage-result-private-id' },
+          tokens: { input: 7_400, output: 10, total: 37_410 },
+        });
+      } else {
+        observeUsage(sample);
+      }
+
+      const live = { ...reading, usedTokens: 44_110, observedAtMs: reading.observedAtMs + 1, source: 'provider_live' as const };
+      const liveEvent = canonicalRuntimeEvent({
+        kind: 'usage-observed', sessionId, emittedAtMs: live.observedAtMs, source: 'claude-sdk-context-usage',
+        scope: 'session_cumulative', observationId: 'newer-live-sample', context: live,
+      });
+      if (liveEvent.kind !== 'usage-observed') throw new Error('Expected a context-only update');
+      observeUsage(liveEvent);
+      expect(publish).not.toHaveBeenCalled();
+      await projectRuntimeTranscriptEvent({ session, provider: 'claude', event: liveEvent });
+      const reloaded = createReducer();
+      reducer(reloaded, [stored[1]!], null);
+      reducer(reloaded, [stored[0]!], null);
+      expect(reloaded.latestUsage).toMatchObject({ contextSnapshot: live, inputTokens: 0, outputTokens: 0 });
+      expect(computeContextPercentUsed(reloaded.latestUsage!.contextSnapshot)).toBeCloseTo(22.055);
+    } finally {
+      subscription.dispose();
+      await runtime.dispose();
+    }
+  });
+
+  it.each([
+    { provider: 'opencode', source: 'opencode-native-accounting', contextSource: 'provider_live', modelId: 'big-pickle' },
+    { provider: 'codex', source: 'codex-app-server-token-usage', contextSource: 'provider_turn', modelId: 'gpt-5.4' },
+  ] as const)('shows $provider context together with its paid tokens', async ({ provider, source, contextSource, modelId }) => {
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
     const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
     const localIds: string[] = [];
@@ -200,13 +301,13 @@ describe('projectRuntimeTranscriptEvent', () => {
       },
     };
     const context = {
-      v: 1, modelId: 'big-pickle', usedTokens: 20_000, windowTokens: 200_000,
+      v: 1, modelId, usedTokens: 20_000, windowTokens: 200_000,
       totalProcessedTokens: null, baselineTokens: null, isAutoCompactEnabled: null,
-      categories: null, observedAtMs: 42, source: 'provider_live',
+      categories: null, observedAtMs: 42, source: contextSource,
     };
-    await projectRuntimeTranscriptEvent({ session, provider: 'opencode', event: canonicalRuntimeEvent({
+    await projectRuntimeTranscriptEvent({ session, provider, event: canonicalRuntimeEvent({
       kind: 'usage-observed', scope: 'turn_delta', turnId: 'turn-1',
-      observationId: JSON.stringify(['ses_native', 'msg_native']), source: 'opencode-native-accounting', context,
+      observationId: JSON.stringify(['ses_native', 'msg_native']), source, context,
       accounting: { nativeSessionId: 'ses_native', inferenceId: 'msg_native', historyComplete: false },
       tokens: { input: 19_000, output: 1_000, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 20_000 },
       sessionId: session.sessionId, emittedAtMs: 42,
@@ -214,6 +315,7 @@ describe('projectRuntimeTranscriptEvent', () => {
     const state = createReducer();
     expect(reducer(state, stored, null).messages).toEqual([]);
     expect(state.latestUsage).toMatchObject({ contextSize: 20_000, contextWindowTokens: 200_000, contextSnapshot: context });
+    expect(state.latestUsage).toMatchObject({ inputTokens: 0, outputTokens: 0 });
     // The Home reads a row's local id in the clear, so the Agent's own ids stay out of it.
     expect(localIds.join()).not.toMatch(/ses_native|msg_native/u);
   });

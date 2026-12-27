@@ -24,7 +24,7 @@ import { AgentInputImageUnavailableError, compareVersions, readAgentInputImageRe
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import { describeOpenedClaudeTranscriptSource } from '../surfaces/sessions/external/files.js';
 import { isDeepStrictEqual } from 'node:util';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError, projectPluginFailureText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { resolveModelDisplayName, type AgentModelDescriptor } from '@happier-dev/plugin-sdk/agents';
@@ -84,6 +84,7 @@ import {
 } from './launchSettings.js';
 import { buildClaudePermissionModeArgs, mapToClaudePermissionMode } from './permissionMode.js';
 import type {
+  ClaudeContextUsageObservation,
   ClaudeRuntimeUsageObservation,
   ClaudeUsageObservationSubscription,
 } from '../usage/types.js';
@@ -598,16 +599,21 @@ function createClaudeRelease(
   });
 }
 
-type ClaudeObservedContext = Extract<ClaudeRuntimeUsageObservation, { source: 'claude-statusline-context' }>['contextSnapshot'];
+type ClaudeObservedContext = ClaudeContextUsageObservation['contextSnapshot'];
 
 function projectClaudeUsageObservation(
   observation: ClaudeRuntimeUsageObservation,
   nameContextModel: (context: ClaudeObservedContext) => ClaudeObservedContext,
 ) {
-  if (observation.source === 'claude-statusline-context') {
+  if (!('tokens' in observation)) {
+    // A Session persists this id in the clear. Keep the native result or compaction id private.
+    const sampleKey = observation.sampleId
+      ? createHash('sha256').update(JSON.stringify([observation.source, observation.sampleId])).digest('hex')
+      : randomUUID();
     return {
+      emittedAtMs: observation.contextSnapshot.observedAtMs,
       kind: 'usage-observed' as const,
-      observationId: `claude-context-${randomUUID()}`,
+      observationId: `claude-context-${sampleKey}`,
       source: observation.source,
       scope: 'session_cumulative' as const,
       context: nameContextModel(observation.contextSnapshot),
@@ -616,6 +622,7 @@ function projectClaudeUsageObservation(
   const nativeSessionId = readClaudeProviderIdentityValue(observation.nativeSessionId);
   const observationId = `claude-usage-${observation.nativeRecordId ?? randomUUID()}`;
   return {
+    emittedAtMs: observation.observedAtMs,
     kind: 'usage-observed' as const,
     observationId,
     accounting: {
@@ -872,8 +879,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     if (modelChanged || previousModelId !== currentModelId || previousEffort !== observedEffort?.value) publishModels();
   }) ?? (() => undefined);
   const unsubscribeUsageObservation = operations.subscribeUsageObservation?.((observation) => {
-    if (!disposed) emit(projectClaudeUsageObservation(observation, nameContextModel),
-      observation.source === 'claude-statusline-context' ? observation.contextSnapshot.observedAtMs : observation.observedAtMs);
+    if (disposed) return;
+    const { emittedAtMs, ...event } = projectClaudeUsageObservation(observation, nameContextModel);
+    emit(event, emittedAtMs);
   }) ?? (() => undefined);
   const activeInputBinding = context.session.services.activeInput.bind({
     isTurnInFlight: () => operations.isTurnInFlight?.() === true,
@@ -1397,7 +1405,8 @@ function createClaudeExecutionRunConversationFromOperations(
     forward(input, emittedAtMs);
   });
   const unsubscribeUsage = operations.subscribeUsageObservation((observation) => {
-    emit(projectClaudeUsageObservation(observation, context => context), observation.observedAtMs);
+    const { emittedAtMs, ...event } = projectClaudeUsageObservation(observation, context => context);
+    emit(event, emittedAtMs);
   });
   return {
     async send(request, options) {

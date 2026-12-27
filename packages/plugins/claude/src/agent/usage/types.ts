@@ -41,10 +41,13 @@ export type ClaudeUsageObservation = {
     contextSnapshot?: SessionContextUsageSnapshotV1;
 };
 
-export type ClaudeRuntimeUsageObservation = ClaudeUsageObservation | Readonly<{
-    source: 'claude-statusline-context';
+export type ClaudeContextUsageObservation = Readonly<{
+    source: 'claude-statusline-context' | 'claude-sdk-context-usage';
     contextSnapshot: SessionContextUsageSnapshotV1;
+    sampleId?: string;
 }>;
+
+export type ClaudeRuntimeUsageObservation = ClaudeUsageObservation | ClaudeContextUsageObservation;
 
 export type ClaudeUsageObservationSubscription<
     TObservation extends ClaudeRuntimeUsageObservation = ClaudeUsageObservation,

@@ -91,8 +91,8 @@ import {
 } from '../../../usage/buildSdkResultObservation.js';
 import { createClaudeCompletedContextUsage, type ClaudeResultContextEvidence } from '../../../usage/completedContextUsage.js';
 import type {
+    ClaudeRuntimeUsageObservation,
     ClaudeTokenUsage,
-    ClaudeUsageObservation,
     ClaudeUsageObservationSubscription,
 } from '../../../usage/types.js';
 import { resolveClaudePermissionModeFromRuntimeMode } from '../../permissionMode.js';
@@ -858,40 +858,6 @@ function mapResultTranscriptEvent(params: Readonly<{
     });
 }
 
-function mapSdkResultUsageTranscriptEvent(params: Readonly<{
-    message: SDKResultMessage;
-    sessionId: string;
-    sequence: number;
-    modelId: string | null;
-}>): ProviderEventMessage | null {
-    const usage = isRecord(params.message.usage) ? params.message.usage : null;
-    const modelUsage = isRecord(params.message.modelUsage) ? params.message.modelUsage : null;
-    const providerSessionId = readClaudeProviderIdentityValue(params.message.session_id);
-    const subtype = readString(params.message.subtype);
-    if (!usage || !modelUsage || !providerSessionId || !subtype) return null;
-    const messageId = readMessageId(params.message, `result-${params.sequence}`);
-    return ClaudeProviderEventSchema.parse({
-        sessionId: params.sessionId,
-        emittedAtMs: Date.now(),
-        kind: 'transcript-agent-message-committed',
-        agentId: 'claude',
-        localId: `claude-sdk-result-usage-${messageId}`,
-        body: {
-            type: 'result',
-            subtype,
-            uuid: messageId,
-            session_id: providerSessionId,
-            usage,
-            modelUsage,
-            total_cost_usd: params.message.total_cost_usd,
-        },
-        meta: {
-            source: 'claude-agent-sdk-result-usage',
-            ...(params.modelId ? { modelId: params.modelId } : {}),
-        },
-    });
-}
-
 type SdkToolCall = { name: string; observedModelId?: string };
 
 function mapSdkToolResultRuntimeEvents(params: Readonly<{
@@ -1040,7 +1006,7 @@ export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Reado
     observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
     subscribeCanonicalAgentSessionEvents: ReturnType<typeof createClaudeRuntimeActivityPublisher>['subscribe'];
     subscribeEffectiveModel: ClaudeEffectiveModelEvidenceSubscription;
-    subscribeUsageObservation: ClaudeUsageObservationSubscription;
+    subscribeUsageObservation: ClaudeUsageObservationSubscription<ClaudeRuntimeUsageObservation>;
     setOnPromptDeliveryOutcome(handler: ClaudeProviderPromptDeliveryOutcomeCallback | null): void;
     /** Once the runtime is watched: adopt a held Agent when the host handed one over (no-op otherwise). */
     startHeldAgentAdoption(): void;
@@ -1071,7 +1037,7 @@ export function createClaudeAgentSdkTurnOperations(
             : (() => { throw new Error('Claude detached execution requires an explicit permission engine.'); })());
     const listeners = new Set<(event: ClaudeProviderEvent) => void>();
     const effectiveModelListeners = new Set<(evidence: ClaudeEffectiveModelEvidence) => void>();
-    const usageObservationListeners = new Set<(observation: ClaudeUsageObservation) => void>();
+    const usageObservationListeners = new Set<(observation: ClaudeRuntimeUsageObservation) => void>();
     let providerSessionId = readClaudeProviderIdentityValue(params.materializedForkChildProviderSessionId);
     const initialProviderSessionId = providerSessionId ?? readClaudeProviderIdentityValue(params.initialProviderSessionId);
     let resumableProviderSessionId: string | null = null;
@@ -1759,30 +1725,17 @@ export function createClaudeAgentSdkTurnOperations(
         }
     }
 
-    function publishUsageObservation(observation: ClaudeUsageObservation | null): void {
+    function publishUsageObservation(observation: ClaudeRuntimeUsageObservation | null): void {
         if (!observation) return;
         for (const listener of usageObservationListeners) listener(observation);
     }
 
-    function publishContextUsage(snapshot: SessionContextUsageSnapshotV1, sampleId = String(snapshot.observedAtMs)): void {
-        publishRuntimeEvent(ClaudeProviderEventSchema.parse({
-            sessionId: readRuntimeEventSessionId(),
-            emittedAtMs: snapshot.observedAtMs,
-            kind: 'transcript-agent-message-committed',
-            agentId: 'claude',
-            localId: `claude-context-usage-${sampleId}`,
-            body: {
-                type: 'token_count',
-                source: 'claude-sdk-context-usage',
-                modelId: snapshot.modelId,
-                context_used_tokens: snapshot.usedTokens,
-                context_window_tokens: snapshot.windowTokens,
-                contextSnapshot: snapshot,
-            },
-            meta: {
-                source: 'claude-agent-sdk-context-usage',
-            },
-        }));
+    function publishContextUsage(contextSnapshot: SessionContextUsageSnapshotV1, sampleId?: string): void {
+        publishUsageObservation({
+            source: 'claude-sdk-context-usage',
+            contextSnapshot,
+            ...(sampleId ? { sampleId } : {}),
+        });
     }
 
     function publishMeasuredCompactionContext(event: Pick<
@@ -2063,27 +2016,19 @@ export function createClaudeAgentSdkTurnOperations(
             ...input,
             ...(currentProviderModel ? { modelSource: 'provider' } : {}),
         });
-        publishUsageObservation(observation);
-        if (params.publishTranscriptMessages === true) {
-            // Context remains useful when the result lacks whole-call accounting.
-            const snapshot = observation === null ? buildClaudeSdkResultContextSnapshot(input) : observation.contextSnapshot;
-            if (snapshot) {
-                const resultId = readString(result.uuid);
-                publishContextUsage(snapshot, resultId ? `result-${resultId}` : undefined);
-            }
+        if (observation) {
+            publishUsageObservation(observation);
+        } else if (params.publishTranscriptMessages === true) {
+            // A result with no whole-call accounting can still establish the occupied context.
+            const snapshot = buildClaudeSdkResultContextSnapshot(input);
+            if (!snapshot) return;
+            const resultId = readString(result.uuid);
+            publishContextUsage(snapshot, resultId ? `result-${resultId}` : undefined);
         }
     }
 
     function publishResultEvidence(turn: ResultTurn, publishTranscript = true, emptyAnswerNotice = false): void {
         const observedAtMs = Date.now();
-        if (params.publishTranscriptMessages === true) {
-            publishRuntimeEvent(mapSdkResultUsageTranscriptEvent({
-                message: turn.message,
-                sessionId: readString(params.happierSessionId) ?? providerSessionId ?? 'claude-agent-sdk',
-                sequence: turn.messageSequence,
-                modelId: turn.modelId,
-            }));
-        }
         publishResultUsage(turn, observedAtMs);
         if (publishTranscript && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
             && (!turn.publishedTranscriptText || turn.message.structured_output !== undefined)) {
@@ -2716,7 +2661,7 @@ export function createClaudeAgentSdkTurnOperations(
                     } as const;
                     contextUsage.resetForCompaction();
                     publishRuntimeEvent(ClaudeProviderEventSchema.parse(event));
-                    publishMeasuredCompactionContext(event);
+                    if (activeQuery === turnQuery) publishMeasuredCompactionContext(event);
                 }
                 if (isClaudeSdkCompactionFailure(message) && !isReplayClaudeAgentSdkMessage(message)
                     && isClaudePrimaryNativeActivity(message)) {
@@ -2943,7 +2888,7 @@ export function createClaudeAgentSdkTurnOperations(
                     turnQuery,
                     turnId: settlement === 'foreign' ? null : turnId,
                     modelId: resultModelId,
-                    contextEvidence: settlement === 'foreign' ? null : contextEvidence,
+                    contextEvidence: settlement === 'foreign' || activeQuery !== turnQuery ? null : contextEvidence,
                 };
                 answered = true;
                 if (
