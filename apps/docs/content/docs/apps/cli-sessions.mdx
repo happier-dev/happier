@@ -296,7 +296,7 @@ hdev session wait <session-id-or-prefix-or-tag> --timeout 60
 
 Notes:
 
-- `send` targets active sessions. For inactive sessions, use `hdev list --resumable` and `happier resume <session-id-or-prefix-or-tag>` first.
+- In 0.3 development builds, `send` also resumes a stopped, resumable session before sending the message. Use `hdev list --resumable` to find sessions you can reopen.
 - In 0.3 development, `--reply wait` observes the exact admitted input, not Session idle or the lifetime of a Run. See [Reply modes](#reply-modes-03-development); older scripts may use the retained `--wait` ingress spelling.
 - `--permission-mode` lets you override the permission intent for a single send.
 - `--model` lets you target a specific model for that message when the selected Agent supports it. A stopped Session starts on that model, also when its saved model can no longer start.
