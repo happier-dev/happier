@@ -965,8 +965,8 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         ? await buildAccountEncryptionMigrationAutomations({ accountId: params.scope.scope.accountId,
             fromMode: params.fromMode, toMode: params.toMode, inventory: params.automationsInventory,
             sourceStorage: sourceAccountStorage, targetCredentials: params.sessionTargetCredentials,
-            sourceEncryption: params.sourceEncryption, sourceContentKeyFingerprint: sourceCurrentness?.contentKeyFingerprint,
-            targetEncryption: params.targetEncryption, targetAccountRecipient: params.targetAccountRecipient, targetRecipientHomeId: params.targetRecipientHomeId,
+            sourceCredentials: params.sessionSourceCredentials, sourceContentKeyFingerprint: sourceCurrentness?.contentKeyFingerprint,
+            targetAccountRecipient: params.targetAccountRecipient, targetRecipientHomeId: params.targetRecipientHomeId,
             targetWritePolicy: params.targetWritePolicy, resolveSession: params.resolveSession })
         : undefined;
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

@@ -581,7 +581,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 onSession: session => sessionModes.set(session.sessionId, session),
             }),
             fetchReviewCommentAccountEncryptionMigrationInventory({ request: homeRequest }),
-            fetchSessionOrganizationAccountEncryptionMigrationInventory({ request: homeRequest }),
+            fetchSessionOrganizationAccountEncryptionMigrationInventory({ request: homeRequest, includeFollowRules: true }),
             fetchAccountEncryptionMigrationAutomationsInventory({ request: homeRequest }),
             fetchAccountEncryptionMigrationDiscussionInventory({ request: homeRequest, token: credentials.token, scope: capturedRequest }),
             fetchAccountEncryptionMigrationPrivateLabelInventory({ request: homeRequest, scope: capturedRequest }),
@@ -688,6 +688,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const [authoringMemory, sessionFollowRules, projectRows, workspaceExecutionConfig, sessionDrafts] = await Promise.all([
             fetchAccountEncryptionAuthoringMemoryMigrationCandidates({ storage: sourceStorage, request: homeRequest }),
             fetchAccountEncryptionSessionFollowRulesMigrationCandidates({
+                inventory: sessionOrganizationInventory.followRules,
                 storage: sourceStorage, request: homeRequest, assertCurrent: requireCurrentScope,
             }),
             fetchAccountEncryptionProjectRowsMigrationCandidates({ storage: sourceStorage, request: homeRequest }),

@@ -120,7 +120,7 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
     });
     it('exhausts active and archived pages and keeps only owned layout-1 rows', async () => {
         const request = vi.fn(async (path: string) => {
-            if (path === '/v2/sessions?limit=200') {
+            if (path === '/v2/sessions?includePinned=false&limit=200') {
                 return jsonResponse({
                     sessions: [
                         buildSessionRow({ id: 'active-owner' }),
@@ -135,7 +135,7 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
             }
             if (
                 path
-                === '/v2/sessions?limit=200&cursor=active-next'
+                === '/v2/sessions?includePinned=false&limit=200&cursor=active-next'
             ) {
                 return jsonResponse({
                     sessions: [
@@ -200,7 +200,7 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
 
     it('fails closed when pagination repeats a cursor', async () => {
         const request = vi.fn(async (path: string) => {
-            if (path === '/v2/sessions?limit=200') {
+            if (path === '/v2/sessions?includePinned=false&limit=200') {
                 return jsonResponse({
                     sessions: [],
                     hasNext: true,

@@ -21,7 +21,7 @@ type SessionInventoryRequest = (
 ) => Promise<Response>;
 
 const SESSION_INVENTORY_PATHS = [
-    '/v2/sessions',
+    '/v2/sessions?includePinned=false',
     '/v2/sessions/archived',
 ] as const;
 

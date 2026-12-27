@@ -9,11 +9,11 @@ import { AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceKeyV1Sche
 import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
-import { createAccountScopedBlobHistoryReader, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedBlobHistoryReader, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AccountScopedCryptoMaterialSnapshotV1, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigrationV1,
     readAutomationTemplateStoredEnvelopeV1, readAutomationTemplateStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
-import { parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1, readPublicHomeMonitorEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1, readPublicHomeMonitorEvidenceV1, readPublicHomeMonitorOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationRunExecutionInputV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
@@ -25,8 +25,7 @@ import type { AccountScopedBlobKind } from '@happier-dev/protocol/crypto/account
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { AccountEncryptionAutomationTemplatesRecoverResultV1 } from '@happier-dev/protocol/auth/accountSecurity';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import type { Encryption } from '@/sync/encryption/encryption';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { decodeAutomationTemplate } from '@/sync/domains/automations/automationTemplateCodec';
 import { encodeAutomationTemplateForTransport, resolveAutomationTemplatePayload, tryDecodeAutomationTemplateEnvelope,
@@ -83,7 +82,7 @@ export function readAccountEncryptionMigrationPlainAutomationTarget(
 export async function convertAccountEncryptionMigrationTemplate(params: Readonly<{
     id: string; templateCiphertext: string; toMode: 'plain' | 'e2ee';
     decryptRaw?: (ciphertext: string) => Promise<unknown | null>;
-    target?: Readonly<{ material: AccountScopedCryptoMaterial; writePolicy: AdmittedAccountWritePolicy }>;
+    target?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AdmittedAccountWritePolicy }>;
     historicalMaterial?: AccountScopedContentCryptoMaterial;
     resolveSession?: MigrationTemplateSessionResolver;
 }>): Promise<string> {
@@ -192,29 +191,27 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
     accountId: string; fromMode: 'plain' | 'e2ee'; toMode: 'plain' | 'e2ee';
     inventory: AccountEncryptionMigrateAutomationsInventoryResponse;
     sourceStorage: AccountScopedStorageContext; targetCredentials: AuthCredentials | null;
-    sourceEncryption: Encryption | null; sourceContentKeyFingerprint?: string | null; targetEncryption: Encryption | null;
+    sourceCredentials?: AuthCredentials; sourceContentKeyFingerprint?: string | null;
     targetWritePolicy?: AdmittedAccountWritePolicy;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     targetRecipientHomeId?: string;
     resolveSession?: MigrationTemplateSessionResolver;
 }>): Promise<AccountEncryptionMigrateAutomationsDirective> {
     if (!params.inventory.templates.length && !params.inventory.runs.length) return { action: 'assert_empty' };
-    const snapshot = (mode: 'plain' | 'e2ee', credentials: AuthCredentials | null, encryption: Encryption | null) => {
-        if (mode === 'plain') return undefined;
-        if (!credentials) throw new AutomationTemplateEncryptionMaterialUnavailableError();
-        const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
-        return createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
-            ...(material.type === 'dataKey' ? { dataKeyPublicKey: encryption?.contentDataKey } : {}),
-        });
-    };
     const sourceMaterial = params.sourceStorage.material;
-    const targetMaterial = snapshot(params.toMode, params.targetCredentials, params.targetEncryption);
+    const targetCredentials = params.toMode === 'e2ee' ? params.targetCredentials : null;
     const writePolicy = params.targetWritePolicy;
-    if (targetMaterial && !writePolicy) throw new AutomationTemplateEncryptionMaterialUnavailableError();
-    const target = targetMaterial && writePolicy ? { material: targetMaterial.material, writePolicy } : undefined;
+    if (params.toMode === 'e2ee' && (!targetCredentials || !writePolicy)) {
+        throw new AutomationTemplateEncryptionMaterialUnavailableError();
+    }
+    const target = targetCredentials && writePolicy
+        ? { material: resolveAccountScopedCryptoMaterialFromCredentials(targetCredentials, true, true), writePolicy }
+        : undefined;
+    let sourceWorkflowSnapshot: AccountScopedCryptoMaterialSnapshotV1 | undefined;
+    let targetWorkflowSnapshot: ReturnType<typeof deriveAccountScopedCryptoMaterialSnapshot> | undefined;
     const history = createAccountScopedBlobHistoryReader(params.sourceStorage.readPredecessorHistory);
-    const open = async (serialized: string, kind: AccountScopedBlobKind): Promise<unknown> => {
-        const envelope = AutomationStoredContentEnvelopeV1ReadSchema.parse(JSON.parse(serialized));
+    const parseStoredEnvelope = (serialized: string) => AutomationStoredContentEnvelopeV1ReadSchema.parse(JSON.parse(serialized));
+    const openEnvelope = async (envelope: ReturnType<typeof parseStoredEnvelope>, kind: AccountScopedBlobKind): Promise<unknown> => {
         if (params.fromMode === 'plain') {
             if (envelope.t !== 'plain') throw new Error('automation_stored_content_unavailable');
             return envelope.v;
@@ -224,6 +221,7 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
         if (!opened) throw new Error('automation_stored_content_unavailable');
         return opened.value;
     };
+    const open = (serialized: string, kind: AccountScopedBlobKind) => openEnvelope(parseStoredEnvelope(serialized), kind);
     const seal = (payload: unknown, kind: AccountScopedBlobKind): string => JSON.stringify(
         target === undefined ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             writePolicy: target.writePolicy,
@@ -318,12 +316,17 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
             if (row.workflow) {
                 const witness = row.workflow.keyCensus.ownerAccountCurrentness;
                 if (witness.mode !== params.fromMode) throw new Error('automation_stored_content_unavailable');
-                const sourceSnapshot = sourceMaterial?.type === 'contentRoot'
-                    ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: sourceMaterial })
-                    : sourceMaterial ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: sourceMaterial,
-                        ...(sourceMaterial.type === 'dataKey' ? { dataKeyPublicKey: params.sourceEncryption?.contentDataKey } : {}),
-                    }) : undefined;
-                const sourceFingerprint = sourceSnapshot?.contentPublicKeyFingerprint
+                if (sourceMaterial && !sourceWorkflowSnapshot) {
+                    if (sourceMaterial.type === 'dataKey') {
+                        if (!params.sourceCredentials) throw new AutomationTemplateEncryptionMaterialUnavailableError();
+                        sourceWorkflowSnapshot = deriveAccountScopedCryptoMaterialSnapshot(params.sourceCredentials, null, true);
+                    } else {
+                        sourceWorkflowSnapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: sourceMaterial });
+                    }
+                }
+                const sourceSnapshot = sourceWorkflowSnapshot;
+                const predecessorOnly = sourceMaterial?.type === 'dataKey' && sourceMaterial.predecessorReadOnly;
+                const sourceFingerprint = sourceSnapshot?.contentPublicKeyFingerprint && !predecessorOnly
                     ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(sourceSnapshot.contentPublicKeyFingerprint)
                     : params.sourceContentKeyFingerprint;
                 if (sourceSnapshot && (!sourceFingerprint || witness.contentKeyFingerprint !== sourceFingerprint)) {
@@ -333,34 +336,53 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
                     ? { kind: 'available', witness: { ...witness, mode: 'e2ee', contentKeyFingerprint: witness.contentKeyFingerprint! },
                         material: sourceSnapshot, readPredecessorHistory: params.sourceStorage.readPredecessorHistory }
                     : { kind: 'available', witness: { ...witness, mode: 'plain', contentKeyFingerprint: null } };
-                // Proposed target only; Account activation remains owned by the signed V4 transaction.
-                const targetEncryption: AvailableAutomationAccountEncryptionV1 = targetMaterial
-                    ? { kind: 'available', witness: { mode: 'e2ee', version: witness.version + 1,
-                        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(targetMaterial.contentPublicKeyFingerprint) }, material: targetMaterial }
-                    : { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } };
-                const targetContentRoot = targetMaterial?.material.contentRoot;
-                if (params.targetAccountRecipient && !targetContentRoot) throw new AutomationTemplateEncryptionMaterialUnavailableError();
-                workflowTarget = await convertWorkflowRunAccountEncryptionV1({ accountId: params.accountId, run: row,
-                    sourceEncryption, homeId: params.targetRecipientHomeId,
-                    ...(params.targetAccountRecipient && targetContentRoot ? { targetAccountRecipient: params.targetAccountRecipient, targetContentRoot } : { targetEncryption }),
-                    randomBytes: getRandomBytes });
+                // Account activation remains owned by the signed V4 transaction.
+                const workflowParams = { accountId: params.accountId, run: row, sourceEncryption,
+                    homeId: params.targetRecipientHomeId, randomBytes: getRandomBytes };
+                if (params.targetAccountRecipient) {
+                    const targetContentRoot = target?.material.contentRoot;
+                    if (!targetContentRoot) throw new AutomationTemplateEncryptionMaterialUnavailableError();
+                    workflowTarget = await convertWorkflowRunAccountEncryptionV1({ ...workflowParams,
+                        targetAccountRecipient: params.targetAccountRecipient, targetContentRoot });
+                } else {
+                    if (targetCredentials) targetWorkflowSnapshot ??= deriveAccountScopedCryptoMaterialSnapshot(targetCredentials, null, true);
+                    const targetEncryption: AvailableAutomationAccountEncryptionV1 = targetWorkflowSnapshot
+                        ? { kind: 'available', witness: { mode: 'e2ee', version: witness.version + 1,
+                            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(targetWorkflowSnapshot.contentPublicKeyFingerprint) },
+                            material: targetWorkflowSnapshot }
+                        : { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } };
+                    workflowTarget = await convertWorkflowRunAccountEncryptionV1({ ...workflowParams, targetEncryption });
+                }
             }
+            let triggerEvidenceEnvelope = row.triggerEvidenceEnvelope;
             let occurrenceEvidenceEqualityTag: string | null = null;
-            if (row.triggerEvidenceEnvelope !== null && targetMaterial) {
-                if (!row.automationId || !row.occurrenceKey) throw new Error('automation_occurrence_binding_unavailable');
-                const evidence = AutomationOccurrenceEvidenceV1ReadSchema.parse(await open(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'));
-                const binding = { material: targetMaterial.material, accountId: params.accountId, automationId: row.automationId,
-                    occurrenceKey: AutomationOccurrenceKeyV1Schema.parse(row.occurrenceKey) };
-                if (evidence.kind === 'conversation') occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, evidence });
-                else {
-                    if (!row.triggerId) throw new Error('automation_occurrence_binding_unavailable');
-                    occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, triggerId: row.triggerId, evidence });
+            if (triggerEvidenceEnvelope !== null) {
+                const envelope = parseStoredEnvelope(triggerEvidenceEnvelope);
+                if (!readPublicHomeMonitorOccurrenceEvidenceV1(envelope)) {
+                    const payload = await openEnvelope(envelope, 'automation_trigger_evidence');
+                    if (target) {
+                        if (!row.automationId || !row.occurrenceKey) throw new Error('automation_occurrence_binding_unavailable');
+                        const evidence = AutomationOccurrenceEvidenceV1ReadSchema.parse(payload);
+                        const material = target.material;
+                        const needsCurrentTag = material.type === 'contentRoot' || (material.type === 'dataKey' && material.predecessorReadOnly);
+                        const tagKey = needsCurrentTag
+                            ? { material, writeRule: 'current' as const }
+                            : { material };
+                        const binding = { ...tagKey, accountId: params.accountId, automationId: row.automationId,
+                            occurrenceKey: AutomationOccurrenceKeyV1Schema.parse(row.occurrenceKey) };
+                        if (evidence.kind === 'conversation') occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, evidence });
+                        else {
+                            if (!row.triggerId) throw new Error('automation_occurrence_binding_unavailable');
+                            occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, triggerId: row.triggerId, evidence });
+                        }
+                    }
+                    triggerEvidenceEnvelope = seal(payload, 'automation_trigger_evidence');
                 }
             }
             runs.push({ runId: row.runId, expectedRunRevision: row.expectedRunRevision,
                 ...(row.triggerDefinitionEnvelope === undefined ? {}
                     : { triggerDefinitionEnvelope: (await convert(row.triggerDefinitionEnvelope, 'automation_trigger_definition'))! }),
-                triggerEvidenceEnvelope: await convert(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'), occurrenceEvidenceEqualityTag,
+                triggerEvidenceEnvelope, occurrenceEvidenceEqualityTag,
                 executionInputEnvelope: await convertExecutionInput(row.runId, row.executionInputEnvelope),
                 resultEnvelope: workflowTarget ? workflowTarget.resultEnvelope : await convert(row.resultEnvelope, 'automation_run_result'),
                 replyContextEnvelope: await convert(row.replyContextEnvelope, 'automation_conversation_reply_context'),

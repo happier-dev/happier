@@ -9,6 +9,8 @@ import { readTaskAccountEncryptionInventoryInTx } from '@/app/todos/accountEncry
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { readDiscussionAccountEncryptionInventoryInTx, migrateDiscussionAccountEncryptionInTx,
     matchDiscussionAccountEncryptionMigrationPostStateInTx } from '@/app/discussions/accountEncryptionMigration';
+import { SESSION_FOLLOW_RULE_FAILURE_STATUS, SESSION_FOLLOW_RULE_HTTP_ERRORS } from '@/app/api/routes/session/registerSessionFollowRoutes';
+import { listAccountFollowRules } from '@/app/session/follow/accountFollowRuleService';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { type Fastify } from "../../types";
 import { z } from "zod/mini";
@@ -759,7 +761,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         {
             preHandler: app.authenticate,
             schema: {
+                querystring: z.object({ includeFollowRules: z.optional(z.literal('true')) }),
                 response: {
+                    ...SESSION_FOLLOW_RULE_HTTP_ERRORS,
                     200:
                         SessionOrganizationAccountEncryptionMigrationInventorySchema,
                     500: AccountEncryptionMigrateInternalResponseSchema,
@@ -768,12 +772,17 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         },
         async (request, reply) => {
             try {
-                return reply.send(await inReadSnapshot(async (tx) => {
-                    return await readSessionOrganizationAccountEncryptionMigrationInventoryInTx({
-                        tx,
-                        accountId: request.userId,
-                    });
+                const followRules = request.query.includeFollowRules === 'true'
+                    ? await listAccountFollowRules({ accountId: request.userId,
+                        authentication: readSessionAccessAuthenticationFromRequest(request) })
+                    : undefined;
+                if (followRules && !followRules.ok) {
+                    return reply.code(SESSION_FOLLOW_RULE_FAILURE_STATUS[followRules.error]).send({ error: followRules.error });
+                }
+                const inventory = await inReadSnapshot(tx => readSessionOrganizationAccountEncryptionMigrationInventoryInTx({
+                    tx, accountId: request.userId,
                 }));
+                return reply.send(followRules ? { ...inventory, followRules: followRules.value } : inventory);
             } catch (error) {
                 if (error instanceof InactiveAccountError) throw error;
                 logMigrationFailure(request, error);

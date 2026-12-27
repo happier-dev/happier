@@ -336,11 +336,14 @@ function deriveOccurrenceEqualityTag(
   });
 }
 
-/** Derives the equality tag in the predecessor Account key domain, including for migration. */
+/** Derives an occurrence tag in the Account key domain selected for this write. */
 export function deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1(
-  params: OccurrenceEqualityBinding & Readonly<{ material: AccountScopedCryptoMaterial }>,
+  params: OccurrenceEqualityBinding & Readonly<
+    { material: AccountScopedCryptoMaterial; writeRule?: 'predecessor' }
+    | { material: AccountScopedContentCryptoMaterial; writeRule: 'current' }
+  >,
 ): AutomationOccurrenceEvidenceEqualityTagV1 {
-  return deriveOccurrenceEqualityTag(params, deriveAutomationTriggerEvidenceEqualityKeyV1({ material: params.material }));
+  return deriveOccurrenceEqualityTag(params, deriveAutomationTriggerEvidenceEqualityKeyV1(params));
 }
 
 /** New writes use the admitted root. The optional old tag is only for rejoin. */

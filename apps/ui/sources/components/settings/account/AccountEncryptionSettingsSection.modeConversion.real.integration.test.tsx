@@ -132,6 +132,7 @@ const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/
 const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
 const { resolveAccountScopedStorageContext } = await import('@/sync/encryption/accountStorageContext');
 const { convertAccountEncryptionMode } = await import('@/sync/ops/account/convertAccountEncryptionMode');
+const { fetchAccountEncryptionMigrationSessionInventory } = await import('@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory');
 const { enrollAccountPassword, prepareE2eeAccountPasswordEnroll, preparePlainAccountPasswordEnroll } = await import('@/sync/api/auth/accountSecurity');
 const { resolveHomeKeyChallengeExpectedAudience } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
 const { loginEmailPassword } = await import('@/auth/password/loginEmailPassword');
@@ -514,7 +515,6 @@ it('turns encryption off from Settings for an enrolled Account with purposes', a
         await withEncryptionSettings(fixture, async (toggle, alert) => {
             const catalogPaths = new Set([
                 AUTHORING_MEMORY_ROUTE_V1,
-                SESSION_FOLLOW_RULES_ROUTE_V1,
                 `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`,
                 WORKSPACE_EXECUTION_CONFIG_ROUTE_V1,
             ]);
@@ -959,13 +959,42 @@ it.each(['1', '0'])('round trips every Account-owned draft with draft sync set t
     }
 });
 
-it('preserves all six current catalogs and Settings secrets through a Settings round trip', async () => {
+it('censuses every active Session once when an older pinned Session is on a later page', async () => {
+    await withCurrentAccount(async ({ scope, credentials, request }) => {
+        const sessionRows = Array.from({ length: 201 }, (_, index) => {
+            const activity = new Date(1_000 + index);
+            return { id: randomUUID(), accountId: scope.accountId, tag: randomUUID(), metadata: '{"v":1}',
+                encryptionMode: 'plain', metadataLayoutVersion: 0, createdAt: activity, meaningfulActivityAt: activity };
+        });
+        await db.session.createMany({ data: sessionRows });
+        await db.sessionPin.create({ data: { accountId: scope.accountId, sessionId: sessionRows[0]!.id, sortKey: '0001' } });
+        const observed: string[] = [];
+        await fetchAccountEncryptionMigrationSessionInventory({
+            request, token: credentials.token, scope: { scope, isCurrent: () => true },
+            onSession: session => { observed.push(session.sessionId); },
+        });
+        expect(observed).toEqual(sessionRows.toReversed().map(row => row.id));
+    }, 'plain-created');
+});
+
+it('preserves all six current catalogs and Settings secrets through a Settings round trip with Following disabled', async () => {
     await withCurrentAccount(async fixture => {
         const rows = await writeMigrationFixtures(fixture);
         await rows.expectEncrypted('in Settings');
         await withEncryptionSettings(fixture, async (toggle, alert) => {
-            await toggle(false);
-            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            const followingEnabled = process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED;
+            process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED = '0';
+            try {
+                const ordinary = await fixture.request(SESSION_FOLLOW_RULES_ROUTE_V1);
+                expect(ordinary.status).toBe(404);
+                expect(await ordinary.json()).toEqual({ error: 'feature_unavailable' });
+                await toggle(false);
+                expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+                expect((await fixture.request(SESSION_FOLLOW_RULES_ROUTE_V1)).status).toBe(404);
+            } finally {
+                if (followingEnabled === undefined) delete process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED;
+                else process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED = followingEnabled;
+            }
             await rows.expectPlain();
             await toggle(true);
             expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-20) })).toEqual([200, 200]);
@@ -1068,6 +1097,14 @@ it('cancels and changes encryption mode with a password on a linked device after
                     expect(await fetchAccountEncryptionCurrentness(await readStoredSignIn(), { request: fixture.request }))
                         .toMatchObject({ mode: 'plain' });
 
+                    const saved = await createAutomationDefinition(await readStoredSignIn(), {
+                        automationId: randomUUID(), name: 'Retained Automation', enabled: false, triggers: [],
+                        executionRecipe: { v: 1, templateVersion: 1, template: { t: 'plain', v: {
+                            v: 1, prompt: '', actionInput: { kind: 'literal', value: { marker: 'retained-automation' } },
+                        } }, triggerEvidence: null, target: { kind: 'contributedAction',
+                            action: { pluginId: 'example.automations', localId: 'retained-action' } } },
+                    }, { request: fixture.request, serverId: fixture.scope.serverId });
+
                     recoveryOpened.mockClear();
                     await toggle(true, { closeRecovery: recoveryOpened });
                     expect(recoveryOpened).toHaveBeenCalledOnce();
@@ -1075,10 +1112,12 @@ it('cancels and changes encryption mode with a password on a linked device after
                     expect(migrations).toEqual([200]);
 
                     await toggle(true, enterRecovery);
-                    expect(migrations).toEqual([200, 200]);
+                    expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
                     expect(alert).not.toHaveBeenCalled();
-                    expect(await fetchAccountEncryptionCurrentness(await readStoredSignIn(), { request: fixture.request }))
-                        .toMatchObject({ mode: 'e2ee' });
+                    const current = await readStoredSignIn();
+                    expect(await fetchAccountEncryptionCurrentness(current, { request: fixture.request })).toMatchObject({ mode: 'e2ee' });
+                    expect(await getAutomationDefinition(current, saved.id, { request: fixture.request, serverId: fixture.scope.serverId }))
+                        .toMatchObject({ executionRecipe: { templateVersion: 2, template: { t: 'encrypted' } } });
                 });
             } finally { bytes.fill(0); }
         }, 'rotated-linked-device', async fixture => ({ email: await enrollPassword(fixture), password: accountPassword }));
@@ -1137,8 +1176,10 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
         credentials: writerCredentials, mode: 'e2ee', suite: birth.kind, purpose: 'session',
     });
     if (key.mode !== 'e2ee') throw new Error('Expected the Session data key');
+    const preparedFinalSessionId = randomUUID();
     try {
         const fields = buildSessionMetadataEnvelopeCreateFields({
+            preparedFinalSessionId,
             credentials: writerCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', writePolicy,
             metadata: { name, path: `/workspace/${name}`, ...(sharedWith ? {
                 summary: { text: name, updatedAt: 0 }, teamShareStatementV1: { v: 1, teamIds: [], accountIds: sharedWith },
@@ -1146,7 +1187,7 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
         });
         const response = await request('/v1/sessions', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ tag: name, encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey, ...fields }),
+            body: JSON.stringify({ tag: name, encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey, preparedFinalSessionId, ...fields }),
         });
         const body = await response.json();
         expect(response.status, JSON.stringify({ error: body.error, code: body.code })).toBe(200);
