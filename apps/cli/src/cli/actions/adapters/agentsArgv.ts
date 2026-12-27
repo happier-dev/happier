@@ -23,7 +23,7 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/clie
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
-import { parseActionCliInput, composeActionCliInput } from '../parseCommandInput';
+import { parseActionCliInput, composeActionCliInput, validateActionCliCallerFields } from '../parseCommandInput';
 import { readActionCliServerId, resolveActionCliCredentialTarget } from '../actionServerTarget';
 import { runCompiledActionCliCommand, stripTransportTokens, type ActionCliExecutionDeps } from '../executeCommand';
 import { throwCliActionFailure } from '@/cli/commands/session/shared/cliActionFailureError';
@@ -90,14 +90,15 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
     await runCompiledActionCliCommand({ command, argv, signal: params.signal, deps: params.actionExecutionDeps });
     return true;
   }
-  if (parsed.callerOverlay.dryRun === true && !registryInstall) {
+  if (!parsed.canonicalBase && parsed.callerOverlay.dryRun === true && options.includes('--dry-run')
+    && command.actionId === 'machines.agents.install') {
     const { handleAgentsCommand } = await import('@/cli/commands/agents');
     await handleAgentsCommand(argv.slice(1), { signal: params.signal, actionExecutionDeps: params.actionExecutionDeps });
     return true;
   }
   const validated = parsed.canonicalBase ? command.wholeInputSchema.safeParse(parsed.canonicalBase)
     : command.callerSchema.safeParse(parsed.callerOverlay);
-  if (!validated.success) {
+  if (!validated.success || (parsed.canonicalBase && validateActionCliCallerFields(command.callerSchema, parsed.callerOverlay))) {
     await runCompiledActionCliCommand({ command, argv, signal: params.signal, deps: params.actionExecutionDeps });
     return true;
   }
@@ -251,7 +252,6 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
       input = composed.input;
     }
     else {
-      if (caller.dryRun === true) throw Object.assign(new Error('--dry-run is available for command Agents. Choose --install first-use to add a registry Agent without downloading it.'), { code: 'invalid_arguments' });
       const locator = typeof caller.registryItem === 'string' ? caller.registryItem : '';
       const pointer = readRegistryAgentCliLocatorV1(locator);
       let item: RegistryItemV1 | undefined;

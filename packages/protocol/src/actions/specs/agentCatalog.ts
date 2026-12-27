@@ -30,13 +30,22 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { validateAgentIdAndBackendTargetKeySelection } from './session/messages.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
+const refuseUnsupportedInstallPreview = z.refine<Readonly<{
+  dryRun?: boolean;
+  command?: string;
+  fromRegistry?: unknown;
+  registryItem?: string;
+}>>(input => input.dryRun !== true || (input.command !== undefined && input.fromRegistry === undefined && input.registryItem === undefined), {
+  path: ['dryRun'],
+  error: '--dry-run is available for command Agents. Choose --install first-use to add a registry Agent without downloading it.',
+});
 
 export const MachineAgentInstallCliInputSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(z.string().check(z.minLength(1))), agentId: z.string().check(z.minLength(1)), definitionId: z.optional(z.string().check(z.minLength(1))),
   intent: z.optional(AgentAcquireJobIntentSchema), consent: z.optional(DaemonAgentInstallStartRequestSchema.shape.consent),
   force: z.optional(z.boolean()), yes: z.optional(z.boolean()), allowVendorRecipe: z.optional(z.boolean()), dryRun: z.optional(z.boolean()),
   version: z.optional(z.string().check(z.minLength(1))),
-}));
+}).check(refuseUnsupportedInstallPreview));
 
 /**
  * `machineId` scopes the answer to the installed/external Agents one machine's
@@ -759,7 +768,7 @@ function createAcpBackendActionSpecs() {
         fromRegistry: z.optional(AgentsAcpBackendsInstallFromRegistryInputV1Schema.shape.fromRegistry),
         installOn: AgentsAcpBackendsInstallFromRegistryInputV1Schema.shape.installOn,
         command: z.optional(z.string().check(z.minLength(1))), name: z.optional(z.string().check(z.minLength(1))), title: z.optional(z.string().check(z.minLength(1))),
-        args: z.optional(z.array(z.string())), dryRun: z.optional(z.boolean()) })),
+        args: z.optional(z.array(z.string())), dryRun: z.optional(z.boolean()) }).check(refuseUnsupportedInstallPreview)),
       bindInput: raw => {
         const input = readRecord(raw);
         const locator = typeof input.registryItem === 'string' ? input.registryItem : '';

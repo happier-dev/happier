@@ -16,6 +16,7 @@ import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import type { ActionCliExecutionDeps } from '../executeCommand';
 import { tryHandleAgentCliCommand } from './agentsArgv';
+import { handleActionsCommand } from '@/cli/commands/actions';
 import { buildAgentBackendInventoryItems } from '@/session/actions/inventory/buildAgentBackendInventoryItems';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createCapabilitiesService } from '@/capabilities/service';
@@ -77,6 +78,7 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
       readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
         approvalWaivedSurfaces: approval ? {} : {
           'agents.acp.backends.installFromRegistry': ['cli'],
+          'agents.acp.backends.upsert': ['cli'],
           'machines.agents.install': ['cli'],
           'machines.agents.uninstall': ['cli'],
         },
@@ -108,6 +110,7 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
     const createExecutorFn = vi.fn(async () => ({ ...executor, async resolveSessionTarget() { throw new Error('Unexpected Session'); } }));
     const deps: Partial<ActionCliExecutionDeps> = { readCredentialsFn: async () => credentials, createExecutorFn };
     return { catalog: () => catalog, installs, installReads, run: (argv: readonly string[]) => tryHandleAgentCliCommand({ argv, actionExecutionDeps: deps }),
+      invoke: (argv: string[]) => handleActionsCommand(['invoke', ...argv, '--json'], deps),
       createExecutorFn,
       enableFreshMachine: () => { freshMachine = true; },
       advanceRegistryPin: () => { registryPayload = { ...ACP_REGISTRY_V1_FIXTURE,
@@ -148,6 +151,57 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
     expect(owner.installs).toEqual([expect.objectContaining({ machineId: 'linux', agentId: 'codex' })]);
     expect(owner.installReads).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ machineId: 'linux', jobId: 'job-linux' })));
     expect(owner.createExecutorFn).toHaveBeenCalledOnce();
+  });
+
+  const registryPin = { sourceId: 'builtin:acp-registry', itemId: 'junie', version: '3579.7.0' };
+  const machineInput = { machineId: 'linux', agentId: 'codex', intent: 'install' };
+  it.each([
+    ['registry locator with preview flag', ['agents', 'add', 'builtin:acp-registry/junie', '--dry-run'], 'invalid_arguments'],
+    ['registry pin with preview flag', ['agents', 'add', '--from-registry-json', JSON.stringify(registryPin), '--dry-run'], 'invalid_arguments'],
+    ['registry JSON with preview flag', ['agents', 'add', '--input-json', JSON.stringify({ fromRegistry: registryPin, installOn: ['linux'] }), '--dry-run'], 'invalid_parameters'],
+    ['registry JSON preview', ['agents', 'add', '--input-json', JSON.stringify({ fromRegistry: registryPin, dryRun: true })], 'invalid_parameters'],
+    ['machine JSON with preview flag', ['agents', 'install', '--input-json', JSON.stringify(machineInput), '--dry-run'], 'invalid_parameters'],
+    ['machine JSON preview', ['agents', 'install', '--input-json', JSON.stringify({ ...machineInput, dryRun: true })], 'invalid_parameters'],
+    ['machine update JSON with preview flag', ['agents', 'update', '--input-json', JSON.stringify({ ...machineInput, intent: 'update' }), '--dry-run'], 'invalid_parameters'],
+    ['machine remove JSON preview', ['agents', 'remove', '--input-json', JSON.stringify({ machineId: 'linux', agentId: 'codex', dryRun: true })], 'invalid_parameters'],
+  ] as const)('refuses %s before starting a job or saving an Agent', async (_label, argv, code) => {
+    const owner = await fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      expect(await owner.run([...argv, '--json'])).toBe(true);
+      expect({ catalog: owner.catalog().backends, installs: owner.installs }).toEqual({ catalog: [], installs: [] });
+      expect(JSON.parse(String(output.logs.at(-1)))).toMatchObject({ ok: false, error: { code } });
+    } finally {
+      output.restore();
+    }
+  });
+
+  it.each([
+    ['agents.acp.backends.installFromRegistry', '--from-registry-json', JSON.stringify(registryPin), 'invalid_arguments'],
+    ['machines.agents.install', '--input-json', JSON.stringify({ machineId: 'linux', agentId: 'codex' }), 'invalid_parameters'],
+  ])('refuses generic %s with a preview flag', async (actionId, inputFlag, input, code) => {
+    const owner = await fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await owner.invoke([actionId, inputFlag, input, '--dry-run', '--yes']);
+      expect({ catalog: owner.catalog().backends, installs: owner.installs }).toEqual({ catalog: [], installs: [] });
+      expect(JSON.parse(String(output.logs.at(-1)))).toMatchObject({ ok: false, error: { code } });
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('previews adding a command Agent without saving it', async () => {
+    const owner = await fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      expect(await owner.run(['agents', 'add', '--command', 'acp-fixture', '--name', 'preview-agent', '--dry-run', '--json'])).toBe(true);
+      const envelope = JSON.parse(String(output.logs.at(-1)));
+      expect(envelope, JSON.stringify(envelope)).toMatchObject({ ok: true, data: { dryRun: true, backend: { id: 'preview-agent' } } });
+      expect({ catalog: owner.catalog().backends, installs: owner.installs }).toEqual({ catalog: [], installs: [] });
+    } finally {
+      output.restore();
+    }
   });
 
   it('keeps rejected CLI approval ahead of admission and machine acquisition', async () => {
