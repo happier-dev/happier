@@ -1,4 +1,4 @@
-import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyContextConfig, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 as action, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -99,7 +99,7 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         preHandler: [gate, app.authenticate],
         config: { allowCommunityIndexPublisherToken: true as const },
     };
-    const publisherAction = (actionId: ActionId) => ({
+    const publisherAction = (actionId: ActionId): Readonly<{ preHandler: typeof publisher.preHandler; config: FastifyContextConfig }> => ({
         ...publisher,
         config: { ...publisher.config, allowAdmittedRemoteMcpAction: actionId },
     });
