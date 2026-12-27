@@ -8297,7 +8297,8 @@ Home checks every lead on the way up. Home stores that with the relation and sta
 The same receipt marks a report of the owner's Session when another person wrote an input of the reported work,
 or asked for it in a Discussion or through a Workflow. A report or message of that turn passes the mark on to the
 Session that gets it, so its own report has it too. A turn without a queued input, such as one a finished Run starts,
-doesn't keep it.
+doesn't keep it. A followed message counts by the sender Home recorded, whatever role their App named, and an update
+the Agent posted counts by the latest input before it.
 The turn's cause then says `fromAnotherPerson`, and the turn is treated like one of the other person's:
 App Actions, changes to the owner's Account and the owner's other Sessions are refused. An Action that
 needs a person's confirmation is refused too, because there is nobody named to ask. The owner's next

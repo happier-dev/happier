@@ -4037,14 +4037,15 @@ describe("pendingMessageService (shared sessions)", () => {
             return { localId, turnId: await accept(receiver, localId, 'newTurn', finish) };
         };
         const delivery = async (source: typeof first, receiver: typeof first, turnId: string,
-            sourceMessage?: { localId: string; seq: number }, whileBusy?: () => Promise<void>, representedLocalId?: string) => {
+            sourceMessage?: { localId: string; seq: number }, whileBusy?: () => Promise<void>, representedLocalId?: string,
+            sourceMessageEvent: 'person_wrote' | 'update_posted' = 'person_wrote') => {
             const sourceSessionId = source.sessionId;
             const requestId = randomUUID();
             const agentStateVersion = preset === 'important' ? (await db.session.update({ where: { id: sourceSessionId },
                 data: { agentStateVersion: { increment: 1 } }, select: { agentStateVersion: true } })).agentStateVersion : 0;
             const followDeliveryV1 = sourceMessage
                 ? { v: 1 as const, delivery: 'wake' as const, original: { sourceSessionId, sourceMessage },
-                    event: { kind: 'person_wrote' as const } }
+                    event: { kind: sourceMessageEvent } }
                 : preset === 'everything'
                 ? { v: 1 as const, delivery: 'wake' as const, original: { sourceSessionId, sourceTurn: { id: turnId, status: 'completed' as const } },
                     event: { kind: 'finished' as const } }
@@ -4169,6 +4170,50 @@ describe("pendingMessageService (shared sessions)", () => {
         const mixed = await delivery(worker, third, steeredTurnId);
         expect(mixed.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
         expect(await readReceipt(mixed.localId, third.sessionId)).toMatchObject({ followSetByAnotherPerson: true });
+        if (preset === 'everything') {
+            // What a person writes and what the worker posts meanwhile are followed as messages, not as turns.
+            const reporter = await register(await createSession(owner.id));
+            const reader = await register(await createSession(owner.id));
+            await follow(reporter, reader);
+            await shareSession({ sessionId: reporter.sessionId, ownerId: owner.id, participantId: colleague.id, accessLevel: 'edit' });
+            await person(reader);
+            for (const writer of [colleague, owner]) {
+                const inputLocalId = randomUUID();
+                expect(await enqueuePendingMessage({ actorUserId: writer.id, sessionId: reporter.sessionId, localId: inputLocalId,
+                    content: { t: 'encrypted', c: 'person-input' }, targetMachineId: reporter.publisherAuthority.machineId }))
+                    .toMatchObject({ ok: true });
+                expect(await settle(reporter, inputLocalId)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+                await accept(reporter, inputLocalId, 'newTurn');
+                const input = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+                    sessionId: reporter.sessionId, localId: inputLocalId } }, select: { seq: true } });
+                const messages: { localId: string; seq: number; event: 'person_wrote' | 'update_posted' }[] =
+                    [{ localId: inputLocalId, seq: input.seq, event: 'person_wrote' }];
+                for (const event of ['update_posted', 'update_posted'] as const) {
+                    const { seq } = await db.session.update({ where: { id: reporter.sessionId },
+                        data: { seq: { increment: 1 } }, select: { seq: true } });
+                    const localId = randomUUID();
+                    await db.sessionMessage.create({ data: { sessionId: reporter.sessionId, localId, seq, messageRole: 'event',
+                        content: { t: 'encrypted', c: 'posted-update' } } });
+                    messages.push({ localId, seq, event });
+                }
+                const marks: unknown[] = [];
+                for (const { event, ...message } of messages) {
+                    const sent = await delivery(reporter, reader, '', message, undefined, undefined, event);
+                    expect(sent.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+                    marks.push(SessionInputAdmissionReceiptV1Schema.parse(await readReceipt(sent.localId, reader.sessionId)).followSetByAnotherPerson);
+                    await accept(reader, sent.localId, 'newTurn');
+                }
+                expect(marks).toEqual(writer === colleague ? [true, true, true] : [undefined, undefined, undefined]);
+            }
+            // The sender's App names a message's role, Home its sender: a colleague's own "posted update" is still theirs.
+            const posted = await createSessionMessage({ inputAdmission: 'authenticatedAccount', authentication, actorUserId: colleague.id,
+                sessionId: reporter.sessionId, localId: randomUUID(), ciphertext: 'colleague-posted-update', messageRole: 'event' });
+            if (!posted.ok) throw new Error(posted.error);
+            const { localId: postedLocalId, seq: postedSeq } = await db.sessionMessage.findUniqueOrThrow({ where: { id: posted.message.id } });
+            const shaped = await delivery(reporter, reader, '', { localId: postedLocalId!, seq: postedSeq }, undefined, undefined, 'update_posted');
+            expect(shaped.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await readReceipt(shaped.localId, reader.sessionId)).toMatchObject({ followSetByAnotherPerson: true });
+        }
         await follow(second, first);
         const prior = await person(first);
         const priorFollow = await delivery(first, second, prior.turnId);

@@ -185,6 +185,30 @@ export async function isOwnWorkAskedByColleagueInTx(tx: Tx, input: OwnReportedWo
     return (await readOwnWorkAskedByColleagueInTx(tx, { accountId: input.accountId, reports: [input] })).has(input);
 }
 
+/** The same question for one followed transcript message: who wrote it or, for what the Agent posted, who asked for its latest work. */
+export async function isOwnMessageAskedByColleagueInTx(tx: Tx, input: Readonly<{
+    accountId: string; sourceSessionId: string; sourceMessage: Readonly<{ localId: string; seq: number }>;
+}>): Promise<boolean> {
+    const { accountId, sourceSessionId, sourceMessage } = input;
+    const message = await tx.sessionMessage.findUnique({
+        where: { sessionId_localId: { sessionId: sourceSessionId, localId: sourceMessage.localId },
+            seq: sourceMessage.seq, session: { accountId } },
+        select: { messageRole: true, inputAdmissionReceipt: true, replyProgress: true },
+    });
+    if (!message) return false;
+    // Home's receipt first: the role is what the sender's App named.
+    if (isColleagueInput(message.inputAdmissionReceipt, accountId) || isAskedForByColleague(message, accountId)) return true;
+    if (message.messageRole === 'user') return false;
+    const latestInput = await tx.sessionMessage.findFirst({
+        where: { sessionId: sourceSessionId, messageRole: 'user', sidechainId: null, targetExecutionRunId: null,
+            acceptedTurnId: { not: null }, seq: { lt: sourceMessage.seq } },
+        orderBy: { seq: 'desc' },
+        select: { acceptedTurnId: true },
+    });
+    return latestInput?.acceptedTurnId != null
+        && await isOwnWorkAskedByColleagueInTx(tx, { accountId, sourceSessionId, turnId: latestInput.acceptedTurnId });
+}
+
 type OwnReportedWork = Readonly<{
     sourceSessionId: string; turnId: string | undefined; reported?: Readonly<{ afterSeq: number; throughSeq: number }>;
 }>;

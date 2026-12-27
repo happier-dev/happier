@@ -89,7 +89,7 @@ import type { Fastify } from '@/app/api/types';
 import { readCurrentExecutionRunFollowSource, type ExecutionRunFollowFrontierWitness } from '@/app/session/follow/executionRunFollowSource';
 import { readAutonomousExchangeSourceRoot, readCommittedPersonFollowRootInTx, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
     isAutonomousExchangeRootReceiptForAccount, readAutonomousExchangeRootReceiptForAccount,
-    isOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
+    isOwnMessageAskedByColleagueInTx, isOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { readDiscussionSettingsInTx } from '@/app/discussions/settings';
 import { AutonomousExchangeStateV1Schema, DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS, createAutonomousExchangeStateV1,
     readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
@@ -1638,8 +1638,10 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 // What a colleague asked of this owner's worker isn't the owner's request either.
                 const reportedTurnId = 'sourceTurn' in delivery.original ? delivery.original.sourceTurn.id
                     : 'sourceRequests' in delivery.original ? delivery.original.sourceRequests.requests[0]?.turnId : undefined;
-                if (reportedTurnId && 'sourceSessionId' in delivery.original && await isOwnWorkAskedByColleagueInTx(tx, {
-                    accountId: session.accountId, sourceSessionId: delivery.original.sourceSessionId, turnId: reportedTurnId })) {
+                if ('sourceMessage' in delivery.original ? await isOwnMessageAskedByColleagueInTx(tx, { accountId: session.accountId,
+                    sourceSessionId: delivery.original.sourceSessionId, sourceMessage: delivery.original.sourceMessage })
+                    : reportedTurnId && 'sourceSessionId' in delivery.original && await isOwnWorkAskedByColleagueInTx(tx, {
+                        accountId: session.accountId, sourceSessionId: delivery.original.sourceSessionId, turnId: reportedTurnId })) {
                     inputAdmissionReceipt = { ...inputAdmissionReceipt, followSetByAnotherPerson: true };
                 }
                 if (suppressed) suppressedFollow = { delivery, progresses, relations };
