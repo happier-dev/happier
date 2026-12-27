@@ -20,7 +20,7 @@ import { t } from '@/text';
 import { ServicesPageList } from './DeploymentEnvironmentRows';
 import { isDeploymentEnvironmentRemoved } from './DeploymentEnvironmentCollection';
 import { deploymentEnvironmentRoute, SERVICES_ROUTE } from './deploymentNavigation';
-import { deploymentEnvironmentHealthKind, deploymentEnvironmentHealthPresentation } from './deploymentPresentation';
+import { deploymentEnvironmentHealthKind, deploymentEnvironmentHealthPresentation, deploymentEnvironmentRunsVersion } from './deploymentPresentation';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { ServiceCheckBars } from './ServiceCheckBars';
 import { serviceCheckHistoryStrip, serviceCheckUptimeText } from './serviceCheckPresentation';
@@ -79,7 +79,7 @@ export function DeploymentStatusWidgetView(props: Readonly<{
   const fit = showSummary ? withSummary : fitWidgetBodyRows({ ...fitting, leadingHeight: incomplete ? 1 : 0 });
   const fitted = React.useMemo(() => items.slice(0, fit.count), [items, fit.count]);
   const summary = React.useMemo(() => showSummary ? statusSummary(fitted) : null, [fitted, showSummary]);
-  const healthPending = showSummary && summary === null;
+  const healthPending = showSummary && fitted.some(awaitsHealth);
   React.useEffect(() => {
     onFitted(fitted.map(keyOf));
   }, [fitted, onFitted]);
@@ -130,9 +130,15 @@ export function DeploymentStatusWidgetView(props: Readonly<{
   </>;
 }
 
-/** Count the fitted Environments when their health is available, with Down ahead of Degraded. */
-function statusSummary(items: readonly Item[]) {
-  if (items.length === 0 || items.some(item => !item.healthAggregate)) return null;
+/** Only a running version has health to wait for; the health owner sends none for the others. */
+function awaitsHealth(item: Item): boolean {
+  return !item.healthAggregate && Boolean(item.runtimeTargetLink?.activeDeploymentId);
+}
+
+/** Count the fitted Environments that have health once all of it is available, with Down ahead of Degraded. */
+function statusSummary(fitted: readonly Item[]) {
+  const items = fitted.filter(item => item.healthAggregate);
+  if (items.length === 0 || fitted.some(awaitsHealth)) return null;
   let count = 0;
   let lead: Readonly<{ item: Item; tone: 'danger' | 'warning' }> | null = null;
   for (const item of items) {
@@ -158,7 +164,8 @@ function EnvironmentHealthDot({ item, colors }: Readonly<{ item: Item; colors: R
 /** What an Environment's health says in words: its state, then its cause when one is known. */
 function environmentHealthWords(item: Item): string {
   const health = item.healthAggregate;
-  if (!health) return t('common.loading');
+  if (!health) return awaitsHealth(item) ? t('common.loading')
+    : t(deploymentEnvironmentRunsVersion(item) ? 'projects.deployments.healthUnknown' : 'projects.deployments.services.filterNotDeployed');
   const { fact, causeTitle } = deploymentEnvironmentHealthPresentation(item);
   const offline = health.members.some(member => member.evidence.some(
     evidence => evidence.source === 'presence' && evidence.reason === 'machine_offline'));
