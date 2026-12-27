@@ -68,6 +68,10 @@ same release selector. Explicit overrides retain priority, followed by the
 requested system or managed preference. Existing install consent and dependency-keyed install state remain
 with the runtime installable owner.
 
+Plugins can declare the same install key. The installables registry gives each
+key one owner, and Agent setup offers and installs a required tool only for the
+plugin that owns its key.
+
 Codex ACP declares its historical npm shims through this same launch contract.
 Windows tries `.cmd`, `.exe`, then the extensionless shim; POSIX tries the
 extensionless shim. Each historical shim requires the existing managed

@@ -307,6 +307,32 @@ export function selectExecutableManagedDependencies(
     return Object.freeze(executable);
 }
 
+/**
+ * Install keys are shared between plugins. Only the executables that won theirs in the installables registry
+ * may be offered or acquired; the winner's bytes are never the installation of another declaration.
+ */
+export function resolveInstallableManagedDependencies(
+    contributions: readonly ResolvedInstallableContribution[],
+    host?: ManagedDependencyProjectionHost,
+): Readonly<{ installablesRegistry: InstallablesRegistry; dependencies: readonly ResolvedExecutableManagedDependency[] }> {
+    const candidates = selectExecutableManagedDependencies(contributions, host);
+    const installablesRegistry = resolveExecutableManagedDependenciesRegistry(candidates, host);
+    return {
+        installablesRegistry,
+        dependencies: candidates.filter(({ definition }) => installablesRegistry.descriptorsByKey[definition.key]?.descriptor === definition),
+    };
+}
+
+/** The name another declaration refers to it by; an install source id is not that name. */
+export function isManagedDependencyDeclaration(
+    candidate: ResolvedInstallableContribution | ResolvedExecutableManagedDependency,
+    qualifiedId: string | null,
+): boolean {
+    const identity = ('managedDependency' in candidate ? candidate.managedDependency : undefined)
+        ?? (candidate.pluginId ? { pluginId: candidate.pluginId, localId: candidate.definition.id } : null);
+    return identity !== null && buildQualifiedPluginContributionKey(identity) === qualifiedId;
+}
+
 export function isHostOwnedManagedDependency(candidate: ResolvedInstallableContribution): boolean {
     return candidate.provenance === 'first_party'
         && !candidate.manifestPath

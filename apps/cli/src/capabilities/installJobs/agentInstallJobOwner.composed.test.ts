@@ -711,6 +711,86 @@ test.skipIf(process.platform === 'win32').each(['local', 'qualified', 'cross-plu
   }
 });
 
+test.skipIf(process.platform === 'win32')('only the plugin that owns a shared install key installs it, for the Machine and for a member', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-job-shared-key-'));
+  let owner: AgentInstallJobOwner | undefined;
+  const requested: string[] = [];
+  const archives = new Map<string, Buffer>();
+  const companionBytes = (pluginId: string) => `#!/bin/sh\nprintf "${pluginId} 2.0.0\\n"\n`;
+  // The losing plugin comes first, so the order of the list cannot decide.
+  const pluginIds = ['fixture.second', 'fixture.first'] as const;
+  for (const pluginId of pluginIds) {
+    await mkdir(join(root, pluginId));
+    await writeFile(join(root, pluginId, 'companion'), companionBytes(pluginId), { mode: 0o755 });
+    await createTar({ cwd: join(root, pluginId), gzip: true, file: join(root, `${pluginId}.tar.gz`) }, ['companion']);
+    archives.set(`/${pluginId}.tar.gz`, await readFile(join(root, `${pluginId}.tar.gz`)));
+  }
+  const binary = Buffer.from('#!/bin/sh\nprintf "fixture-shared 1.2.3\\n"\n');
+  const server = createServer((req, res) => {
+    requested.push(req.url ?? '');
+    const bytes = archives.get(req.url ?? '') ?? binary;
+    res.writeHead(200, { 'content-length': bytes.length });
+    res.end(bytes);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing HTTP address');
+    const origin = `http://127.0.0.1:${address.port}`;
+    httpsFixture.origin = origin;
+    const agents = pluginIds.map(pluginId => {
+      const spec: AgentCliRuntimeDescriptor = { id: pluginId.replace('.', '-'), title: 'Fixture shared', binaryName: 'fixture-shared',
+        sourcePreferenceDefault: 'system-first', manualInstallKind: 'none', manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
+        managedInstall: { kind: 'github_release_binary', githubRepo: 'fixture/shared', binaryName: 'fixture-shared' } };
+      return { id: spec.id, runtimeSpec: spec, pluginId, richDefinition: { provenance: 'external' as const,
+        definition: PluginAgentContributionV2Schema.parse({ ...acpAgentDeclaration, runtime: { ...acpAgentDeclaration.runtime,
+          transport: { kind: 'stdio', executable: { kind: 'managedDependency', id: 'companion' } } } }) } };
+    });
+    const managedDependencies = pluginIds.map(pluginId => ({
+      provenance: 'external', source: { kind: 'path' }, pluginId, manifestPath: join(root, pluginId, 'plugin.json'),
+      definition: { id: 'companion', title: 'Fixture companion', executable: 'companion', sources: [{
+        kind: 'pinnedArchive', installId: 'dep.fixture.shared', version: '2.0.0',
+        assetsByPlatform: { [`${process.platform}-${process.arch}`]: {
+          archiveUrl: `https://agent-job-fixture.invalid/${pluginId}.tar.gz`,
+          sha256: createHash('sha256').update(archives.get(`/${pluginId}.tar.gz`)!).digest('hex'), executableSubpath: 'companion',
+        } },
+      }] },
+    } satisfies ResolvedInstallableContribution));
+    owner = createAgentInstallJobOwner({ readRegistry: () => ({ agents, managedDependencies }),
+      env: { HOME: root, HAPPIER_HOME_DIR: root, PATH: '' },
+      installerDeps: { fetchGitHubLatestRelease: async () => ({ assets: [{ name: `fixture-shared-${process.platform}-${process.arch}`,
+        browser_download_url: `${origin}/cli`, digest: `sha256:${createHash('sha256').update(binary).digest('hex')}` }] }) } });
+    const install = async (pluginId: string, member?: Parameters<AgentInstallJobOwner['start']>[1]) => {
+      const started = owner!.start({ agentId: pluginId.replace('.', '-'), intent: 'install', consent: { vendorRecipe: false } }, member);
+      if (!started.ok) throw new Error('Expected install admission');
+      if (!member) return outcome(owner!, started.jobId);
+      await owner!.read({ jobId: started.jobId, cursor: 0, waitForTerminal: true }, member.accountId);
+      return null;
+    };
+    expect(await install('fixture.second')).toMatchObject({ kind: 'failed', code: 'install_not_available' });
+    expect(requested).toEqual([]);
+    expect(await install('fixture.first')).toEqual({ kind: 'succeeded', version: '1.2.3' });
+    expect(await readFile(join(root, 'tools', 'dep.fixture.shared', 'current', 'companion'), 'utf8')).toBe(companionBytes('fixture.first'));
+    expect(requested).not.toContain('/fixture.second.tar.gz');
+
+    // The member's own process gets only what this plugin may install.
+    const handedOver: (string | undefined)[][] = [];
+    const member = { accountId: 'member', executeMember: async (operation) => {
+      handedOver.push((operation.registry.managedDependencies ?? []).map(dependency => dependency.pluginId));
+      return { kind: 'succeeded', version: null };
+    } } satisfies Parameters<AgentInstallJobOwner['start']>[1];
+    await install('fixture.second', member);
+    await install('fixture.first', member);
+    expect(handedOver).toEqual([[], ['fixture.first']]);
+  } finally {
+    await stopFixture(owner);
+    httpsFixture.origin = '';
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('a declared unsupported dependency fails before the agent CLI acquires anything', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-job-platform-'));
   let owner: AgentInstallJobOwner | undefined;

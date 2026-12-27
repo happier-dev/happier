@@ -9,7 +9,7 @@ import type { AgentInstallJob, AgentInstallJobEvent, AgentInstallJobOutcome, Dae
 import type { ResolvedAgentContribution, ResolvedInstallableContribution } from '@/plugins/projection/registry/types';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { invalidateCliSnapshots } from '@/capabilities/snapshots/cliSnapshot';
-import { resolveAgentRuntimeManagedDependencyId, selectExecutableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
+import { isManagedDependencyDeclaration, resolveAgentRuntimeManagedDependencyId, resolveInstallableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from '@/daemon/lifecycle/managedActivity';
 import { waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
@@ -328,12 +328,11 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
           const runtimeManagedDependencyId = resolveAgentRuntimeManagedDependencyId(agent);
           // Runtime declarations are trusted code. Private host access and plugin
           // configuration never cross into the member process.
-          const declarations = registry.managedDependencies?.filter(dependency => dependency.pluginId
-            && runtimeManagedDependencyId === buildQualifiedPluginContributionKey({ pluginId: dependency.pluginId, localId: dependency.definition.id })) ?? [];
           // Select using the original declaration and manifest qualification.
           // The child receives only these admitted executable descriptors; their
           // install IDs can differ from the original dependency reference.
-          const dependencies = selectExecutableManagedDependencies(declarations, host)
+          const dependencies = resolveInstallableManagedDependencies(registry.managedDependencies ?? [], host).dependencies
+            .filter(dependency => isManagedDependencyDeclaration(dependency, runtimeManagedDependencyId))
             .map(({ definition, pluginId, source, provenance }) => ({ definition, pluginId, source, provenance }));
           const outcome = await account.executeMember({ request, accountId: requestedAccountId!,
             registry: { agents: [{ id: agent.id, identity: agent.identity, pluginId: agent.pluginId,

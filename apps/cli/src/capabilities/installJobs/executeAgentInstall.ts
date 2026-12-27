@@ -3,11 +3,10 @@ import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { hasAgentCliManagedInstallForRuntime, installAgentCliForRuntime, removeAgentCliManagedInstallForRuntime, resolvePlatformFromNodePlatform, type AgentInstallProgressCallback } from '@happier-dev/cli-common/agents';
 import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { PluginAgentCliInstallMetadataSchema } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AgentInstallJobEvent, AgentInstallJobFailureCode, AgentInstallJobOutcome, DaemonAgentInstallStartRequest } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withAgentCliUpdates } from '@/capabilities/cliUpdate/agentCliUpdates';
-import { resolveAgentRuntimeManagedDependencyId, resolveExecutableManagedDependenciesRegistry, selectExecutableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
+import { isManagedDependencyDeclaration, resolveAgentRuntimeManagedDependencyId, resolveInstallableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
 import { executeInstallCommand } from './executeInstallCommand';
 import { resolveAgentSetupPlatform } from '@happier-dev/protocol/agents/setup';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
@@ -164,18 +163,16 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
         // Resolve all declared dependencies before any acquisition starts. A
         // request-only or unsupported declaration cannot silently disappear.
         const dependencyId = options.admittedOperation ? options.admittedOperation.runtimeManagedDependencyId : resolveAgentRuntimeManagedDependencyId(agent);
-        const required = new Set(dependencyId ? [dependencyId] : []);
         const contributions = registry.managedDependencies ?? [];
-        const dependencyRegistry = resolveExecutableManagedDependenciesRegistry(contributions, host);
-        const declarations = options.admittedOperation ? contributions : contributions.filter((candidate) => candidate.pluginId
-          && required.has(buildQualifiedPluginContributionKey({ pluginId: candidate.pluginId, localId: candidate.definition.id })));
+        const { installablesRegistry: dependencyRegistry, dependencies: installable } = resolveInstallableManagedDependencies(contributions, host);
+        const declarations = options.admittedOperation ? contributions : contributions.filter((candidate) => isManagedDependencyDeclaration(candidate, dependencyId));
         const support = resolveAgentSetupPlatform({
           cli: agent.cliMetadata ?? { install: PluginAgentCliInstallMetadataSchema.parse({ managed: spec.managedInstall, manual: spec.manualInstallKind === 'none'
             ? { kind: 'none' } : { kind: spec.manualInstallKind, recipes: spec.manualInstallRecipes ?? undefined } }) },
           dependencies: declarations.flatMap((candidate) => 'version' in candidate.definition ? [] : [candidate.definition]),
           platform: host.platform, arch: host.architecture,
         });
-        const dependencies = selectExecutableManagedDependencies(declarations, host);
+        const dependencies = options.admittedOperation ? installable : installable.filter((candidate) => isManagedDependencyDeclaration(candidate, dependencyId));
         const unresolved = dependencyId && dependencies.length === 0 ? dependencyId : null;
         if (!support.supported) {
           result = fail('unsupported_platform', 'The agent or its required dependency does not support this host platform.');

@@ -14,14 +14,13 @@ import {
     resolveAgentCliJavaScriptRuntimeOnDaemonPath as resolveJavaScriptRuntimeExecutableForCliSnapshot,
 } from '@/packagedRuntime/managedTools/agentCliResolution';
 import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { MachineAgentInventoryItem } from '@happier-dev/protocol';
 import { resolveAgentSetupInstall, resolveAgentSetupPlatform } from '@happier-dev/protocol/agents/setup';
 import { getRuntimeInstallableAdapter } from '@/packagedRuntime/installables/registry';
 import {
     resolveAgentRuntimeManagedDependencyId,
-    resolveExecutableManagedDependenciesRegistry,
-    selectExecutableManagedDependencies,
+    isManagedDependencyDeclaration,
+    resolveInstallableManagedDependencies,
 } from '@/plugins/projection/registry/managedDependencyExecutables';
 import {
     type AgentCliRuntimeDescriptor,
@@ -568,9 +567,9 @@ export async function detectAgentSetupFacts(name: DetectCliName, includeVersion:
     const registry = readCurrentContributionRegistry();
     const agent = registry.agentDefinitionsById.get(name);
     const dependencyId = agent ? resolveAgentRuntimeManagedDependencyId(agent) : null;
-    const declarations = (registry.managedDependencies ?? []).filter((entry) => (
-        entry.pluginId && buildQualifiedPluginContributionKey({ pluginId: entry.pluginId, localId: entry.definition.id }) === dependencyId
-    ));
+    const declarations = (registry.managedDependencies ?? []).filter((entry) => isManagedDependencyDeclaration(entry, dependencyId));
+    const installable = dependencyId ? resolveInstallableManagedDependencies(registry.managedDependencies ?? []) : null;
+    const owned = installable?.dependencies.filter((entry) => isManagedDependencyDeclaration(entry, dependencyId)) ?? [];
     const metadata = {
         cli: agent?.cliMetadata,
         dependencies: declarations.flatMap((entry) => 'version' in entry.definition ? [] : [entry.definition]),
@@ -578,9 +577,9 @@ export async function detectAgentSetupFacts(name: DetectCliName, includeVersion:
         arch: process.arch,
     };
     const dependencies: MachineAgentInventoryItem['dependencies'] = [];
-    if (dependencyId && !memberNotPrepared) {
-        const installablesRegistry = resolveExecutableManagedDependenciesRegistry(declarations);
-        const candidates = await Promise.all(selectExecutableManagedDependencies(declarations).map(async ({ definition }) => {
+    if (dependencyId && installable && !memberNotPrepared) {
+        const { installablesRegistry } = installable;
+        const candidates = await Promise.all(owned.map(async ({ definition }) => {
             const adapter = await getRuntimeInstallableAdapter(definition.key, { installablesRegistry });
             const launch = await adapter.detectLaunchResolution({ env: environment });
             const status = includeVersion && launch.availability.ok && adapter.detectCapabilityStatus
@@ -595,9 +594,13 @@ export async function detectAgentSetupFacts(name: DetectCliName, includeVersion:
         dependencies.push(candidates.find((entry) => entry.installed) ?? candidates[0]
             ?? { key: dependencyId, installed: false, version: null });
     }
+    const install = resolveAgentSetupInstall(metadata);
     return {
         platform: resolveAgentSetupPlatform(metadata),
-        install: resolveAgentSetupInstall(metadata),
+        // The install job refuses an Agent whose required tool this plugin may not install.
+        install: dependencyId && !owned.length && install.available
+            ? { ...install, available: false, mode: install.guideUrl ? 'manual' : 'none', sizeBytes: null }
+            : install,
         dependencies,
         signIn: { status: 'unknown', loginSupport: agent?.cliMetadata?.auth.support ?? 'unsupported' },
     };

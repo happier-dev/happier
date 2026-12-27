@@ -5,6 +5,8 @@ import { PluginManifestV2Schema, projectMachineAgentsDetectResponse, materialize
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import * as processBoundary from '@happier-dev/cli-common/process';
 
+import type { PluginManagedDependencyContributionV2 } from '@happier-dev/protocol';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createProbeTempDir, writeExecutableScript } from '@/capabilities/probes/agentModelsProbe.testkit';
 import { observeCurrentAgentSessionFactory } from '@/agent/catalog/runtimeEntry';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -29,6 +31,25 @@ function publishSnapshot(snapshot: Awaited<ReturnType<typeof detectCliSnapshotOn
         agentInventory: projectMachineAgentInventoryFromCliSnapshot({ snapshot, checkedAt: 2, current: current.agentInventory }),
     });
     return StoredMachinePublishedMetadataV1Schema.parse(MachinePublishedMetadataV1Schema.parse(published));
+}
+
+/** A plugin whose Agent starts through a tool that Happier installs for it. */
+function managedDependencyAgentManifest(pluginId: string, sources: PluginManagedDependencyContributionV2['sources']) {
+    const recipe = [{ cmd: 'sh', args: ['install.sh'] }];
+    return createPluginManifestV2Fixture({
+        schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Acme', engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
+        contributes: {
+            agents: [{
+                id: 'agent', title: 'Acme Agent', primary: 'sessions',
+                runtime: { kind: 'acp', transport: { kind: 'stdio', executable: { kind: 'managedDependency', id: 'companion' } },
+                    definition: { mcp: { policy: 'pass_through' } } },
+                capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+                cli: { executable: { binaryName: 'acme-agent', sourcePreference: 'system-first' }, auth: { support: 'unsupported', loginLaunches: [] }, install: { guideUrl: 'https://example.invalid/install',
+                    manual: { kind: 'vendor_recipe', recipes: { darwin: recipe, linux: recipe, win32: recipe } } } },
+            }],
+            managedDependencies: [{ id: 'companion', title: 'Companion', executable: 'companion', sources }],
+        },
+    });
 }
 
 afterEach(() => vi.unstubAllEnvs());
@@ -403,6 +424,36 @@ export function activate(api) { api.agents.register('novel-native-agent', create
             // Suite cleanup joins the owner after every retained lease drains.
             await connectedFixture?.lease.release();
             await fixture.lease.release();
+        }
+    });
+
+    it('offers an Agent its required tool only from the plugin that owns the shared install key', async () => {
+        const home = await createProbeTempDir('happier-agent-inventory-shared-key');
+        const pluginIds = ['acme.second', 'acme.first'];
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            controller: pluginReloadController,
+            plugins: pluginIds.map(pluginId => ({ files: { 'daemon.mjs': 'export function activate() {}' }, manifest: managedDependencyAgentManifest(pluginId, [{
+                kind: 'pinnedArchive', installId: 'dep.acme.shared', version: '2.0.0',
+                assetsByPlatform: { [`${process.platform}-${process.arch}`]: {
+                    archiveUrl: `https://example.invalid/${pluginId}.tar.gz`, sha256: 'a'.repeat(64), executableSubpath: 'companion',
+                } },
+            }]) })),
+            runtimeOptions: { pluginIds },
+        });
+        runtimeFixtures.push(fixture);
+        try {
+            vi.stubEnv('HAPPIER_HOME_DIR', home.dir);
+            vi.stubEnv('HOME', home.dir);
+            vi.stubEnv('PATH', '');
+            const agentIds = pluginIds.map(pluginId => `${pluginId}/agent`);
+            const { clis } = await detectCliSnapshotOnDaemonPath({ requestedCliNames: agentIds, includeVersion: false });
+            expect(clis['acme.first/agent']).toMatchObject({ install: { available: true, mode: 'vendor_recipe' },
+                dependencies: [{ key: 'dep.acme.shared', installed: false }] });
+            expect(clis['acme.second/agent']).toMatchObject({ install: { available: false, mode: 'manual', guideUrl: 'https://example.invalid/install' },
+                dependencies: [{ key: 'acme.second/companion', installed: false }] });
+        } finally {
+            await fixture.lease.release();
+            await home.cleanup();
         }
     });
 });
