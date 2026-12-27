@@ -197,10 +197,11 @@ export async function deleteRetainedAccountSettingsUpgradeItem(
     if (!capture?.items.includes(item)) return false;
     const result = await getSyncSingleton().mutateAccountSettingsOnce({
         expectedSettingsScope: capture.scope,
-        expectedSettingsVersion: capture.version,
+        expectedSettingsVersion: null,
+        rebaseOnConflict: true,
         mutate: raw => {
             const matches = readRetainedSourceMembers(raw, item.kind).filter(member => ownRecord(member)?.id === item.id);
-            if (!matches.length) return { settings: { ...raw }, value: false };
+            if (!matches.length) return { settings: { ...raw }, value: undefined };
             const ids = new Set([item.id]);
             const settings = item.kind === 'profile'
                 ? removeConvertedProfileSources({ ...raw }, ids, false)
@@ -209,10 +210,10 @@ export async function deleteRetainedAccountSettingsUpgradeItem(
                 : item.kind === 'inference' ? Object.fromEntries(Object.entries(raw).filter(([key]) => key !== 'inferenceOpenAIKey'))
                 : item.kind === 'voice' ? { ...removeLegacyInlineVoiceCredentialV1(raw, item.id) }
                 : { ...raw, mcpServersSettingsV1: removeMcpSourceServers(ownRecord(raw.mcpServersSettingsV1)!, ids) };
-            return { settings, value: true };
+            return { settings, value: undefined };
         },
     });
-    if (result.status !== 'applied' || !result.value) return false;
+    if (result.status !== 'applied') return false;
     if (readRetainedAccountSettingsUpgradeCapture(scope) === capture) {
         publishRetainedAccountSettingsUpgradeItems(capture.scope, result.settingsVersion, capture.items.filter(entry => entry !== item));
     }

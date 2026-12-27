@@ -48,7 +48,8 @@ import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/se
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import releasedSettings from './releasedAccountSettings.v0.2.28.fixture.json';
 import releasedVoiceDefault from './releasedVoiceDefault.v0.2.28.fixture.json';
-import { readAccountSettingsUpgradeFailure, readRetainedAccountSettingsUpgradeItems } from './accountSettingsUpgradeOpening';
+import { readAccountSettingsUpgradeFailure, readRetainedAccountSettingsUpgradeCapture, readRetainedAccountSettingsUpgradeItems } from './accountSettingsUpgradeOpening';
+import { deleteRetainedAccountSettingsUpgradeItem } from './upgradeAccountSettings';
 
 import { readVoiceSpeechSettingsSnapshot } from '../../../../../cli/src/api/machine/voiceSpeechSettings';
 import { PLUGIN_MANIFEST as GOOGLE_VOICE } from '../../../../../../packages/plugins/google/src/manifest';
@@ -366,6 +367,69 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
         device = installLocalStorageMock();
         await openApp(account);
         expect(await read(account)).toEqual(first);
+    }, timeout);
+
+    it('deletes retained items after another device changes Settings', async () => {
+        const account = await createAccount(mode);
+        await writeVersions(account, releasedVersions(account));
+        await openApp(account);
+        const scope = { serverId: connection!.serverId, accountId: account.id };
+        const before = await read(account);
+        expectConverted(before);
+        const retained = readRetainedAccountSettingsUpgradeItems(scope);
+        const profile = retained.find(item => item.kind === 'profile' && item.id === 'broken-profile')!;
+        const mcp = retained.find(item => item.kind === 'mcp' && item.id === 'broken-mcp')!;
+        const hook = retained.find(item => item.kind === 'notification' && item.id === 'broken-hook')!;
+
+        const secondSignIn = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const secondCredentials = { ...account.credentials, token: secondSignIn };
+        const secondRequest = (path: string, init?: RequestInit) => {
+            const headers = new Headers(init?.headers);
+            headers.set('authorization', `Bearer ${secondSignIn}`);
+            return requestHome(new URL(path, homeUrl), { ...init, headers });
+        };
+        const writeFromSecondDevice = async (expectedVersion: number, raw: Json) => {
+            const { material, writePolicy } = await resolveAccountScopedStorageContext(secondCredentials, {
+                request: secondRequest, serverId: scope.serverId, usage: 'fresh-authority',
+            });
+            const content = material ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'account_settings', material, payload: raw, randomBytes: bytes, writePolicy,
+            }) } : { t: 'plain', v: raw };
+            const response = await secondRequest('/v2/account/settings', {
+                method: 'POST', body: JSON.stringify({ expectedVersion, content }),
+                headers: { 'content-type': 'application/json',
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+            });
+            expect(response.status).toBe(200);
+            expect(await response.json()).toMatchObject({ success: true, version: expectedVersion + 1 });
+        };
+        await writeFromSecondDevice(before.settingsVersion, { ...before.current, analyticsOptOut: false });
+        const foreignScope = { ...scope, accountId: (await db.account.create({ data: { encryptionMode: 'plain' } })).id };
+        await expect(deleteRetainedAccountSettingsUpgradeItem(foreignScope, profile)).resolves.toBe(false);
+
+        await expect(deleteRetainedAccountSettingsUpgradeItem(scope, profile)).resolves.toBe(true);
+        const afterProfile = await read(account);
+        expect(afterProfile.current).toMatchObject({ analyticsOptOut: false, profiles: [] });
+        expect(readRetainedAccountSettingsUpgradeCapture(scope)).toMatchObject({
+            items: retained.filter(item => item !== profile), version: afterProfile.settingsVersion,
+        });
+
+        await expect(deleteRetainedAccountSettingsUpgradeItem(scope, mcp)).resolves.toBe(true);
+        const afterMcp = await read(account);
+        expect(afterMcp.current).toMatchObject({
+            analyticsOptOut: false, profiles: [], mcpServersSettingsV1: { servers: [{ id: 'ruled-mcp' }], bindings: [unreadableRule] },
+        });
+        expect(afterMcp.rows).toEqual(before.rows);
+        expect(readRetainedAccountSettingsUpgradeCapture(scope)).toMatchObject({
+            items: retained.filter(item => item !== profile && item !== mcp), version: afterMcp.settingsVersion,
+        });
+
+        await writeFromSecondDevice(afterMcp.settingsVersion, { ...afterMcp.current, notificationChannelsV1: [] });
+        await expect(deleteRetainedAccountSettingsUpgradeItem(scope, hook)).resolves.toBe(true);
+        expect(readRetainedAccountSettingsUpgradeCapture(scope)).toMatchObject({
+            items: retained.filter(item => item !== profile && item !== mcp && item !== hook), version: afterMcp.settingsVersion + 1,
+        });
+        expect((await read(account)).settingsVersion).toBe(afterMcp.settingsVersion + 1);
     }, timeout);
 
     it('applies the settings of the Home while the conversion still runs', async () => {
