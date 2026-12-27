@@ -859,6 +859,57 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(readComposerText(screen.findByType(AgentInput))).toBe('Explain the next line');
     });
 
+    describe('Run controls during a Home outage', () => {
+        async function cutHome() {
+            const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            let online = false;
+            setRuntimeFetch(async (input, init) => {
+                if (!online && new URL(String(input)).origin === home.homes.home!.serverUrl) {
+                    throw new TypeError('Failed to fetch');
+                }
+                return home.fetch(input, init);
+            });
+            await act(async () => { await apiSocket.recheckHome(); });
+            await vi.waitFor(() => expect(getStorage().getState().endpointStatus).toBe('offline'));
+            return async () => {
+                online = true;
+                await act(async () => { await apiSocket.recheckHome(); });
+            };
+        }
+
+        it.each(['detached', 'attached'] as const)('leaves the %s Run draft after two offline presses and sends once on manual retry', async scope => {
+            const detached = scope === 'detached';
+            runState = detached ? liveRun({ turnInFlight: true }) : createRun({
+                intent: 'side_question', promoted: true, retentionPolicy: 'resumable',
+                status: 'succeeded', finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' },
+            });
+            if (!detached) publishMarker('succeeded');
+            await mount(detached ? { sessionId: null, workspace: { machineId: 'm1' } } : {});
+            await loaded();
+            const inputId = detached ? 'new-session-composer-input' : 'session-composer-input';
+            const sendId = detached ? 'new-session-composer-send' : 'session-composer-send';
+            const input = screen.findAllByTestId(inputId).find(node => typeof node.props.onChangeText === 'function')!;
+            const draft = 'Explain the next line';
+            await act(async () => input.props.onChangeText(draft));
+
+            const restoreHome = await cutHome();
+            const reason = 'settingsPlugins.targetSelection.unreachableThisHome';
+            const delivered = () => calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND).map(([, request]) => request);
+            for (let press = 1; press <= 2; press += 1) {
+                await screen.pressByTestIdAsync(sendId);
+                await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.map(([, message]) => message)).toEqual(Array(press).fill(reason)));
+                expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
+            }
+            await restoreHome();
+            expect(delivered()).toEqual([]);
+            expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
+            await screen.pressByTestIdAsync(sendId);
+            await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
+            expect(delivered()).toEqual([expect.objectContaining({ message: draft })]);
+        });
+    });
+
     it('steers a busy Run from the App through Action and the runtime', async () => {
         const { ExecutionRunHostBridge } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge');
         const { startExecutionRun } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/startExecutionRun');

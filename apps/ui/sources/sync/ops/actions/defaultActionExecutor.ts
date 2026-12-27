@@ -26,7 +26,7 @@ import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCr
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
-import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { readLocalServiceControlActionRequest, resolveLocalServiceDomainActionRpcBinding } from '@happier-dev/protocol/actions/specs/localServices';
@@ -8203,8 +8203,9 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       const prepared = prepareAuthoredInput();
       return prepared.ok ? await (confirmInFlow ? ordinary().executeConfirmed : ordinary().execute)(actionId, prepared.input, actionContext) : prepared;
     }
-    // The stored verdict may be older than the Home's return. A Send or an answer asks the Home before it is refused.
-    if ((actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1)
+    // The stored verdict may be older than the Home's return. Check again before refusing.
+    if ((actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
+      || actionId === EXECUTION_RUN_SEND_ACTION_ID_V1)
       && isHomeKnownUnreachable(serverId)) {
       await apiSocket.recheckHome();
       if (isHomeKnownUnreachable(serverId)) return { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
