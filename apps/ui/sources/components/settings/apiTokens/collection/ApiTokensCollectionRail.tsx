@@ -20,7 +20,7 @@ import { ApiTokenRow } from '../ApiTokenRow';
 import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
 import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from '../grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from '../useApiTokenOperations';
-import { useApiTokenSettingsClock } from '../useApiTokenSettingsClock';
+import { useApiTokenExpiryRefresh } from '../useApiTokenExpiryRefresh';
 import { useApiTokenSettingsControllerState } from '../useApiTokenSettingsControllerState';
 import { API_TOKENS_CONNECT_PATH, apiTokenRowHref, resolveSelectedApiTokenId } from './apiTokensCollection';
 import { useApiTokenSettingsScopeController } from './ApiTokenSettingsScope';
@@ -40,7 +40,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
     const selectedId = resolveSelectedApiTokenId(pathname);
     const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
     const profileNameOf = useApiTokenGrantProfileNames(state.tokens.map(token => token.grant));
-    const nowMs = useApiTokenSettingsClock(state.tokens, useHostActivelyViewed());
+    const nowMs = useApiTokenExpiryRefresh(state.tokens, useHostActivelyViewed(), controller);
     const operations = useApiTokenOperations(controller);
     const busy = state.phase === 'loading' || state.createPending || state.operation !== null;
 

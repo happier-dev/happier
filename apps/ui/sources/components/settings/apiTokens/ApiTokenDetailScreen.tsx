@@ -35,7 +35,7 @@ import { useEncryptedContentConsentWrite } from './encryptedContent/useEncrypted
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { useApiTokenSettingsClock } from './useApiTokenSettingsClock';
+import { useApiTokenExpiryRefresh } from './useApiTokenExpiryRefresh';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 
 type RouteParam = string | string[] | undefined;
@@ -98,19 +98,9 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     const token = props.token;
     const grant = token.grant;
     const active = useHostActivelyViewed();
-    const nowMs = useApiTokenSettingsClock([token], active);
+    const [pendingExpiry, setPendingExpiry] = React.useState<string | null>(null);
+    const nowMs = useApiTokenExpiryRefresh([token], active, controller, setPendingExpiry);
     const presentation = buildApiTokenRowPresentation({ token, nowMs });
-    const passedExpiry = presentation.status === 'expired' ? token.expiresAt : null;
-    // A row that was already expired when opened came from the initial list read.
-    const [checkedExpiry, setCheckedExpiry] = React.useState(passedExpiry);
-    React.useEffect(() => {
-        if (!active || passedExpiry === null || checkedExpiry === passedExpiry) return;
-        let disposed = false;
-        fireAndForget(controller.refreshAfterChange().finally(() => {
-            if (!disposed) setCheckedExpiry(passedExpiry);
-        }), { tag: 'ApiTokenDetail.expiry' });
-        return () => { disposed = true; };
-    }, [active, checkedExpiry, controller, passedExpiry]);
     const busy = state.operation !== null || state.createPending || state.accessEdit?.pending === true;
 
     const revoke = React.useCallback(async () => {
@@ -120,7 +110,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     }, [operations, router, token]);
 
     const connection = grant.oauth ?? null;
-    const expired = passedExpiry !== null && checkedExpiry === passedExpiry;
+    const expired = presentation.status === 'expired' && token.expiresAt !== pendingExpiry;
     const expiry = token.expiresAt === null ? null : formatInstant(token.expiresAt);
     const serverId = useActiveServerAccountScope()?.serverId ?? '';
     const home = resolveHomeSentenceLabel(serverId ? getServerProfileById(serverId) : null, serverId);

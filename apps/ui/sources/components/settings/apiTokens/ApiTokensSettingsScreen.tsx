@@ -34,7 +34,7 @@ import { API_TOKENS_CONNECT_PATH, apiTokenRowHref } from './collection/apiTokens
 import { ApiTokenSettingsScope, useOptionalApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
 import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from './grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from './useApiTokenOperations';
-import { useApiTokenSettingsClock } from './useApiTokenSettingsClock';
+import { useApiTokenExpiryRefresh } from './useApiTokenExpiryRefresh';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
@@ -164,7 +164,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     const showsTokenList = presentation === 'list' || presentation === 'listWithRetry';
     const showsEmptyState = presentation === 'empty' || presentation === 'emptyWithRetry';
     const showsRefreshRetry = presentation === 'listWithRetry' || presentation === 'emptyWithRetry';
-    const nowMs = useApiTokenSettingsClock(state.tokens, hostActivelyViewed && showsTokenList);
+    const nowMs = useApiTokenExpiryRefresh(state.tokens, hostActivelyViewed && showsTokenList, controller);
     const actionsPending = state.phase === 'loading'
         || state.isRefreshing
         || state.createPending

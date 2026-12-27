@@ -7,7 +7,7 @@ import { API_TOKEN_FULL_GRANT_V1, holdApiTokenGrantForProfileUpdateV1, materiali
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import {
@@ -18,7 +18,12 @@ import {
 
 const tokenId = vi.hoisted(() => '11111111-1111-4111-8111-111111111111');
 const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), setParams: vi.fn() }));
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+const host = vi.hoisted(() => ({ emitter: null as ReturnType<typeof import('@/dev/testkit/mocks/reactNative').createReactNativeAppStateEmitter> | null }));
+vi.mock('react-native', async () => {
+    const kit = await import('@/dev/testkit/mocks/reactNative');
+    host.emitter = kit.createReactNativeAppStateEmitter();
+    return kit.createReactNativeWebMock({ AppState: host.emitter.appState });
+});
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -32,15 +37,16 @@ afterEach(async () => {
 });
 
 async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = null,
-    { mode = 'plain', labelSource, editProfile, beforeMount }: Readonly<{
+    { mode = 'plain', labelSource, editProfile, beforeMount, onListRequest }: Readonly<{
         mode?: 'plain' | 'e2ee'; labelSource?: 'app' | 'person'; editProfile?: boolean;
+        onListRequest?: () => void | Promise<void>;
         beforeMount?: (harness: Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>) => void;
-    }> = {}) {
+    }> = {}, surface: 'detail' | 'rail' | 'page' | 'rail-and-detail' = 'detail') {
     const token = AccountApiTokenSummaryV1Schema.parse(apiTokenReadWireFixture({ tokenId, label: 'Claude',
         displayPrefix: 'hap_v1_11111111', createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt,
         hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
         ...(labelSource ? { labelSource } : {}) }));
-    const harness = await createApiTokenSettingsControllerHarness({ mode, rows: [token] });
+    const harness = await createApiTokenSettingsControllerHarness({ mode, rows: [token], onListRequest });
     const { getCurrentAuth, InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const credentials = getCurrentAuth()?.credentials;
     if (!credentials) throw new Error('The record fixture requires an authenticated Account');
@@ -93,6 +99,8 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
     }
     const { ApiTokenSettingsScope } = await import('../collection/ApiTokenSettingsScope');
     const { ApiTokenDetailScreen } = await import('../ApiTokenDetailScreen');
+    const { ApiTokensCollectionRail } = await import('../collection/ApiTokensCollectionRail');
+    const { ApiTokensSettingsScreen } = await import('../ApiTokensSettingsScreen');
     await harness.controller.refresh();
     const { tokens, listError } = harness.controller.getState();
     if (!tokens.some(row => row.tokenId === tokenId)) throw new Error(`The Home fixture did not open the record (${listError})`);
@@ -100,7 +108,9 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
     return renderScreen(
         <InjectedAuthProvider credentials={credentials}>
             <ApiTokenSettingsScope controller={harness.controller} readOnMount={false}>
-                <ApiTokenDetailScreen />
+                {(surface === 'rail' || surface === 'rail-and-detail') && <ApiTokensCollectionRail />}
+                {(surface === 'detail' || surface === 'rail-and-detail') && <ApiTokenDetailScreen />}
+                {surface === 'page' && <ApiTokensSettingsScreen />}
             </ApiTokenSettingsScope>
         </InjectedAuthProvider>,
     );
@@ -160,35 +170,71 @@ describe('a key’s record', () => {
         expect(screen.getTextContent()).not.toContain('apiTokenRecord.howValue');
     });
 
-    it('keeps Manage open and reconciles a renewal once when the loaded expiry passes', async () => {
+    it.each([
+        ['detail', 'viewed'], ['rail', 'viewed'], ['page', 'viewed'], ['rail-and-detail', 'viewed'],
+        ['detail', 'backgrounded'], ['rail', 'backgrounded'], ['page', 'backgrounded'], ['rail-and-detail', 'backgrounded'],
+    ] as const)('reconciles an expiry on the %s when %s and Home already renewed it', async (surface, viewing) => {
         const expires = Date.now() + 60_000;
+        const renewedExpiry = new Date(expires + 36 * 3_600_000).toISOString();
+        let listReads = 0;
+        const refreshReply = createDeferred<void>();
         let home!: Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>;
         const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth }, new Date(expires).toISOString(), {
+            onListRequest: () => { if (++listReads === 2) return refreshReply.promise; },
             beforeMount: harness => {
                 home = harness;
                 vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
             },
-        });
+        }, surface);
         try {
+            const status = () => screen.findHostByTestId(`settings-api-tokens-status:${tokenId}`)?.props.accessibilityLabel;
+            if (surface !== 'detail') expect(status()).toBe('settingsApiTokens.status.expiresInMinutes(count=1)');
             const row = home.readRow(tokenId);
             if (!row) throw new Error('The Home fixture did not store the connection');
-            home.putRow({ ...row, expiresAt: new Date(expires + 86_400_000).toISOString() });
+            if (viewing === 'backgrounded') {
+                await React.act(async () => { host.emitter!.emit('background'); });
+            }
+            home.putRow({ ...row, expiresAt: renewedExpiry });
             await React.act(async () => { await vi.advanceTimersByTimeAsync(60_005); });
-            vi.useRealTimers();
-            await vi.waitFor(() => expect(home.controller.getState().tokens[0]?.expiresAt)
-                .toBe(new Date(expires + 86_400_000).toISOString()));
+            const reads = () => home.requests.filter(request => request.path === '/v1/auth/api-tokens/list');
+            if (viewing === 'backgrounded') {
+                expect(reads()).toHaveLength(1);
+                await React.act(async () => { host.emitter!.emit('active'); });
+            }
             expect(screen.findByTestId('settings-api-token-detail-expired')).toBeNull();
             expect(screen.findByTestId('settings-api-token-detail-reconnect')).toBeNull();
-            expect(home.requests.filter(request => request.path === '/v1/auth/api-tokens/list')).toHaveLength(2);
+            await vi.waitFor(() => expect(reads()).toHaveLength(2));
+            refreshReply.resolve();
+            vi.useRealTimers();
+            await vi.waitFor(() => expect(home.controller.getState().tokens[0]?.expiresAt)
+                .toBe(renewedExpiry));
+            if (surface !== 'detail') expect(status()).toBe('settingsApiTokens.status.expiresInDays(count=1)');
+            expect(screen.findByTestId('settings-api-token-detail-expired')).toBeNull();
+            expect(screen.findByTestId('settings-api-token-detail-reconnect')).toBeNull();
+            if (surface === 'detail' || surface === 'rail-and-detail') {
+                expect(screen.getTextContent()).toContain(new Date(renewedExpiry).toLocaleDateString(undefined, {
+                    day: 'numeric', month: 'short', year: 'numeric',
+                }));
+            }
+            if (surface === 'rail-and-detail') expect([2, 3]).toContain(reads().length);
+            else expect(reads()).toHaveLength(2);
         } finally {
+            refreshReply.resolve();
             vi.useRealTimers();
             await screen.unmount();
+            host.emitter!.emit('active');
         }
     });
 
     it('sends an expired connection back to Connect, and offers an expired key no reconnection', async () => {
         const expired = '2026-10-01T00:00:00.000Z';
-        const connection = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth }, expired);
+        let home!: Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>;
+        const connection = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth }, expired, {
+            beforeMount: harness => { home = harness; },
+        }, 'rail-and-detail');
+        expect(connection.findHostByTestId(`settings-api-tokens-status:${tokenId}`)?.props.accessibilityLabel)
+            .toBe('settingsApiTokens.status.expired');
+        expect(home.requests.filter(request => request.path === '/v1/auth/api-tokens/list')).toHaveLength(1);
         await connection.pressByTestIdAsync('settings-api-token-detail-reconnect');
         expect(router.push).toHaveBeenCalledWith('/settings/account/api-tokens/connect');
         await connection.unmount();
