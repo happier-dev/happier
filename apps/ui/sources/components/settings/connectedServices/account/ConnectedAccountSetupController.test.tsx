@@ -4832,8 +4832,16 @@ describe('ConnectedAccountSetupController real ownership', () => {
             if (request.pathname === '/v4/connect/qualified/group' && init?.method === 'PATCH') {
                 const mutation = QualifiedConnectedAccountGroupPatchV4Schema.parse(JSON.parse(String(init.body)));
                 expect(mutation.expectedGeneration).toBe(group.generation);
-                group = { ...group, generation: group.generation + 1, policy: mutation.policy ?? group.policy,
-                    displayName: mutation.displayName === undefined ? group.displayName : mutation.displayName };
+                group = {
+                    ...group,
+                    generation: group.generation + 1,
+                    policy: {
+                        ...group.policy,
+                        ...mutation.policy,
+                        switchOn: { ...group.policy.switchOn, ...mutation.policy?.switchOn },
+                    },
+                    displayName: mutation.displayName === undefined ? group.displayName : mutation.displayName,
+                };
                 return Response.json({ group });
             }
             if (request.pathname === '/v4/connect/qualified/group/active-account' && init?.method === 'POST') {

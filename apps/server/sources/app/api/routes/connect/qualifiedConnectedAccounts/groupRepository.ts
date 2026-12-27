@@ -1034,17 +1034,16 @@ export async function patchQualifiedConnectedAccountGroup(
                 runtimeStateRevision: current.runtimeStateRevision,
             };
         }
-        const nextPolicyJson = patch.policy === undefined
-            ? null
-            : encodeStoredState(
-                ConnectedServiceAuthGroupPolicyV2Schema,
-                {
-                    // Feature-masked readers omit the reset opt-in; an unrelated
-                    // policy edit must preserve that saved choice.
-                    ...parseConnectedServiceAuthGroupPolicy(JSON.parse(current.policyJson)),
-                    ...patch.policy,
-                },
-            );
+        let nextPolicyJson: string | null = null;
+        if (patch.policy !== undefined) {
+            // Merge with stored policy so fields hidden from readers by feature settings survive edits.
+            const currentPolicy = parseConnectedServiceAuthGroupPolicy(JSON.parse(current.policyJson));
+            nextPolicyJson = encodeStoredState(ConnectedServiceAuthGroupPolicyV2Schema, {
+                ...currentPolicy,
+                ...patch.policy,
+                switchOn: { ...currentPolicy.switchOn, ...patch.policy.switchOn },
+            });
+        }
         const active = readGroupActiveSelection(current);
         const nextActive = params.activeConnectedAccountId === undefined ? active
             : params.activeConnectedAccountId === null ? null : { connectedAccountId: params.activeConnectedAccountId };

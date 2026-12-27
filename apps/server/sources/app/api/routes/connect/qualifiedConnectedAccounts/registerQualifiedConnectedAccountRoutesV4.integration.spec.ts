@@ -1034,6 +1034,85 @@ describe("qualified Connected Account V4 route family (integration)", () => {
         });
     });
 
+    it.each(['the V4 route', 'the Pool Action'] as const)('preserves omitted pool settings through %s', async (entryPoint) => {
+        const account = await db.account.create({ data: { publicKey: 'sparse-pool-' + entryPoint }, select: { id: true } });
+        const headers = { 'x-test-user-id': account.id };
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async (app) => {
+            const created = await app.inject({
+                method: 'POST', url: '/v4/connect/qualified/groups', headers,
+                payload: { service, group: { groupId: 'sparse-policy', policy: {
+                    strategy: 'priority',
+                    switchOn: { usageLimit: false, authExpired: true, accountChanged: false, refreshFailure: true },
+                } } },
+            });
+            expect(created.statusCode, created.body).toBe(200);
+            const original = QualifiedConnectedAccountGroupResponseV4Schema.parse(created.json()).group;
+            expect(original.policy.autoSwitch).toBe(true);
+            const groupUrl = '/v4/connect/qualified/group?group=' + encodeURIComponent(
+                encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, original.ref),
+            );
+            const read = async () => {
+                const reply = await app.inject({ method: 'GET', url: groupUrl, headers });
+                expect(reply.statusCode, reply.body).toBe(200);
+                return QualifiedConnectedAccountGroupResponseV4Schema.parse(reply.json()).group;
+            };
+            const unexpected = async (): Promise<never> => { throw new Error('Unexpected Pool Action host boundary'); };
+            const executor = createPoolActionExecutor({
+                assertCurrent() {},
+                async request(request) {
+                    const reply = await app.inject({
+                        method: request.method, url: request.path,
+                        headers: { ...headers, 'content-type': 'application/json' },
+                        payload: JSON.stringify(request.body),
+                    });
+                    if (reply.statusCode !== 200) {
+                        throw Object.assign(new Error('Pool request refused'), { code: reply.json().error });
+                    }
+                    return reply.json();
+                },
+                mutatePurposeBindings: unexpected,
+                resolveAgent: unexpected,
+                resetQuota: unexpected,
+            });
+            const patch = async (group: QualifiedConnectedAccountGroupV4, policy: unknown) => {
+                const input = {
+                    service, groupId: group.ref.groupId, policy,
+                    expectedGeneration: group.generation, expectedIncarnation: group.incarnation,
+                };
+                if (entryPoint === 'the Pool Action') {
+                    const result = await executor.execute('connectedServices.pools.patch', input,
+                        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+                    return result.ok ? result.result : { error: result.errorCode };
+                }
+                const reply = await app.inject({ method: 'PATCH', url: '/v4/connect/qualified/group', headers, payload: input });
+                if (reply.statusCode !== 200) {
+                    expect(reply.statusCode, reply.body).toBe(400);
+                    return { error: reply.json().error };
+                }
+                return QualifiedConnectedAccountGroupResponseV4Schema.parse(reply.json());
+            };
+
+            const updatedCooldown = await patch(original, { cooldownMs: 45_000 });
+            const afterCooldown = await read();
+            const cooldownPolicy = { ...original.policy, cooldownMs: 45_000 };
+            expect.soft(updatedCooldown).toEqual({ group: afterCooldown });
+            expect.soft(afterCooldown.policy).toEqual(cooldownPolicy);
+
+            const updatedFlag = await patch(afterCooldown, { switchOn: { authExpired: false } });
+            const afterFlag = await read();
+            expect.soft(updatedFlag).toEqual({ group: afterFlag });
+            expect.soft(afterFlag.policy).toEqual({
+                ...cooldownPolicy,
+                switchOn: { ...cooldownPolicy.switchOn, authExpired: false },
+            });
+
+            const error = entryPoint === 'the Pool Action' ? 'invalid_parameters' : 'invalid-params';
+            expect(await patch(afterFlag, { cooldownMs: '' })).toEqual({ error });
+            expect(await patch(afterFlag, { switchOn: { authExpired: 'false' } })).toEqual({ error });
+            expect(await read()).toEqual(afterFlag);
+        });
+    });
+
     it('reads selected pool details through the Account Action and keeps another Account outside that pool', async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',

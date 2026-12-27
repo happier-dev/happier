@@ -1163,9 +1163,7 @@ describe('QualifiedPoolDetailView', () => {
         for (const key of ['usageLimit', 'authExpired', 'accountChanged', 'refreshFailure'] as const) {
             const current = createGroup().policy.switchOn[key];
             await pressRow(screen, `connected-services-pool-detail:switch-on:${key}`);
-            expect(patch.mock.calls.at(-1)?.[0]).toMatchObject({
-                policy: { switchOn: { ...createGroup().policy.switchOn, [key]: !current } },
-            });
+            expect(patch.mock.calls.at(-1)?.[0].policy).toEqual({ switchOn: { [key]: !current } });
         }
 
         await act(async () => { itemProps(screen, 'connected-services-pool-detail:stale-probe-after').onCommit('10'); });

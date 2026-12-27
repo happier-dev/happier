@@ -200,14 +200,14 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
         });
         expect(executedActions).toEqual(['connectedServices.pools.patch', 'connectedServices.pools.switchNow', 'connectedServices.pools.get']);
 
-        expect(network.requests[0]).toEqual(buildQualifiedConnectedAccountGroupMutationRequestV4('patch', {
+        expect(network.requests[0]).toEqual({ method: 'PATCH', path: '/v4/connect/qualified/group', body: {
             service,
             groupId: 'team',
-            policy: { ...policy, autoSwitch: true },
+            policy: { autoSwitch: true },
             expectedGeneration: 4,
             expectedIncarnation: 'qualified-group-row-team',
             expectedRuntimeStateRevision: 7,
-        }));
+        } });
         expect(network.requests[1]).toEqual({ method: 'POST', path: '/v4/connect/qualified/group/active-account', body: {
             group: { service, groupId: 'team' },
             connectedAccountId: 'account-a',

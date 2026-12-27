@@ -64,7 +64,7 @@ import {
     isConnectedServiceQuotaCreditMeter,
     resolveConnectedServiceQuotaMeterLimitIdentity,
 } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
-import type { ConnectedServiceAuthGroupPolicyV2, ConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import type { ConnectedServiceAuthGroupPolicyPatchV2, ConnectedServiceAuthGroupPolicyV2, ConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { QualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 
@@ -461,7 +461,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         },
     };
 
-    const patchPolicy = React.useCallback(async (policy: Partial<ConnectedServiceAuthGroupPolicyV2>) => {
+    const patchPolicy = React.useCallback(async (policy: ConnectedServiceAuthGroupPolicyPatchV2) => {
         if (!fallbackControlsEnabled) return;
         await mutations.patch({ group, policy });
     }, [fallbackControlsEnabled, group, mutations]);
@@ -1096,7 +1096,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                                             accessibilityLabel={resolveSwitchOnLabel(key)}
                                             disabled={!fallbackControlsEnabled}
                                             style={styles.check}
-                                            onPress={() => { void patchPolicy({ switchOn: { ...group.policy.switchOn, [key]: !checked } }); }}
+                                            onPress={() => { void patchPolicy({ switchOn: { [key]: !checked } }); }}
                                         >
                                             <Icon
                                                 name={checked ? 'check-square' : 'square'}

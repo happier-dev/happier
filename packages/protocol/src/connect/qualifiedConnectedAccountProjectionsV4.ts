@@ -17,6 +17,7 @@ import { SealedProviderAccountUsageRecoveryCreditDetailsV1Schema } from './provi
 import {
   ConnectedServiceAuthGroupIdSchema,
   ConnectedServiceAuthGroupMemberStateV1Schema,
+  ConnectedServiceAuthGroupPolicyPatchV2Schema,
   ConnectedServiceAuthGroupPolicyV2Schema,
   ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema,
   ConnectedServiceAuthGroupStateV1Schema,
@@ -382,7 +383,7 @@ export const QualifiedConnectedAccountGroupPatchV4Schema = lazyZodSchema(() => z
     z.optional(QualifiedConnectedAccountGroupIncarnationV4Schema),
   displayName: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(512)))),
   state: zMini.optional(QualifiedConnectedAccountGroupStateV4Schema._zod.def.innerType),
-  policy: zMini.optional(ConnectedServiceAuthGroupPolicyV2Schema),
+  policy: zMini.optional(ConnectedServiceAuthGroupPolicyPatchV2Schema),
   expectedRuntimeStateRevision: zMini.optional(ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema),
   overrideRuntimeCooldown: z.optional(z.boolean()),
 }));

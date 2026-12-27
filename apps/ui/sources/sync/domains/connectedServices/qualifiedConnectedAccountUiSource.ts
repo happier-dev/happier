@@ -1,5 +1,5 @@
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID, type BuiltInLegacyConnectedAccountOperation } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
-import { ConnectedServiceAuthGroupPolicyV2Schema, type ConnectedServiceAuthGroupMemberStateV1, type ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { type ConnectedServiceAuthGroupMemberStateV1, type ConnectedServiceAuthGroupPolicyPatchV2, type ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_POOL_MEMBER_PRIORITY_STEP, type ConnectedServiceConfigurationActionIdV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { QualifiedConnectedAccountGroupResponseV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountGroupMemberSelectorV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -149,19 +149,6 @@ export function fromQualifiedGroup(
     };
 }
 
-function mergePolicy(
-    current: ConnectedServiceAuthGroupPolicyV2,
-    patch: Partial<ConnectedServiceAuthGroupPolicyV2>,
-): ConnectedServiceAuthGroupPolicyV2 {
-    return ConnectedServiceAuthGroupPolicyV2Schema.parse({
-        ...current,
-        ...patch,
-        ...(patch.switchOn
-            ? { switchOn: { ...current.switchOn, ...patch.switchOn } }
-            : {}),
-    });
-}
-
 function readV4Revision(
     group: QualifiedConnectedAccountUiGroup,
 ): QualifiedConnectedAccountUiGroupRevision {
@@ -208,7 +195,7 @@ export type QualifiedConnectedAccountGroupsClient = Readonly<{
     patch(params: Readonly<{
         group: QualifiedConnectedAccountUiGroup;
         displayName?: string | null;
-        policy?: Partial<ConnectedServiceAuthGroupPolicyV2>;
+        policy?: ConnectedServiceAuthGroupPolicyPatchV2;
     }>): Promise<QualifiedConnectedAccountUiGroup>;
     addMember(params: Readonly<{ group: QualifiedConnectedAccountUiGroup }> & QualifiedConnectedAccountUiPoolMemberAdd): Promise<QualifiedConnectedAccountUiGroup>;
     patchMember(params: Readonly<{
@@ -296,9 +283,6 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
         },
         async patch(input) {
             assertGroup(input.group);
-            const policy = input.policy
-                ? mergePolicy(input.group.policy, input.policy)
-                : undefined;
             const revision = readV4Revision(input.group);
             return normalizeExpected(await mutateGroup('connectedServices.pools.patch',
                 {
@@ -307,7 +291,7 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
                     ...(input.displayName !== undefined
                         ? { displayName: input.displayName }
                         : {}),
-                    ...(policy ? { policy } : {}),
+                    ...(input.policy !== undefined ? { policy: input.policy } : {}),
                     expectedGeneration: revision.generation,
                     expectedIncarnation: revision.incarnation,
                     expectedRuntimeStateRevision:
