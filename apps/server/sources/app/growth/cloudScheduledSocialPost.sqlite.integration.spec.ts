@@ -26,7 +26,8 @@ it('cannot reactivate a failed Cloud post after its site moves to a Machine', as
     expect(await store.putAuthoringScheduledSocialPost(value, 2)).toMatchObject({ ok: true, revision: 3 });
     expect(await store.putScheduledSocialPost(failed, 3)).toMatchObject({ ok: true, revision: 4 });
 
-    const request = { siteId, revision: 1, destination: { kind: 'machine', machineId: 'target' } } as const;
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    const request = { siteId, revision: 1, destination: { kind: 'machine', machineId: machine.id } } as const;
     expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 2,
         placement: { kind: 'moving' } });
     expect(await store.moveSitePlacement({ ...request, transfer: { kind: 'machine', revision: 2 } }))
@@ -81,8 +82,9 @@ it('keeps one sealed Account row with immutable site and Team scope and CAS rece
         .toMatchObject({ ok: true, revision: 2 });
     expect(await store.putScheduledSocialPost({ ...value, automationId: 'automation-2' }, 1))
         .toEqual({ ok: false, error: 'plugin_collection_conflict' });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
     expect(await store.moveSitePlacement({ siteId, revision: 1,
-        destination: { kind: 'machine', machineId: 'destination' } }))
+        destination: { kind: 'machine', machineId: machine.id } }))
         .toEqual({ ok: false, error: 'scheduled_posts_pending' });
     const settled = { ...value, automationId: 'automation-1',
         outcome: { status: 'failed', code: 'verified_unsent', posts: [], failedIndex: 0 } };
@@ -90,10 +92,10 @@ it('keeps one sealed Account row with immutable site and Team scope and CAS rece
     expect(await store.putScheduledSocialPost({ ...teamPost, outcome: settled.outcome }, 1))
         .toMatchObject({ ok: true, revision: 2 });
     expect(await store.moveSitePlacement({ siteId, revision: 1,
-        destination: { kind: 'machine', machineId: 'destination' } })).toMatchObject({ ok: true,
+        destination: { kind: 'machine', machineId: machine.id } })).toMatchObject({ ok: true,
             placement: { kind: 'moving' } });
     expect(await store.moveSitePlacement({ siteId, revision: 1,
-        destination: { kind: 'machine', machineId: 'destination' },
+        destination: { kind: 'machine', machineId: machine.id },
         transfer: { kind: 'machine', revision: 2 } })).toMatchObject({ ok: true,
             placement: { kind: 'machine' } });
     expect(await store.readScheduledSocialPost(postId)).toMatchObject({ revision: 3, value: settled });

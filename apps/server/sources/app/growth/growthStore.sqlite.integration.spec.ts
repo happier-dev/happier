@@ -244,7 +244,8 @@ it('cuts over only after an idempotent import at the current placement revision'
     const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(owner.id);
     const siteId = randomUUID();
-    const machine = { kind: 'machine', machineId: 'original' } as const;
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
     const cloud = { kind: 'cloud' } as const;
     expect(await store.createPlacement(siteId, machine)).toMatchObject({ ok: true, revision: 1 });
     expect(await store.beginMove(siteId, 0, cloud)).toMatchObject({ ok: false, error: 'placement_conflict' });
@@ -266,7 +267,8 @@ it('upserts observations only for the current Cloud placement and pages site his
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(owner.id);
     const siteId = randomUUID();
-    await store.createPlacement(siteId, { kind: 'machine', machineId: 'original' });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(siteId, { kind: 'machine', machineId: machine.id });
     const first = { kind: 'gscDay', id: '2026-11-01', value: { clicks: 4 } } as const;
     const second = { kind: 'gscDay', id: '2026-11-02', value: { clicks: 6 } } as const;
     expect(await store.writeSiteRows(siteId, 1, [first])).toEqual({ ok: false, error: 'placement_conflict' });
@@ -286,7 +288,8 @@ it('resumes a Cloud export with the same move revision after the Machine import 
     const store = createHostedGrowthStore(owner.id);
     const siteId = randomUUID();
     const cloud = { kind: 'cloud' } as const;
-    const machine = { kind: 'machine', machineId: 'target' } as const;
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
     await store.createPlacement(siteId, cloud);
     const history = { kind: 'finding', id: 'audit-1', value: { code: 'missing_title' } } as const;
     await store.writeSiteRows(siteId, 1, [history]);
@@ -319,7 +322,8 @@ it('retains Cloud history until Machine import is acknowledged, then erases only
     const store = createHostedGrowthStore(owner.id);
     const siteId = randomUUID();
     const otherSiteId = randomUUID();
-    const machine = { kind: 'machine', machineId: 'target' } as const;
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
     const row = { kind: 'gscDay', id: '2026-12-01', value: { clicks: 4 } } as const;
     await store.createPlacement(siteId, { kind: 'cloud' });
     await store.createPlacement(otherSiteId, { kind: 'cloud' });
@@ -347,9 +351,10 @@ it('imports a moved site in retryable pages before Cloud cutover', async () => {
     const siteId = randomUUID();
     await store.createPlacement(siteId, { kind: 'cloud' });
     await store.writeSiteRows(siteId, 1, [{ kind: 'finding', id: 'stale', value: { title: 'old Cloud copy' } }]);
-    await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    await store.beginMove(siteId, 1, { kind: 'machine', machineId: machine.id });
     await store.moveSitePlacement({ siteId, revision: 1,
-        destination: { kind: 'machine', machineId: 'source' },
+        destination: { kind: 'machine', machineId: machine.id },
         transfer: { kind: 'machine', revision: 2 } });
 
     const moving = await store.beginMove(siteId, 3, { kind: 'cloud' });
@@ -390,12 +395,13 @@ it.each(['queued', 'running'] as const)('keeps Cloud history in place while a ho
         scheduledAt: dueAt, dueAt,
     } });
 
-    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' }))
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: 'test' } });
+    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: machine.id }))
         .toMatchObject({ ok: false, error: 'growth_site_busy' });
     expect(await store.readPlacement(siteId)).toMatchObject({ revision: 1, placement: { kind: 'cloud' } });
 
     await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded' } });
-    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' }))
+    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: machine.id }))
         .toMatchObject({ ok: true, revision: 2, placement: { kind: 'moving' } });
 });
 
@@ -405,7 +411,8 @@ it('resumes scheduled Search Console sync from the last final day moved from a M
     const siteId = randomUUID();
     const property = 'https://example.test/';
     const store = createHostedGrowthStore(owner.id);
-    await store.createPlacement(siteId, { kind: 'machine', machineId: 'source' });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(siteId, { kind: 'machine', machineId: machine.id });
     await expect(store.beginMove(siteId, 1, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 2 });
     const day = (property: string, date: string) => ({
         kind: 'seoHistory' as const, id: seoHistoryRowId('search_daily', siteId, 'gsc', property, date),

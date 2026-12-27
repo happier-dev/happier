@@ -528,7 +528,8 @@ describe('admitted deployment settlement', () => {
                         expect(JSON.parse(Buffer.from(body).toString('utf8')).urlList).toEqual([baseUrl]);
                         expect(requested.filter(path => path === keyFile)).toHaveLength(2);
                     });
-                    const destination = { kind: 'machine' as const, machineId: f.machineId };
+                    const placementMachine = await db.machine.create({ data: { id: randomUUID(), accountId: f.requester.id, metadata: 'test' } });
+                    const destination = { kind: 'machine' as const, machineId: placementMachine.id };
                     await expect(store.beginMove(siteId, 1, destination)).resolves.toMatchObject({ ok: true, revision: 2 });
                     await expect(store.moveSitePlacement({ siteId, revision: 1, destination,
                         transfer: { kind: 'machine', revision: 2 } })).resolves.toMatchObject({ ok: true, placement: destination });

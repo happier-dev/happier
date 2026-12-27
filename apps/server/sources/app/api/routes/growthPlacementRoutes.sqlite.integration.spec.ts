@@ -6,7 +6,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { encodeBase64 } from 'privacy-kit';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -90,7 +90,8 @@ it('atomically replaces Bing observations for only the caller’s settled Cloud 
     const siteId = randomUUID();
     await store.createPlacement(siteId, { kind: 'cloud' });
     const machineSite = randomUUID();
-    await store.createPlacement(machineSite, { kind: 'machine', machineId: 'old-history-machine' });
+    const oldHistoryMachine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(machineSite, { kind: 'machine', machineId: oldHistoryMachine.id });
     const metrics = { clicks: 4, impressions: 12, ctr: null, position: null };
     const date = '2026-12-24';
     const dimension = { dimension: 'query', key: 'initial', windowStart: date, windowEnd: date, incomplete: true, ...metrics };
@@ -129,7 +130,7 @@ it('atomically replaces Bing observations for only the caller’s settled Cloud 
         expect(deleted).toBe(true);
     } finally { stop(); }
     expect(await rows()).toEqual(prior);
-    const moving = await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'old-history-machine' });
+    const moving = await store.beginMove(siteId, 1, { kind: 'machine', machineId: oldHistoryMachine.id });
     expect(moving).toMatchObject({ ok: true, placement: { kind: 'moving' } });
     if (!moving.ok) throw new Error('Expected moving placement');
     expect((await post({ ...payload, revision: moving.revision })).statusCode).toBe(409);
@@ -447,10 +448,11 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         expect(await sync(siteId, owner.id)).toEqual({ state: 'failed', errorCode: 'binding_not_found' });
         expect((await read(token)).json().rows).toEqual(retainedDays);
         expect(provider).toHaveBeenCalledTimes(callsBeforeExhaustion);
-        const machineId = randomUUID();
-        await store.createPlacement(machineId, { kind: 'machine', machineId: 'machine-1' });
-        expect(await sync(machineId, owner.id)).toBeNull();
-        const moving = await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'machine-1' });
+        const machineSiteId = randomUUID();
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+        await store.createPlacement(machineSiteId, { kind: 'machine', machineId: machine.id });
+        expect(await sync(machineSiteId, owner.id)).toBeNull();
+        const moving = await store.beginMove(siteId, 1, { kind: 'machine', machineId: machine.id });
         expect(moving).toMatchObject({ ok: true, placement: { kind: 'moving', from: { kind: 'cloud' } } });
         expect((await read(token)).json().rows).toEqual(expect.arrayContaining([
             expect.objectContaining({ kind: 'gscDay', value: expect.objectContaining({ clicks: 4 }) }),
@@ -839,6 +841,93 @@ it('ends an issued media capability when its scheduled occurrence settles', asyn
     await service.revokeOccurrenceMediaDeliveryGrants(occurrence.signal);
 });
 
+it('refuses to create a site on a revoked or replaced Machine before recording placement', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const headers = { authorization: `Bearer ${token}` };
+    const replacement = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    const store = createHostedGrowthStore(owner.id);
+    for (const retirement of [{ revokedAt: new Date() }, { replacedByMachineId: replacement.id }]) {
+        const siteId = randomUUID();
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test', ...retirement } });
+        const response = await app.inject({ method: 'POST', url: `/v1/growth/sites/${siteId}/placement/create`, headers,
+            payload: { destination: { kind: 'machine', machineId: machine.id } } });
+        expect(response.statusCode).toBe(404);
+        expect(response.json()).toEqual({ ok: false, error: 'machine_not_found' });
+        expect(await store.readPlacement(siteId)).toBeNull();
+    }
+});
+
+it('refuses an SEO move to a retired saved Machine before import and keeps the Cloud crawl eligible', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const headers = { authorization: `Bearer ${token}` };
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    const store = createHostedGrowthStore(owner.id);
+    const collection = createInMemoryAccountCollection({ definition: sites, pluginId: seo.manifest.id }).collection;
+    const daemonAction = vi.fn(async () => { throw new Error('Unexpected Machine history import'); });
+    const postMove = (siteId: string, revision: number, destination: { kind: 'machine'; machineId: string }) =>
+        app.inject({ method: 'POST', url: `/v1/growth/sites/${siteId}/placement`, headers,
+            payload: { revision, destination } });
+    const [accountRuntime, bingRuntime] = await Promise.all([
+        import('../../../../../../packages/plugins/seo/src/accountRuntime'),
+        import('../../../../../../packages/plugins/seo/src/bing'),
+    ]);
+    const seoHost = await createPluginTestkit({ manifest: seo.manifest,
+        module: { activate: seo.activate, activateAccount(api, target) {
+            const bing = bingRuntime.bingAccount.declaration.authentication.account;
+            if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return bingRuntime.activate(api);
+            return accountRuntime.activateAccount(api, target);
+        } },
+        resolveCurrentPluginMaterializationRef: () => null, services: {
+            storage: { account: { collection: () => collection } },
+            growthPlacement: {
+                read: store.readPlacement,
+                async move(siteId: string, revision: number, destination: { kind: 'machine'; machineId: string }) {
+                    const response = await postMove(siteId, revision, destination);
+                    if (response.statusCode === 404) throw new PluginError({ code: response.json().error });
+                    return response.json();
+                },
+            },
+            actions: { execute: daemonAction },
+        } as unknown as PluginInvocationContext['services'] });
+    const invoke = { surface: 'ui' as const, requesterAccount: { accountId: owner.id } };
+    const baseUrl = 'https://example.com';
+    const saved = await seoHost.invokeAction(seo.SEO_ACTION_IDS.siteSave, {
+        displayName: 'Growth site', baseUrl, homeMachineId: machine.id,
+        serverId: 'test-home', workspaceTarget: { directory: '/site', machineId: machine.id },
+    }, invoke) as { site: { id: string } };
+    const siteId = saved.site.id;
+    const cloud = { kind: 'cloud' } as const;
+    expect(await store.createPlacement(siteId, cloud)).toEqual({ ok: true, revision: 1, placement: cloud });
+
+    const automationId = randomUUID();
+    const cloudGrowth = { siteId, jobKind: 'seo_crawl', baseUrl, maxPages: 2 };
+    const schedule = await app.inject({ method: 'POST', url: '/v3/automations', headers,
+        payload: { automationId, name: 'Cloud crawl', enabled: true, assignments: [], cloudGrowth,
+            triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'once', scheduledAt: Date.parse('2100-01-01T00:00:00Z') } } }],
+            executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+                target: { kind: 'contributedAction', action: { pluginId: seo.manifest.id, localId: seo.SEO_ACTION_IDS.crawlRun } },
+                template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'literal', value: { siteId } },
+                    display: { name: 'Crawl a site', description: null } } },
+            },
+        } });
+    expect(schedule.statusCode, schedule.body).toBeLessThan(300);
+
+    await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
+    const destination = { kind: 'machine', machineId: machine.id } as const;
+    await expect(seoHost.invokeAction(seo.SEO_ACTION_IDS.siteMove, { siteId, destination }, invoke))
+        .rejects.toMatchObject({ code: 'machine_not_found' });
+    expect(daemonAction).not.toHaveBeenCalled();
+    expect(await store.readPlacement(siteId)).toEqual({ revision: 1, placement: cloud });
+    const crawl = await app.inject({ method: 'POST', url: `/v1/growth/sites/${siteId}/seo-crawl`,
+        headers: { ...headers, 'idempotency-key': randomUUID() }, payload: { automationId, baseUrl, maxPages: 2 } });
+    expect(crawl.statusCode, crawl.body).toBe(202);
+    expect(await db.automationRun.findUnique({ where: { id: crawl.json().runId } }))
+        .toMatchObject({ accountId: owner.id, cloudSiteId: siteId, state: 'queued' });
+});
+
 it('authenticates and completes revision-bound moves in both directions for the site owner', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -931,6 +1020,10 @@ it('authenticates and completes revision-bound moves in both directions for the 
     });
     expect(await store.readScheduledSocialPost(otherPending.id)).toMatchObject({ value: otherPending });
     expect((await post({ ...toMachine, transfer: { kind: 'machine', revision: 2 } }, ownerToken)).statusCode).toBe(409);
+    await db.machine.update({ where: { id: machine.machineId }, data: { revokedAt: new Date() } });
+    expect((await post(toMachine, ownerToken)).json()).toMatchObject({
+        ok: true, revision: 4, placement: { kind: 'moving', imported: false },
+    });
     const machineImport = { ...toMachine, transfer: { kind: 'machine', revision: 4 } };
     const complete = await post(machineImport, ownerToken);
     expect(complete.statusCode).toBe(200);
@@ -946,6 +1039,7 @@ it('requires a funded plan and a deliberate hosted opt-in before admitting Cloud
     const siteId = randomUUID();
     const store = createHostedGrowthStore(owner.id);
     const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
     await store.createPlacement(siteId, machine);
     vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', HAPPIER_CLOUD_ORIGIN);
     vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({ v: 1, graceDays: 30, supporter: null,

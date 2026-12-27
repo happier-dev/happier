@@ -1358,7 +1358,8 @@ describe('Growth worker SQLite execution', () => {
         const currentFinalDate = '2025-01-08';
         const day = (offset: number) => new Date(Date.parse(previousFinalDate) + offset * 86_400_000).toISOString().slice(0, 10);
         if (scenario === 'finalized decline after a move') {
-            await store.createPlacement(siteId, { kind: 'machine', machineId: 'offline' });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: requester.id, metadata: 'test' } });
+            await store.createPlacement(siteId, { kind: 'machine', machineId: machine.id });
             await expect(store.beginMove(siteId, 1, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 2 });
             const movedDay = (observedProperty: string, date: string): GrowthRow => ({
                 kind: 'seoHistory', id: seoHistoryRowId('search_daily', siteId, 'gsc', observedProperty, date),

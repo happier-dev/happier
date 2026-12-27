@@ -20,6 +20,7 @@ import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { requireHostedGrowthPlacementPlanInTx } from '@/app/plans/accountPlanEntitlement';
+import { readMachineAvailabilityStateInTx } from '@/app/machines/machineStateGuards';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import {
@@ -56,6 +57,10 @@ type ScheduledPostRefusal = Extract<Awaited<ReturnType<typeof admitHostedGrowthS
 type PlacementRecord = Readonly<{ revision: number; placement: GrowthPlacement }>;
 type PlacementRefusal = Readonly<z.infer<typeof growthPlacementRefusalSchema>>;
 type PlacementResult = Readonly<z.infer<typeof growthPlacementResultSchema>>;
+export const growthPlacementMachineNotFoundSchema = z.object({ ok: z.literal(false), error: z.literal('machine_not_found') });
+const machineNotFound = { ok: false, error: 'machine_not_found' } as const satisfies z.infer<typeof growthPlacementMachineNotFoundSchema>;
+type PlacementAdmissionRefusal = PlacementRefusal | typeof machineNotFound;
+type PlacementAdmissionResult = PlacementResult | typeof machineNotFound;
 type WriteResult = Readonly<{ ok: true }> | PlacementRefusal;
 type Page = Readonly<{ take: number; afterId?: string; idPrefix?: string }>;
 type GscDayValue = Extract<GrowthGscRowV1, { kind: 'gscDay' }>['value'];
@@ -92,14 +97,14 @@ export interface GrowthStore {
     putScheduledSocialPost(value: CloudScheduledSocialPost, expectedRevision: number): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     putAuthoringScheduledSocialPost(value: CloudScheduledSocialPost, expectedRevision: number): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     deleteScheduledSocialPost(id: string, expectedRevision: number): Promise<Readonly<{ ok: true }> | ScheduledPostRefusal>;
-    createPlacement(siteId: string, placement: GrowthPlacementDestination): Promise<PlacementResult>;
+    createPlacement(siteId: string, placement: GrowthPlacementDestination): Promise<PlacementAdmissionResult>;
     readPlacement(siteId: string): Promise<PlacementRecord | null>;
     eraseSite(siteId: string): Promise<GrowthSiteEraseResult>;
-    beginMove(siteId: string, revision: number, destination: GrowthPlacementDestination): Promise<PlacementResult>;
+    beginMove(siteId: string, revision: number, destination: GrowthPlacementDestination): Promise<PlacementAdmissionResult>;
     importCloudPage(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
     finishCloudImport(siteId: string, revision: number): Promise<WriteResult>;
     finishMove(siteId: string, revision: number): Promise<PlacementResult>;
-    moveSitePlacement(input: MoveSitePlacementInput): Promise<PlacementResult>;
+    moveSitePlacement(input: MoveSitePlacementInput): Promise<PlacementAdmissionResult>;
     writeSiteRows(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
     writeBingObservation(siteId: string, revision: number, observation: GrowthBingObservation): Promise<WriteResult>;
     writeCrawlRowsInTx(tx: Tx, siteId: string, revision: number, crawlId: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
@@ -410,12 +415,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
     }
 
-    async function move(
+    async function move<Refusal extends PlacementAdmissionRefusal>(
         siteId: string, revision: number,
-        next: (placement: GrowthPlacement, tx: Tx) => GrowthPlacement | PlacementRefusal
-            | Promise<GrowthPlacement | PlacementRefusal>,
+        next: (placement: GrowthPlacement, tx: Tx) => GrowthPlacement | Refusal | Promise<GrowthPlacement | Refusal>,
         afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
-    ): Promise<PlacementResult> {
+    ): Promise<PlacementResult | Refusal> {
         return inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision) return conflict;
@@ -498,11 +502,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         const to = growthPlacementDestinationSchema.parse(requested);
         return move(siteId, revision, async (from, tx) => {
             if (from.kind === 'moving' || from.kind === to.kind) return conflict;
-            if (from.kind === 'cloud' && to.kind === 'machine'
-                && (await siteScheduledSocialRowsInTx(tx, siteId)).some(({ post }) => post.outcome === null)) {
-                return { ok: false, error: 'scheduled_posts_pending' } as const;
-            }
-            if (from.kind === 'cloud' && to.kind === 'machine') {
+            if (to.kind === 'machine') {
+                const availability = await readMachineAvailabilityStateInTx({ tx, accountId, machineId: to.machineId });
+                if (availability !== 'available') return machineNotFound;
+                if ((await siteScheduledSocialRowsInTx(tx, siteId)).some(({ post }) => post.outcome === null)) {
+                    return { ok: false, error: 'scheduled_posts_pending' } as const;
+                }
                 const active = await tx.automationRun.findFirst({ where: {
                     accountId, cloudSiteId: siteId, state: { in: ['queued', 'claimed', 'running'] },
                 }, select: { id: true } });
@@ -527,7 +532,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
     }
 
     function finishMove(siteId: string, revision: number) {
-        return move(siteId, revision, current => {
+        return move<PlacementRefusal>(siteId, revision, current => {
             if (current.kind !== 'moving') return conflict;
             if (!current.imported) return { ok: false, error: 'import_required' };
             return current.to;
@@ -681,10 +686,16 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const key = placementKey(siteId);
             assertUserKvKeyStorageAdmission(key, provider());
             try {
-                await inTx(tx => tx.userKVStore.create({
-                    data: { accountId, key, version: 1, value: placementBytes(placement) }, select: { id: true },
-                }));
-                return { ok: true, revision: 1, placement };
+                return await inTx(async tx => {
+                    if (placement.kind === 'machine') {
+                        const availability = await readMachineAvailabilityStateInTx({ tx, accountId, machineId: placement.machineId });
+                        if (availability !== 'available') return machineNotFound;
+                    }
+                    await tx.userKVStore.create({
+                        data: { accountId, key, version: 1, value: placementBytes(placement) }, select: { id: true },
+                    });
+                    return { ok: true, revision: 1, placement } as const;
+                });
             } catch (error) {
                 if (isPrismaErrorCode(error, 'P2002')) return conflict;
                 throw error;
