@@ -132,7 +132,7 @@ async function resolveTransferUploadInitTarget(
     if (!messageLocalId) {
       return { success: false, error: 'Invalid messageLocalId' };
     }
-    if (typeof request.fileName !== 'string' || request.fileName.trim().length === 0) {
+    if (typeof request.fileName !== 'string' || request.fileName.length === 0 || (request.relativePath === undefined && request.fileName.trim().length === 0)) {
       return { success: false, error: 'Missing fileName' };
     }
 

@@ -220,7 +220,7 @@ export type FavoriteBackendTargetKeysV1 = z.infer<typeof FavoriteBackendTargetKe
 
 /** The upload-folder control and its Action admit the same workspace-relative directory. */
 export function normalizeAttachmentsUploadsWorkspaceRelativeDir(input: string): string | null {
-  return normalizeAttachmentRelativePathV1(input);
+  return normalizeAttachmentRelativePathV1(input.trim());
 }
 
 function defaultAgentDisabledActionSettings(): ActionSettingsOverride {

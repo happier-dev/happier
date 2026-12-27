@@ -3,7 +3,7 @@ import { normalizeAttachmentRelativePathV1, sanitizeAttachmentFileName } from '@
 
 import { buildSessionMediaFilePath, buildSessionMediaStoredFileName } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 
-import { DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG } from './resolveSessionMediaTransferTarget';
+import { DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG, normalizeSessionMediaWorkspaceRelativeDir } from './resolveSessionMediaTransferTarget';
 
 export type AttachmentUploadLocation = 'workspace' | 'os_temp';
 export type AttachmentVcsIgnoreStrategy = 'git_info_exclude' | 'gitignore' | 'none';
@@ -65,7 +65,7 @@ export function resolveAttachmentTransferConfigFromRequest(request: Readonly<{
   const uploadLocation = normalizeAttachmentUploadLocation(request?.uploadLocation) ?? DEFAULT_ATTACHMENT_TRANSFER_CONFIG.uploadLocation;
   const workspaceRelativeDir = request?.workspaceRelativeDir == null
     ? DEFAULT_ATTACHMENT_TRANSFER_CONFIG.workspaceRelativeDir
-    : normalizeAttachmentRelativePathV1(request.workspaceRelativeDir);
+    : normalizeSessionMediaWorkspaceRelativeDir(request.workspaceRelativeDir);
   if (workspaceRelativeDir === null) {
     return null;
   }

@@ -21,6 +21,22 @@ describe('shared attachment payload preparation', () => {
             .toMatchObject({ attachments: [{ name: '  café report.txt  ' }] });
     });
 
+    it('preserves distinct dropped paths and still rejects exact duplicates', async () => {
+        const source = { kind: 'memory' as const, name: 'notes.txt', bytes: new Uint8Array([1]) };
+        const paths = ['notes.txt', 'notes.txt ', '  cafe\u0301/notes.txt '];
+        const prepare = (relativePaths: readonly string[]) => prepareAttachmentPayloads({
+            drafts: [{ id, source: { kind: 'folder', name: 'project', mimeType: 'inode/directory',
+                entries: relativePaths.map(relativePath => ({ relativePath, source })), directories: ['  cafe\u0301', 'empty '] } }],
+            maxFileBytes: 10,
+        });
+        expect(await prepare(paths)).toMatchObject({ attachments: [{
+            entries: paths.map(relativePath => ({ relativePath })), directories: ['  cafe\u0301', 'empty '],
+        }] });
+        await expect(prepare([paths[1]!, paths[1]!])).rejects.toMatchObject({
+            issues: [expect.objectContaining({ code: 'custom' })],
+        });
+    });
+
     it('rejects a changed retained leaf, a size violation and a retired scope', async () => {
         const source = { kind: 'memory' as const, name: 'sample.bin', bytes: new Uint8Array([1, 2]) };
         const input = { drafts: [{ id, source }], maxFileBytes: 2 };

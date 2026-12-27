@@ -46,7 +46,7 @@ export const DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG: SessionMediaTransferConfig =
 };
 
 export function normalizeSessionMediaWorkspaceRelativeDir(value: unknown): string | null {
-  return normalizeAttachmentRelativePathV1(value);
+  return typeof value === 'string' ? normalizeAttachmentRelativePathV1(value.trim()) : null;
 }
 
 export function persistedSessionMediaCategoryToTransferCategory(

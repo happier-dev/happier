@@ -35,6 +35,7 @@ import { PLUGIN_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
+import { groupWebDroppedEntries } from '@/components/sessions/attachments/droppedAttachmentSources';
 import { DiscussionComposer, type DiscussionComposerValue } from '@/components/discussions/DiscussionComposer';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -523,6 +524,25 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         await act(async () => { submit.props.onPress(); });
         expect(onSend).toHaveBeenCalledWith({ v: 1, parts: [{ t: 'text', text: 'Please review this' }] });
     });
+
+    it.each([['notes.txt '], ['notes.txt', 'notes.txt ']].map(names => ({ names })))(
+        'sends dropped folder leaves under their original names ($names)', async ({ names }) => {
+            const onSend = vi.fn();
+            await render(<DiscussionComposer draftAddress={{ kind: 'discussion', discussionId: `dropped-folder-${names.length}` }}
+                scope={accountLifetime.scope} accountLifetime={accountLifetime} address={{ serverId: 'server-b' }}
+                discussionId="dropped-folder" availability="available" value={{ text: '', mentions: [] }}
+                onChange={() => {}} disabled={false} onSend={onSend} />);
+            const sources = groupWebDroppedEntries(names.map(name => ({
+                file: new File([name], name), relativePath: `project/${name}`,
+            })), ['project']);
+            await act(async () => { composer().onAttachmentsAdded?.([], { sources }); });
+            expect(composer().hasSendableAttachments).toBe(true);
+            await act(async () => { composer().onSend?.(); });
+            expect(onSend.mock.calls[0]?.[0]).toMatchObject({ v: 1, parts: [{ t: 'attachment', attachment: {
+                kind: 'folder', entries: names.map(relativePath => ({ relativePath })),
+            } }] });
+        },
+    );
 
     it('sends a file with no text through the shared Session intake, as an attachment part with its source', async () => {
         const onSend = vi.fn();
