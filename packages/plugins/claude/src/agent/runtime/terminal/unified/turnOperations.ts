@@ -51,7 +51,7 @@ import {
   CLAUDE_ACCEPT_EDITS_PRE_TOOL_USE_TOOLS,
 } from '../../../hooks/settings.js';
 import {
-  buildDefaultPermissionHookResponse, buildPreToolUseAskResponse, readPermissionHookEventName, type PermissionHookData,
+  buildDefaultPermissionHookResponse, buildPreToolUseAskResponse, readPermissionHookEventName, readPermissionHookMode, type PermissionHookData,
 } from '../../../hooks/protocol.js';
 import { resolveClaudePermissionHookCeilingMs, resolveClaudePermissionHookTimeoutSeconds } from '../../../hooks/permissionHookTimeout.js';
 import { createClaudeStatuslineApplier, type ClaudeStatuslineRuntimeTruth } from '../../../statusline/apply.js';
@@ -2443,7 +2443,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           if (isCeilingProtectedToolCall(data)) {
             // Ask sends this occurrence through Claude's normal PermissionRequest hook,
             // which already routes the answer to the configured response location.
-            const reportedMode = readNonEmptyString(data.permission_mode) ?? readNonEmptyString(data.permissionMode);
+            const reportedMode = readPermissionHookMode(data);
             if (!reportedMode) return askForUnverifiedToolCall();
             if (reportedMode !== CLAUDE_NATIVE_PERMISSION_MODES.acceptEdits) {
               return buildDefaultPermissionHookResponse(data);

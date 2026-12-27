@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   buildDefaultPermissionHookResponse,
   readPermissionHookEventName,
+  readPermissionHookMode,
   type PermissionHookData,
   type PermissionHookResponse,
   type SessionHookData,
@@ -191,6 +192,7 @@ export function createClaudePermissionHookHandler(
       const result = await permissionEngine.canCallTool(toolName, transformedInput, {
         requestId: toolUseId,
         toolUseId,
+        nativePermissionMode: readPermissionHookMode(data),
         ...(hookEventName === 'PreToolUse' ? { preToolUse: true } : {}),
         signal: options?.signal,
       });

@@ -71,6 +71,39 @@ describe('Claude permission hook delivery', () => {
     expect(f.lifecycle.map(row => row.hook_event_name)).toEqual(['PermissionRequest', 'PermissionRequestCompleted']);
   });
 
+  it.each([
+    { claudeMode: 'auto', expectedUpdates: undefined },
+    { claudeMode: 'default', expectedUpdates: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] },
+  ])('answers an app-only session-wide edit approval in Claude mode $claudeMode', async ({ claudeMode, expectedUpdates }) => {
+    const handler = createClaudePermissionHookHandler({
+      agentRuntime: { toolExecution: { before: async (request) => ({ status: 'continue', input: request.input }) } },
+      sessions: { current: { permissions: {
+        requestDecision: async ({ nativeChoices }) => {
+          const choice = nativeChoices?.choices.find(({ id }) => id === 'allow_all_edits');
+          if (!choice) throw new Error('Expected a session-wide edit approval');
+          return { ...choice.response, decision: choice.decision };
+        },
+      } } },
+    }, {
+      unifiedTerminalActive: true,
+      responseLocations: { question: 'terminal_only', permission: 'app_only' },
+      onNativePrompt: () => { throw new Error('Expected an app permission prompt'); },
+    });
+
+    const response = await handler({
+      hook_event_name: 'PermissionRequest',
+      tool_use_id: 'edit',
+      tool_name: 'Edit',
+      tool_input: { file_path: '.claude/example.md' },
+      permission_mode: claudeMode,
+    });
+
+    expect(response.hookSpecificOutput?.decision).toEqual({
+      behavior: 'allow',
+      ...(expectedUpdates ? { updatedPermissions: expectedUpdates } : {}),
+    });
+  });
+
   it('tells Claude why a confined call was refused before it ran', async () => {
     const f = fixture({ unlistedTools: 'deny' });
     f.requestDecision.mockResolvedValueOnce({ decision: 'denied', rationale: 'Not available in this Session' } as never);

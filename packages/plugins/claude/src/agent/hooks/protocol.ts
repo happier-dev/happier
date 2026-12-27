@@ -56,6 +56,13 @@ export function readPermissionHookEventName(data: PermissionHookData): 'Permissi
     return hookEventName === 'PreToolUse' ? 'PreToolUse' : 'PermissionRequest';
 }
 
+export function readPermissionHookMode(data: PermissionHookData): string | null {
+    for (const value of [data.permission_mode, data.permissionMode]) {
+        if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+    }
+    return null;
+}
+
 export function buildPreToolUseAskResponse(permissionDecisionReason?: string): PermissionHookResponse {
     return {
         continue: true,

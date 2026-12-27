@@ -27,6 +27,7 @@ export type ClaudePermissionEngine = Readonly<{
             toolUseId?: string | null;
             requireExplicitApproval?: true;
             preToolUse?: true;
+            nativePermissionMode?: string | null;
         }>,
     ): Promise<PermissionResult>;
 }>;
@@ -142,7 +143,13 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
             const requestId = resolveRequestId(toolName, options.toolUseId, options.requestId);
             const requireExplicitApproval = options.requireExplicitApproval === true
                 && !isAskUserQuestionToolName(toolName);
-            const allowSessionPersistence = !requireExplicitApproval;
+            const choiceInput = {
+                requestId,
+                toolName,
+                toolInput: publishedInput,
+                allowSessionPersistence: !requireExplicitApproval,
+                nativePermissionMode: options.nativePermissionMode ?? null,
+            };
             const result = await ctx.sessions.current.permissions.requestDecision({
                 provider: 'claude',
                 requestId,
@@ -153,12 +160,10 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
                     requireExplicitApproval: true,
                     source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
                 } : {}),
-                ...(!isAskUserQuestionToolName(toolName) ? { nativeChoices: buildClaudePermissionChoices({
-                    requestId, toolName, toolInput: publishedInput, allowSessionPersistence,
-                }) } : {}),
+                ...(!isAskUserQuestionToolName(toolName) ? { nativeChoices: buildClaudePermissionChoices(choiceInput) } : {}),
             }, { signal: options.signal,
                 ...(!isAskUserQuestionToolName(toolName) ? { buildNativeChoices: ({ mcpTool }) => buildClaudePermissionChoices({
-                    requestId, toolName, toolInput: publishedInput, mcpTool, allowSessionPersistence,
+                    ...choiceInput, mcpTool,
                 }) } : {}),
             });
             if (

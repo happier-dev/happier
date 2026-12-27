@@ -190,6 +190,10 @@ In 0.3 development builds, when Claude's SDK requires a fresh answer for a tool
 call, Happier asks for approval for that call only, even if a Session grant
 already covers the tool.
 
+For app-only terminal approvals, **Allow all edits for this session** keeps
+Claude in **Auto**. From **Default**, the same approval switches Claude to its
+**Accept Edits** mode.
+
 ### Codex
 
 Codex can run via **App Server** (default, resumable), **ACP** (optional, resumable), or **MCP** (fresh sessions only). Permissions remain the primary control: Happier maps your selected permission intent to the closest native approval and sandbox policy for the active Codex backend. If model selection is not shown in the app for your Codex session, you can still set it via the CLI when supported.
