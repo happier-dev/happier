@@ -1,6 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/protocol/actions';
-import { ExternalSessionMaterializeActionInputV1Schema, ExternalSessionOperationStatusInputV1Schema, projectExternalSessionMaterializeActionResultV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { ExternalSessionMaterializeActionInputV1Schema, projectExternalSessionMaterializeActionResultV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import type { ExternalSessionOperationAuthorIntentV1 } from '@happier-dev/protocol';
 
 import {
@@ -13,8 +13,6 @@ import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { configuration } from '@/configuration';
 import { captureNativeImportAccountAdmission } from './nativeImportAdmission';
 import {
-  readExternalSessionOperationStoredEntry,
-  projectExternalSessionTerminalReceiptStatus,
   captureExternalSessionOperationAccountAdmission,
   resolveExternalSessionPluginOperationPreflightAdmission,
 } from './operationRecordStore';
@@ -56,13 +54,6 @@ function readSessionId(input: unknown): string | null {
 // author-facing dynamic follow surface.
 function isViewerAction(actionId: PluginExternalSessionActionArgs['actionId']): boolean {
   return actionId === 'sessions.external.status.get';
-}
-
-function operationStatusFailure(
-  code: 'internal_error' | 'operation_not_found',
-  message: string,
-): ActionExecuteResult {
-  return { ok: true, result: { ok: false, error: { code, message } } };
 }
 
 function projectMaterializeResult(
@@ -264,51 +255,6 @@ export async function executePluginExternalSessionAction(args: Readonly<
           errorCode: linked.errorCode,
           error: linked.error,
       };
-  }
-
-  if (args.actionId === 'sessions.external.operation.status.get') {
-    const parsed = ExternalSessionOperationStatusInputV1Schema.safeParse(
-      args.input,
-    );
-    if (!parsed.success) {
-      return {
-        ok: false,
-        errorCode: 'invalid_parameters',
-        error: 'invalid_parameters',
-      };
-    }
-    let stored: Awaited<ReturnType<
-      typeof readExternalSessionOperationStoredEntry
-    >>;
-    try {
-      stored = await readExternalSessionOperationStoredEntry(
-        options.activeServerDir ?? configuration.activeServerDir,
-        parsed.data.operationId,
-      );
-    } catch {
-      return operationStatusFailure(
-        'internal_error',
-        'External session operation status could not be read.',
-      );
-    }
-    if (!stored) {
-      return operationStatusFailure(
-        'operation_not_found',
-        'External session operation was not found.',
-      );
-    }
-    if (stored.kind === 'terminal_receipt') {
-      if (stored.receipt.reference.sessionId !== parsed.data.sessionId) {
-        return operationStatusFailure(
-          'operation_not_found',
-          'External session operation was not found.',
-        );
-      }
-      return {
-        ok: true,
-        result: projectExternalSessionTerminalReceiptStatus(stored.receipt, parsed.data.revision),
-      };
-    }
   }
 
   const semantic = args.input as Readonly<Record<string, unknown>>;
