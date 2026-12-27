@@ -1,0 +1,132 @@
+import { join } from 'node:path';
+
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { expect, vi } from 'vitest';
+
+import type { SessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
+
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
+import { createNativeAgentSessionInteractionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
+import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from '@/agent/runtime/session/loop/lifecycle';
+import { createLifecycleParams, createMetadata, resolveEmptyLifecyclePromptPlan } from '@/agent/runtime/session/loop/lifecycle.testkit';
+import { createDeferred } from '@/testkit/async/deferred';
+
+import {
+  createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture,
+} from '../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { createPiAgentRuntime } from '../../../../../../packages/plugins/pi/src/agent/runtime/engine';
+import { hostBoundaries } from '../../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
+
+const providerSessionId = '01a221eb-92f1-724c-a468-7d220e4cf02d';
+const modelId = 'gpt-4.1-nano';
+
+async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd: string) {
+  const identity = { plugin: { id: `happier.agent.${agent}`, version: '0.0.0' }, agent: { id: agent } };
+  if (agent === 'claude') {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkTurnOperations({
+      ctx, directory: cwd, launchEnv: {}, permissionMode: 'default', initialProviderSessionId: providerSessionId, happierSessionId: sessionId,
+    });
+    const context = { ...identity, session: { id: sessionId, services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'resume', sessionId, cwd, providerSessionId }, context);
+    return {
+      session, context,
+      countPrompts: () => exec.written.filter(row => isJsonObject(row) && row.type === 'user').length,
+      async refuse(response: { status: number; body: string; resetAtMs: number | null }) {
+        await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: providerSessionId,
+          errors: [response.resetAtMs === null ? `${response.status} ${response.body}`
+            : `Claude AI usage limit reached|${Math.floor(response.resetAtMs / 1000)}`] });
+      },
+    };
+  }
+  const signal = new AbortController().signal;
+  const process = hostBoundaries(signal, { sessionId: providerSessionId, sessionFile: join(cwd, 'native.jsonl'),
+    messageCount: 1, model: { id: modelId, provider: 'openai' } });
+  const context = { ...process.context, ...identity };
+  const runtime = await createPiAgentRuntime({ ...identity, signal });
+  if (!runtime.sessions) throw new Error('Pi does not provide Session operations');
+  const session = await runtime.sessions.open({ kind: 'create', cwd, sessionId,
+    configuration: { model: { value: `openai/${modelId}`, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} },
+    launchEnvironment: { values: { PI_CODING_AGENT_DIR: cwd }, unset: [] },
+  }, context);
+  return {
+    session, context,
+    countPrompts: () => process.write.mock.calls.filter(([row]) => isJsonObject(row) && row.type === 'prompt').length,
+    async refuse(response: { status: number; body: string }) {
+      await process.emit({ type: 'agent_start' });
+      await process.emit({ type: 'message_end', message: { role: 'assistant', provider: 'openai', model: modelId,
+        stopReason: 'error', errorMessage: `${response.status} ${response.body}` } });
+      await process.emit({ type: 'agent_end', willRetry: false });
+    },
+  };
+}
+
+export async function startModelSourcePoolAppSession(params: {
+  agent: 'claude' | 'pi';
+  sessionId: string;
+  cwd: string;
+  model: SessionModelRef;
+  catalogEntry: SessionLoopLifecycleParams['agentCatalogEntry'];
+  readFailureEvidence: SessionBrokerApplicationEvidence['readFailureEvidence'];
+  notifyTurnLifecycle: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
+}) {
+  const { agent, sessionId, cwd } = params;
+  const native = await openNativeSession(agent, sessionId, cwd);
+  const base = createLifecycleParams({ sessionId, policyAgentId: agent, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+  base.session.getProjectKey = () => null;
+  const runtime = createNativeAgentSessionInteractionOperations({
+    session: native.session, context: native.context, sessionId, cwd,
+    capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+  });
+  const mutations = vi.mocked(base.session.enqueueSessionTurnMutation!);
+  const ready = createDeferred<() => void>();
+  const running = runInHostedSessionScope({ environment: {} }, () => runSessionLoopLifecycle({
+    ...base, opts: { ...base.opts, startedBy: 'daemon' }, agentCatalogEntry: params.catalogEntry, runtime, hookRuntime: runtime,
+    readActiveModelSelection: () => params.model,
+    runtimeDirectory: cwd, runtimeMetadata: { ...createMetadata(), path: cwd, happyHomeDir: cwd },
+    resolveFreshSessionSystemPrompt: resolveEmptyLifecyclePromptPlan,
+    deps: { ...base.deps, notifyDaemonConnectedServiceTurnLifecycleFn: params.notifyTurnLifecycle,
+      readTeamCredentialFailureEvidence: params.readFailureEvidence,
+      registerRunnerTerminationHandlersFn: registration => {
+        const handlers = registerRunnerTerminationHandlers({ ...registration, processLifecycleOwnership: 'caller' });
+        ready.resolve(() => { handlers.requestTermination({ kind: 'killSession' }); });
+        return handlers;
+      } },
+  }));
+  void running.catch(error => ready.reject(error));
+  const stop = await ready.promise;
+  let promptCount = 0;
+  let failedCount = 0;
+  return {
+    readActiveTurnId: () => runtime.readActiveTurnAdmissionWitness?.()?.turnId ?? null,
+    async prompt(input: { text: string; localId: string }) {
+      promptCount += 1;
+      base.permissionModeState.messageQueue.push({ ...input, userMessageSeq: promptCount }, { permissionMode: 'default' });
+      await expect.poll(native.countPrompts).toBe(promptCount);
+    },
+    async refuse(response: { status: number; body: string; resetAtMs: number | null }) {
+      await native.refuse(response);
+      failedCount += 1;
+      await expect.poll(() => mutations.mock.calls.filter(([row]) => row.action === 'fail').length).toBe(failedCount);
+      const failed = mutations.mock.calls.filter(([row]) => row.action === 'fail').at(-1)?.[0];
+      if (!failed || failed.action !== 'fail') throw new Error('Expected the App Session failure');
+      return failed.issue;
+    },
+    async dispose() {
+      stop();
+      await running;
+      await runtime.resetOrDisposeRuntime();
+    },
+  };
+}

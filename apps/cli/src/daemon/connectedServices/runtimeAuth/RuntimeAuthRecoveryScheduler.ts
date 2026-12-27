@@ -132,6 +132,7 @@ export type RuntimeAuthRecoveryScheduleResult =
       status: 'scheduled';
       retryable: true;
       armedAtMs?: number;
+      preservePoolWait?: true;
       nextRetryAtMs: number;
       attemptCount: number;
       maxAttempts: number;
@@ -198,6 +199,7 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
       result: unknown;
       classificationResetsAtMs: number | null;
       classificationFailureKind: ConnectedServiceRuntimeFailureClassification['kind'];
+      preservePoolWait?: boolean;
     }>,
   ) => Promise<RuntimeAuthRecoveryIntent | null>;
   markProviderOutcomeProofByIdentity?: (input: RuntimeAuthRecoveryProofByIdentityInput) =>
@@ -2161,6 +2163,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       result: unknown;
       classificationResetsAtMs: number | null;
       classificationFailureKind: ConnectedServiceRuntimeFailureClassification['kind'];
+      preservePoolWait?: boolean;
     }>,
   ): Promise<RuntimeAuthRecoveryIntent | null> {
     const key = this.#buildKey(input);
@@ -2180,6 +2183,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           classificationFailureKind: input.classificationFailureKind,
           classificationProfileId: current.classification.profileId,
           classificationResetsAtMs: input.classificationResetsAtMs,
+          preservePoolWait: input.preservePoolWait,
           nowMs: this.#nowMs(),
         });
         if (!disposition) return { intent: current, result: null };
@@ -2645,6 +2649,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       status: 'scheduled',
       retryable: true,
       armedAtMs: persistedIntent.armedAtMs,
+      ...(precedingRecovery?.lastSettledTransition === 'scheduled' ? { preservePoolWait: true as const } : {}),
       nextRetryAtMs: persistedIntent.nextRetryAtMs ?? nextRetryAtMs,
       attemptCount: persistedIntent.attemptCount,
       maxAttempts: persistedIntent.maxAttempts,

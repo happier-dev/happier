@@ -9,6 +9,10 @@ import type { SimulatorPreviewResourceReadResult } from '@/daemon/devices/simula
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { PassThrough } from 'node:stream';
 import * as accountUsageControlTransport from '@/daemon/controlClient';
+import * as daemonPersistence from '@/persistence';
+import { AGENTS } from '@/agent/catalog/registry';
+import { startModelSourcePoolAppSession } from '@/agent/runtime/registry/engineRegistry.modelSourcePool.test-support';
+import { readProviderLimitFailure } from '@/providers/broker/providerLimitFailure';
 import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 import { ConnectedServiceQuotasCoordinator } from '@/daemon/connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '@/daemon/connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
@@ -814,7 +818,9 @@ type ReadSessionMarker =
 const readSessionMarkerMock = vi.hoisted(() => (
     vi.fn<ReadSessionMarker>(async () => null)
 ));
-const updateSessionMarkerActiveTurnMock = vi.hoisted(() => vi.fn(async () => true));
+const updateSessionMarkerActiveTurnMock = vi.hoisted(() => (
+    vi.fn<typeof import('../sessionRegistry').updateSessionMarkerActiveTurn>(async () => true)
+));
 const updateSessionMarkerAgentSessionStartupInstructionsMarkerMock = vi.hoisted(
     () => vi.fn(async () => true),
 );
@@ -8359,7 +8365,7 @@ describe('startDaemonSessionControlRuntime', () => {
     type RefusedRequest = Readonly<{ sessionId?: string; accountId?: string; withoutPool?: true; fromRun?: true; httpStatus?: number; limitCategory?: 'usage_limit' | 'rate_limit' }>;
     type RunOnPool = (pool: Readonly<{
         staged: readonly unknown[]; readActive: () => string;
-        refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string) => Promise<unknown>;
+        refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string, input?: { text: string; localId: string }) => Promise<unknown>;
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
         sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
         finishTurn: () => Promise<unknown>;
@@ -8374,6 +8380,7 @@ describe('startDaemonSessionControlRuntime', () => {
         readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         enableLimitWait: () => Promise<unknown>;
         refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
+        advancePastPoolCooldown: () => void;
         /** The Session's process ended; only its saved state is left. */
         endRunner: () => void;
         /** The Agent reports a limit without saying whose it is; the daemon waits for its reset. */
@@ -8391,6 +8398,10 @@ describe('startDaemonSessionControlRuntime', () => {
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
     const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi') => {
+        const readWallClock = Date.now.bind(Date);
+        let offsetMs = 0;
+        const clock = gatewayAgent ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
+        onTestFinished(() => { clock?.mockRestore(); });
         const service = gatewayAgent ? { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }
             : { pluginId: 'acme.accounts', localId: 'keys' };
         const serviceId = buildQualifiedPluginContributionKey(service);
@@ -8469,12 +8480,12 @@ describe('startDaemonSessionControlRuntime', () => {
         Object.assign(configuration, { activeServerDir: requestAuthDirectory });
         const requestAuthRegistry = createConnectedAccountRequestAuthSubjectRegistry();
         const unexpected = async (): Promise<never> => { throw new Error('Unexpected account transport'); };
+        const purposeBindingOwner = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
+            projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected });
         const gatewayAuthority = createManagedProviderOperationAuthority({ materializationBaseDir: requestAuthDirectory, requestAuthRegistry,
-            resolveRequestAuthHttpPort: () => 43123, createRedactionLease: () => ({ add() {}, close() {} }),
-            purposeBindingOwner: createConnectedAccountPurposeBindingOwner({
-                store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
-                selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
-                projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected }) });
+            resolveRequestAuthHttpPort: () => 43123, createRedactionLease: () => ({ add() {}, close() {} }), purposeBindingOwner });
         /** Whom the daemon recognizes behind the capability the shared gateway spends for this Session's request. */
         const gatewayConsumers = new Map<string, Promise<ReturnType<typeof requestAuthRegistry.authenticate>>>();
         const admitGatewayRequest = async (sessionId: string) => {
@@ -8555,6 +8566,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const vendor = vi.spyOn(undiciRuntime, 'loadUndici').mockResolvedValue({
                     ...undici,
                     fetch: async (url, init) => {
+                        if (new URL(String(url)).hostname === '127.0.0.1') return await undici.fetch(url, init);
                         expect(String(url)).toBe('https://openrouter.ai/api/v1/key');
                         const token = new undici.Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
                         expect(keyLimits.has(token)).toBe(true);
@@ -8569,7 +8581,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     api: { getAccountEncryptionCurrentness: async () => ({
                         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
                     }) } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'],
-                    credentials, randomBytes, now: Date.now, accountUsageStore: runtime.providerAccountUsageStore,
+                    credentials, randomBytes, now: () => Date.now(), accountUsageStore: runtime.providerAccountUsageStore,
                     readAccountSettings: () => ({ [CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY]: { [serviceId]: true } }),
                     qualifiedConnectedAccountRuntime: {
                         resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: owner,
@@ -8614,6 +8626,12 @@ describe('startDaemonSessionControlRuntime', () => {
             if (!dependencies || !controlServerInput) throw new Error('Expected the daemon request-auth and control owners');
             const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
             const control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
+            const failedReports: { request: unknown; response: { ok: boolean; result: unknown } }[] = [];
+            if (gatewayAgent) control.addHook('onSend', async (request, _reply, payload) => {
+                if (request.url === '/connected-service-runtime-auth/failure' && typeof payload === 'string') {
+                    failedReports.push({ request: request.body, response: JSON.parse(payload) });
+                }
+            });
             const poolUse = { binding: { purpose: { consumer: service, purpose: 'upstream' }, target: { kind: 'group' as const, service, groupId: 'two-keys' } },
                 use: { purpose: { consumer: service, purpose: 'upstream' }, materialization: { kind: 'httpHeaders' as const, origin: 'https://api.example.test', headerNames: ['authorization'] } } };
             const readRequestSubject = async (sessionId: string) => road === 'gateway' ? await admitGatewayRequest(sessionId)
@@ -8632,9 +8650,101 @@ describe('startDaemonSessionControlRuntime', () => {
                     normalizedFailure: { class: 'quota', evidence: { httpStatus: 403, limitCategory: 'usage_limit', quotaScope: 'unknown',
                         providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' } } } } });
             };
+            let runner: Awaited<ReturnType<typeof startModelSourcePoolAppSession>> | undefined;
+            let vendorRefusal: { status: number; body: string; resetAtMs: number | null } | undefined;
+            let consumer: Awaited<ReturnType<typeof import('@/agent/runtime/session/process/runnerManagedProviderConsumerAccess').createRunnerManagedProviderConsumerAccess>> | undefined;
+            let requestVendor: (() => Promise<Response>) | undefined;
+            let closeDirect: (() => Promise<void>) | undefined;
+            if (gatewayAgent) {
+                const { createSessionBrokerApplicationEvidence } = await import('@/providers/broker/sessionBrokerApplicationEvidence');
+                const { createRunnerManagedProviderConsumerAccess } = await import('@/agent/runtime/session/process/runnerManagedProviderConsumerAccess');
+                const evidence = createSessionBrokerApplicationEvidence({
+                    sessionId: 'pool-session', pid: process.pid,
+                    readActiveTurnId: () => runner?.readActiveTurnId() ?? null, isCurrent: () => true,
+                });
+                const { binding, use } = poolUse;
+                const subject = road === 'gateway' ? await admitGatewayRequest('pool-session') : null;
+                if (road === 'direct') {
+                    const { openConnectedAccountProviderTransport } = await import('@/providers/broker/connectedAccountTransport');
+                    const { createProviderConnectionHttpTransport } = await import('@/providers/broker/providerConnectionHttpTransport');
+                    const lease = purposeBindingOwner.activatePurposeBindings({
+                        subject: { kind: 'operation', operationId: 'direct-model', consumer: binding.purpose.consumer,
+                            sessionId: 'pool-session', isCurrent: () => true },
+                        purposes: [binding.purpose], bindings: [binding],
+                    });
+                    const projection = await openConnectedAccountProviderTransport({
+                        endpoint: { id: 'api', protocol: 'anthropic', baseUrl: 'https://api.example.test', publicHeaders: {} },
+                        purpose: binding.purpose, materialization: use.materialization, bindingLease: lease,
+                        parentSessionId: 'pool-session', replayOwnedPoolRefusals: true, requestAuth,
+                        signal: new AbortController().signal, isCurrent: async () => lease.isCurrent(),
+                        resolveAddresses: async () => ['192.0.2.1'],
+                        transport: createProviderConnectionHttpTransport({ openHttp: async ({ headers }) => {
+                            if (!vendorRefusal) throw new Error('Expected the vendor response');
+                            expect(headers.authorization).toBe(`Bearer key-of-${active}`);
+                            const bytes = Buffer.from(vendorRefusal.body);
+                            let body: Uint8Array | null = bytes;
+                            return { status: vendorRefusal.status, headers: { 'content-type': 'application/json' },
+                                contentLength: bytes.length, read: async () => { const chunk = body; body = null; return chunk; },
+                                cancel: () => { body = null; } };
+                        } }),
+                    });
+                    if (!projection) throw new Error('Expected the direct model transport');
+                    closeDirect = async () => { lease.dispose(); await projection.retire(); await projection.cleanup(); };
+                    control.post('/v1/messages', async (_request, reply) => {
+                        const result = await projection.access.request({ method: 'POST', pathAndQuery: '/messages' });
+                        return await reply.code(result.status).type('application/json').send(await new Response(result.body).text());
+                    });
+                } else control.post('/v1/messages', async (_request, reply) => {
+                    const response = vendorRefusal;
+                    if (!response || !subject) throw new Error('Expected the vendor response and gateway admission');
+                    const { credentialContext } = await requestAuth.lookupRequestAuth({ subject, purpose: subject.listPurposeUses()[0]!.binding.purpose });
+                    const normalizedFailure = await readProviderLimitFailure({ status: response.status, headers: {},
+                        readBody: async () => response.body });
+                    if (!normalizedFailure) throw new Error('Expected the vendor response to report a quota failure');
+                    await requestAuth.reportQuotaFailure({ subject, request: { credentialContext, normalizedFailure } });
+                    return await reply.code(response.status).type('application/json').send(response.body);
+                });
+                const state = vi.spyOn(daemonPersistence, 'readDaemonState');
+                onTestFinished(() => { state.mockRestore(); });
+                const address = new URL(await control.listen({ host: '127.0.0.1', port: 0 }));
+                state.mockResolvedValue({ pid: process.pid, httpPort: Number(address.port), controlToken: 'control',
+                    startedAt: Date.now(), startedWithCliVersion: 'test' });
+                consumer = await createRunnerManagedProviderConsumerAccess({
+                    signal: new AbortController().signal,
+                    credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'],
+                        destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+                    beginRequest: evidence.beginManagedGatewayRequest,
+                    readAccess: async () => ({ endpointUrl: new URL('/v1', address).href,
+                        headers: { 'x-happier-daemon-token': 'control' } }),
+                    materialize: async ({ endpointUrl, credentialPlaceholder }) => ({ v: 1, kind: 'spawnEnv', env: [
+                        { name: 'URL', value: endpointUrl, source: 'provider' },
+                        { name: 'TOKEN', value: credentialPlaceholder, source: 'provider' },
+                    ] }),
+                });
+                const environment = consumer.transformLaunchEnvironment(Object.fromEntries(
+                    consumer.materialization.env.flatMap(entry => entry.value === null ? [] : [[entry.name, entry.value]])));
+                requestVendor = async () => await fetch(`${environment.URL}/messages`, { method: 'POST',
+                    headers: { authorization: `Bearer ${environment.TOKEN}`, 'content-type': 'application/json' }, body: '{}' });
+                runner = await startModelSourcePoolAppSession({ agent: gatewayAgent, sessionId: 'pool-session',
+                    catalogEntry: AGENTS[gatewayAgent], cwd: requestAuthDirectory,
+                    model: { source: 'connected_account', purpose: subject?.listPurposeUses()[0]?.binding.purpose ?? binding.purpose,
+                        endpointTemplateId: 'api', agentTargetKey: gatewayAgent, modelId: 'gpt-4.1-nano' },
+                    notifyTurnLifecycle: accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle,
+                    readFailureEvidence: evidence.readFailureEvidence,
+                });
+            }
             /** The vendor refuses the pool's current key; the gateway reports it. */
             const refuseCurrentAccount = async (resetsAtMs?: number, { sessionId = 'pool-session', accountId = active, withoutPool, fromRun, httpStatus = 403,
                 limitCategory = 'usage_limit' }: RefusedRequest = {}) => {
+                if (gatewayAgent) {
+                    const status = 429;
+                    vendorRefusal = { status, resetAtMs: resetsAtMs ?? null, body: JSON.stringify({ error: {
+                        code: status, message: 'Key limit exceeded (daily limit).',
+                        metadata: { limit_source: 'openrouter_key_limit', scope: 'key_limit', reason: 'daily',
+                            ...(resetsAtMs ? { resets_at: new Date(resetsAtMs).toISOString() } : {}) },
+                    } }) };
+                    return;
+                }
                 const usedGeneration = generation;
                 return await dependencies.reportQuotaFailure({
                     subject: road === 'gateway' ? await admitGatewayRequest(sessionId) : { ...(road === 'terminal' ? {} : { parentSessionId: sessionId }),
@@ -8647,13 +8757,27 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
             };
             /** The Session's process knows its turn failed on a usage limit, but not on which account. */
-            const reportFailedTurn = async (sessionId = 'pool-session') => {
+            const reportFailedTurn = async (sessionId = 'pool-session', input?: { text: string; localId: string }) => {
                 turn += 1;
-                if (gatewayAgent) runtimeIssue = {
-                    v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
-                    code: 'usage_limit', agentId: gatewayAgent, agentTurnId: `turn-${turn}`, occurredAt: Date.now(),
-                    usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'unknown', recoverability: 'wait' },
-                };
+                if (runner && vendorRefusal && requestVendor) {
+                    const response = vendorRefusal;
+                    await runner.prompt(input ?? { text: 'Reply briefly', localId: `turn-${turn}` });
+                    const refused = await requestVendor();
+                    const actual = [refused.status, await refused.text()];
+                    vendorRefusal = undefined;
+                    runtimeIssue = await runner.refuse(response);
+                    expect(actual).toEqual([response.status, response.body]);
+                    expect(runtimeIssue.source).toBe('usage_limit');
+                    expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
+                    await expect.poll(() => failedReports[turn - 1]).toMatchObject({
+                        request: {
+                            modelSourceFailure: { runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(runtimeIssue) },
+                            ...(input ? { usageLimitContinuation: true } : {}),
+                        },
+                        response: { ok: true, result: expect.any(Object) },
+                    });
+                    return failedReports[turn - 1]!.response.result;
+                }
                 const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
                     headers: { 'x-happier-daemon-token': 'control' },
                     payload: { reportId: `report-${turn}`, sessionId, modelSourceFailure: {
@@ -8686,6 +8810,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                     refuseCurrentAccount, reportFailedTurn, sendRequest,
                     readLimitWait: () => waitMetadata,
+                    advancePastPoolCooldown: () => { offsetMs += DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.cooldownMs + 1; },
                     enableLimitWait: async () => {
                         if (!runtimeIssue || !waitMetadata) throw new Error('Expected the Home’s projected gateway wait');
                         const sessionId = 'pool-session';
@@ -8798,6 +8923,13 @@ describe('startDaemonSessionControlRuntime', () => {
                         });
                     } });
             } finally {
+                await runner?.dispose();
+                await consumer?.cleanup();
+                await closeDirect?.();
+                if (gatewayAgent) {
+                    const { closeDaemonControlHttpDispatcher } = await import('../controlHttp');
+                    await closeDaemonControlHttpDispatcher();
+                }
                 await control.close();
             }
         } finally {
@@ -9025,17 +9157,23 @@ describe('startDaemonSessionControlRuntime', () => {
         pendingAdmissionMode: 'continuation_if_no_queued_user_input' };
 
     it.each([
-        { agent: 'claude', recoveredAccount: 'second', queuedInput: null },
-        { agent: 'pi', recoveredAccount: 'first', queuedInput: 'next user message' },
-    ] as const)('wakes $agent from the limit wait after an Account quota refresh', async ({ agent, recoveredAccount, queuedInput }) => {
-        await withSessionsOnPool('gateway', false, async ({ refuseCurrentAccount, reportFailedTurn, readLimitWait, readActive, readRecoveryStatus, staged,
-            enableLimitWait, refreshPoolQuota }) => {
-            await refuseCurrentAccount();
-            expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
+        { agent: 'claude', road: 'gateway', recoveredAccount: 'second', queuedInput: null },
+        { agent: 'pi', road: 'gateway', recoveredAccount: 'first', queuedInput: 'next user message' },
+        { agent: 'claude', road: 'direct', recoveredAccount: 'second', queuedInput: null },
+        { agent: 'pi', road: 'direct', recoveredAccount: 'first', queuedInput: 'next user message' },
+    ] as const)('wakes $agent on the $road from the limit wait after an Account quota refresh', async ({ agent, road, recoveredAccount, queuedInput }) => {
+        await withSessionsOnPool(road, false, async ({ refuseCurrentAccount, reportFailedTurn, readLimitWait, readActive, readRecoveryStatus, staged,
+            enableLimitWait, refreshPoolQuota, advancePastPoolCooldown }) => {
+            const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000;
+            if (road === 'gateway') {
+                await refuseCurrentAccount(resetAtMs);
+                expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
+                await refreshPoolQuota('second', true);
+            }
+            await refuseCurrentAccount(resetAtMs);
+            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs: resetAtMs });
+            if (road === 'direct') await refreshPoolQuota('second', true);
             expect(readActive()).toBe('second');
-            await refreshPoolQuota('second', true);
-            await refuseCurrentAccount();
-            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs: null });
             sendSessionMessageMock.mockClear();
 
             // The message transport honors the normal admission preference for pending user input.
@@ -9048,36 +9186,41 @@ describe('startDaemonSessionControlRuntime', () => {
                     ...(pending === null ? {} : { suppressed: true }) };
             });
 
-            await refreshPoolQuota('first', true);
-            await refreshPoolQuota('second', true);
             await vi.waitFor(() => expect({ projection: readLimitWait(), scheduler: readRecoveryStatus(), staged }).toMatchObject({
-                projection: { status: 'cancelled', resetAtMs: null, nextCheckAtMs: null,
+                projection: { status: 'cancelled', resetAtMs, nextCheckAtMs: null,
                     runtimeAuthRecoveryAttemptId: expect.any(String) },
             }), { timeout: 5000 });
             await expect(enableLimitWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
-            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'waiting', nextCheckAtMs: null }), { timeout: 5000 });
+            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'waiting', nextCheckAtMs: resetAtMs }), { timeout: 5000 });
             await refreshPoolQuota('first', true);
             expect(sendSessionMessageMock).not.toHaveBeenCalled();
 
+            advancePastPoolCooldown();
             await refreshPoolQuota(recoveredAccount, false);
-            await vi.waitFor(() => expect(sent).toEqual([queuedInput ?? continuation.message]));
+            await vi.waitFor(() => expect({ sent, recovery: readRecoveryStatus(), wait: readLimitWait() })
+                .toMatchObject({ sent: [queuedInput ?? continuation.message] }), { timeout: 5000 });
             expect(readActive()).toBe(recoveredAccount);
             await refreshPoolQuota(recoveredAccount === 'first' ? 'second' : 'first', false);
             expect(sent).toEqual([queuedInput ?? continuation.message]);
         }, true, agent);
-    }, 30_000);
+    }, 90_000);
 
-    it('parks again when a fresh allowance reading is followed by another refusal', async () => {
-        await withSessionsOnPool('gateway', false, async ({ refuseCurrentAccount, reportFailedTurn, readLimitWait, readActive,
-            enableLimitWait, refreshPoolQuota }) => {
-            await refuseCurrentAccount();
-            expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
-            await refreshPoolQuota('second', true);
+    it.each([
+        { agent: 'claude', road: 'gateway' }, { agent: 'pi', road: 'gateway' },
+        { agent: 'claude', road: 'direct' }, { agent: 'pi', road: 'direct' },
+    ] as const)('parks $agent on the $road again when a fresh allowance reading is followed by another refusal', async ({ agent, road }) => {
+        await withSessionsOnPool(road, false, async ({ refuseCurrentAccount, reportFailedTurn, readLimitWait, readActive,
+            enableLimitWait, refreshPoolQuota, advancePastPoolCooldown }) => {
+            if (road === 'gateway') {
+                await refuseCurrentAccount();
+                expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
+                await refreshPoolQuota('second', true);
+                expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            }
             await refuseCurrentAccount();
             expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up' });
             await refreshPoolQuota('first', true);
             await refreshPoolQuota('second', true);
-            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
             sendSessionMessageMock.mockClear();
 
             await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'cancelled', resetAtMs: null }), { timeout: 5000 });
@@ -9085,13 +9228,17 @@ describe('startDaemonSessionControlRuntime', () => {
             await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'waiting', nextCheckAtMs: null }), { timeout: 5000 });
             const previousIssue = readLimitWait()?.issueFingerprint;
 
+            advancePastPoolCooldown();
             await refreshPoolQuota('second', false);
             await vi.waitFor(() => expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(continuation)), { timeout: 5000 });
-            // The vendor still refuses the key even though its usage endpoint says it is usable.
+            // Deliver the admitted continuation to the App Session. The vendor still refuses it.
+            const dispatched = sendSessionMessageMock.mock.lastCall?.[0];
+            if (!dispatched?.localId) throw new Error('Expected the admitted continuation');
             await refuseCurrentAccount();
-            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up' });
+            expect(await reportFailedTurn(dispatched.idOrPrefix, { text: dispatched.message, localId: dispatched.localId }))
+                .toMatchObject({ status: 'pool_used_up' });
             await vi.waitFor(() => {
-                expect(readLimitWait()).toMatchObject({ nextCheckAtMs: null, issueFingerprint: expect.any(String) });
+                expect(readLimitWait()).toMatchObject({ status: 'waiting', nextCheckAtMs: null, issueFingerprint: expect.any(String) });
                 expect(readLimitWait()?.issueFingerprint).not.toBe(previousIssue);
             }, { timeout: 5000 });
             expect(readActive()).toBe('second');
@@ -9100,8 +9247,8 @@ describe('startDaemonSessionControlRuntime', () => {
             await refreshPoolQuota('second', false);
             await refreshPoolQuota('second', false);
             expect(sendSessionMessageMock).toHaveBeenCalledOnce();
-        }, true, 'claude');
-    }, 30_000);
+        }, true, agent);
+    }, 90_000);
 
     it('sends the refused message again once its pool moved, and stops when every account is used up', async () => {
         await withSessionOnPool(false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
@@ -15446,7 +15593,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const registry = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
         await registry.writeSessionMarker({ trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', activeTurnId: 'turn-cut-off', heldAgentsV1: [heldAgent] });
         onTestFinished(() => registry.removeSessionMarker(trackingKey));
-        updateSessionMarkerActiveTurnMock.mockImplementation(async (...args: unknown[]) =>
+        updateSessionMarkerActiveTurnMock.mockImplementation(async (...args) =>
             await registry.updateSessionMarkerActiveTurn(args[0] as Parameters<typeof registry.updateSessionMarkerActiveTurn>[0]));
         onTestFinished(() => { updateSessionMarkerActiveTurnMock.mockImplementation(async () => true); });
         vi.mocked(executeSpawnSessionRequest).mockClear();
@@ -20135,8 +20282,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 pool = { accountId: accountB, generation: 2 };
                 pending.push('birch', 'cedar');
                 const completedSession = () => ({
-                    ...createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({}) }),
-                    latestTurnId: inFlight.turnId, latestTurnStatus: 'completed',
+                    ...createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify({}) }),
+                    encryptionMode: 'plain', latestTurnId: inFlight.turnId, latestTurnStatus: 'completed',
                 });
                 if (answerEndsWhileAway) fetchSessionByIdCompatMock.mockResolvedValue(completedSession());
                 const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry());

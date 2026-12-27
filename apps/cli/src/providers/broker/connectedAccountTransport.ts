@@ -47,7 +47,9 @@ export async function openConnectedAccountProviderTransport(input: Readonly<{
         const subject = scopeConnectedAccountPurposeBindingLease({
           lease: bindingLease, subjectId: bindingLease.subjectId,
           uses: [{ purpose, materialization }], registerRedaction: redaction.add,
-          ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
+          ...(input.parentSessionId ? {
+            parentSessionId: input.parentSessionId, modelSourceSessionId: input.parentSessionId,
+          } : {}),
         });
         const material = await input.requestAuth.lookupRequestAuth({ subject, purpose, signal });
         const [primary, ...additionalCredentials] = Object.entries(material.headers).map(([name, value]) =>

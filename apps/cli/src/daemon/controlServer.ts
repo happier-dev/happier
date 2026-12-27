@@ -2701,6 +2701,7 @@ export function createDaemonControlApp({
         result,
         classificationFailureKind: classification.kind,
         classificationResetsAtMs: classification.resetsAtMs ?? null,
+        preservePoolWait: intake.recovery?.status === 'scheduled' && intake.recovery.preservePoolWait === true,
       }).catch((error) => {
         logger.warn('[CONTROL SERVER] Connected-service runtime auth recovery result settlement failed', {
           sessionId,
