@@ -19916,7 +19916,12 @@ describe('startDaemonSessionControlRuntime', () => {
         ...([
             { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
             poolMoveAgents[3],
-        ] as const).flatMap(agent => (['pool moves during a background Run', 'pool returns during a background Run'] as const)
+        ] as const).flatMap(agent => ([0, 50, 200] as const)
+            .map(delay => ({ scenario: `queued at turn end ${delay} ms` as const, ...agent }))),
+        ...([
+            { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
+            poolMoveAgents[3],
+        ] as const).flatMap(agent => (['pool moves during a background Run', 'pool returns during a background Run', 'pool moves during an answer and a background Run'] as const)
             .map(scenario => ({ scenario, ...agent }))),
         ...(['terminal creates a pool with the same account', 'terminal changes another pool to a different account',
             'terminal renews the same account key', 'terminal moves its own pool'] as const)
@@ -19941,13 +19946,15 @@ describe('startDaemonSessionControlRuntime', () => {
         const terminal = accountChangeWake || scenario === 'terminal automatic' || scenario === 'terminal manual';
         const startedBy = terminal ? 'happy directly - likely by user from terminal' : 'daemon';
         const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${terminal ? 'local' : 'remote'} --started-by ${terminal ? 'terminal' : 'daemon'}`;
+        const queuedAtTurnEnd = scenario.startsWith('queued at turn end');
         const hotApply = agent === 'codex';
         const piRecovery = scenario === 'Pi startup during machine recovery';
         const homeConfirmsAnswer = scenario === 'Home confirms the answer after daemon restart';
         const answerEndsWhileAway = scenario === 'answer ends while daemon is away';
         const restartsDuringAnswer = scenario === 'daemon restarts during an answer' || homeConfirmsAnswer || answerEndsWhileAway;
         const returnsToOriginalAccount = scenario === 'pool returns during a background Run';
-        const backgroundRun = scenario === 'pool moves during a background Run' || returnsToOriginalAccount;
+        const overlappingRun = scenario === 'pool moves during an answer and a background Run';
+        const backgroundRun = scenario === 'pool moves during a background Run' || returnsToOriginalAccount || overlappingRun;
         const service = { pluginId, localId };
         const sharedClaudeHome = agent === 'claude' && legacyService === 'claude-subscription';
         const piRequestTime = agent === 'pi' && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
@@ -19981,7 +19988,7 @@ describe('startDaemonSessionControlRuntime', () => {
         if (accountChangeWake || scenario === 'second move after reattachment' || hotApply || restartsDuringAnswer || sharedClaudeHome) {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
-        if (backgroundRun) Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
+        if (backgroundRun || queuedAtTurnEnd) Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         const serviceId = buildQualifiedPluginContributionKey(service);
         const groupId = 'n1-an1';
         const sessionId = 'claude-manual-pool-move';
@@ -20286,7 +20293,8 @@ describe('startDaemonSessionControlRuntime', () => {
             runner = startRunner();
             const next = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
             if (next) vendor(selection?.activeProfileId, next.message);
-            if (next && restartsDuringAnswer) {
+            const additionalMessages = queuedAtTurnEnd ? 2 : restartsDuringAnswer ? 1 : 0;
+            for (let index = 0; next && index < additionalMessages; index += 1) {
                 const following = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
                 if (following) vendor(selection?.activeProfileId, following.message);
             }
@@ -20589,12 +20597,6 @@ describe('startDaemonSessionControlRuntime', () => {
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
                     connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
                 });
-                pool = { accountId: accountB, generation: 2 };
-                const move = publishPool().then(() => 'pool reconciled', (error: Error) => error.message);
-                const retired = exit.promise.then(() => 'runner exit');
-                expect(await Promise.race([childObserved.promise, retired, move])).toBe('Run observed');
-                if (returnsToOriginalAccount) pool = { accountId: accountA, generation: 3 };
-                const returnMove = returnsToOriginalAccount ? publishPool() : null;
                 // Home reoffers input after the actual runner retires.
                 const readInputOnPredecessor = async (message: string, seq: number) => {
                     pending.push(message);
@@ -20611,10 +20613,24 @@ describe('startDaemonSessionControlRuntime', () => {
                         vendor(accountA, message);
                     };
                 };
-                await (await readInputOnPredecessor('birch', 1))?.();
-                expect.soft(vendor.mock.calls).toEqual([[accountA, 'birch']]);
-                const finishForeground = await readInputOnPredecessor('cedar', 2);
-                expect.soft(finishForeground).not.toBeNull();
+                const finishInitialAnswer = overlappingRun ? await readInputOnPredecessor('alder', 1) : null;
+                pool = { accountId: accountB, generation: 2 };
+                const move = publishPool().then(() => 'pool reconciled', (error: Error) => error.message);
+                const retired = exit.promise.then(() => 'runner exit');
+                if (overlappingRun) {
+                    expect(finishInitialAnswer).not.toBeNull();
+                    expect(await Promise.race([deferred.promise, retired, move])).toBe('turn boundary');
+                    await finishInitialAnswer?.();
+                }
+                expect(await Promise.race([childObserved.promise, retired, move])).toBe('Run observed');
+                if (returnsToOriginalAccount) pool = { accountId: accountA, generation: 3 };
+                const returnMove = returnsToOriginalAccount ? publishPool() : null;
+                const firstSeq = overlappingRun ? 2 : 1;
+                const answeredOnPredecessor = overlappingRun ? [[accountA, 'alder']] : [];
+                await (await readInputOnPredecessor('birch', firstSeq))?.();
+                expect.soft(vendor.mock.calls).toEqual([...answeredOnPredecessor, [accountA, 'birch']]);
+                const finishForeground = overlappingRun ? null : await readInputOnPredecessor('cedar', firstSeq + 1);
+                if (!overlappingRun) expect.soft(finishForeground).not.toBeNull();
                 expect(runnerLive).toBe(true);
                 await retainExecutionRunState({
                     ...child, status: 'succeeded', finishedAtMs: 2,
@@ -20641,11 +20657,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 const successorAccount = returnsToOriginalAccount ? accountA : accountB;
                 expect(await launchedSelection.promise)
                     .toMatchObject({ activeProfileId: successorAccount, generation: returnsToOriginalAccount ? 3 : 2 });
-                expect.soft(vendor.mock.calls).toEqual([[accountA, 'birch'], [accountA, 'cedar'], [successorAccount, 'elm']]);
+                expect.soft(vendor.mock.calls).toEqual([
+                    ...answeredOnPredecessor, [accountA, 'birch'],
+                    ...(overlappingRun ? [] : [[accountA, 'cedar']]), [successorAccount, 'elm'],
+                ]);
                 expect.soft(pending).toEqual([]);
                 return;
             }
-            if (scenario === 'active turn') {
+            if (scenario === 'active turn' || queuedAtTurnEnd) {
                 const started = await lifecycle({ ...inFlight, event: 'task_started' });
                 expect(started).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded' } });
                 if (readClaudeVendorAccount) vendor(await readClaudeVendorAccount(), 'alder');
@@ -20831,6 +20850,25 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(vendor.mock.calls).toEqual(scenario === 'active turn'
                     ? [[accountA, 'alder'], [accountB, 'birch']] : [[accountB, 'birch']]);
                 expect(spawn).not.toHaveBeenCalled();
+                return;
+            }
+            if (queuedAtTurnEnd) {
+                expect(await Promise.race([deferred.promise, retirement, settlement])).toBe('turn boundary');
+                pending.push('cedar', 'elm');
+                expect(await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' }))
+                    .toMatchObject({ status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } });
+                const delay = Number(scenario.split(' ').at(-2));
+                if (delay > 0) await new Promise<void>(resolve => setTimeout(resolve, delay));
+                // The old runner asks for input as soon as the lifecycle response lets it.
+                void exit.promise.then(() => stopPredecessor.abort());
+                const nextOnOldRunner = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
+                expect(nextOnOldRunner?.message).toBeUndefined();
+                expect(await Promise.race([retirement, settlement])).toBe('runner exit');
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                expect(await settlement).toBeNull();
+                expect(spawn).toHaveBeenCalledOnce();
+                expect(vendor.mock.calls).toEqual([[accountB, 'birch'], [accountB, 'cedar'], [accountB, 'elm']]);
+                expect(pending).toEqual([]);
                 return;
             }
             if (scenario === 'active turn' && !hotApply) {

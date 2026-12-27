@@ -6374,6 +6374,7 @@ export async function startDaemonSessionControlRuntime(
     signal: AbortSignal,
     observingActionId?: string,
     holdInput?: () => Promise<void>,
+    acknowledgeBoundary?: () => void,
   ): Promise<PlannedRunnerRestartSignalGateResult> => {
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
     if (!tracked) return 'activity_observation_unavailable';
@@ -6404,9 +6405,11 @@ export async function startDaemonSessionControlRuntime(
               if (!runs.some(isExecutionRunActive)) {
                 // Leave foreground input on the old account until the Run settles.
                 await holdInput?.();
+                acknowledgeBoundary?.();
                 return resolveSessionRunnerActivityDisabledReason(sessionId, observingActionId) ?? true;
               }
-              // A pool restart takes its hold after the Run settles, then defers for a foreground turn.
+              // Foreground input remains available while a background Run is working.
+              acknowledgeBoundary?.();
               if (!holdInput && resolveSessionRunnerActivityDisabledReason(sessionId, observingActionId)) return 'turn_in_progress';
               if (await changed === 'aborted') return 'activity_observation_unavailable';
             } finally { observation.abort(); }
@@ -6571,12 +6574,12 @@ export async function startDaemonSessionControlRuntime(
         isShuttingDown: isRuntimePublicationQuiescing,
         observeRunnerRetirement: observeSessionRunnerRetirement,
         captureRunnerRemainder: captureSessionRunnerRemainder,
-        canSignal: async signal => {
+        canSignal: async (signal, acknowledgeBoundary) => {
           await assertSessionAccountCurrent(input.sessionId, accountContext);
           const observingActionId = input.source === 'manual' ? SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 : undefined;
           return resolveSessionRunnerActivityDisabledReason(input.sessionId, observingActionId)
             ?? await waitForSessionRunnerChildTurns(input.sessionId,
-              AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), observingActionId, holdInput);
+              AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), observingActionId, holdInput, acknowledgeBoundary);
         },
         requestSignal: async (signalInput) => {
           // This raw SIGTERM is the gated restart primitive's signal. It
@@ -6600,7 +6603,7 @@ export async function startDaemonSessionControlRuntime(
         onSignalFailureLogMessage: input.onSignalFailureLogMessage,
         logDebug: (message, payload) => logger.debug(message, payload),
         logWarn: (message, payload) => logger.warn(message, payload),
-      }),
+      }, holdInput !== undefined),
     );
   };
 
@@ -17482,13 +17485,12 @@ export async function startDaemonSessionControlRuntime(
           // Legacy transcript observations still feed downstream recovery, but
           // only accepted exact turn custody may change foreground activity.
           if (turnCustody.status === 'recorded') {
-            connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
+            await connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
               sessionId: input.sessionId,
               event: input.event,
             });
           }
-          // Exact marker custody is the control response boundary. Provider proof settles
-          // downstream so it cannot strand the runner's lifecycle acknowledgement.
+          // Provider proof settles downstream of exact custody and input admission.
           void Promise.resolve()
             .then(async () => {
               if (

@@ -40,7 +40,8 @@ export type RequestPlannedRunnerRestartParams = Readonly<{
   restartRequestedSessions: Set<SessionTrackingKey>;
   trackedSessionsByKey: ReadonlyTrackedSessionMap;
   requestSignal: (request: PlannedRunnerRestartSignalRequest) => Promise<PlannedRunnerRestartSignalResult>;
-  canSignal?: (signal: AbortSignal) => PlannedRunnerRestartSignalGateResult | Promise<PlannedRunnerRestartSignalGateResult>;
+  canSignal?: (signal: AbortSignal, acknowledgeBoundary?: () => void) =>
+    PlannedRunnerRestartSignalGateResult | Promise<PlannedRunnerRestartSignalGateResult>;
   /** Receiving creation admission remains closed through activity/capture checks and the signal. */
   prepareSignal?: (signal: AbortSignal) => Promise<SessionRunnerRestartAdmissionRelease | null>;
   reason?: string;
@@ -71,6 +72,7 @@ class PlannedRunnerRestartExecution {
 
 export async function requestPlannedRunnerRestart(
   params: RequestPlannedRunnerRestartParams,
+  ownsProviderInputAtBoundary = false,
 ): Promise<Readonly<{
   signaled: boolean;
   notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
@@ -124,7 +126,11 @@ export async function requestPlannedRunnerRestart(
     ...(notSignaledReason ? { notSignaledReason } : {}),
     ...(completionState.promise ? { completionPromise: completionState.promise } : {}),
   });
-  const runSwitch = async (deferralSignal?: AbortSignal): Promise<PlannedRunnerRestartExecution> => {
+  const runSwitch = async (
+    deferralSignal?: AbortSignal,
+    acknowledgeBoundary?: () => void,
+  ): Promise<PlannedRunnerRestartExecution> => {
+    if (!ownsProviderInputAtBoundary) acknowledgeBoundary?.();
     const joined = params.completion?.join();
     if (joined) {
       signaled = true;
@@ -220,7 +226,7 @@ export async function requestPlannedRunnerRestart(
             releaseSignalAdmission = release;
           }
           const activityStillAllowsSignal = async (): Promise<boolean> => {
-            const allowed = (await params.canSignal?.(signal)) ?? true;
+            const allowed = (await params.canSignal?.(signal, acknowledgeBoundary)) ?? true;
             if (allowed === true) return true;
             notSignaledReason = allowed === false ? 'activity_in_progress' : allowed;
             return false;

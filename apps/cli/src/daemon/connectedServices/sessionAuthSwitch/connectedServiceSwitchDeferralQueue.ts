@@ -32,7 +32,7 @@ type ConnectedServiceSwitchRequest = Readonly<{
     target: ConnectedServiceSwitchTarget;
     signal?: AbortSignal;
     announceAccountSwitch?: false;
-    runSwitch: (signal?: AbortSignal) => Promise<unknown>;
+    runSwitch: (signal?: AbortSignal, acknowledgeBoundary?: () => void) => Promise<unknown>;
 }>;
 
 type ConnectedServiceSwitchDeferralQueueParams = Readonly<{
@@ -53,7 +53,7 @@ type PendingSwitch = {
     source: ConnectedServiceSwitchSource;
     target: ConnectedServiceSwitchTarget;
     announceAccountSwitch: boolean;
-    runSwitch: (signal?: AbortSignal) => Promise<unknown>;
+    runSwitch: (signal?: AbortSignal, acknowledgeBoundary?: () => void) => Promise<unknown>;
     executionCancellation: AbortController;
     requests: DeferredRequest[];
     settled: boolean;
@@ -158,7 +158,7 @@ export type ConnectedServiceSwitchDeferralQueue = Readonly<{
         sessionId: string;
         event: ConnectedServiceTurnLifecycleEvent;
         activeTurnIdWitness?: string | null;
-    }>) => void;
+    }>) => void | Promise<void>;
     recordForegroundStop: (sessionId: string) => void;
     clearForegroundStop: (sessionId: string) => void;
     hasForegroundStop: (sessionId: string) => boolean;
@@ -226,13 +226,14 @@ export function createConnectedServiceSwitchDeferralQueue(
     const executePendingSwitch = async (
         pending: PendingSwitch,
         reason: ConnectedServiceSwitchDeferralCompletionReason,
+        acknowledgeBoundary: () => void,
     ): Promise<void> => {
         if (pending.settled || pending.executing || pending.executionCancellation.signal.aborted) return;
         // Claim execution synchronously, before the first await, so concurrent terminal events (or a
         // cancellation racing a terminal event) cannot both pass the guard and double-invoke runSwitch.
         pending.executing = true;
         try {
-            pending.selectedResult = await pending.runSwitch(pending.executionCancellation.signal);
+            pending.selectedResult = await pending.runSwitch(pending.executionCancellation.signal, acknowledgeBoundary);
             pending.effectApplied = true;
             if (pending.settled) return;
             admitPendingEvent(pending, {
@@ -389,7 +390,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         sessionId: string;
         event: ConnectedServiceTurnLifecycleEvent;
         activeTurnIdWitness?: string | null;
-    }>): void => {
+    }>): void | Promise<void> => {
         const sessionId = String(input.sessionId ?? '').trim();
         if (!sessionId) return;
         const state = readTurnState(sessionId);
@@ -417,7 +418,10 @@ export function createConnectedServiceSwitchDeferralQueue(
             void rejectSupersededPending(pending).catch((error) => settlePending(pending, 'reject', error));
             return;
         }
-        void executePendingSwitch(pending, 'completed_at_boundary');
+        if (pending.executing) return;
+        const admission = Promise.withResolvers<void>();
+        void executePendingSwitch(pending, 'completed_at_boundary', admission.resolve).finally(admission.resolve);
+        return admission.promise;
     };
 
     const isTurnInFlight = (sessionId: string): boolean => {
