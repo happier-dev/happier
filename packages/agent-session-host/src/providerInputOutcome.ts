@@ -431,9 +431,10 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
     readRepresentedPendingInputs?(localId: string): readonly RepresentedProviderInput[];
     observeAcceptedEffect?(localId: string, pendingSettlement?: Promise<void>): void;
     discardAcceptedEffect?(localId: string): void;
+    retireRejectedTurn?(sessionId: string, turnId: string): Promise<void> | undefined;
     prepareRejectedInputSettlement?(sessionId: string, outcome: Extract<
         SessionProviderInputOutcome, { kind: 'rejected_before_effect' }
-    > & Readonly<{ occurredAt: number }>): ((retired: boolean) => void) | undefined;
+    > & Readonly<{ occurredAt: number }>, markerRetirement?: Promise<void>): ((retired: boolean) => void) | undefined;
 }>): (outcome: HostProviderInputOutcomeEvidence) => void {
     const decisiveOutcomeBySessionAndLocalId = new Map<
         string,
@@ -447,6 +448,12 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
         precedingSettlement?: Promise<void>,
         primary = false,
     ): Promise<void> | undefined => {
+        const key = outcomeKey(target.sessionId, outcome.localId);
+        const decisiveOutcome = decisiveOutcomeBySessionAndLocalId.get(key);
+        const markerRetirement = primary && outcome.kind === 'rejected_before_effect' && outcome.rejectedTurnId && !decisiveOutcome
+            ? params.retireRejectedTurn?.(target.sessionId, outcome.rejectedTurnId)
+            : undefined;
+        void markerRetirement?.catch(() => undefined);
         if (!target.hasPendingProviderInput(outcome.localId)) {
             if (outcome.kind === 'accepted') {
                 // Context-only host effects, such as a committed Follow wake event, deliberately
@@ -462,8 +469,6 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
             }
             return precedingSettlement;
         }
-        const key = outcomeKey(target.sessionId, outcome.localId);
-        const decisiveOutcome = decisiveOutcomeBySessionAndLocalId.get(key);
         if (decisiveOutcome === 'accepted' || decisiveOutcome === 'rejected_before_effect') return;
         if (decisiveOutcome === 'effect_may_have_occurred' && outcome.kind !== 'accepted') return;
         if (outcome.kind === 'custody_observed') return;
@@ -502,7 +507,9 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
         const refusedInput = primary && outcome.kind === 'rejected_before_effect'
             && outcome.reason === 'provider_rejected_before_acceptance' && !outcome.retryable
             ? { ...outcome, occurredAt: Date.now() } : undefined;
-        const finishRefusal = refusedInput ? params.prepareRejectedInputSettlement?.(target.sessionId, refusedInput) : undefined;
+        const finishRefusal = refusedInput
+            ? params.prepareRejectedInputSettlement?.(target.sessionId, refusedInput, markerRetirement)
+            : undefined;
         let settlement;
         try {
             settlement = target.observeProviderInputSettlement(refusedInput ?? outcome);

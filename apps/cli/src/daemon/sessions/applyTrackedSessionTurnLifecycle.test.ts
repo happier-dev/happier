@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
+import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
+import { resolveTrackedSessionRunnerActivity } from '../sessionRunnerRuntime/resolveRuntimeState';
 import type { TrackedSession } from '../types';
 import { applyTrackedSessionTurnLifecycle } from './applyTrackedSessionTurnLifecycle';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -15,6 +18,31 @@ function tracked(overrides: Partial<TrackedSession> = {}): TrackedSession {
 }
 
 describe('applyTrackedSessionTurnLifecycle', () => {
+  it.each(['write_error', 'missing', 'newer'] as const)('settles an exact end with marker %s', async fault => {
+    await withConfiguredDaemonTestHome({ prefix: 'terminal-marker-' }, async () => {
+      const current = tracked({ activeTurnId: 'ending', agentRuntimeDaemonServiceAdmittedTurnId: 'ending' });
+      if (fault === 'newer') {
+        await writeSessionMarker({ trackingKey: current.trackingKey, pid: current.pid, startedBy: 'daemon',
+          happySessionId: 'session-1', activeTurnId: 'newer' });
+      }
+      const result = await applyTrackedSessionTurnLifecycle({
+        trackedSessions: [current], sessionId: 'session-1', event: 'assistant_message_end', turnId: 'ending',
+        ...(fault === 'write_error' ? { updateSessionMarkerActiveTurn: async () => { throw new Error('marker write failed'); } } : {}),
+      });
+      if (fault === 'newer') {
+        expect(result).toEqual({ status: 'ignored_marker_not_updated', activeTurnId: 'ending' });
+        expect(current.activeTurnId).toBe('ending');
+        expect((await readSessionMarker(current.trackingKey))?.activeTurnId).toBe('newer');
+        expect(resolveTrackedSessionRunnerActivity(current)).toMatchObject({ reasonCode: 'turn_in_progress' });
+      } else {
+        expect(result).toEqual({ status: 'recorded', activeTurnId: null });
+        expect(current.activeTurnId).toBeUndefined();
+        expect(current.agentRuntimeDaemonServiceAdmittedTurnId).toBeUndefined();
+        expect(resolveTrackedSessionRunnerActivity(current)).toBeNull();
+      }
+    });
+  });
+
   it.each(['assistant_message_end', 'turn_cancelled', 'idle_snapshot'] as const)(
     'preserves the live native input across %s while clearing only Queue turn admission', async terminal => {
       const native = { admission: { admissionId: 'native-input', occurrenceId: 'realtime-occurrence', attemptId: 'realtime-attempt' },
@@ -54,9 +82,9 @@ describe('applyTrackedSessionTurnLifecycle', () => {
     })).resolves.toEqual({ status: 'recorded', activeTurnId: null });
     expect(current.reattachedInterruptedTurnId).toBeUndefined();
     expect(current.agentRuntimeDaemonServiceAdmittedTurnId).toBeUndefined();
-    expect(updateSessionMarkerActiveTurn).toHaveBeenCalledWith({
+    expect(updateSessionMarkerActiveTurn).toHaveBeenCalledWith(expect.objectContaining({
       trackingKey: legacyPidSessionTrackingKey(41), sessionId: 'session-1', activeTurnId: null, expectedActiveTurnId: 'settled-turn',
-    });
+    }));
   });
 
   it.each([

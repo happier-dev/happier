@@ -1649,6 +1649,7 @@ export async function updateSessionMarkerActiveTurn(params: Readonly<{
   sessionId: string;
   activeTurnId: string | null;
   expectedActiveTurnId?: string;
+  allowMissingMarker?: true;
   agentRuntimeDaemonServiceActiveAdmission?:
     AgentRuntimeDaemonServiceActiveAdmission;
   expectedAgentRuntimeDaemonServiceActiveAdmission?:
@@ -1663,7 +1664,8 @@ export async function updateSessionMarkerActiveTurn(params: Readonly<{
   }
   return await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
     const read = await readSessionMarkerWithPath(params.trackingKey);
-    if (!read || read.marker.happySessionId !== params.sessionId) return false;
+    if (!read) return params.allowMissingMarker === true;
+    if (read.marker.happySessionId !== params.sessionId) return false;
     const { marker: existing } = read;
     if (params.expectedActiveTurnId !== undefined && existing.activeTurnId && existing.activeTurnId !== params.expectedActiveTurnId) {
       return false;

@@ -2576,9 +2576,11 @@ async function runHostedSessionRuntime(
   });
   const { registerProviderAcceptedEffect, observeProviderInputOutcome, clearAcceptedEffects } = createSessionProviderInputOutcomeBinding({
     getTarget: () => session,
-    prepareRejectedInputSettlement: (sessionId, outcome) => {
-      const turnId = outcome.rejectedTurnId;
-      if (!turnId || runtimeOpts.startedBy !== 'daemon') return;
+    retireRejectedTurn: (sessionId, turnId) => runtimeOpts.startedBy === 'daemon'
+      ? notifyDaemonConnectedServiceTurnLifecycle({ sessionId, turnId, event: 'turn_cancelled' }).then(() => undefined)
+      : undefined,
+    prepareRejectedInputSettlement: (sessionId, outcome, markerRetirement) => {
+      if (!markerRetirement) return;
       const activeTarget = modelTransitionCoordinator?.readActiveTarget();
       const purposeTarget = activeTarget?.connectedAccountBinding?.target;
       const providerSource = activeTarget?.providerBinding?.source;
@@ -2613,8 +2615,7 @@ async function runHostedSessionRuntime(
         }
         // The daemon may await this runner's retirement.
         void (async () => {
-          // This send cannot produce a native terminal event. Retire only the exact admitted turn.
-          await notifyDaemonConnectedServiceTurnLifecycle({ sessionId, turnId, event: 'turn_cancelled' });
+          await markerRetirement;
           await reportConnectedServiceRuntimeAuthFailureToDaemon({
             sessionId,
             resumePromptMode: 'off',
