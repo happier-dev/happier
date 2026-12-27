@@ -19,6 +19,8 @@ describe('background process invocation services', () => {
     it('retains a prepared HTTP read and child-local adapter through the existing bridge until disposal', async () => {
         const invocation = new AbortController();
         let requests = 0;
+        let pulls = 0;
+        const disposeStream = vi.fn(async () => {});
         const owner = createProductionPluginInvocationServiceOwners({
             loggerSink: { write() {} },
             http: createStablePluginHttpHost({
@@ -43,9 +45,34 @@ describe('background process invocation services', () => {
                     requests += 1;
                     return { status: 200, finalUrl: input.url, headers: {}, body: new Uint8Array([7]) };
                 },
+                async requestStream(input: Parameters<HttpService['requestStream']>[0]) {
+                    return { status: 200, finalUrl: input.url, headers: {},
+                        chunks: { async *[Symbol.asyncIterator]() {
+                            pulls++;
+                            yield new Uint8Array([8]);
+                            pulls++;
+                            yield new Uint8Array([9]);
+                        } },
+                        dispose: disposeStream,
+                    };
+                },
                 async openWebSocket(): Promise<never> { throw new Error('unused'); },
             };
             const http = client.services.__backgroundServiceProcessLocal.http!;
+            const stream = await http.requestStream({ url: 'https://example.test/stream', redirect: 'error' }, {}, adapter);
+            const received: Uint8Array[] = [];
+            try {
+                expect(stream.status).toBe(200);
+                expect(pulls).toBe(0);
+                for await (const chunk of stream.chunks) {
+                    received.push(chunk);
+                    break;
+                }
+                expect(received).toEqual([new Uint8Array([8])]);
+                expect(pulls).toBe(1);
+                expect(disposeStream).toHaveBeenCalledOnce();
+            } finally { await stream.dispose(); }
+            expect(disposeStream).toHaveBeenCalledOnce();
             const read = await http.prepareRead({ intent: 'get', url: 'https://example.test/read', redirect: 'error' }, {}, adapter);
             const retired = await http.prepareRead({ intent: 'get', url: 'https://example.test/read', redirect: 'error' }, {}, adapter);
             const late = await http.prepareRead({ intent: 'get', url: 'https://example.test/late', redirect: 'error' }, {}, adapter);

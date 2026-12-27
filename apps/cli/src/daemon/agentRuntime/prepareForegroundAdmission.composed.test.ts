@@ -1167,8 +1167,13 @@ describe('foreground admission composed real Provider authorization seam', () =>
     });
   });
 
-  it('publishes exact retained-Agent source custody with managed-dependency retention', async () => {
-    await withForegroundProviderFixture({ configFileAgent: true }, async (fixture) => {
+  it.each([false, true])('publishes retained Agent authority and reserves both linked dependencies (reversed: %s)', async (reversed) => {
+    const lower = { pluginId: 'acme.lower', directory: 'a-tools' };
+    const upper = { pluginId: 'acme.upper', directory: 'Z-tools' };
+    await withForegroundProviderFixture({
+      configFileAgent: true, linkedDependencies: reversed ? [upper, lower] : [lower, upper],
+    }, async (fixture) => {
+
       const admitted = await fixture.prepare({ selection: undefined });
       expect(admitted.ok, !admitted.ok ? JSON.stringify(admitted.error) : undefined).toBe(true);
       if (!admitted.ok) throw new Error(admitted.error.code);
@@ -1184,8 +1189,16 @@ describe('foreground admission composed real Provider authorization seam', () =>
       if (sourceCustody?.kind !== 'managed') throw new Error('Physical authored Agent source is not managed');
       expect(claimed.authority.retainedAgent.sourceCustody).toEqual(sourceCustody);
       expect(claimed.authority.runner.pid).toBe(fixture.foregroundPid);
+      const upperCustody = { kind: 'development', registeredRootId: await realpath(join(fixture.home, upper.directory)) };
+      const lowerCustody = { kind: 'development', registeredRootId: await realpath(join(fixture.home, lower.directory)) };
       expect(claimed.authority.runnerManagedDependencyRetentionV1).toEqual({
-        v: 1, sourceCustodies: [], qualifiedDependencyIds: [], sourceCandidates: [],
+        v: 1,
+        sourceCustodies: [upperCustody, lowerCustody],
+        qualifiedDependencyIds: ['acme.lower/tool', 'acme.upper/tool'],
+        sourceCandidates: [
+          { qualifiedDependencyId: 'acme.lower/tool', sourceCustody: lowerCustody, manifestAuthority: 'external' },
+          { qualifiedDependencyId: 'acme.upper/tool', sourceCustody: upperCustody, manifestAuthority: 'external' },
+        ],
       });
       const { readAgentRuntimeDaemonServiceAuthority, readLiveRunnerAgentDaemonServiceAuthorityRetainedGenerationIds } =
         await import('./sessionBridgeAuthorization');

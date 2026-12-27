@@ -2063,8 +2063,10 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 lifecycleProbeController.abort();
                 stopWatchdog();
                 const attempt = (async () => {
+                    const nativeLogFailures: ManagedServiceCleanupFailure[] = [];
+                    try { await nativeLogs.dispose(); }
+                    catch (cause) { nativeLogFailures.push({ phase: 'outputSubscription', cause }); }
                     const failures: ManagedServiceCleanupFailure[] = [];
-                    await nativeLogs.dispose();
                     if (nativeObservationSubscription) {
                         await nativeObservationSubscription.dispose();
                         nativeObservationSubscription = null;
@@ -2187,7 +2189,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                         });
                     }
                     if (failures.length > 0) {
-                        throw managedServiceCleanupAggregate(failures);
+                        throw managedServiceCleanupAggregate([...nativeLogFailures, ...failures]);
                     }
                     const release = retainedLaunchRelease;
                     await release?.();
@@ -2198,6 +2200,9 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     if (observationDetached) {
                         healthListeners.clear();
                         snapshotListeners.clear();
+                    }
+                    if (nativeLogFailures.length > 0) {
+                        throw managedServiceCleanupAggregate(nativeLogFailures);
                     }
                 })();
                 cleanupPromise = attempt;

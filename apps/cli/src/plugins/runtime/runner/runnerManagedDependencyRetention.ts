@@ -185,6 +185,12 @@ export function mergeRunnerManagedDependencyRetentionV1(
             );
         }
     }
+    const sourceCustodiesByIdentity = new Map(
+        values.flatMap((value) => value?.sourceCustodies ?? []).map((custody) => [
+            runnerPluginSourceCustodyIdentity(custody),
+            custody,
+        ]),
+    );
     return Object.freeze(
         RunnerManagedDependencyRetentionV1Schema.parse({
             v: 1,
@@ -193,15 +199,8 @@ export function mergeRunnerManagedDependencyRetentionV1(
                     adoptedManagedProviderAuthority,
                 }
                 : {}),
-            sourceCustodies: [
-                ...new Map(values.flatMap(
-                    (value) => value?.sourceCustodies ?? [],
-                ).map((custody) => [
-                    runnerPluginSourceCustodyIdentity(custody),
-                    custody,
-                ])).values(),
-            ].sort((left, right) => runnerPluginSourceCustodyIdentity(left)
-                .localeCompare(runnerPluginSourceCustodyIdentity(right))),
+            sourceCustodies: [...sourceCustodiesByIdentity.keys()].sort()
+                .map((identity) => sourceCustodiesByIdentity.get(identity)!),
             qualifiedDependencyIds: [
                 ...new Set(
                     values.flatMap(

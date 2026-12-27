@@ -7,8 +7,8 @@ import {
 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, realpath, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { vi } from 'vitest';
 
 import {
@@ -30,6 +30,9 @@ import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseCha
 import { writeCredentialsLegacy, type Credentials } from '@/persistence';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
+import { approveSourceInPlacePluginFixture } from '@/plugins/store/registry/currentState.testkit';
+import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/paths';
 import { createMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
@@ -83,10 +86,12 @@ type SettingsOptions = Readonly<{
 }>;
 type SharedFailure = 'reference_forbidden' | 'reference_deleted' | 'reference_mode_incompatible'
   | 'reference_repair_required' | 'reference_corrupt';
+type LinkedDependency = Readonly<{ pluginId: string; directory: string }>;
 type FixtureOptions = Readonly<{
   projectManifest?: ProjectManifestV1;
   providersFeatureEnabled?: boolean;
   configFileAgent?: boolean;
+  linkedDependencies?: readonly LinkedDependency[];
   additionalProviderConnection?: boolean;
   agentId?: 'codex' | 'claude' | 'copilot' | 'gemini' | 'pi' | 'fx';
   runtimeOptions?: NonNullable<Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]>['runtimeOptions'];
@@ -131,9 +136,16 @@ function providerPlugin(agentTargetKey: string, claude: boolean) {
     files: { 'daemon.mjs': 'export function activate() {}' } };
 }
 
-function configFileAgentPlugin() {
+function configFileAgentPlugin(linkedDependencies: readonly LinkedDependency[]) {
   return {
-    manifest: createPluginManifestV2Fixture({ id: externalAgentPluginId, contributes: { agents: [{
+    manifest: createPluginManifestV2Fixture({ id: externalAgentPluginId,
+      ...(linkedDependencies.length ? { hostAccess: { required: [{
+        id: 'runner-tools', capability: 'process', reason: 'Retain the Agent tools',
+        scope: { executables: linkedDependencies.map(({ pluginId }) => ({
+          kind: 'managedDependency', id: { pluginId, localId: 'tool' },
+        })) },
+      }] } } : {}),
+      contributes: { agents: [{
       id: 'fixture', title: 'Config-file foreground Agent', runtime: { kind: 'custom' }, primary: 'sessions',
       capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
       providerRequirements: {
@@ -231,22 +243,71 @@ type ProviderContext = BaseContext & Readonly<{
 }>;
 
 /** Physical plugins plus actual settings/secret codecs; only Home HTTP is replaced. */
+async function registerLinkedDependencyFixtures(home: string, dependencies: readonly LinkedDependency[]) {
+  const sources = new Map<string, ReturnType<typeof createPluginManifestV2Fixture>>();
+  const roots = createDaemonPluginDevelopmentRootsOwner({
+    happyHomeDir: home,
+    async submitObservation({ request }) {
+      const manifest = sources.get(request.projectRoot);
+      if (!manifest || typeof manifest.id !== 'string') throw new Error('Unexpected dependency source observation');
+      await approveSourceInPlacePluginFixture({
+        happyHomeDir: home, pluginRoot: request.projectRoot,
+        manifestPath: join(request.projectRoot, PLUGIN_MANIFEST_RELATIVE_PATH), manifest,
+      });
+      return { kind: 'committed', pluginId: manifest.id };
+    },
+  });
+  try {
+    for (const { pluginId, directory } of dependencies) {
+      const root = join(home, directory);
+      const manifest = createPluginManifestV2Fixture({
+        id: pluginId, entrypoints: { daemon: './daemon.mjs', development: './daemon.mjs' },
+        contributes: { managedDependencies: [{
+          id: 'tool', title: 'Linked tool', executable: 'tool',
+          sources: [{ kind: 'system', executableNames: ['tool'] }],
+        }] },
+      });
+      const manifestPath = join(root, PLUGIN_MANIFEST_RELATIVE_PATH);
+      await mkdir(dirname(manifestPath), { recursive: true });
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      await writeFile(join(root, 'package.json'), JSON.stringify({ name: pluginId, version: '1.0.0' }));
+      await writeFile(join(root, 'daemon.mjs'), 'export function activate() {}');
+      sources.set(await realpath(root), manifest);
+      const registration = await roots.control({ kind: 'registerExplicit', rootPath: root });
+      if (registration.kind !== 'status') throw new Error(JSON.stringify(registration));
+    }
+    return roots;
+  } catch (error) {
+    await roots.stop();
+    throw error;
+  }
+}
+
 export async function withForegroundProviderFixture<T>(options: FixtureOptions, run: (context: ProviderContext) => Promise<T>): Promise<T> {
   const agentId = options.configFileAgent ? externalAgentId : options.agentId ?? 'codex';
   const agentPluginId = options.configFileAgent ? externalAgentPluginId : `happier.agent.${agentId}`;
   const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: agentId });
-  const plugins = [providerPlugin(agentTargetKey, agentId === 'claude'), ...(options.configFileAgent ? [configFileAgentPlugin()] : [])];
+  const linkedDependencies = options.linkedDependencies ?? [];
+  const plugins = [providerPlugin(agentTargetKey, agentId === 'claude'), ...(options.configFileAgent ? [configFileAgentPlugin(linkedDependencies)] : [])];
   return await withRealForegroundAdmissionFixture({
-    createRuntime: ({ home, controller }) => createAuthoredAdmittedPluginRuntimeFixture({
-      plugins, happyHomeDir: home, controller, coldStart: true, runtimeOptions: options.runtimeOptions,
-      async resolveContributes(happyHomeDir) {
-        const builtIn = options.configFileAgent ? { agents: [] } : resolveBuiltInContributions();
-        const external = await resolvePluginContributes({
-          happyHomeDir, existingAgentIds: new Set(builtIn.agents.map(agent => agent.id)),
+    async createRuntime({ home, controller }) {
+      const developmentRoots = linkedDependencies.length ? await registerLinkedDependencyFixtures(home, linkedDependencies) : undefined;
+      try {
+        return await createAuthoredAdmittedPluginRuntimeFixture({
+          plugins, happyHomeDir: home, controller, coldStart: true, runtimeOptions: options.runtimeOptions, developmentRoots,
+          async resolveContributes(happyHomeDir) {
+            const builtIn = options.configFileAgent ? { agents: [] } : resolveBuiltInContributions();
+            const external = await resolvePluginContributes({
+              happyHomeDir, existingAgentIds: new Set(builtIn.agents.map(agent => agent.id)),
+            });
+            return createMergedContributionRegistry(external, builtIn);
+          },
         });
-        return createMergedContributionRegistry(external, builtIn);
-      },
-    }),
+      } catch (error) {
+        await developmentRoots?.stop();
+        throw error;
+      }
+    },
   }, async (base) => {
     const app = fastify();
     let restoreAxios: (() => void) | null = null;

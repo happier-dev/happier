@@ -485,15 +485,17 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         }
     });
 
-    it('owns bounded native log follow cancellation and suppresses bytes after retirement', async () => {
+    it.each([false, true])('owns bounded native log follow cancellation and suppresses bytes after retirement (retirement closes watch: %s)', async (retirementClosesWatch) => {
         const { servers } = createHarness([]);
         let reads = 0;
         let watches = 0;
         let disposed = 0;
         let emit: ((result: import('@happier-dev/protocol').ManagedServiceNativeLogResultV1) => void) | undefined;
         let nativeSignal: AbortSignal | undefined;
-        const handle = await servers.supervise(managedSpec('native-follow', {
-            mode: { kind: 'native', observationOnly: true, builtinLifecycle: {
+        const releaseObservation = vi.fn(async () => {});
+        const terminationFailure = new PluginError({ code: 'plugin_exec_termination_incomplete' });
+        const spec = managedSpec('native-follow', {
+            mode: { kind: 'native', observationOnly: true, releaseObservation, builtinLifecycle: {
                 async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
                 async stop() { return { status: 'stopped' }; },
                 async logs(request) {
@@ -502,11 +504,16 @@ describe('createManagedServiceProcessSupervisorHost', () => {
                     watches++;
                     nativeSignal = request.signal;
                     emit = request.emit;
-                    return { dispose() { disposed++; } };
+                    const failsToTerminate = watches === 3;
+                    return { dispose() {
+                        disposed++;
+                        if (failsToTerminate) throw terminationFailure;
+                    } };
                 },
                 redactedValues: ['native-log-secret'],
             } },
-        }));
+        });
+        const handle = await servers.supervise(spec);
         const results: import('@happier-dev/protocol').ManagedServiceNativeLogResultV1[] = [];
         const controller = new AbortController();
         try {
@@ -547,8 +554,18 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             expect(watches).toBe(2);
             const final = await handle.watchNativeLogs!({ emit: value => results.push(value) });
             expect(watches).toBe(3);
-            await handle.dispose();
-            await final.dispose();
+            if (retirementClosesWatch) {
+                await expect(handle.dispose()).rejects.toMatchObject({ code: 'plugin_managed_server_cleanup_failed' });
+                await expect(final.dispose()).rejects.toBe(terminationFailure);
+            } else {
+                await expect(final.dispose()).rejects.toBe(terminationFailure);
+                await handle.dispose();
+            }
+            expect(releaseObservation).toHaveBeenCalledOnce();
+            const replacement = await servers.supervise(spec);
+            try {
+                expect(replacement.snapshot().nativePhase).toBe('running');
+            } finally { await replacement.dispose(); }
             expect(nativeSignal?.aborted).toBe(true);
             expect(disposed).toBe(3);
             emit!({ kind: 'source-changed', sourceRevision: 'replacement' });

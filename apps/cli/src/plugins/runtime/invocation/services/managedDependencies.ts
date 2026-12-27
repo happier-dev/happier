@@ -477,16 +477,9 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
                 right.manifestAuthority,
             )
         ));
-        const sourceCustodies = [
-            ...new Map(sourceCandidates.map(({ sourceCustody }) => [
-                runnerPluginSourceCustodyIdentity(sourceCustody),
-                sourceCustody,
-            ])).values(),
-        ].sort((left, right) => runnerPluginSourceCustodyIdentity(left)
-            .localeCompare(runnerPluginSourceCustodyIdentity(right)));
         return mergeRunnerManagedDependencyRetentionV1({
             v: 1,
-            sourceCustodies,
+            sourceCustodies: sourceCandidates.map(({ sourceCustody }) => sourceCustody),
             qualifiedDependencyIds: [...qualifiedDependencyIds],
             sourceCandidates,
         });
