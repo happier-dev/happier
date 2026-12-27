@@ -524,19 +524,19 @@ describe('Session directory preflight through the Action and Machine transport o
     });
 
     it.each([
-        { errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, code: 'incompatible_target' },
-        { errorCode: RPC_ERROR_CODES.FORBIDDEN, code: 'permission_denied' },
-    ] as const)('retains the permanent directory refusal $errorCode through the real RPC binding', async ({ errorCode, code }) => {
+        { errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, cause: undefined, code: 'incompatible_target', retryable: false },
+        { errorCode: RPC_ERROR_CODES.FORBIDDEN, cause: 'access_denied', code: 'permission_denied', retryable: false },
+        { errorCode: RPC_ERROR_CODES.FORBIDDEN, cause: 'machine_unavailable', code: 'target_unavailable', retryable: true },
+    ] as const)('retains the directory refusal $errorCode ($cause) through the real RPC binding', async ({ errorCode, cause, code, retryable }) => {
         boundary.resetRequests();
-        const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error',
-            errorCode: 'machine_unavailable', httpStatus: 403 };
+        const failureCause = cause && { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: cause, httpStatus: 403 };
         const home = await boundary.addHome('https://spawn-preflight-refusal.test', 'spawn-account');
         const account = await captureLazyActionAccountContext(home.id);
         boundary.setRpcAckResponder(async request => {
             expect(request.method).toBe(RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT);
-            // A typed permanent refusal takes precedence over the bare Socket.IO timeout message.
+            // A typed refusal takes precedence over the bare Socket.IO timeout message.
             return { ok: false, errorCode, error: 'operation has timed out',
-                ...(errorCode === RPC_ERROR_CODES.FORBIDDEN ? { failureCause } : {}) };
+                ...(failureCause ? { failureCause } : {}) };
         });
         const input = { creationKey: SessionCreationKeyV1Schema.parse('preflight-refusal'), executionTarget: { serverId: home.id, machineId: 'machine-1' },
             directory: { kind: 'path' as const, path: '/workspace/project' },
@@ -547,8 +547,8 @@ describe('Session directory preflight through the Action and Machine transport o
         try {
             const result = await sessionSpawnNewAction.executeSessionSpawnNewAction(input,
                 { surface: 'ui', authority: 'present_user' }, executor);
-            expect(result).toMatchObject({ ok: false, errorCode: code, details: { type: 'error', code, retryable: false } });
-            if (errorCode === RPC_ERROR_CODES.FORBIDDEN) expect(result).toMatchObject({ details: { failureCause } });
+            expect(result).toMatchObject({ ok: false, errorCode: code, details: { type: 'error', code, retryable } });
+            if (failureCause) expect(result).toMatchObject({ details: { failureCause } });
             expect(new Set(boundary.requests.map(request => request.method))).toEqual(new Set([RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]));
             expect(JSON.stringify(result)).not.toContain('operation has timed out');
             if (result.ok) throw new Error('Expected a typed Session creation refusal');
