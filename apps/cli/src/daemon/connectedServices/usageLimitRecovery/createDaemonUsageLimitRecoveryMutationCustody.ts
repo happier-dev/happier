@@ -35,6 +35,8 @@ export class DaemonSessionMutationAdmissionError extends Error {
   }
 }
 
+type StagedTranscriptMessage = Readonly<{ persisted: true; delivered: boolean } | { skipped: true }>;
+
 export type DaemonSessionMutationCustody = Readonly<{
   stage(input: Readonly<{
     mutation: DaemonUsageLimitRecoveryFieldMutation;
@@ -59,7 +61,7 @@ export type DaemonSessionMutationCustody = Readonly<{
     payload: Readonly<Record<string, unknown>>;
     messageRole: 'user' | 'agent' | 'event';
     observedAt?: number;
-  }>): Promise<Readonly<{ persisted: true; delivered: boolean }>>;
+  }>): Promise<StagedTranscriptMessage>;
   bindRecoveredJournals(sessionIds: readonly string[]): Promise<Readonly<{
     boundSessionIds: readonly string[];
     retainedSessionIds: readonly string[];
@@ -198,9 +200,9 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     messageRole: 'user' | 'agent' | 'event';
     content: SessionStoredMessageContent;
     observedAt?: number;
-  }>): Promise<Readonly<{ persisted: true; delivered: boolean }>> {
+  }>): Promise<StagedTranscriptMessage> {
     if (isSessionTranscriptKeptOutsideHomeV1(custody.rawSession.currentStorageState, custody.rawSession.externalLinkedRuntimeBound)) {
-      return { persisted: true, delivered: true };
+      return { skipped: true };
     }
     const result = await custody.outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
       sessionId: input.sessionId,
@@ -222,7 +224,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     messageRole: 'user' | 'agent' | 'event';
     observedAt?: number;
     usageLimitRecovery?: SessionUsageLimitRecoveryV1;
-  }>): Promise<Readonly<{ persisted: true; delivered: boolean }>> {
+  }>): Promise<StagedTranscriptMessage> {
       if (closed) throw new Error('daemon_session_mutation_custody_closed');
       const sessionId = rawSessionId.trim();
       const localId = rawLocalId.trim();
@@ -284,7 +286,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     },
     stageTranscriptMessage,
     async stageTranscriptEvent({ sessionId, eventId, data, observedAt, usageLimitRecovery }) {
-      return await stageTranscriptMessage({
+      const result = await stageTranscriptMessage({
         sessionId,
         localId: eventId,
         messageRole: 'event',
@@ -292,6 +294,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
         observedAt,
         usageLimitRecovery,
       });
+      return 'skipped' in result ? { persisted: true, delivered: true } : result;
     },
     async bindRecoveredJournals(sessionIds) {
       if (closed) return { boundSessionIds: [], retainedSessionIds: [] };

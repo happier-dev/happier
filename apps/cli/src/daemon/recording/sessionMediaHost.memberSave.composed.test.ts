@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
   mkdtemp,
@@ -56,25 +57,29 @@ async function withMemberSessionFixture(
       artifactPath: string;
       sessionId: string;
       channels: string[][];
+      attachmentIds: string[];
       host: ReturnType<typeof createRecordingSessionMediaHost>;
       context(actorAccountId: string): RecordingOperationContext;
     }>,
   ) => Promise<void>,
+  storage: 'home' | 'machine_only' = 'home',
 ) {
   const root = await mkdtemp(join(tmpdir(), 'recording-member-workspace-'));
   const daemonTemp = await mkdtemp(join(tmpdir(), 'recording-daemon-capture-'));
-  const sessionId = 'member-recording-session';
+  const sessionId = `member-recording-session-${randomUUID()}`;
   const metadata = createTestMetadata({ path: root, machineId: 'machine' });
   const session = {
     ...createSessionNotificationContextFixture(sessionId),
     encryptionMode: 'plain',
     metadataLayoutVersion: 1,
+    ...(storage === 'machine_only' ? { currentStorageState: storage } : {}),
     metadata: JSON.stringify({ v: 1 }),
     ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({
       v: 1,
       workspace: metadata,
     }),
   };
+  const attachmentIds: string[] = [];
   const server = createServer((request, response) => {
     response.setHeader('Content-Type', 'application/json');
     if (request.url?.startsWith('/v2/sessions/')) {
@@ -84,6 +89,20 @@ async function withMemberSessionFixture(
       ) {
         response.statusCode = 404;
         response.end(JSON.stringify({ error: 'Session not found' }));
+        return;
+      }
+      if (request.method === 'POST' && request.url === `/v2/sessions/${sessionId}/messages`) {
+        const localId = request.headers['idempotency-key'];
+        if (typeof localId !== 'string') {
+          response.statusCode = 400;
+          response.end(JSON.stringify({ error: 'Missing attachment id' }));
+          return;
+        }
+        request.resume();
+        request.once('end', () => {
+          attachmentIds.push(localId);
+          response.end(JSON.stringify({ didWrite: true, message: { id: 'media-message', localId, seq: 1, createdAt: 1 } }));
+        });
         return;
       }
       response.end(JSON.stringify({ session }));
@@ -151,7 +170,7 @@ async function withMemberSessionFixture(
     machineId: 'machine',
     currentMachineHost: metadata.host,
     currentMachineHomeDir: metadata.homeDir,
-    mutationCustody: { stageTranscriptMessage: async () => {} },
+    mutationCustody: { stageTranscriptMessage: async () => { throw new Error('Requester attachment used installed Account custody'); } },
     sessionAccounts,
     title: 'Browser recording',
     resolveMediaPlacement: (context, workingDirectory) =>
@@ -198,6 +217,7 @@ async function withMemberSessionFixture(
         artifactPath,
         sessionId,
         channels,
+        attachmentIds,
         host,
         context: (actorAccountId) =>
           ({
@@ -225,7 +245,7 @@ async function withMemberSessionFixture(
 
 function writerFor(
   fixture: Parameters<Parameters<typeof withMemberSessionFixture>[0]>[0],
-  attach: boolean,
+  attach: boolean | 'transcript',
 ) {
   return createBrowserRecordingSessionMediaWriter({
     workingDirectory: tmpdir(),
@@ -237,7 +257,8 @@ function writerFor(
     admitSave: (target, context) => fixture.host.admitSave(target, context),
     resolveWorkingDirectory: (target, context) =>
       fixture.host.resolveWorkingDirectory(target, context),
-    ...(attach ? { commitAttachment: async () => {} } : {}),
+    ...(attach === 'transcript' ? { commitAttachment: fixture.host.commitAttachment }
+      : attach ? { commitAttachment: async () => {} } : {}),
   });
 }
 
@@ -338,6 +359,30 @@ it('saves a Separate-users guest recording into its own Session as the guest, an
     expect(await findVideo(fixture.root)).toBeUndefined();
     await draft.release();
   });
+});
+
+it.each(['machine_only', 'home'] as const)('reports whether the saved file could attach in a %s Session', async (storage) => {
+  await withMemberSessionFixture(async (fixture) => {
+    const writer = writerFor(fixture, 'transcript');
+    const admitted = await writer.admitRecording!({ recording, context: fixture.context('member') });
+    if (!admitted.ok) throw new Error(admitted.reason.code);
+    try {
+      const result = await writer.persistRecording({
+        recording, artifact: artifact(fixture.artifactPath), captureStopped: true, context: admitted.context,
+      }).catch((error: unknown) => error);
+
+      expect(await readFile((await findVideo(fixture.root))!)).toEqual(webm);
+      if (storage === 'machine_only') {
+        expect(fixture.attachmentIds).toEqual([]);
+        expect(result).toMatchObject({ saveFailure: 'transcript_attach_failed' });
+      } else {
+        expect(fixture.attachmentIds).toEqual(['recording-message']);
+        expect(result).toMatchObject({ refKind: 'sessionMedia', mediaKind: 'video' });
+      }
+    } finally {
+      await admitted.release();
+    }
+  }, storage);
 });
 
 it('refuses another Account’s save before any capture or member operation', async () => {

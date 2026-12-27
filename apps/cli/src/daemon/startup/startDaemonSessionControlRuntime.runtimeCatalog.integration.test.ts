@@ -18923,7 +18923,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         serveOwnRecordingSession('session_startup_recording', 'machine-browser-recording-startup');
-        const stageTranscriptMessage = vi.fn(async () => {});
+        const stageTranscriptMessage = vi.fn(async () => ({ persisted: true as const, delivered: true }));
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-browser-recording-startup',
             credentials: {
@@ -19182,7 +19182,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 discard: vi.fn(async () => {}),
             }),
             processEnv: {},
-            daemonSessionMutationCustody: { stageTranscriptMessage: async () => {} } as never,
+            daemonSessionMutationCustody: { stageTranscriptMessage: async () => ({ persisted: true, delivered: true }) } as never,
             ...({
                 browserSidecarControlAdapterFactory,
                 browserDaemonFeatureGate: fakeBrowserGate({
