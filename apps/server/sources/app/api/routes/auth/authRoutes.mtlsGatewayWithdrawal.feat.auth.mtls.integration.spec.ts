@@ -1,0 +1,181 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol";
+
+import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
+import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
+import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
+import { setHomeGovernancePolicy } from "@/app/home/governance/governancePolicy";
+import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
+import { applyStartupHomeEnvToProcess, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from "@/app/home/settings/startupHomeEnv";
+import { readStoredHomeSettingsForStartup } from "@/app/home/settings/startupHomeSettingsRead";
+import { setTeamPolicyInTx } from "@/app/teams/policy";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createApiServer } from "../../apiServer";
+import { createAppCloseTracker } from "../../testkit/appLifecycle";
+
+describe("saved certificate gateway withdrawal (integration)", () => {
+    let harness: LightSqliteHarness;
+    const { trackApp, closeTrackedApps } = createAppCloseTracker();
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-gateway-withdrawal-", initAuth: true });
+    }, 120_000);
+
+    afterEach(async () => {
+        await closeTrackedApps();
+        clearRuntimeHomeBaseEnv();
+        await loadStartupHomeEnv({ env: {}, readStored: async () => ({ values: {}, secrets: {} }), log: () => {} });
+        harness.resetEnv();
+        await db.teamMembership.deleteMany();
+        await db.team.deleteMany();
+        await db.homeGovernancePolicy.deleteMany();
+        await db.homeSettings.deleteMany();
+        await db.accountIdentity.deleteMany();
+        await db.accountPasswordCredential.deleteMany();
+        await db.account.deleteMany();
+    });
+
+    afterAll(async () => { await harness.close(); });
+
+    function createTestApp() {
+        const app = createApiServer();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        return trackApp(app.withTypeProvider<ZodTypeProvider>());
+    }
+
+    async function startHomeWithSavedGateway() {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://gateway.example.test",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+        });
+        const owner = await db.account.create({ data: {
+            publicKey: crypto.randomUUID(), encryptionMode: "e2ee", homeRole: "owner",
+        } });
+        const saveGateway = async (value: string) => setHomeSettings({
+            actorAccountId: owner.id,
+            write: {
+                expectedRevision: (await db.homeSettings.findUnique({ where: { id: "home" } }))?.revision ?? 0,
+                values: { HAPPIER_SERVER_TRUST_PROXY: value },
+            },
+        });
+        expect(await saveGateway("127.0.0.1")).toMatchObject({ status: "applied" });
+        const deployment = { ...process.env, HAPPIER_SERVER_TRUST_PROXY: undefined };
+        const restart = async () => {
+            const startup = await loadStartupHomeEnv({ env: { ...deployment }, readStored: readStoredHomeSettingsForStartup, log: () => {} });
+            applyStartupHomeEnvToProcess(startup, process.env);
+            freezeRuntimeHomeBaseEnv(startup.env);
+            const app = createTestApp();
+            registerMtlsAuthRoutes(app);
+            await app.ready();
+            return (subject: string) => app.inject({
+                method: "POST",
+                url: "/v1/auth/mtls",
+                headers: { "x-happier-client-cert-email": subject },
+                remoteAddress: "127.0.0.1",
+            });
+        };
+        const enter = await restart();
+        expect(await setHomeGovernancePolicy({
+            actorAccountId: owner.id,
+            env: await readHomeConfigEnv(),
+            patch: {
+                expectedRevision: 0,
+                authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "email_password", "mtls"], permittedAccountModes: ["e2ee", "plain"] },
+                confirmWidening: true,
+            },
+        })).toMatchObject({ status: "applied" });
+        return { owner, enter, restart, withdraw: () => saveGateway("false") };
+    }
+
+    it.each([false, true])("protects fresh certificate sign-in across withdrawal (password fallback: %s)", async (fallback) => {
+        const { enter, restart, withdraw } = await startHomeWithSavedGateway();
+        const existing = "existing@example.test";
+        const login = await enter(existing);
+        expect(login.statusCode).toBe(200);
+        const { accountId } = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls", providerUserId: existing } });
+        if (fallback) {
+            await db.accountIdentity.create({ data: { accountId, provider: "email", providerUserId: existing } });
+            await db.accountPasswordCredential.create({ data: {
+                accountId,
+                credential: {
+                    v: 1, kind: "password_verifier",
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" },
+                    authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("test recovery password")) },
+                },
+            } });
+        }
+        expect(await withdraw()).toMatchObject({ status: fallback ? "applied" : "refused" });
+        expect((await enter(existing)).statusCode).toBe(200);
+        const fresh = "fresh@example.test";
+        const before = await db.account.count();
+        const signup = await enter(fresh);
+        if (fallback) {
+            expect(signup.statusCode).toBe(403);
+            expect(signup.json()).toMatchObject({ error: "not-eligible" });
+            expect(await db.account.count()).toBe(before);
+        } else {
+            expect(signup.statusCode).toBe(200);
+        }
+        const enterAfterRestart = await restart();
+        expect((await enterAfterRestart(fallback ? existing : fresh)).statusCode).toBe(fallback ? 404 : 200);
+    });
+
+    it.each([
+        { withdrawalFirst: true, fallback: false }, { withdrawalFirst: false, fallback: false },
+        { withdrawalFirst: true, fallback: true },
+    ])("protects a Team across gateway withdrawal ($withdrawalFirst, $fallback)", async ({ withdrawalFirst, fallback }) => {
+        const { owner, restart, withdraw } = await startHomeWithSavedGateway();
+        await db.accountIdentity.create({ data: {
+            accountId: owner.id, provider: "mtls", providerUserId: "owner@example.test", eligibilityStatus: "eligible",
+        } });
+        const team = await db.team.create({ data: { name: "Gateway Team" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const restrict = () => inTx(tx => setTeamPolicyInTx(tx, {
+            teamId: team.id, actorAccountId: owner.id, previousAuthenticationPolicy: null,
+            authenticationPolicy: {
+                v: 1, mode: "restricted",
+                accepted: [
+                    { kind: "home_method", methodId: "mtls" },
+                    ...(fallback ? [{ kind: "home_method" as const, methodId: "key_challenge" }] : []),
+                ],
+            },
+            authentication: {
+                authenticationAuthority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }],
+            },
+        }));
+        if (withdrawalFirst) expect(await withdraw()).toMatchObject({ status: "applied" });
+        const restriction = await restrict();
+        if (!withdrawalFirst) expect(await withdraw()).toMatchObject({ status: "mtls_mapping_review" });
+
+        await restart();
+        const savedTeam = await db.team.findUniqueOrThrow({ where: { id: team.id } });
+        const { resolution } = await inTx(async tx => resolveTeamAuthenticationPolicyInTx(tx, {
+            env: await readHomeConfigEnv(), teamId: team.id, policy: savedTeam.authenticationPolicy,
+        }));
+        if (withdrawalFirst && !fallback) {
+            expect(restriction).toMatchObject({ ok: false, error: "team_authentication_policy_unavailable" });
+            expect(resolution.status).toBe("inherit");
+        } else {
+            expect(restriction.ok).toBe(true);
+            expect(resolution).toMatchObject({ status: "restricted", choices: expect.arrayContaining([
+                expect.objectContaining({ availability: "usable", reference: {
+                    kind: "home_method", methodId: fallback ? "key_challenge" : "mtls",
+                } }),
+            ]) });
+        }
+    });
+
+});

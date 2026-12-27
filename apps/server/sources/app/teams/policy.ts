@@ -7,6 +7,8 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { changeTeamUsageBudgetsV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 
 import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
+import { captureHomeAuthenticationAvailabilityForWithdrawalInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import type { Tx } from "@/storage/inTx";
 import { acquireTeamMutationAccountAdmissionInTx } from "./memberships/sessionAccessEffects";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
@@ -274,15 +276,24 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     }
 
     if (input.authenticationPolicy?.mode === "restricted") {
+        const env = input.env ?? process.env;
+        const homeAvailability = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, { env });
         const resolved = await resolveTeamAuthenticationPolicyInTx(tx, {
-            env: input.env ?? process.env,
+            env,
             teamId: input.teamId,
             policy: input.authenticationPolicy,
+            homeAvailability,
         });
         if (
             resolved.resolution.status !== "restricted"
             || resolved.resolution.choices.some((choice) => choice.availability === "unavailable")
         ) {
+            return { ok: false, error: "team_authentication_policy_unavailable" };
+        }
+        const afterRestart = homeAvailability.loginDecisions?.afterRestart;
+        if (afterRestart && !resolveMtlsHomeAdmissionForDecisions(afterRestart).teamProof.available
+            && resolved.resolution.choices.every(({ reference }) =>
+                reference.kind === "home_method" && reference.methodId === "mtls")) {
             return { ok: false, error: "team_authentication_policy_unavailable" };
         }
         // The editor's current credential must prove one accepted reference,
