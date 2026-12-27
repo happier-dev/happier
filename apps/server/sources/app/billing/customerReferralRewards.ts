@@ -540,12 +540,12 @@ export async function schedulePlayReferralCredits(
 ): Promise<void> {
     const deferPlaySubscription = revenueCat.deferPlaySubscription;
     if (!deferPlaySubscription || referrers.size === 0) return;
-    const earliestRewardByReferrer = new Map<string, Readonly<{
+    const rewardsByReferrer = new Map<string, Readonly<{
         firstOrderId: string;
         friendAmountMinor: number;
         playDeferralProductId: string | null;
         playDeferralEndsAt: Date | null;
-    }>>();
+    }>[]>();
     for (const referrerIds of portableQueryChunks({ values: [...referrers.keys()], bindingsPerValue: 1, fixedBindings: 3 })) {
         const rows = await db.customerReferralReward.findMany({
             where: { referrerId: { in: [...referrerIds] }, state: 'qualified', appleCodeDigest: null, polarDiscountId: null },
@@ -553,15 +553,15 @@ export async function schedulePlayReferralCredits(
             select: { referrerId: true, firstOrderId: true, friendAmountMinor: true, playDeferralProductId: true, playDeferralEndsAt: true },
         });
         for (const row of rows) {
-            if (!earliestRewardByReferrer.has(row.referrerId)) {
-                earliestRewardByReferrer.set(row.referrerId, row);
-            }
+            const rewards = rewardsByReferrer.get(row.referrerId);
+            if (rewards) rewards.push(row);
+            else rewardsByReferrer.set(row.referrerId, [row]);
         }
     }
-    const referrerEntries = [...referrers.entries()].filter(([referrerId]) => earliestRewardByReferrer.has(referrerId));
+    const referrerEntries = [...referrers.entries()].filter(([referrerId]) => rewardsByReferrer.has(referrerId));
     await runBoundedReferralCreditWorkers(referrerEntries, async ([referrerId, knownSubscriber]) => {
-        const reward = earliestRewardByReferrer.get(referrerId);
-        if (!reward) return;
+        const rewards = rewardsByReferrer.get(referrerId);
+        if (!rewards) return;
         try {
             const subscriber = knownSubscriber ?? await revenueCat.readSubscriber(referrerId);
             const { plan } = deriveRevenueCatFacts(subscriber, config.plans, now);
@@ -572,29 +572,33 @@ export async function schedulePlayReferralCredits(
                 readPlanStoreProductId(price, 'play_store') === productId && price.interval === 'month' && price.currency.toLowerCase() === 'usd');
             if (!productId || !subscription || subscription.ownership_type === 'FAMILY_SHARED' || !price || price.amountMinor <= 0) return;
             const currentExpiry = plan.endsAt.getTime();
-            const days = Math.floor(30 * customerReferralRewardValue(price.amountMinor, reward.friendAmountMinor) / price.amountMinor);
-            if (days < 1) return;
-            let expiry = reward.playDeferralEndsAt;
-            if (expiry) {
-                if (reward.playDeferralProductId !== productId || currentExpiry > expiry.getTime()) return;
-            } else {
-                expiry = new Date(currentExpiry + days * MILLIS_PER_DAY);
-                const { count } = await db.customerReferralReward.updateMany({
-                    where: { firstOrderId: reward.firstOrderId, state: 'qualified', appleCodeDigest: null, polarDiscountId: null, playDeferralEndsAt: null },
-                    data: { playDeferralProductId: productId, playDeferralEndsAt: expiry },
+            for (const reward of rewards) {
+                const days = Math.floor(30 * customerReferralRewardValue(price.amountMinor, reward.friendAmountMinor) / price.amountMinor);
+                if (days < 1) continue;
+                let expiry = reward.playDeferralEndsAt;
+                if (expiry) {
+                    // A reservation for a different product or a past expiry remains unresolved.
+                    if (reward.playDeferralProductId !== productId || currentExpiry > expiry.getTime()) continue;
+                } else {
+                    expiry = new Date(currentExpiry + days * MILLIS_PER_DAY);
+                    const { count } = await db.customerReferralReward.updateMany({
+                        where: { firstOrderId: reward.firstOrderId, state: 'qualified', appleCodeDigest: null, polarDiscountId: null, playDeferralEndsAt: null },
+                        data: { playDeferralProductId: productId, playDeferralEndsAt: expiry },
+                    });
+                    if (count === 0) return;
+                }
+                // Retry the same absolute expiry. A provider response lost after
+                // application is acknowledged by the next verified subscriber read.
+                if (currentExpiry < expiry.getTime()) {
+                    const updated = await deferPlaySubscription(referrerId, productId, expiry.getTime());
+                    if (Date.parse(updated.subscriptions[productId]?.expires_date ?? '') !== expiry.getTime()) return;
+                }
+                await db.customerReferralReward.updateMany({
+                    where: { firstOrderId: reward.firstOrderId, state: 'qualified', playDeferralEndsAt: expiry },
+                    data: { state: 'applied', deliveredAt: now },
                 });
-                if (count === 0) return;
+                return;
             }
-            // Retry the same absolute expiry. A provider response lost after
-            // application is acknowledged by the next verified subscriber read.
-            if (currentExpiry < expiry.getTime()) {
-                const updated = await deferPlaySubscription(referrerId, productId, expiry.getTime());
-                if (Date.parse(updated.subscriptions[productId]?.expires_date ?? '') !== expiry.getTime()) return;
-            }
-            await db.customerReferralReward.updateMany({
-                where: { firstOrderId: reward.firstOrderId, state: 'qualified', playDeferralEndsAt: expiry },
-                data: { state: 'applied', deliveredAt: now },
-            });
         } catch (error) {
             if (!(error instanceof RevenueCatRequestError)) throw error;
             log({ module: 'billing', level: 'warn' }, 'Play referral credit remains available for a later renewal');

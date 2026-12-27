@@ -139,8 +139,24 @@ export async function resolveAppleReferralReward(input: Readonly<{
 }>): Promise<NativeReferralOfferV1> {
     const apple = input.catalog.apple;
     if (!apple?.rewards) return { kind: 'none' };
+    const pools = apple.rewards;
     const scope = { referrerId: input.accountId, state: 'qualified', polarDiscountId: null, playDeferralEndsAt: null };
-    if (!await db.customerReferralReward.findFirst({ where: scope, select: { firstOrderId: true } })) return { kind: 'none' };
+    const readReward = (store: Pick<Tx, 'customerReferralReward'>) => store.customerReferralReward.findFirst({
+        where: scope, orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
+        select: { firstOrderId: true, friendAmountMinor: true, appleCode: { select: { digest: true, productId: true, offerId: true } } },
+    });
+    const reward = await readReward(db);
+    if (!reward) return { kind: 'none' };
+    const readIssuedCode = (allocation: NonNullable<typeof reward.appleCode>): string | null => {
+        const issuedPool = pools[allocation.productId];
+        return issuedPool?.offerId === allocation.offerId
+            ? codeByDigest(issuedPool.codes).get(allocation.digest) ?? null
+            : null;
+    };
+    const toOffer = (code: string | null): NativeReferralOfferV1 =>
+        code ? { kind: 'apple_offer_code', appId: apple.appId, code } : { kind: 'none' };
+    if (reward.appleCode) return toOffer(readIssuedCode(reward.appleCode));
+
     const subscriber = await input.revenueCat.readSubscriber(input.accountId);
     const prices = new Map(input.plans.plans.flatMap(plan => plan.prices).flatMap(price => {
         const productId = readPlanStoreProductId(price, 'app_store');
@@ -154,17 +170,14 @@ export async function resolveAppleReferralReward(input: Readonly<{
     const productId = subscriptions[0]?.[0];
     const planAmountMinor = productId === undefined ? undefined : prices.get(productId);
     if (!productId || !planAmountMinor) return { kind: 'none' };
-    const pool = apple.rewards[productId];
+    const pool = pools[productId];
     if (!pool) return { kind: 'none' };
     const byDigest = codeByDigest(pool.codes);
     try {
         const code = await inTx(async tx => {
-            const reward = await tx.customerReferralReward.findFirst({
-                where: scope, orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
-                select: { firstOrderId: true, friendAmountMinor: true, appleCode: { select: { digest: true } } },
-            });
+            const reward = await readReward(tx);
             if (!reward) return null;
-            if (reward.appleCode) return byDigest.get(reward.appleCode.digest) ?? null;
+            if (reward.appleCode) return readIssuedCode(reward.appleCode);
             const amount = pool.discountMinor ?? planAmountMinor;
             if (amount > customerReferralRewardValue(planAmountMinor, reward.friendAmountMinor)) return null;
             const available = await availableAppleCodes(tx, byDigest);
@@ -181,7 +194,7 @@ export async function resolveAppleReferralReward(input: Readonly<{
             reportCodeStock(available.length - 1, apple.lowStock);
             return code;
         }, { isolationLevel: 'Serializable' });
-        return code ? { kind: 'apple_offer_code', appId: apple.appId, code } : { kind: 'none' };
+        return toOffer(code);
     } catch (error) {
         if (!isPrismaErrorCode(error, 'P2002') && !isPrismaErrorCode(error, 'P2025')) throw error;
         return { kind: 'none' };

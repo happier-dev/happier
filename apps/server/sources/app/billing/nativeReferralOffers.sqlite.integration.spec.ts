@@ -11,6 +11,7 @@ import { getNativeReferralReceipt } from './nativeReferralOffers';
 import { billingRoutes } from './registerBillingRoutes';
 
 const appleProductId = 'dev.happier.app.plus.monthly';
+const upgradedAppleProductId = 'dev.happier.app.max.monthly';
 const playProductId = 'plus:monthly';
 const storeProductIds = { appStore: appleProductId, playStore: playProductId };
 
@@ -51,16 +52,20 @@ describe('native customer referral offers', () => {
         const [referrer, appleFirst, appleSecond, play, unclaimed, paidInStore, appleReferrer, playReferrer, playFriend] = await Promise.all([
             account(), account(), account(), account(), account(), account(), account(), account(), account(),
         ]);
+        const limits = { sessionRetentionDays: 90, subagentRetentionDays: 30,
+            toolOutputRetentionDays: 30, pinnedSessions: 100, artifactStorageBytes: 1_000_000_000 };
         const env = {
             POLAR_ACCESS_TOKEN: 'polar_oat_native_referral_fixture',
             REVENUECAT_SECRET_KEY: 'revenuecat_native_referral_fixture',
             REVENUECAT_WEBHOOK_AUTH: 'Bearer fixture-revenuecat-webhook',
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 v: 1, graceDays: 0, teams: null, supporter: null,
-                plans: [{ id: 'plus', name: 'Plus', limits: { sessionRetentionDays: 90, subagentRetentionDays: 30,
-                    toolOutputRetentionDays: 30, pinnedSessions: 100, artifactStorageBytes: 1_000_000_000 },
-                prices: [{ interval: 'month', amountMinor: 599, currency: 'usd',
-                    polarProductId: '11111111-1111-4111-8111-111111111101', storeProductIds }] }],
+                plans: [
+                    { id: 'plus', name: 'Plus', limits, prices: [{ interval: 'month', amountMinor: 599, currency: 'usd',
+                        polarProductId: '11111111-1111-4111-8111-111111111101', storeProductIds }] },
+                    { id: 'max', name: 'Max', limits, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd',
+                        storeProductIds: { appStore: upgradedAppleProductId, playStore: 'max:monthly' } }] },
+                ],
             }),
             HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS: JSON.stringify({
                 v: 1,
@@ -68,6 +73,7 @@ describe('native customer referral offers', () => {
                     [appleProductId]: { offerId: 'fixture-friend-apple', codes: ['FIXTUREFIRSTMONTH'] },
                 }, rewards: {
                     [appleProductId]: { offerId: 'fixture-earned-apple', codes: ['FIXTUREEARNEDMONTH'] },
+                    [upgradedAppleProductId]: { offerId: 'fixture-earned-upgrade', codes: ['FIXTUREEARNEDUPGRADE'], discountMinor: 599 },
                 } },
                 play: { [playProductId]: { basePlanId: 'monthly', offerId: 'fixture-friend-play' } },
             }),
@@ -87,6 +93,7 @@ describe('native customer referral offers', () => {
         const playInitialExpiry = Date.now() + 10 * dayMs;
         let playExpiry = playInitialExpiry;
         const playDeferrals: number[] = [];
+        let referrerAppleProductId = appleProductId;
         const playSubscriber = () => {
             const expiresDate = new Date(playExpiry).toISOString();
             const purchaseDate = new Date(playInitialExpiry - 30 * dayMs).toISOString();
@@ -131,7 +138,7 @@ describe('native customer referral offers', () => {
             } });
             if (url.pathname === `/v1/subscribers/${referrer.id}`) return Response.json({ subscriber: {
                 entitlements: {}, non_subscriptions: {},
-                subscriptions: { [appleProductId]: {
+                subscriptions: { [referrerAppleProductId]: {
                     store: 'app_store', is_sandbox: false, purchase_date: '2025-01-01T00:00:00Z',
                     expires_date: '2025-02-01T00:00:00Z', refunded_at: null,
                 } },
@@ -265,11 +272,20 @@ describe('native customer referral offers', () => {
             await notify({ ...firstReceipt, app_user_id: playFriend.id, id: 'play-friend-first',
                 original_transaction_id: 'play-friend-first', transaction_id: 'play-friend-first' });
             expect(playDeferrals).toEqual([]);
+            const oldPlayReward = await db.customerReferralReward.create({ data: {
+                firstOrderId: randomUUID(), referrerId: playReferrer.id, state: 'qualified',
+                earnedAt: new Date(playInitialExpiry - 60 * dayMs), friendAmountMinor: 599,
+                playDeferralProductId: 'previous:monthly', playDeferralEndsAt: new Date(playInitialExpiry + 30 * dayMs),
+            } });
             await notify(playFriendRenewal);
             await notify(playFriendRenewal);
             expect(playDeferrals).toEqual([playInitialExpiry + 30 * dayMs]);
-            await expect(db.customerReferralReward.findMany({ where: { referrerId: playReferrer.id } }))
-                .resolves.toEqual([expect.objectContaining({ state: 'applied', deliveredAt: expect.any(Date) })]);
+            await expect(db.customerReferralReward.findMany({
+                where: { referrerId: playReferrer.id }, orderBy: { earnedAt: 'asc' },
+            })).resolves.toEqual([
+                oldPlayReward,
+                expect.objectContaining({ state: 'applied', deliveredAt: expect.any(Date) }),
+            ]);
 
             const rewards = () => db.customerReferralReward.findMany({ where: { referrerId: referrer.id } });
             await notify({ ...renewal, id: 'fixture-unrelated-2', original_transaction_id: 'fixture-other-chain' });
@@ -285,6 +301,19 @@ describe('native customer referral offers', () => {
             expect(appleReward.statusCode, appleReward.body).toBe(200);
             expect(appleReward.json()).toEqual({ kind: 'apple_offer_code', appId: '0000000000', code: 'FIXTUREEARNEDMONTH' });
             expect((await claimAppleReward(referrer.id)).json()).toEqual(appleReward.json());
+            const allocations = () => db.appleReferralCodeAllocation.findMany({
+                where: { reward: { referrerId: referrer.id } },
+                select: { productId: true, offerId: true, issuedAt: true },
+            });
+            const issued = await allocations();
+            expect(issued).toEqual([{ productId: appleProductId, offerId: 'fixture-earned-apple', issuedAt: expect.any(Date) }]);
+            // Dismissing the sheet leaves the reward issued. The subscriber now has a different monthly tier.
+            referrerAppleProductId = upgradedAppleProductId;
+            const replay = await claimAppleReward(referrer.id);
+            expect(replay.statusCode).toBe(200);
+            expect(replay.json()).toEqual(appleReward.json());
+            await expect(allocations()).resolves.toEqual(issued);
+
             const freeMonth = {
                 id: 'fixture-apple-earned-payment', app_user_id: referrer.id, type: 'RENEWAL',
                 original_transaction_id: 'fixture-apple-original', transaction_id: 'fixture-apple-earned-payment',

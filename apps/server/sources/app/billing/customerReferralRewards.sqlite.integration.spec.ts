@@ -68,6 +68,63 @@ describe('settled customer referral rewards', () => {
         expect(listSubscriptionsForRef.mock.calls).toEqual([[rewarded.id]]);
     });
 
+    it('applies the oldest available Play reward after the subscription has renewed beyond an earlier deferral', async () => {
+        const referrer = await db.account.create({ data: { encryptionMode: 'plain', plan: 'max', planSource: 'play' } });
+        const now = Date.now();
+        const currentExpiry = now + 20 * dayMs;
+        const older = await db.customerReferralReward.create({ data: {
+            firstOrderId: randomUUID(), referrerId: referrer.id, state: 'qualified', friendAmountMinor: 3900,
+            earnedAt: new Date(now - 60 * dayMs), playDeferralProductId: playProductId,
+            playDeferralEndsAt: new Date(currentExpiry - 30 * dayMs),
+        } });
+        const [next, later] = await Promise.all([2, 1].map(daysAgo => db.customerReferralReward.create({ data: {
+            firstOrderId: randomUUID(), referrerId: referrer.id, state: 'qualified', friendAmountMinor: 3900,
+            earnedAt: new Date(now - daysAgo * dayMs),
+        } })));
+        const deferrals: number[] = [];
+        let expiresAt = currentExpiry;
+        const subscriberPath = `/v1/subscribers/${referrer.id}`;
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env: { ...env, REVENUECAT_SECRET_KEY: 'test-secret' }, fetchImpl: async (input, init) => {
+            const url = new URL(String(input));
+            if (url.hostname !== 'api.revenuecat.com') {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            }
+            if (url.pathname === `${subscriberPath}/subscriptions/${encodeURIComponent(playProductId)}/defer` && init?.method === 'POST') {
+                expiresAt = JSON.parse(String(init.body)).expiry_time_ms;
+                deferrals.push(expiresAt);
+            } else if (url.pathname !== subscriberPath) {
+                return new Response(null, { status: 404 });
+            }
+            return Response.json({ subscriber: {
+                entitlements: { max: { product_identifier: playProductId } },
+                subscriptions: { [playProductId]: {
+                    purchase_date: new Date(currentExpiry - 30 * dayMs).toISOString(),
+                    expires_date: new Date(expiresAt).toISOString(), store: 'play_store', is_sandbox: false,
+                } },
+                non_subscriptions: {},
+            } });
+        } });
+        try {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/billing/refresh', payload: {}, headers: { 'x-test-user-id': referrer.id },
+            });
+            expect(response.statusCode).toBe(200);
+            const target = currentExpiry + 11 * dayMs;
+            expect(deferrals).toEqual([target]);
+            await expect(db.customerReferralReward.findMany({
+                where: { referrerId: referrer.id }, orderBy: { earnedAt: 'asc' },
+            })).resolves.toEqual([
+                older,
+                { ...next, state: 'applied', deliveredAt: expect.any(Date),
+                    playDeferralProductId: playProductId, playDeferralEndsAt: new Date(target) },
+                later,
+            ]);
+        } finally {
+            await app.close();
+        }
+    });
+
     it.each([
         { source: 'app_store', scenario: 'revokes an unused reward on a full refund', dispute: false },
         { source: 'app_store', scenario: 'revokes an unused reward on a lost dispute', dispute: true },
