@@ -18,6 +18,11 @@ import { freezePublishedDesignSystemV1 } from '../../../../../packages/plugins/d
 
 import { HTML } from './html/store';
 
+vi.mock('../engines/alpha-shim.js', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../engines/alpha-shim.js')>(),
+    ALPHA_MODE: false,
+}));
+
 const catalogUrl = communityIndexCatalogUrlV1('https://api.happier.dev');
 
 afterEach(() => {
@@ -109,6 +114,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
     let catalogReads = 0;
     let versionReads = 0;
     let listingState: 'restricted' | 'live' = 'live';
+    let failNextListingRead = false;
     let avatarVisible = true;
     const creatorUrl = 'https://profiles.example.test/@creator_profile';
     const avatarUrl = 'https://profiles.example.test/creator.png';
@@ -118,6 +124,10 @@ it('opens an exact listing while browse is pending and restores Discover with th
             return Response.json({ kinds: {}, sources: {}, items: [], total: 0, featured: [], jobs: [], discoveryCopy: {} });
         }
         if (url === listingUrl.href) {
+            if (failNextListingRead) {
+                failNextListingRead = false;
+                return new Response('', { status: 503 });
+            }
             if (listingState === 'restricted') return Response.json({ status: 'restricted', reason: 'Under review' }, { status: 403 });
             return Response.json({
                 status: 'live',
@@ -153,6 +163,21 @@ it('opens an exact listing while browse is pending and restores Discover with th
     try {
         await import('./store.js');
         await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe('Starlight'));
+        const addButton = document.querySelector<HTMLButtonElement>('[data-page] [data-add-slug]');
+        expect(addButton).not.toBeNull();
+        failNextListingRead = true;
+        addButton!.click();
+        expect(failNextListingRead).toBe(false);
+        await vi.waitFor(() => expect(addButton!.parentElement?.querySelector('[role="status"]')?.textContent).toContain('Try again'));
+        expect(document.querySelector('[data-page] [data-add-slug]')).toBe(addButton);
+        addButton!.click();
+        const handoff = await vi.waitFor(() => {
+            const link = document.querySelector<HTMLAnchorElement>('[data-add][data-open] .add__primary');
+            expect(link).not.toBeNull();
+            return new URL(link!.href);
+        });
+        expect(JSON.parse(handoff.searchParams.get('selection')!)).toMatchObject({ itemId: summary.itemId });
+        document.querySelector<HTMLButtonElement>('[data-add-close]')!.click();
         const pageStage = document.querySelector('[data-page] [data-stage]');
         await vi.waitFor(() => expect(pageStage?.querySelector('[data-preview-failure] button')).not.toBeNull(), { timeout: 25_000 });
         pageStage!.querySelector<HTMLButtonElement>('[data-preview-failure] button')!.click();

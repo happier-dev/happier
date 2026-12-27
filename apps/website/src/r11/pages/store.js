@@ -58,9 +58,11 @@ const ICON = {
 };
 // "Add to Happier" hands the listing to the 0.3 app, so it waits for the alpha (ALPHA_MODE, the site's one launch switch):
 // until then the same place offers the way in, Join 0.3 Alpha.
+const listingRefreshFailure = 'The Store didn’t answer. Try again in a moment.';
 const addAction = (slug) => ALPHA_MODE
   ? `<button class="btn btn--solid" type="button" data-open-waitlist="store-add">Join 0.3 Alpha</button>`
-  : `<button class="btn btn--solid" type="button" data-add-slug="${esc(slug)}">Add to Happier ${ICON.arrow}</button>`;
+  : `<button class="btn btn--solid" type="button" data-add-slug="${esc(slug)}">Add to Happier ${ICON.arrow}</button>
+     <span class="src" role="status"></span>`;
 const GLYPH = {
   stGauge: '<path d="M4.5 16a8 8 0 1 1 15 0"/><path d="m12 13 3.5-4"/><circle cx="12" cy="13.5" r="1.2"/>',
   fcGlobe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5s-1.2 6.1-3.8 8.5c-2.6-2.4-3.8-5.2-3.8-8.5s1.2-6.1 3.8-8.5Z"/>',
@@ -549,11 +551,15 @@ document.addEventListener('click', (e) => {
   else if (t.matches('[data-add-slug]')) {
     const slug = t.dataset.addSlug;
     const hash = location.hash;
+    const status = t.nextElementSibling;
+    status.textContent = '';
     storeData.detail(slug).then(item => {
       if (!item || location.hash !== hash) return;
       if (item.status) showListingRefusal(item, slug, hash.startsWith('#page-'));
       else openAdd(item, t);
-    }).catch(() => {});
+    }).catch(() => {
+      if (location.hash === hash && t.isConnected) status.textContent = listingRefreshFailure;
+    });
   }
   else if (t.matches('[data-close]')) closeSheetViaHistory();
   else if (t.matches('[data-add-close]')) closeAdd();
@@ -927,7 +933,7 @@ async function route() {
       it = await storeData.detail(slug, navigation.signal);
     } catch {
       if (navigation.signal.aborted || location.hash !== hash) return;
-      showListingMessage({ title: 'This listing couldn’t load', description: 'The Store didn’t answer. Try again in a moment.', retryable: true },
+      showListingMessage({ title: 'This listing couldn’t load', description: listingRefreshFailure, retryable: true },
         slug, page, navigation.signal);
       return;
     }
