@@ -6398,6 +6398,38 @@ describe('workflow trigger Automation composition', () => {
       .rejects.toMatchObject({ code: 'target_unavailable' });
     expect(rows.size).toBe(0);
   });
+  it.each([
+    { name: 'parent default', parentDefault: 'parent-session', inputs: undefined, expected: ['parent-session'] },
+    { name: 'supplied Session', parentDefault: 'parent-session',
+      inputs: { route: { destination: { serverId: 'home', sessionId: 'supplied-session' } } }, expected: ['supplied-session'] },
+    { name: 'absent parent input', parentDefault: undefined, inputs: undefined, expected: ['child-session'] },
+    { name: 'explicit null', parentDefault: 'parent-session', inputs: { route: { destination: null } }, expected: [] },
+  ])('lists the child destination of a saved schedule with $name', async ({ parentDefault, inputs, expected }) => {
+    const childRef = 'plugin:external.workflow/write-report';
+    const child = WorkflowDefinitionV1Schema.parse({ ...definition, inputs: [{
+      name: 'destination', valueType: 'json', required: false, inputType: { hostType: 'session' },
+      default: { serverId: 'home', sessionId: 'child-session' },
+    }], defaults: { ...definition.defaults, conversation: { kind: 'input', name: 'destination' } } });
+    const parent = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [{
+      name: 'route', valueType: 'json', required: false,
+      ...(parentDefault === undefined ? {} : { default: { destination: { serverId: 'home', sessionId: parentDefault } } }),
+    }], blocks: [{ kind: 'workflow', id: 'child', workflowRef: childRef,
+      input: { destination: { kind: 'input', name: 'route', path: ['destination'] } } }] });
+    const f = fixture(parent);
+    const actions = createWorkflowTriggerActions({ ...f.deps, resolveWorkflow: async ref => {
+      if (ref !== childRef) return f.deps.resolveWorkflow(ref);
+      const resolved = await resolveWorkflowDefinitionRefV1(ref, {
+        readPluginWorkflows: () => [{ workflow: childRef, pluginId: 'external.workflow', version: '1', title: 'Write report', definition: child }],
+      });
+      if (!resolved) throw new Error('Expected the child Workflow');
+      return resolved;
+    } });
+    const saved = await actions.add({ workflow, project, trigger: { ...trigger, enabled: false }, ...(inputs === undefined ? {} : { inputs }) });
+    const listed = WorkflowTriggerListResultV1Schema.parse(await actions.list({ workflow }));
+    expect(listed.sets).toMatchObject([{ automationId: saved.set.automationId, health: 'available',
+      destinations: { targetSessionIds: expected } }]);
+  });
+
   it('attaches, lists, updates and removes scoped triggers using the authorized Session placement', async () => {
     const { deps, rows } = fixture();
     const actions = createWorkflowTriggerActions({ ...deps, resolveSession: async () => ({ project, nativeGoalOwner: false }) });

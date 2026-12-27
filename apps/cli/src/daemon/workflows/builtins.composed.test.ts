@@ -2687,6 +2687,32 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     else await expect(run).rejects.toThrow('"blockId":"fix","reason":"approvals_not_supported"');
     expect(h.sentMessages).toEqual([]);
   });
+  it.each([
+    { name: 'parent default', supplied: undefined, target: 'parent-session' },
+    { name: 'supplied Session', supplied: { destination: { serverId: 'home', sessionId: 'supplied-session' } }, target: 'supplied-session' },
+  ])('runs a child in the Session selected by the $name', async ({ supplied, target }) => {
+    const h = harness({ session: () => 'Report delivered' });
+    const childRef = 'plugin:external.workflow/write-report';
+    const child = WorkflowDefinitionV1Schema.parse({ version: 1,
+      inputs: [{ name: 'destination', valueType: 'json', required: false, inputType: { hostType: 'session' },
+        default: { serverId: 'home', sessionId: 'child-session' } }],
+      defaults: { agentTarget, conversation: { kind: 'input', name: 'destination' } },
+      blocks: [{ kind: 'step', id: 'report', document: { text: 'Write the report', references: [], attachments: [] },
+        input: [], result: { kind: 'text' } }],
+    });
+    const parent = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [{
+      name: 'route', valueType: 'json', required: false,
+      default: { destination: { serverId: 'home', sessionId: 'parent-session' } },
+    }], blocks: [{ kind: 'workflow', id: 'child', workflowRef: childRef,
+      input: { destination: { kind: 'input', name: 'route', path: ['destination'] } } }] });
+    const snapshot = await accepted(parent, supplied === undefined ? {} : { route: supplied }, true, false, {
+      admission: { kind: 'user' },
+      effects: { readWorkflowDefinition: async () => ({ sourceKey: childRef, definition: child }) },
+    });
+    expect(await h.runAccepted(snapshot)).toMatchObject({ state: 'succeeded' });
+    expect(h.sessionTargets).toEqual([target]);
+  });
+
   it('runs admitted Review on its Machine and verifies in the selected reviewSession', async () => {
     const h = harness({ checks: [{ verdict: 'continue' }, { verdict: 'converged' }], session: (id) => {
       expect(id).toBe('verify'); return 'verified';

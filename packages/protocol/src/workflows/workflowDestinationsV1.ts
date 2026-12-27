@@ -141,11 +141,15 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
       const frameKey = JSON.stringify([frame.sourceKey, frame.inputs]);
       if (visited.has(frameKey)) continue;
       visited.add(frameKey);
-      const sessionInput = (name: string) => {
+      const effectiveInput = (name: string) => {
         const field = frame.definition.inputs.find(field => field.name === name);
         const supplied = Object.hasOwn(frame.inputs, name);
-        const address = ActionSessionAddressV1Schema.safeParse(supplied ? frame.inputs[name] : field?.default);
-        const fromOrigin = !supplied && field?.defaultFrom === 'origin_session';
+        return { value: supplied ? frame.inputs[name] : field?.default,
+          fromOrigin: !supplied && field?.defaultFrom === 'origin_session' };
+      };
+      const sessionInput = (name: string) => {
+        const { value, fromOrigin } = effectiveInput(name);
+        const address = ActionSessionAddressV1Schema.safeParse(value);
         return { sessionIds: address.success ? [address.data.sessionId] : fromOrigin && input.originSessionId ? [input.originSessionId] : [],
           usesOriginSession: fromOrigin };
       };
@@ -175,9 +179,18 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
         if (leaf.kind !== 'workflow') continue;
         const child = input.children?.[leaf.workflowRef];
         if (child) {
-          const childInputs: Record<string, JsonValue> = Object.fromEntries(child.inputs.filter(field => field.default !== undefined).map(field => [field.name, field.default!]));
-          for (const [name, reference] of Object.entries(leaf.input)) childInputs[name] = reference.kind === 'literal' ? reference.value
-            : reference.kind === 'input' ? readWorkflowValuePathV1(frame.inputs[reference.name] ?? null, reference.path ?? []) ?? null : null;
+          const childInputs: Record<string, JsonValue> = Object.fromEntries(child.inputs
+            .filter(field => field.default !== undefined).map(field => [field.name, field.default!]));
+          for (const [name, reference] of Object.entries(leaf.input)) {
+            if (reference.kind !== 'input') {
+              childInputs[name] = reference.kind === 'literal' ? reference.value : null;
+              continue;
+            }
+            const { value, fromOrigin } = effectiveInput(reference.name);
+            if (value !== undefined || fromOrigin) {
+              childInputs[name] = readWorkflowValuePathV1(value ?? null, reference.path ?? []) ?? null;
+            }
+          }
           pending.push({ sourceKey: leaf.workflowRef, definition: child, inputs: childInputs });
         }
         else unresolved.add(leaf.workflowRef);
