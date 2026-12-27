@@ -54,10 +54,7 @@ export function useAccountSecurityProjection(): AccountSecurityProjectionState {
     return useAccountSecurityProjectionReader().state;
 }
 
-/**
- * The same read, for a surface that also changes a projected fact (the CLI and daemon approvals
- * switch on the API Tokens page) and publishes the stored value the server returned.
- */
+/** The same read, for a surface that says when it failed and asks again. */
 export function useAccountSecurityProjectionReader() {
     const auth = useAuth();
     const activeScope = auth.credentials ? getActiveServerAccountScope() : null;
@@ -66,12 +63,12 @@ export function useAccountSecurityProjectionReader() {
         : null;
     const { state, publishProjection } = useScopedAccountSecurityProjection(scopeKey);
 
-    React.useEffect(() => {
+    const read = React.useCallback(() => {
         if (!scopeKey) return;
         const client = createAccountSecurityActionClient();
         const lifetime = captureActiveServerAccountScopeCurrentness();
         let current = true;
-        void readAccountSecurityProjection(scopeKey, signal => client.read(signal)).then((projection) => {
+        const settled = readAccountSecurityProjection(scopeKey, signal => client.read(signal)).then((projection) => {
             if (!current || !lifetime.isCurrent()) return;
             publishProjection(projection);
         }).catch(() => {
@@ -79,8 +76,10 @@ export function useAccountSecurityProjectionReader() {
             // A failed refresh keeps the last-known answer rather than withdrawing rows it showed.
             publishProjection(null);
         });
-        return () => { current = false; };
+        return { settled, release: () => { current = false; } };
     }, [publishProjection, scopeKey]);
+    React.useEffect(() => read()?.release, [read]);
+    const retry = React.useCallback(() => read()?.settled, [read]);
 
-    return { state, publishProjection };
+    return { state, retry };
 }

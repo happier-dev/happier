@@ -40,7 +40,7 @@ import { AccountIdentifier } from '@/components/settings/account/AccountIdentifi
 import { resolveAccountIdentityFacts } from '@/components/settings/account/accountIdentityFacts';
 import { parseToken } from '@/utils/auth/parseToken';
 import { AccountSignInSecuritySection } from '@/components/settings/account/AccountSignInSecuritySection';
-import { useAccountSecurityProjection } from '@/components/settings/account/useAccountSecurityProjection';
+import { useAccountSecurityProjectionReader } from '@/components/settings/account/useAccountSecurityProjection';
 import { AccountDevicesSection } from '@/components/settings/account/AccountDevicesSection';
 import { AccountAddDeviceAction } from '@/components/settings/account/AccountAddDeviceAction';
 import { useAccountContentRelink } from '@/components/settings/account/useAccountContentRelink';
@@ -85,7 +85,8 @@ export const WorkspaceRouteBody = React.memo(() => {
     const activeHomeLabel = activeHomeName ?? t('settingsAccount.thisHome');
     // Profile display values
     const displayName = formatAccountDisplayName(profile);
-    const security = useAccountSecurityProjection();
+    const { state: security, retry: retrySecurity } = useAccountSecurityProjectionReader();
+    const homeServerIds = React.useMemo(() => [activeServer.serverId], [activeServer.serverId]);
     const publicProfilesEnabled = useFeatureDecision('account.publicProfiles', { scopeKind: 'runtime' })?.state === 'enabled';
     // One username serves Friends and the public page; either feature lets the Account choose it.
     const canSetUsername = publicProfilesEnabled || (
@@ -431,6 +432,8 @@ export const WorkspaceRouteBody = React.memo(() => {
             <AccountSignInSecuritySection
                 homeName={activeHomeLabel}
                 security={security}
+                onRetrySecurity={retrySecurity}
+                homeServerIds={homeServerIds}
                 profile={profile}
                 credentials={auth.credentials}
                 applyProfile={applyProfile}

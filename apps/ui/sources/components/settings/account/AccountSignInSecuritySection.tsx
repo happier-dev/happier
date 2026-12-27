@@ -46,6 +46,8 @@ function describeEmailPassword(security: AccountSecurityProjectionState): string
 export const AccountSignInSecuritySection = React.memo(function AccountSignInSecuritySection(props: Readonly<{
     homeName: string;
     security: AccountSecurityProjectionState;
+    onRetrySecurity?: () => void | Promise<unknown>;
+    homeServerIds?: readonly string[];
     profile: Pick<Profile, 'linkedProviders' | 'linkedIdentityManagementV1'>;
     credentials: AuthCredentials | null;
     applyProfile: (profile: Profile) => void;
@@ -114,6 +116,16 @@ export const AccountSignInSecuritySection = React.memo(function AccountSignInSec
                     state={{ kind: 'loading' }}
                     rows={1}
                     accessibilityLabel={t('settingsAccount.secretKey')}
+                />
+            ) : props.security.kind === 'unavailable' && props.onRetrySecurity ? (
+                <ItemLoadStateRows
+                    testID="settings-account-security-unavailable"
+                    state={{
+                        kind: 'failed',
+                        reason: t('settingsAccount.nativePassword.securityFactUnavailable'),
+                        onRetry: props.onRetrySecurity,
+                        homeServerIds: props.homeServerIds,
+                    }}
                 />
             ) : null}
             <ExpandableItem
