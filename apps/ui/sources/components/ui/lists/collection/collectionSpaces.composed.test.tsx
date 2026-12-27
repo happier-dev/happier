@@ -5,7 +5,7 @@ import 'fake-indexeddb/auto';
 import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
 import { compileEntityListFilterV1, type CollectionFilterMapV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { EntityFilterRegistryV1 } from '@happier-dev/protocol/collections/filter/fieldRegistryV1';
-import { createDefaultCollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
+import { createDefaultCollectionSpaceV1, type CollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { DEFAULT_WORKFLOW_LIST_FILTER_V1, workflowListFilterFieldsV1 } from '@happier-dev/protocol/workflows/listing/workflowListFilterV1';
 import { DEFAULT_DISCUSSION_LIST_FILTER_V1, discussionListFilterFieldsV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
@@ -23,6 +23,7 @@ import { useCollectionSpaceEditing } from './useCollectionSpaceEditing';
 import { useNewSessionOrganizationPlacement } from '@/components/sessions/new/organization/useNewSessionOrganizationPlacement';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { selectCollectionSpace } from '@/sync/domains/session/listing/sessionListSpaces';
+import { readCollectionSpaceDefaultV1 } from '@/components/settings/session/collectionSpaceDefaults';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -116,6 +117,74 @@ describe('saved Space deletion through the mounted Action owner', () => {
             await vi.waitFor(() => expect(account.persistedSettings.collectionSpacesV1.spaces).toEqual([]));
             expect(confirm).toHaveBeenCalledTimes(1);
             expect(screen.findByTestId('deletion-form')).toBeNull();
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+});
+
+describe('saved My work views edited on two devices', () => {
+    const base = createDefaultCollectionSpaceV1('sessionWork');
+    const saved: CollectionSpaceV1<'sessionWork'> = { ...base, id: 'release', name: 'Release' };
+
+    async function openView(original: CollectionSpaceV1<'sessionWork'>, mode: 'plain' | 'e2ee') {
+        const account = await createSecretSettingsTestHarness({ mode, settings: settingsParse({
+            collectionSpacesV1: { v: 1, spaces: [original] },
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } }),
+        }) });
+        let editing!: ReturnType<typeof useCollectionSpaceEditing<'sessionWork'>>;
+        const anchorRef = { current: null };
+        function Host() {
+            const lifetime = useActiveServerAccountScopeLifetime();
+            const view = useCollectionSpaceFilter('sessionWork', { lifetime, defaultName: base.name, defaultFilter: base.filter });
+            editing = useCollectionSpaceEditing({
+                entityKind: 'sessionWork', testIDPrefix: 'peer-space', scope: view.spaceSettingsScope,
+                spaces: view.spaces, selectedSpace: view.activeSpace, currentFilter: view.filters,
+                suggestion: { name: base.name, icon: base.icon }, summary: [], anchorRef, everywhereChoice: true,
+            });
+            return editing.formOverlay;
+        }
+        const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}><Host /></HappierUiPlatformProvider>);
+        await act(async () => { selectCollectionSpace(account.scope, 'sessionWork', original.id); });
+        await act(() => editing.openEdit());
+        expect(screen.findByTestId('peer-space-name')?.props.value).toBe(original.name);
+        return { account, screen,
+            peerWrite: (spaces: CollectionSpaceV1<'sessionWork'>[]) => act(async () => account.replaceSettings(settingsParse({
+                ...account.persistedSettings, collectionSpacesV1: { v: 1, spaces },
+            }))) };
+    }
+
+    it('saves the edited name and preserves a peer’s filter, membership, icon and switch', async () => {
+        const { account, screen, peerWrite } = await openView(saved, 'e2ee');
+        const peer: CollectionSpaceV1<'sessionWork'> = { ...saved, icon: { kind: 'icon', name: 'attention' },
+            filter: { ...base.filter, homeServerIds: ['peer-home'] },
+            membership: { mode: 'manual_only', tags: [] }, includeNeedsYouEverywhere: true };
+        try {
+            await peerWrite([peer]);
+            await act(async () => screen.changeTextByTestId('peer-space-name', 'Ship'));
+            await screen.pressByTestIdAsync('peer-space-submit');
+            await vi.waitFor(() => expect(account.persistedSettings.collectionSpacesV1.spaces).toEqual([{ ...peer, name: 'Ship' }]));
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('closes the deleted view’s form and leaves the default view alone', async () => {
+        const { account, screen, peerWrite } = await openView(saved, 'plain');
+        try {
+            await peerWrite([]);
+            expect(screen.findByTestId('peer-space-form')).toBeNull();
+            expect(account.persistedSettings.collectionSpacesV1.spaces).toEqual([]);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('applies a switched field over the defaults after a peer resets the built-in view', async () => {
+        const { account, screen, peerWrite } = await openView({ ...base, name: 'My override',
+            membership: { mode: 'manual_only', tags: [] }, filter: { ...base.filter, homeServerIds: ['override-home'] } }, 'plain');
+        try {
+            const defaults = readCollectionSpaceDefaultV1('sessionWork', account.persistedSettings);
+            await peerWrite([defaults]);
+            await act(async () => screen.findByTestId('peer-space-everywhere')!.props.onValueChange(true));
+            await screen.pressByTestIdAsync('peer-space-submit');
+            await vi.waitFor(() => expect(account.persistedSettings.collectionSpacesV1.spaces).toEqual([
+                { ...defaults, includeNeedsYouEverywhere: true },
+            ]));
         } finally { standardCleanup(); await account.dispose(); }
     });
 });

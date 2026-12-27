@@ -32,7 +32,7 @@ let editing: ReturnType<typeof useCollectionSpaceEditing<'sessionWork'>>;
 function Host({ selectedSpace = null }: Readonly<{ selectedSpace?: CollectionSpaceV1<'sessionWork'> | null }>) {
     editing = useCollectionSpaceEditing({
         entityKind: 'sessionWork', testIDPrefix: 'space', scope: { serverId: 'server', accountId: 'account' },
-        spaces: [base], selectedSpace, currentFilter: base.filter,
+        spaces: selectedSpace ? [selectedSpace] : [base], selectedSpace, currentFilter: base.filter,
         suggestion: { name: 'Work', icon: base.icon }, summary: [], anchorRef,
     });
     return editing.formOverlay;

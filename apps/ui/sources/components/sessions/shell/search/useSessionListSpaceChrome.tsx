@@ -175,7 +175,6 @@ export function useSessionListSpaceChrome(
     spaces: controller.spaces,
     selectedSpace: controller.activeSpace,
     currentFilter: storedFilter,
-    preserveFilterOnEdit: controller.savedSpaceHasUnavailableHomes,
     suggestion,
     summary,
     everywhereChoice: true,
@@ -201,10 +200,9 @@ export function useSessionListSpaceChrome(
       })),
     [controller.spaces, shortcutLabels],
   );
-  /** A strip tab's Edit: the form edits the selected space, so another tab is chosen first. */
   const editSpace = React.useCallback((spaceId: string) => {
     if (spaceId !== controller.selectedSpaceId) void navigation.selectSpace(spaceId);
-    openEdit();
+    openEdit(spaceId);
   }, [controller.selectedSpaceId, navigation, openEdit]);
   const spaceDropRef = input.spaceDropRef;
   const readSpaceDrop = React.useCallback(() => spaceDropRef.current, [spaceDropRef]);

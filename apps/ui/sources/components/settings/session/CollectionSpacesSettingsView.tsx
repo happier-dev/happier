@@ -166,7 +166,7 @@ function ManagedSpaces<K extends CollectionEntityKindV1>(
         {binding.spacesReady ? <SpacesSwitches entityKind={entityKind} spacesEnabled={binding.spacesEnabled} listEnabled={listEnabled} /> : null}
       </>}
       wrapSpaces={children => <SettingAnchor setting={refs.spaces}>{children}</SettingAnchor>}
-      onEdit={id => { setEditingId(id); openEdit(); }}
+      onEdit={id => { setEditingId(id); openEdit(id); }}
       overlay={editing.formOverlay}
     />
   );

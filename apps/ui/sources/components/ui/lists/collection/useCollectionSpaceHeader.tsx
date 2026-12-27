@@ -154,10 +154,9 @@ export function useCollectionSpaceHeader<
     },
     [savedFilter, selectSpace, setFilters, view.selectedSpaceId, view.spacesEnabled],
   );
-  /** A strip tab's Edit: the form edits the selected space, so another tab is chosen first. */
   const editSpace = React.useCallback((spaceId: string) => {
     if (spaceId !== view.selectedSpaceId) select(spaceId);
-    openEdit();
+    openEdit(spaceId);
   }, [openEdit, select, view.selectedSpaceId]);
   const selectOrdinal = React.useCallback((ordinal: number) => {
     if (!view.spacesEnabled || !view.spacesReady) return false;

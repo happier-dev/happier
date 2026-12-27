@@ -30,7 +30,7 @@ import {
   CollectionSpaceForm,
   type CollectionSpaceFormValue,
 } from './CollectionSpaceForm';
-import { unwornCollectionSpaceIcon } from './collectionSpaceGlyphs';
+import { collectionSpaceIconKey, unwornCollectionSpaceIcon } from './collectionSpaceGlyphs';
 
 const FORM_POPOVER_WIDTH_PX = 340;
 
@@ -55,10 +55,12 @@ const SPACE_MEMBERSHIP_FOR: SpaceMembershipFor = {
 type CollectionSpaceKindMembershipKeys = Readonly<{ smart: TranslationKeyNoParams; manual: TranslationKeyNoParams }>;
 
 type SpaceForm = Readonly<{
-  mode: 'create' | 'edit';
   error: string | null;
   busy: boolean;
-}>;
+}> & (
+  | Readonly<{ mode: 'create' }>
+  | Readonly<{ mode: 'edit'; spaceId: string; initial: CollectionSpaceFormValue }>
+);
 
 /**
  * One owner for a saved-space list's space writes (lab `clfilter:save`), whatever it lists: the
@@ -75,8 +77,6 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
     selectedSpace: CollectionSpaceV1<K> | null;
     /** The stored shape of what the list shows now (the space plus its transient conditions). */
     currentFilter: CollectionFilterMapV1[K];
-    /** The displayed filter is a local fallback for a saved selection. */
-    preserveFilterOnEdit?: boolean;
     /** A new space's prefill, from the conditions on screen. */
     suggestion: Readonly<{ name: string; icon: CollectionSpaceIconV1 }>;
     /** What the space keeps, one short phrase per condition. */
@@ -88,12 +88,9 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
     onWillOpenForm?: () => void;
   }>,
 ) {
-  const { entityKind, selectedSpace, currentFilter, preserveFilterOnEdit } = input;
+  const { entityKind, selectedSpace, currentFilter, spaces } = input;
   // Session and Review spaces carry manual membership; TypeScript cannot narrow a generic K.
   const membershipKind = entityKind === 'sessionWork' || entityKind === 'review';
-  const spaceMembership = membershipKind
-    ? (selectedSpace as CollectionSpaceV1<'sessionWork' | 'review'> | null)?.membership
-    : undefined;
   const refs = React.useMemo(
     () => collectionSpaceSettingRefs(entityKind),
     [entityKind],
@@ -104,6 +101,8 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
   // The executor's result object is new every render; only its `execute` keeps an identity per binding.
   const { execute } = useMountedActionExecution(serverId ?? null);
   const [form, setForm] = React.useState<SpaceForm | null>(null);
+  const editTarget = form?.mode === 'edit' ? spaces.find(space => space.id === form.spaceId) : undefined;
+  if (form?.mode === 'edit' && !editTarget) setForm(null);
 
   const invoke = React.useCallback(
     async (mutation: CollectionSpaceMutationV1<K>, operation?: UiActionOperation): Promise<boolean> => {
@@ -137,10 +136,21 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
     onWillOpenForm?.();
     setForm({ mode: 'create', error: null, busy: false });
   }, [onWillOpenForm]);
-  const openEdit = React.useCallback(() => {
+  const openEdit = React.useCallback((spaceId = selectedSpace?.id) => {
+    const space = selectedSpace?.id === spaceId ? selectedSpace : spaces.find(item => item.id === spaceId);
+    if (!space) return;
+    const membership = membershipKind ? (space as CollectionSpaceV1<'sessionWork' | 'review'>).membership : undefined;
     onWillOpenForm?.();
-    setForm({ mode: 'edit', error: null, busy: false });
-  }, [onWillOpenForm]);
+    setForm({
+      mode: 'edit', spaceId: space.id, error: null, busy: false,
+      initial: {
+        name: space.name,
+        icon: space.icon,
+        includeNeedsYouEverywhere: space.includeNeedsYouEverywhere,
+        ...(membershipKind ? { membershipMode: membership?.mode ?? 'filter_or_manual' } : {}),
+      },
+    });
+  }, [membershipKind, onWillOpenForm, selectedSpace, spaces]);
   const closeForm = React.useCallback(() => setForm(null), []);
   const saveChanges = React.useCallback(() => {
     if (!selectedSpace) return;
@@ -152,37 +162,43 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
   }, [currentFilter, invoke, selectedSpace]);
   const submitForm = React.useCallback(
     async (value: CollectionSpaceFormValue) => {
-      if (!form) return;
+      if (!form || (form.mode === 'edit' && !editTarget)) return;
       const { membershipMode, ...fields } = value;
       const membershipFor: SpaceMembershipFor[K] = SPACE_MEMBERSHIP_FOR[entityKind];
       const membership = membershipFor(membershipMode);
-      setForm({ ...form, busy: true, error: null });
-      const accepted =
-        form.mode === 'create'
-          ? await invoke({
-              op: 'create',
-              space: {
-                entityKind,
-                id: randomUUID(),
-                ...fields,
-                ...(membership.create ? { membership: membership.create } : {}),
-                filter: currentFilter,
-              },
-            })
-          : selectedSpace
-            ? await invoke({
-                op: 'edit',
-                spaceId: selectedSpace.id,
-                changes: {
-                  ...fields,
-                  ...(membership.edit ? { membership: membership.edit } : {}),
-                  ...(preserveFilterOnEdit ? {} : { filter: currentFilter }),
-                },
-              })
-            : false;
+      let mutation: CollectionSpaceMutationV1<K>;
+      if (form.mode === 'create') {
+        mutation = {
+          op: 'create',
+          space: {
+            entityKind, id: randomUUID(), ...fields,
+            ...(membership.create ? { membership: membership.create } : {}),
+            filter: currentFilter,
+          },
+        };
+      } else {
+        const { initial } = form;
+        // Conditions are edited separately through Save changes. A list projection can
+        // contain a peer's filter or a local fallback for an unavailable Home.
+        const changes = {
+          ...(fields.name !== initial.name.trim() ? { name: fields.name } : {}),
+          ...(collectionSpaceIconKey(fields.icon) !== collectionSpaceIconKey(initial.icon) ? { icon: fields.icon } : {}),
+          ...(fields.includeNeedsYouEverywhere !== initial.includeNeedsYouEverywhere
+            ? { includeNeedsYouEverywhere: fields.includeNeedsYouEverywhere } : {}),
+          ...(membershipMode !== initial.membershipMode && membership.edit ? { membership: membership.edit } : {}),
+        };
+        if (Object.keys(changes).length === 0) {
+          setForm(null);
+          return;
+        }
+        mutation = { op: 'edit', spaceId: form.spaceId, changes };
+      }
+      const pending = { ...form, busy: true, error: null };
+      setForm(pending);
+      const accepted = await invoke(mutation);
       setForm((current) =>
-        current === null
-          ? null
+        current !== pending
+          ? current
           : accepted
             ? null
             : {
@@ -192,23 +208,24 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
               },
       );
     },
-    [currentFilter, entityKind, form, invoke, preserveFilterOnEdit, selectedSpace],
+    [currentFilter, editTarget, entityKind, form, invoke],
   );
-  const deleteSelected = React.useCallback(async () => {
-    if (!selectedSpace) return;
-    if (selectedSpace.id === defaultSpaceId) {
-      if (await invoke({ op: 'resetDefault' })) setForm(null);
+  const deleteTarget = React.useCallback(async () => {
+    if (!editTarget) return;
+    const closeIfCurrent = () => setForm(current => current === form ? null : current);
+    if (editTarget.id === defaultSpaceId) {
+      if (await invoke({ op: 'resetDefault' })) closeIfCurrent();
       return;
     }
     // Removing a definition keeps one confirmation (P6 §7.1); the sessions it held stay where they are.
     const confirmed = await Modal.confirm(
-      t('sessionsList.spacesDeleteTitle', { name: selectedSpace.name }),
+      t('sessionsList.spacesDeleteTitle', { name: editTarget.name }),
       t('sessionsList.spacesDeleteBody'),
       { confirmText: t('sessionsList.spacesDelete'), destructive: true },
     );
     if (!confirmed) return;
-    if (await invoke({ op: 'delete', spaceId: selectedSpace.id }, { confirmed: true })) setForm(null);
-  }, [defaultSpaceId, invoke, selectedSpace]);
+    if (await invoke({ op: 'delete', spaceId: editTarget.id }, { confirmed: true })) closeIfCurrent();
+  }, [defaultSpaceId, editTarget, form, invoke]);
   /** Moves a space before another (null: to the end); the strip, menu, swipes and digits follow the order. */
   const reorder = React.useCallback(
     (spaceId: string, beforeSpaceId: string | null) =>
@@ -225,21 +242,15 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
   const membershipKeys: CollectionSpaceKindMembershipKeys | undefined =
     'membershipKeys' in presentation ? presentation.membershipKeys : undefined;
   const formNode =
-    form === null ? null : (
+    form === null || (form.mode === 'edit' && !editTarget) ? null : (
       <CollectionSpaceForm
-        key={`${form.mode}:${selectedSpace?.id ?? ''}`}
+        key={form.mode === 'edit' ? `edit:${form.spaceId}` : 'create'}
         testIDPrefix={input.testIDPrefix}
         mode={form.mode}
         everywhereChoice={input.everywhereChoice}
         initial={
-          form.mode === 'edit' && selectedSpace
-            ? {
-                name: selectedSpace.name,
-                icon: selectedSpace.icon,
-                includeNeedsYouEverywhere:
-                  selectedSpace.includeNeedsYouEverywhere,
-                ...(membershipKind ? { membershipMode: spaceMembership?.mode ?? 'filter_or_manual' } : {}),
-              }
+          form.mode === 'edit'
+            ? form.initial
             : { ...input.suggestion, icon: suggestedIcon, includeNeedsYouEverywhere: false,
                 ...(membershipKind ? { membershipMode: 'filter_or_manual' as const } : {}) }
         }
@@ -253,7 +264,7 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
         disabledReason={serverId && accountId ? null : t('sessionsList.spacesNeedsAccount')}
         deletion={
           form.mode === 'edit'
-            ? selectedSpace?.id === defaultSpaceId
+            ? form.spaceId === defaultSpaceId
               ? 'reset'
               : 'delete'
             : undefined
@@ -263,7 +274,7 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
         }}
         onCancel={closeForm}
         onDelete={() => {
-          void deleteSelected();
+          void deleteTarget();
         }}
       />
     );
@@ -286,8 +297,8 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
         phonePresentation="sheet"
         // Also the phone sheet's title: a name, not the menu item that opened it ("Save as space…").
         accessibilityLabel={
-          formMode === 'edit' && selectedSpace
-            ? t('sessionsList.spacesEditNamed', { name: selectedSpace.name })
+          formMode === 'edit' && editTarget
+            ? t('sessionsList.spacesEditNamed', { name: editTarget.name })
             : t('sessionsList.spacesNew')
         }
         containerStyle={{ paddingHorizontal: 0 }}
@@ -303,7 +314,7 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
         )}
       </Popover>
     ),
-    [anchorRef, closeForm, formMode, formNode],
+    [anchorRef, closeForm, editTarget, formMode, formNode],
   );
 
   return {
