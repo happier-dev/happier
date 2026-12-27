@@ -186,6 +186,19 @@ test('a run ends the programs left in its folders, also those in a scope of thei
   assert.equal(alive('checkout'), true);
 });
 
+test('a run gives its place back before its files are removed', { skip }, async t => {
+  const { run, base, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1 }] }));
+  const rm = execFileSync('sh', ['-c', 'command -v rm'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/rm'), `#!/bin/sh\nfor last; do :; done\ncase "$last" in */run/runs/*|runs/*) [ ! -e "$last/package.json" ] || sleep 4 ;; esac\nexec ${rm} "$@"\n`, { mode: 0o755 });
+  const own = '(cd "$TMPDIR" && exec sleep 300 >/dev/null 2>&1 </dev/null &); echo $PWD';
+  const [first, second] = [run('--target=w', '--', 'sh', '-c', own), run('--target=w', '--', 'pwd')];
+  assert.equal(second.stdout, first.stdout, second.stderr);
+  assert.doesNotMatch(second.stderr, /places for large runs are taken/);
+  const runs = join(worker, '.happier-stack/run/runs');
+  while (readdirSync(runs).length) await sleep(100, null, { signal: t.signal });
+});
+
 test('a worker gets the files as they are now and keeps nothing of the run', { skip }, async t => {
   const { run, start, write, repo, worker } = checkout(t);
   const show = ['--cwd=packages/b', '--target=w', '--', 'sh', '-c',

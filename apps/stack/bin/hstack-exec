@@ -199,9 +199,16 @@ after_me() { # command...
   exec 9>"$pipe"; rm "$pipe"
 }
 
-# Stops everything a run started, also what works in one of its folders, and removes these folders.
+# Stops everything a run started, also what works in one of its folders, and removes these folders. On a worker the next
+# run gets the place at once: removing takes up to 18 seconds, so the folder first gets a name of its own. The lock on
+# "gone" tells the others that it is being removed.
 end_run() { # stop-command folders
+  local run=${2%%$'\n'*} aside
   eval "$1"
+  aside=${run%/*}/gone.$$.$RANDOM
+  case "$run" in
+    */.happier-stack/run/runs/*) exec 6>"${run%/runs/*}/places/gone"; lock -s 6; ! mv "$run" "$aside" || { set -- "$1" "$aside${2#"$run"}"; exec 5>&-; } ;;
+  esac
   printf '%s\n' "$2" | while IFS= read -r folder; do [ -z "$folder" ] || { end_programs "$folder"; discard "$folder"; }; done
 }
 
@@ -495,7 +502,7 @@ serve() { # checkout-id folder wait size places needs command...
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
   mkdir -p "$base/places" "$base/runs" "$base/files" "$mirror" && cd "$base" || exit 1
   # Folders of runs that ended without cleaning up, and the installations of checkouts that nobody used for three days.
-  for old in runs/*; do [ ! -d "$old" ] || (lock -n 5 && discard "$old") 5>"places/${old##*/}"; done
+  for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
   touch "$mirror/used"
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
   # What a run uses it holds by links of its own, so a kept file can go at any time.
