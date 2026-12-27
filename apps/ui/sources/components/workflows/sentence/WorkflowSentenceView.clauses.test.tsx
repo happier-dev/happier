@@ -70,9 +70,9 @@ const draft: WorkflowEditorDraft = {
 };
 
 function Sentence(
-  props: Readonly<{ onSelectBlock: (blockId: string) => void }>,
+  props: Readonly<{ onSelectBlock: (blockId: string) => void; draft?: WorkflowEditorDraft }>,
 ) {
-  const draftStore = useControlledWorkflowEditorDraftStore(draft);
+  const draftStore = useControlledWorkflowEditorDraftStore(props.draft ?? draft);
   return (
     <WorkflowSentenceView
       draftStore={draftStore}
@@ -91,6 +91,35 @@ function Sentence(
 }
 
 describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
+  it('reads and opens both leaves of an If inside another If', async () => {
+    const nestedDefinition = WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs: [], defaults: {},
+      blocks: [{
+        kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+        body: [{
+          kind: 'if', id: 'digest', when: { kind: 'exists', value: { kind: 'literal', value: true } },
+          then: [{
+            kind: 'if', id: 'choose-digest',
+            when: { kind: 'exists', value: { kind: 'literal', value: false } },
+            then: [step('selected-digest')], otherwise: [step('default-digest')],
+          }],
+          otherwise: [wait('skip-digest')],
+        }],
+      }],
+    });
+    const onSelectBlock = vi.fn();
+    const screen = await renderScreen(<Sentence onSelectBlock={onSelectBlock} draft={{ ...draft, ...nestedDefinition }} />);
+    for (const id of ['s-sentence-if:digest', 's-sentence-if:choose-digest',
+      's-sentence-step:selected-digest', 's-sentence-step:default-digest', 's-sentence-step:skip-digest']) {
+      expect(screen.findAllHostsByTestId(id), id).toHaveLength(1);
+    }
+    await screen.pressByTestIdAsync('s-sentence-step:selected-digest');
+    expect(onSelectBlock).toHaveBeenLastCalledWith('selected-digest');
+    await screen.pressByTestIdAsync('s-sentence-step:default-digest');
+    expect(onSelectBlock).toHaveBeenLastCalledWith('default-digest');
+    await screen.unmount();
+  });
+
   it('reads loop bodies, group cleanup, step failure handlers and the workflow end rows as their own clauses', async () => {
     const onSelectBlock = vi.fn();
     const screen = await renderScreen(

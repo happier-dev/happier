@@ -46,17 +46,14 @@ export function projectWorkflowSentenceLines(
     current = { parts: [], depth, ...(clause === undefined ? {} : { clause }) };
     return current;
   };
-  // A branch's own steps: the first follows its lead word, the rest read "then".
-  const branch = (steps: readonly WorkflowBlock[], lead: string): WorkflowSentencePart[] =>
-    steps.map((block, index) => ({
-      kind: 'step', key: block.id, word: index === 0 ? lead : t('workflows.sentence.then'), block, topLevel: false,
-    }));
   /** Emits the lines of a block's own step lists; true when it emitted any. */
   const children = (block: WorkflowBlock, depth: number): boolean => {
     let emitted = false;
     const list = (steps: readonly WorkflowBlock[], lead: string, name: string) => {
       emitted = true;
-      return sequence(steps, depth + 1, lead, { blockId: block.id, list: name });
+      const line = open(depth + 1, { blockId: block.id, list: name });
+      sequence(steps, depth + 1, lead);
+      return line;
     };
     if (block.kind === 'loop') {
       list(block.body, loopLead(block.repetition.kind), 'body');
@@ -72,8 +69,6 @@ export function projectWorkflowSentenceLines(
       if (block.always !== undefined && block.always.length > 0) {
         list(block.always, t('workflows.sentence.always'), 'always');
       }
-    } else if (block.kind === 'if') {
-      for (const step of [...block.then, ...block.otherwise]) emitted = children(step, depth) || emitted;
     }
     if ('onFailure' in block && block.onFailure !== undefined) {
       const failure = list(block.onFailure.steps ?? [], t('workflows.sentence.ifItFails'), 'onFailure');
@@ -87,35 +82,31 @@ export function projectWorkflowSentenceLines(
     }
     return emitted;
   };
-  function sequence(steps: readonly WorkflowBlock[], depth: number, lead: string | null, clause?: Line['clause']): Line {
-    const line = open(depth, clause);
+  function sequence(steps: readonly WorkflowBlock[], depth: number, lead: string | null, inBranch = false): void {
+    const topLevel = depth === 0 && !inBranch;
     steps.forEach((block, index) => {
+      const word = index === 0 ? lead : t('workflows.sentence.then');
       if (block.kind === 'if') {
-        if (current.parts.length > 0) open(depth);
-        if (index === 0 && lead !== null) {
-          current.parts.push({ kind: 'word', key: `${block.id}:lead`, text: lead });
+        const conditionDepth = inBranch ? depth + 1 : depth;
+        if (inBranch || current.parts.length > 0) open(conditionDepth);
+        if (word !== null && (inBranch || index === 0)) {
+          current.parts.push({ kind: 'word', key: `${block.id}:lead`, text: word });
         }
-        current.parts.push(
-          { kind: 'condition', key: block.id, word: t('workflows.sentence.if'), block,
-            sentence: formatWorkflowConditionSentence(context, block.when), topLevel: depth === 0 },
-          ...branch(block.then, t('workflows.sentence.leadsTo')),
-        );
+        current.parts.push({
+          kind: 'condition', key: block.id, word: t('workflows.sentence.if'), block,
+          sentence: formatWorkflowConditionSentence(context, block.when), topLevel,
+        });
+        sequence(block.then, conditionDepth, t('workflows.sentence.leadsTo'), true);
         if (block.otherwise.length > 0) {
-          open(depth);
-          current.parts.push(...branch(block.otherwise, t('workflows.sentence.otherwise')));
+          open(conditionDepth);
+          sequence(block.otherwise, conditionDepth, t('workflows.sentence.otherwise'), true);
         }
-        children(block, depth);
-        // What follows the conditional starts its own line.
         open(depth);
         return;
       }
-      current.parts.push({
-        kind: 'step', key: block.id, word: index === 0 ? lead : t('workflows.sentence.then'), block, topLevel: depth === 0,
-      });
-      // The next step reads on after its children, at its own depth.
+      current.parts.push({ kind: 'step', key: block.id, word, block, topLevel });
       if (children(block, depth)) open(depth);
     });
-    return line;
   }
   sequence(blocks, 0, lead);
   open(0);
