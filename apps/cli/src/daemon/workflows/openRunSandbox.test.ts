@@ -48,7 +48,7 @@ describe('the Run Sandbox handoff', () => {
       } satisfies Parameters<typeof openWorkflowRunSandbox>[1];
       const clone = openWorkflowRunSandbox({
         runId: 'named-clone', requesterAccountId: scope === 'custodian' ? 'custodian' : 'requester',
-        requesterToken: 'fixture-token',
+        requesterCredentials: { token: 'fixture-token', encryption: null },
         selection: { kind: 'sandbox', configuredSandboxId: 'sandbox', lifecycle: 'fresh',
           presetId: 'preset', provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' } },
         project: { machineId: 'machine', directory: '/chosen/project' },
@@ -78,7 +78,7 @@ describe('the Run Sandbox handoff', () => {
     });
     const provision = vi.fn(() => 'sandbox');
     const request: RunSandboxRequest = {
-      runId: 'run', requesterAccountId: 'requester', requesterToken: 'requester-token',
+      runId: 'run', requesterAccountId: 'requester', requesterCredentials: { token: 'requester-token', encryption: null },
       selection: { kind: 'sandbox', configuredSandboxId: 'sandbox', lifecycle: 'fresh',
         presetId: 'preset', provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' } },
       project: { machineId: 'machine', directory: '/chosen/project' },
@@ -120,7 +120,7 @@ describe('the Run Sandbox handoff', () => {
     const signal = new AbortController().signal;
     const providerStopped = new Error('provisioning boundary');
     await expect(openWorkflowRunSandbox({
-      runId: 'run', requesterAccountId: 'requester', requesterToken: 'requester-token',
+      runId: 'run', requesterAccountId: 'requester', requesterCredentials: { token: 'requester-token', encryption: null },
       selection: { kind: 'sandbox', configuredSandboxId: 'sandbox', lifecycle: 'fresh',
         presetId: 'preset', provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' } },
       project: { machineId: 'project-machine', directory: '/chosen/project' },

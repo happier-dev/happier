@@ -114,7 +114,7 @@ it.skipIf(process.platform !== 'linux' || !sandboxHolder || !sandboxHelper).each
       isAcceptedAuthorizationCurrent: async () => true,
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
       resolveMaterializationHost: productionMaterializationHost,
-      openRunSandbox: request => openWorkflowRunSandbox({ ...request, requesterAccountId: accountId, requesterToken: 'token' }, {
+      openRunSandbox: request => openWorkflowRunSandbox({ ...request, requesterAccountId: accountId, requesterCredentials: { token: 'token', encryption: null } }, {
         serverId: 'server-1', installationId: 'sandbox-controller', machineId, adapter,
         signal: lifetime.signal, activeServerDir: root, readMachineMetadata: () => undefined,
         holder: { version: 'test', resolveArtifacts: async () => { throw new Error('unexpected holder install'); } },

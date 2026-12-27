@@ -563,7 +563,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         resolveMaterializationHost,
         ...(input.resolveRequesterFolder ? { resolveRequesterFolder: input.resolveRequesterFolder } : {}),
         ...(input.openRunSandbox ? { openRunSandbox: (request: import('./production').OpenWorkflowRunSandboxRequest) =>
-          input.openRunSandbox!({ ...request, requesterAccountId: params.accountId, requesterToken: params.credentials.token,
+          input.openRunSandbox!({ ...request, requesterAccountId: params.accountId, requesterCredentials: params.credentials,
+            ...(requesterWorkAttributionV1 ? { requesterAttribution: requesterWorkAttributionV1 } : {}),
             ...(input.invokeProjectFilesSource ? {
               invokeProjectFilesSource: input.invokeProjectFilesSource,
             } : {}),

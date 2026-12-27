@@ -4093,6 +4093,7 @@ export async function startDaemon(
         machineId,
         signal: homeTransportCancellation.signal,
         custodianAccountId: externalActionAccountId,
+        resolveManagedProjectFilesSync: () => workspaceSyncRuntimeCustody.get()?.prepareManagedProjectFilesSync ?? null,
         resolveRequesterScmAccounts: async signal => {
           const operationContext = request.requesterOperationContext;
           if (!operationContext || operationContext.accountMaterialWithheld) return null;

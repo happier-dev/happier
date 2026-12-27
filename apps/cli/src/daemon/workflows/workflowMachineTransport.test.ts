@@ -335,7 +335,7 @@ describe('Workflow Run native Machine admission', () => {
         const signal = new AbortController().signal;
         const provision = vi.fn(() => 'sandbox');
         const failure = await openWorkflowRunSandbox({
-          runId, requesterAccountId: accountId, requesterToken: credentials.token,
+          runId, requesterAccountId: accountId, requesterCredentials: credentials,
           selection: { kind: 'sandbox', configuredSandboxId: 'sandbox', lifecycle: 'fresh',
             presetId: 'preset', provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' } },
           project: { machineId, directory: root },

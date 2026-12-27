@@ -1,7 +1,9 @@
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { spawn } from 'node:child_process';
+import { execFile as execFileCallback, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { Duplex, PassThrough } from 'node:stream';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
@@ -25,6 +27,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { openProject } from '@/workspaces/activation/openProject';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
+import { openWorkflowRunSandbox } from '../workflows/openRunSandbox';
 import {
   acquireWorkspaceSyncTestScmRuntime,
   createStartedProductionDaemonWorkspaceSyncRuntime as createProductionDaemonWorkspaceSyncRuntime,
@@ -35,11 +38,13 @@ import {
 await warmWorkspaceSyncTestScmWorker();
 
 async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 'empty' = 'git',
-  nativeCommands?: Parameters<typeof createWorkspaceSyncNativeProcessTestBoundary>[0]) {
+  nativeCommands?: Parameters<typeof createWorkspaceSyncNativeProcessTestBoundary>[0], sandbox = false) {
   const directory = await mkdtemp(join(tmpdir(), 'managed-session-seed-'));
   const sourceRootPath = join(directory, 'host-source');
-  const targetRootPath = join(directory, 'guest', 'workspace');
   const home = join(directory, 'guest-home');
+  const targetRootPath = sandbox
+    ? join(home, '.happier', 'workspaces', createHash('sha256').update(sourceRootPath).digest('hex'))
+    : join(directory, 'guest', 'workspace');
   await Promise.all([mkdir(sourceRootPath, { recursive: true }), mkdir(dirname(targetRootPath), { recursive: true }), mkdir(home, { recursive: true })]);
   const binaryPayload = Buffer.from([0, 1, 2, 255, 128, 0, 42, 10]);
   if (sourceKind === 'git') {
@@ -251,7 +256,7 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
   };
 
   return {
-    directory, sourceRootPath, targetRootPath, serverId, serverUrl, credentials, binaryPayload,
+    directory, sourceRootPath, targetRootPath, serverId, serverUrl, credentials, binaryPayload, home, holderPath, helperPath,
     runtime, remoteSourceCalls, seedExportCalls, capturedNetworks, guestAgents, openTarget, ensureRuntime,
     countProjectCensusReads: () => post.mock.calls.filter(([url, body]) => url.endsWith('/list')
       && ['workspace-ref', 'relationship-graph'].every(kind => {
@@ -263,6 +268,47 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
 }
 
 describe('same-Machine managed Session project files with a locally staged Sync target', () => {
+  it('prepares one Sync relationship for a configured Run Sandbox before it can read Project files', async () => {
+    const f = await setupManagedSessionFixture('srv_workflow_sandbox_sync', 'git', undefined, true);
+    // The guest already holds the initial checkout. Sync must adopt it and keep the relationship.
+    await cp(f.sourceRootPath, f.targetRootPath, { recursive: true });
+    const signal = new AbortController().signal;
+    const execFile = promisify(execFileCallback);
+    const host = {
+      serverId: f.serverId, installationId: 'installation', machineId: 'host', custodianAccountId: 'owner',
+      signal, activeServerDir: f.directory, readMachineMetadata: () => undefined,
+      holder: { version: 'test', resolveArtifacts: async () => { throw new Error('unexpected holder install'); } },
+      resolveManagedProjectFilesSync: () => f.runtime.prepareManagedProjectFilesSync,
+      adapter: {
+        acquireRunSandbox: async () => 'sandbox',
+        openSessionTarget: async () => ({
+          id: 'sandbox', lifetime: signal, home: f.home, platform: { os: 'linux' as const, arch: 'x64' as const, home: f.home },
+          holderPath: f.holderPath!, helperPath: f.helperPath!, socketDirectory: join(f.home, 'run'),
+          exec: async (command: string, signal: AbortSignal) => ({
+            status: 0, ...await execFile('sh', ['-c', command], { signal }),
+          }),
+          openChannel: () => { throw new Error('unexpected sandbox channel'); },
+          putFile: async () => { throw new Error('unexpected sandbox write'); },
+          ensureWorkspaceRuntime: async () => { throw new Error('unexpected guest runtime install'); },
+        }),
+      },
+    };
+    const opened = await runWithServerHttpBaseUrl(f.serverUrl, () => openWorkflowRunSandbox({
+      runId: 'sync-run', requesterAccountId: 'owner', requesterCredentials: f.credentials,
+      selection: { kind: 'sandbox', configuredSandboxId: 'sandbox', lifecycle: 'shared-kept',
+        presetId: 'preset', provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' } },
+      project: { machineId: 'host', directory: f.sourceRootPath },
+      projectFiles: { kind: 'sync', mode: 'keep_synced' },
+      retainProjectFiles: async () => {},
+      signal,
+    }, host));
+    const snapshot = await runWithServerHttpBaseUrl(f.serverUrl, () => readProjectAccountRows({
+      credentials: f.credentials, serverId: f.serverId, selection: { kinds: ['workspace-ref', 'relationship-graph'] },
+    }));
+    expect(snapshot.relationships).toEqual([expect.objectContaining({ mode: 'keep_synced', enabled: true })]);
+    expect(await readFile(join(opened.rootPath, 'data.bin'))).toEqual(f.binaryPayload);
+  });
+
   it.each(['empty', 'git'] as const)('enforces the default Git selection for a %s seed', async sourceKind => {
     const f = await setupManagedSessionFixture(`srv_p03_fresh_${sourceKind}`, sourceKind);
     // Model the guest-side tree after the Session transport promotes its local seed.

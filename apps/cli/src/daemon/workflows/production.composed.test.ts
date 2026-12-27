@@ -1521,7 +1521,7 @@ describe('production workflow coordinator', () => {
             if (event === 'clone-refusal') {
               const { openWorkflowRunSandbox } = await import('./openRunSandbox');
               return openWorkflowRunSandbox({
-                ...request, requesterAccountId: accountId, requesterToken: 'fixture-token',
+                ...request, requesterAccountId: accountId, requesterCredentials: { token: 'fixture-token', encryption: null },
                 invokeProjectFilesSource: async () => ({ ok: true, result: {
                   kind: 'opened', directory, setup: 'notRequired',
                   workspace: { workspaceId: 'project', serverId: 'server-1', machineId, rootPath: directory },
