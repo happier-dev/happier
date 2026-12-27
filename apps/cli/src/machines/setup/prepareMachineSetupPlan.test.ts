@@ -876,7 +876,7 @@ describe('Machine setup current-copy plan entry', () => {
     expect(await plan(request)).toMatchObject({ ok: false, errorCode: 'machine_setup_content_invalid' });
   });
 
-  it('evaluates optional candidateCheckRecipes in a single pass when absent from saved setup and skips them when already saved', async () => {
+  it('evaluates optional candidateCheckRecipes once and reuses a saved Account preset observation', async () => {
     const registry = recipeCatalog('docker-engine');
     const recipes = Object.values(buildPluginProjectionFamilyV2({ registry, generation: 1 }, machineRecipesProjectionFamily).entriesById);
     const ref = { pluginId: 'com.example.machine-tools', recipeId: 'docker-engine', revision: '3' } as const;
@@ -918,7 +918,8 @@ describe('Machine setup current-copy plan entry', () => {
         metadata: {
           setup: {
             ...createEmptyMachineSetupDesiredV1(),
-            sources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: candidateSelection }] } }],
+            sources: [{ kind: 'accountPreset', presetId: 'preset', presetRevision: 1, contentEncryptionMode: 'plain',
+              setup: { items: [{ kind: 'softwareRecipe', selection: { ref, inputs: {} } }] } }, { kind: 'direct', setup: {} }],
           },
         },
         metadataVersion: 2,
@@ -942,7 +943,7 @@ describe('Machine setup current-copy plan entry', () => {
       desiredRevision: 0,
       support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
     });
-    expect(presentResult).not.toHaveProperty('candidateCheckSupport');
+    expect(presentResult).toHaveProperty('candidateCheckSupport', [{ ref, status: 'satisfied' }]);
     expect(savedRecipeReads).toBe(0);
     expect(savedNativeCalls).toBe(0);
   });
