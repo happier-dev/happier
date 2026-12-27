@@ -283,7 +283,7 @@ export function voiceBrowserLocatorSchema() {
       const parsed = parseLocator(value);
       return parsed.strategy !== 'css' || !quotesText.test(parsed.selector.replace(/\[[^\]]*\]/gu, ''));
     }, actionInputRefinementMessage('A CSS selector cannot match text. Name the element as role=link[name="New request"] with the role and name a page read returned, or as text=New request.')),
-    z.describe('One element on the page: role=textbox[name="Name"] or role=button[name="Send"] with the role and name a page read returned, text=Send, or the `selector` from that read.'));
+    z.describe('One element on the page: role=textbox[name="Name"] or role=button[name="Send"] with the role and name a page read returned, text=Send, or the `selector` from that read. A click or tap needs exactly one visible match.'));
 }
 
 const voicePayloadSchemas = lazyDefinition(() => {
