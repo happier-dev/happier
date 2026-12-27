@@ -1,3 +1,4 @@
+import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
@@ -108,9 +109,11 @@ export function prepareTranscriptMessageBody(
         : presentedIssue?.recoveryAction === 'choose_model'
         ? formatSessionFailureLine([presentedIssue.summary], presentedIssue.transcriptModelDetail)
         : usageLimitIssue
-        // Worded like the usage card's cause; the card owns the recovery action.
-        ? formatSessionFailureLine([usageLimitIssue.summary,
-            isAgentsAtOnceLimitIssue(runtimeIssue) ? t('planSurface.quotaLive.agents') : usageLimitIssue.reset])
+        // The spend-cap sentence travels in the private diagnostic row.
+        ? showNativeReason && readCodexSpendLimitCode(runtimeIssue?.failureCause?.providerErrorCode) !== undefined
+            ? formatSessionFailureLine([message.text])
+            : formatSessionFailureLine([usageLimitIssue.summary,
+                isAgentsAtOnceLimitIssue(runtimeIssue) ? t('planSurface.quotaLive.agents') : usageLimitIssue.reset])
         : runtimeIssue && (presentedIssue?.transcriptSummary
             || (presentedIssue?.unexplained && message.meta?.runtimeIssueHasNativeReason))
         ? formatSessionFailureLine([showNativeReason ? message.text : presentedIssue.transcriptSummary])

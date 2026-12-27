@@ -49,6 +49,8 @@ vi.mock('react-native-typography', async () => (
 ).createReactNativeTypographyMock());
 
 installVitestRnShim();
+const { presentExecutionRunFailureSummary } = await import('../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation');
+const { prepareTranscriptMessageBody } = await import('../../../../ui/sources/components/sessions/transcript/messageDisplayText');
 const { buildChatListItems } = await import('../../../../ui/sources/components/sessions/chatListItems');
 const { resolveToolCallsGroupSummary } = await import('../../../../ui/sources/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation');
 
@@ -348,10 +350,6 @@ describe('Codex provider failure previews', () => {
   // Lost reasons in the Codex 0.177.3 v2/CodexErrorInfo audit replay.
   const lostReasons = [
     'sessionBudgetExceeded',
-    'apiKeySpendLimitExceeded',
-    'projectSpendLimitExceeded',
-    'organizationSpendLimitExceeded',
-    'rateLimitExceeded',
     'flexUnavailable',
     'policyCapacityUnavailable',
     'inferenceHookDenied',
@@ -366,7 +364,45 @@ describe('Codex provider failure previews', () => {
     null,
   ] as const;
 
-  describe.each([['Session', openSession], ['Run', startRun]] as const)('%s', (_surface, start) => {
+  const accountLimits = [
+    ['apiKeySpendLimitExceeded', 'Your API key has reached its spend limit.', true],
+    ['projectSpendLimitExceeded', 'Your API project has reached its spend limit.', true],
+    ['organizationSpendLimitExceeded', 'Your API organization has reached its spend limit.', true],
+    ['rateLimitExceeded', 'Rate limit exceeded.', false],
+    ['usageLimitExceeded', "You've hit your usage limit.", false],
+  ] as const;
+
+  describe.each([['Session', openSession], ['Run', startRun]] as const)('%s', (surface, start) => {
+    it.each(accountLimits)('shows the account limit for %s', (codexErrorInfo, message, spendLimit) => withCodexEngine(async engine => {
+      const conversation = await start(engine, 'First message');
+      const expected = spendLimit ? message : 'Usage limit reached';
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        await engine.vendor.replay!([failed({
+          codexErrorInfo,
+          message: `${message} Bearer fixture-private-token at /home/another-user/private\nprivate transcript excerpt`,
+          additionalDetails: 'private upstream diagnostic',
+        })]);
+        expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(expected) });
+        const privateText = /fixture-private-token|another-user|private transcript excerpt|private upstream diagnostic/;
+        expect(conversation.shown()).not.toMatch(privateText);
+        if ('readRun' in conversation) {
+          const error = conversation.readRun()?.error;
+          expect(error?.runtimeIssueV1).toMatchObject({ source: 'usage_limit' });
+          expect(presentExecutionRunFailureSummary(error)).toMatchObject({ summary: expect.stringContaining(expected), reset: null });
+          expect(JSON.stringify(projectRuntimeIssueForServer(error!.runtimeIssueV1!))).not.toContain(message);
+        } else {
+          const { rows, agentState } = conversation.readAppTranscriptSources();
+          const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+          const failure = messages.find(row => row.kind === 'agent-text' && row.meta?.runtimeIssueV1?.source === 'usage_limit');
+          expect(failure?.kind, surface).toBe('agent-text');
+          if (failure?.kind !== 'agent-text') throw new Error('Missing Session failure row');
+          expect(prepareTranscriptMessageBody(failure).text).toContain(expected);
+          expect(JSON.stringify(failure.meta)).not.toContain(message);
+        }
+      } finally { await conversation.dispose(); }
+    }));
+
     it.each(lostReasons.map(codexErrorInfo => ({ codexErrorInfo })))(
       'shows the cleaned terminal reason for $codexErrorInfo', ({ codexErrorInfo }) => withCodexEngine(async engine => {
         const conversation = await start(engine, 'First message');

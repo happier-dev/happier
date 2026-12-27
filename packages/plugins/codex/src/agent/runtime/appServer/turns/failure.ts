@@ -38,6 +38,7 @@ import {
   type CodexConnectedServiceRuntimeFailureClassification,
 } from '../../../auth/services/runtime/auth/failure.js';
 import { readRecord, trimStringValue } from '../wire/fields.js';
+import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import { readCodexAppServerErrorPayload, readCodexUpstreamDiagnosticCode, type CodexAppServerErrorPayload } from './errorPayload.js';
 import { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
 export { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
@@ -263,7 +264,11 @@ function projectCodexAppServerFailureCause(
 ): CodexFailureCause {
   const httpTurnResponse = cause.phase === 'turn' && cause.httpStatus !== undefined;
   const typedTurnResponse = structuredTurnResponse || (cause.phase === 'turn' && cause.failureReason === 'usage_limit');
-  const turnResponseMessage = cause.phase === 'turn' ? providerResponseMessage : undefined;
+  const spendLimit = cause.phase === 'turn' && cause.failureReason === 'usage_limit'
+    && readCodexSpendLimitCode(cause.providerErrorCode) !== undefined;
+  const turnResponseMessage = cause.phase === 'turn'
+    ? spendLimit ? (providerResponseMessage ?? vendorMessage)?.split(/[\r\n\u2028\u2029]/u, 1)[0] : providerResponseMessage
+    : undefined;
   const message = turnResponseMessage ?? vendorMessage;
   const vendorPreview = message
     ? projectPluginFailureText(new Error(message)).slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
@@ -278,6 +283,7 @@ function projectCodexAppServerFailureCause(
     typeof reportedCode === 'number' ||
     (typeof reportedCode === 'string' && (
       CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES.has(reportedCode) ||
+      readCodexSpendLimitCode(reportedCode) !== undefined ||
       readCodexUpstreamDiagnosticCode(reportedCode) !== undefined ||
       readAgentStartupFailureCode(reportedCode) ||
       readSessionPreparationFailureCode(reportedCode) ||
@@ -816,6 +822,7 @@ export function createCodexAppServerTurnFailure(
   const refusedModelId = readCodexAppServerRefusedModelId({ runtimeAuthClassification });
   const applicationRejection = readJsonRpcApplicationRejection(params.value);
   const providerErrorCode =
+    readCodexSpendLimitCode(payload?.codexErrorInfo) ??
     upstreamDiagnosticCode ??
     [...CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES].find(
       (code) =>

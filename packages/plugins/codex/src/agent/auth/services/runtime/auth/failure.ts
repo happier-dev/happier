@@ -1,3 +1,4 @@
+import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { classifyProviderLimitEvidence, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readCodexUsageLimitRecoveryEvidence } from '../../quota/rateLimitSnapshot.js';
@@ -343,9 +344,8 @@ export function classifyCodexConnectedServiceAuthFailure(
     && readString(record?.message)?.startsWith('To use Codex with your ChatGPT plan, upgrade to Plus:')) return null;
 
   // Native spend enums and stream rate-limit errors refer to the installed credential.
-  const nativeCredentialLimit = codexErrorInfo === 'apiKeySpendLimitExceeded'
-    || codexErrorInfo === 'projectSpendLimitExceeded'
-    || codexErrorInfo === 'organizationSpendLimitExceeded'
+  const spendLimit = readCodexSpendLimitCode(codexErrorInfo) !== undefined;
+  const nativeCredentialLimit = spendLimit
     || (codexErrorInfo === 'rateLimitExceeded' && !/\busage\s+limit\s+for\b/iu.test(text))
     || (codexErrorInfo === 'usageLimitExceeded'
       && readString(record?.message) === 'Quota exceeded. Check your plan and billing details.');
@@ -354,8 +354,8 @@ export function classifyCodexConnectedServiceAuthFailure(
       kind: 'usage_limit',
       limitCategory: 'usage_limit',
       quotaScope: nativeCredentialLimit ? 'account' : readAccountUsageLimitScope(text),
-      resetsAtMs:
-        readProviderResetAtMs(record)
+      // An exhausted rolling quota window does not tell us when a spend cap clears.
+      resetsAtMs: spendLimit ? null : readProviderResetAtMs(record)
         ?? readCodexUsageLimitRecoveryEvidence(input.turnRateLimits, input.nowMs ?? Date.now())?.resetAtMs,
       retryAfterMs: readRetryAfterMs(record),
       planType: readString(record?.planType ?? record?.plan_type),

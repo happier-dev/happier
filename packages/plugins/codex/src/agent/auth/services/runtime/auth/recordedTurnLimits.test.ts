@@ -33,13 +33,20 @@ const recorded = [
 ] as const;
 
 it.each(recorded)('reads native Codex refusal %s', (_label, codexErrorInfo, message, outcome) => {
+  const spendLimit = message === keyCap || message === projectCap || message === orgCap;
   const turn = createCodexAppServerTurnFailure({
+    ...(spendLimit ? { turnRateLimits: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 2_000_000_000 } } } : {}),
     value: { turn: { status: 'failed', error: { codexErrorInfo, message, additionalDetails: null, misalignment: null } } },
     authContext: { profileId: 'work', groupId: 'pool' },
   });
   if (outcome === 'account') {
     expect(turn).toMatchObject({
       runtimeAuthClassification: { kind: 'usage_limit', quotaScope: 'account', resetsAtMs: null },
+    });
+    if (spendLimit) expect(readCodexAppServerFailureCause(turn)).toMatchObject({
+      failureReason: 'usage_limit',
+      providerErrorCode: codexErrorInfo,
+      providerErrorMessage: message,
     });
     return;
   }

@@ -22,6 +22,7 @@ import {
     presentNativeSessionSignInPreview,
     presentSessionTeamCredentialRefusalPreview,
     presentSessionRuntimeIssueSourcePreview,
+    readSessionSpendLimitPreview,
     SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW,
 } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
@@ -40,6 +41,8 @@ export function readNativeFailureReason(
 ): Readonly<{ reason: string; line: string }> | undefined {
     const startup = projectNativeStartupFailureCauseMessage(issue.failureCause);
     if (startup) return { reason: startup, line: startup };
+    const spendLimit = readSessionSpendLimitPreview(issue.source, issue.failureCause);
+    if (spendLimit) return { reason: spendLimit, line: spendLimit };
     const isRefusal = published.inputRejected === true || published.sanitizedPreview === PROVIDER_REQUEST_REFUSED_PREVIEW;
     const unexplained = isRefusal || (REASON_SOURCES.has(issue.source)
             && published.sanitizedPreview === SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[published.source]);

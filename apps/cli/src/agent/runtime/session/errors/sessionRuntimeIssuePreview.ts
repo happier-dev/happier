@@ -1,3 +1,4 @@
+import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import {
   AGENT_STOPPED_WITH_ERROR_MESSAGE,
   AGENT_TURN_OUTPUT_LIMIT_PREVIEW,
@@ -10,6 +11,7 @@ import {
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { projectNativeTurnFailureReason } from './nativeStartupFailureDetail';
 
 export function formatCloudTurnDisconnectNotice(agent: string): string {
   return `Happier only disconnected. This turn goes on at ${agent}. Open this Session again to see the answer when it’s available.`;
@@ -84,6 +86,15 @@ const ACP_TERMINAL_PREVIEWS: Readonly<Record<string, string>> = Object.freeze({
 
 export function readAcpTerminalPreview(code: string | number | undefined): string | undefined {
   return typeof code === 'string' && Object.hasOwn(ACP_TERMINAL_PREVIEWS, code) ? ACP_TERMINAL_PREVIEWS[code] : undefined;
+}
+
+/** The spend-cap sentence is private turn content, like other native failure reasons. */
+export function readSessionSpendLimitPreview(
+  source: SessionRuntimeIssueSourceV1,
+  cause: SessionRuntimeIssueV1['failureCause'],
+): string | undefined {
+  return source === 'usage_limit' && readCodexSpendLimitCode(cause?.providerErrorCode) !== undefined
+    ? projectNativeTurnFailureReason(cause) : undefined;
 }
 
 /** The closed line for an issue without a more specific one. */

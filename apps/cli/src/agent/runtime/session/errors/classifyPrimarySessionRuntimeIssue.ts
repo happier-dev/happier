@@ -22,7 +22,7 @@ import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/conne
 import { decideConnectedServiceRecovery } from '@/daemon/connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
 import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
 import { hasConnectedServiceRuntimeAuthRecoveryContext } from './connectedServiceRuntimeAuthRecoveryContext';
-import { presentNativeSessionSignInPreview, presentSessionTeamCredentialRefusalPreview, presentSessionRuntimeIssueSourcePreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
+import { presentNativeSessionSignInPreview, presentSessionTeamCredentialRefusalPreview, presentSessionRuntimeIssueSourcePreview, readSessionSpendLimitPreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
@@ -822,6 +822,7 @@ export function classifyPrimarySessionRuntimeIssue(
       ?? nativeAuthPreview
       ?? (providerFailure ? presentProviderCliRefusal(providerFailure).slice(0, 2).join(' ') : null)
       ?? buildSafeModelNotFoundPreview(input.error)
+      ?? readSessionSpendLimitPreview(source, failureCause.data)
       ?? (temporaryThrottle ? 'Provider is temporarily limiting requests'
         : failureCause.success && (failureCause.data.httpStatus === 402 || failureCause.data.httpStatus === 429)
           ? presentSessionRuntimeIssueSourcePreview(source, failureCause.data)

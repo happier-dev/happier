@@ -1,4 +1,5 @@
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
+import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { MachineTargetNotCurrentReasonV1Schema } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
@@ -790,7 +791,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     message: string | null;
     /**
      * One plain line: the localized cause, otherwise that the Agent stopped with an error. The Agent's own
-     * text (SDK output, local paths, payload dumps) is never this line; it stays in `details`.
+     * diagnostics stay in `details`. A bounded spend-cap sentence explains a known limit.
      */
     summary: string | null;
     /** When present, replaces the stored diagnostic preview in Session history. */
@@ -854,7 +855,10 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const visitorFailure = issue?.inputRejected ? null : readVisitorFailureCode(issue?.code);
     const setupFailure = presentSetupProcessFailure(issue?.failureCause?.finiteCommandFailure);
     const outputLimit = issue?.code === AGENT_TURN_OUTPUT_LIMIT ? t('session.runtimeFailure.outputLimit') : null;
-    const localized = outputLimit ?? setupFailure ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const spendLimitReason = issue?.source === 'usage_limit' && issue.failureCause?.providerErrorMessage
+        && readCodexSpendLimitCode(issue.failureCause.providerErrorCode) !== undefined
+        ? presentExecutionRunTurnFailure(issue.failureCause) : null;
+    const localized = outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
