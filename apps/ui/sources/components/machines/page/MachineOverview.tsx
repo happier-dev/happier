@@ -16,6 +16,8 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { CheckoutReachabilityScope } from '@/components/workspaces/reachability/checkoutReachability';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { KEEP_ENCRYPTION_KEYS_COMMAND, readMachineEnrollmentRecovery } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { machineResourceStore } from '@/sync/domains/machines/resources/machineResourceStore';
+import { readMachineMonitoringMode } from '@/sync/domains/machines/resources/useMachineMonitoringMode';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { MachineWhatRunsHereSection } from './MachineWhatRunsHereSection';
 import { t } from '@/text';
@@ -55,17 +57,25 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
         () => props.online && canAttemptMachineSpawn({ machine: machine ?? undefined, selectedMachineId: props.machineId, scope: machineAccountScope }),
         [machine, props.machineId, machineAccountScope, props.online],
     );
-    // The unavailable banner's Retry: the page's reload, with its own progress on the button. It is
-    // not a pull-to-refresh, so it neither records one nor spins the list's refresh control.
+    const runtimePresence = machine ? describeMachineRuntimePresence(machine, undefined,
+        projectMachineManagedPresence(machine, managedEnrolled.machine, props.machineName), machineAccountScope) : null;
+    const retryVitals = props.online === false && runtimePresence?.unreachableFromHome === true
+        && readMachineMonitoringMode(machine?.metadata ?? null) !== 'off';
     const [retrying, setRetrying] = React.useState(false);
     const retry = React.useCallback(async () => {
         setRetrying(true);
         try {
-            await reload();
+            await Promise.all([
+                reload(),
+                retryVitals && binding?.isCurrent()
+                    ? machineResourceStore.retry({ serverId: props.serverId, expectedAccountId: binding.scope.accountId,
+                        machineId: props.machineId, view: 'overview' })
+                    : undefined,
+            ]);
         } finally {
             setRetrying(false);
         }
-    }, [reload]);
+    }, [binding, props.machineId, props.serverId, reload, retryVitals]);
     const offlineRetry = React.useMemo(() => ({ onPress: () => void retry(), loading: retrying }), [retry, retrying]);
     const { setParams } = props;
     const openProcesses = React.useCallback(() => setParams({ id: 'processes' }), [setParams]);
@@ -86,10 +96,8 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
     const reviewStart = React.useMemo<ManagedLifecycleHandlers>(() => startApprovalId ? { review: () => router.push(buildApprovalHref(startApprovalId, props.serverId)) } : NO_HANDLERS,
     [router, startApprovalId, props.serverId]);
 
-    if (!machine) return null;
+    if (!machine || !runtimePresence) return null;
     const enrollmentRecovery = readMachineEnrollmentRecovery(machine.operationProtocolCapabilities);
-    const runtimePresence = describeMachineRuntimePresence(machine, undefined,
-        projectMachineManagedPresence(machine, managedEnrolled.machine, props.machineName), machineAccountScope);
     // A created machine whose Happier went quiet says so once, on its recovery row with Restart (TH D6): the vitals
     // body then shows what it last reported without a second offline banner and Try again.
     const managedMachine = managedEnrolled.machine;

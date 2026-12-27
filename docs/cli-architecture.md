@@ -12193,6 +12193,12 @@ cache, and stops it on shutdown or startup failure. Its history directory is
 source wiring, not released availability or certification of the entire
 machine-resource program.
 
+**While viewing** uses the person's sampling interval across all views and stops
+when the last viewer leaves. **Always** samples every minute while idle and uses
+the selected interval while viewed if it is faster than a minute. **Off** stops
+sampling. Slower While viewing intervals leave gaps in minute history, and
+local alerts evaluate the minute records the sampler actually stores.
+
 The daemon snapshot and UI live append share Protocol's vitals-series gap and
 15-second slot projection. Explicit missing measurements remain gaps; a minute
 record covers only its observed minute. Delivery order, not wall-clock labels,

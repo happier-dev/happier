@@ -323,7 +323,7 @@ describe('createMachineVitalsSampler', () => {
         } finally { finishRead(); release(); await sampler.stop(); policy.stop(); }
     });
 
-    it('reads every minute boundary under Live demand when the selected interval is longer than a minute', async () => {
+    it('reads every minute boundary in Always under Live demand when the selected interval is longer than a minute', async () => {
         await writeCounters();
         const reads: MachineVitalsReaderInput[] = [];
         const sampler = await setup({ readPolicy: policyAtInterval(2_147_483_647 + 1_000) }, undefined, input => reads.push(input));
@@ -335,6 +335,28 @@ describe('createMachineVitalsSampler', () => {
                 expect(reads.at(-1)).toMatchObject({ sampledAt: initialTime + minute * 60_000, intervalMs: 60_000 });
             }
             expect(sampler.minutes(initialTime).map(record => record.t)).toEqual([initialTime + 60_000, initialTime + 120_000]);
+        } finally { release(); await sampler.stop(); }
+    });
+
+    it('reads once per selected five-minute interval in While viewing and stops when the viewer leaves', async () => {
+        await writeCounters();
+        const reads: MachineVitalsReaderInput[] = [];
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing', intervalMs: 300_000 } });
+        const sampler = await setup({ readPolicy: () => policy }, undefined, input => reads.push(input));
+        const release = sampler.demand('live');
+        try {
+            await sampler.start();
+            await vi.advanceTimersByTimeAsync(299_999);
+            expect(reads.map(read => read.sampledAt)).toEqual([initialTime]);
+            await vi.advanceTimersByTimeAsync(1);
+            await sampler.start();
+            expect(reads.map(read => [read.sampledAt, read.intervalMs])).toEqual([
+                [initialTime, 300_000], [initialTime + 300_000, 300_000],
+            ]);
+            expect(sampler.minutes(initialTime).map(record => record.t)).toEqual([initialTime + 300_000]);
+            release();
+            await vi.advanceTimersByTimeAsync(300_000);
+            expect(reads).toHaveLength(2);
         } finally { release(); await sampler.stop(); }
     });
 

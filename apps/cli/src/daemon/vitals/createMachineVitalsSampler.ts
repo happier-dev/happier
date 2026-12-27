@@ -127,11 +127,12 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     }
     const selectedInterval = () => readPolicy()?.monitoring.intervalMs ?? MACHINE_VITALS_LIVE_INTERVAL_MS;
     const helperFailing = () => currentState.state === 'unavailable' && currentState.reason === 'helper_failing';
-    // Visible views share one cadence. Minute history still needs a read at least once per minute.
+    // Visible views share the selected cadence. Always also keeps the minute cadence.
     const hasViewers = () => summaries + lives + overviews > 0;
-    const fastViewer = () => hasViewers() && selectedInterval() < MINUTE_MS;
+    const usesViewerInterval = () => hasViewers()
+        && (readPolicy()?.monitoring.mode === 'while_viewing' || selectedInterval() < MINUTE_MS);
     const cadence = () => helperFailing() ? Math.max(MINUTE_MS, selectedInterval())
-        : fastViewer() ? selectedInterval() : MINUTE_MS;
+        : usesViewerInterval() ? selectedInterval() : MINUTE_MS;
 
     const changeState = (state: MachineVitalsSamplerState) => {
         if (state.state === currentState.state && (state.state === 'reporting'
@@ -147,7 +148,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         const monotonicNow = monotonicMs();
         const interval = cadence();
         let due = lastReadStartedAt === null ? monotonicNow : lastReadStartedAt + interval;
-        if (lastReadStartedAt !== null && !helperFailing() && !fastViewer()) {
+        if (lastReadStartedAt !== null && !helperFailing() && !usesViewerInterval()) {
             // Wall-clock aligned and measured from the last read, so a read overrunning a boundary cannot
             // skip the next one. The prior read's own interval lets a departing viewer's sample settle.
             const boundaryDelay = (Math.floor(lastReadSampledAt / interval) + 1) * interval - nowMs();

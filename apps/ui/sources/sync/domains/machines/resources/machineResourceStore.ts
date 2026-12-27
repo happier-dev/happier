@@ -299,7 +299,12 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                     // reuse its finite transport without treating refusals as unsupported.
                     if (stream.kind === 'unsupported' || (!receivedFrame && stream.reasonCode === 'live_stream_relay_start_failed')) {
                         activeViews.legacyWatch = true;
-                        await store.read(input, { nowMs });
+                        // Seed the fallback from a fresh reporting sample, including the result of offline Retry.
+                        // Without that cursor, the finite read hydrates the retained state before watching.
+                        if (state.status !== 'ready' || state.snapshot?.state !== 'reporting' || !state.snapshot.sample
+                            || isMachineResourceStateStale(state, nowMs())) {
+                            await store.read(input, { nowMs });
+                        }
                         if (signal?.aborted || unsupported.has(machineKey(input))
                             || getHeldState(input).snapshot?.state !== 'reporting') return { status: 'unavailable' };
                     }

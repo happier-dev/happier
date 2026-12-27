@@ -55,6 +55,14 @@ const { DEFAULT_BROWSER_CAPABILITIES } = await import('@happier-dev/protocol/fea
 const { useLocalServiceInventoryState } = await import('@/sync/domains/local/services/inventory/useLocalServiceInventoryState');
 const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { MachineOverview } = await import('@/components/machines/page/MachineOverview');
+const { MachinePageStateContext } = await import('@/components/machines/page/machinePageContext');
+const { MachinePagePresenceProvider, useMachinePageOnline, useMachinePageStatus } = await import('@/components/machines/page/machinePagePresence');
+const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
+const { useManagedEnrolledMachine } = await import('@/components/settings/machines/managed/ManagedMachineSections');
+const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { ModalProvider } = await import('@/modal');
+const { ItemList } = await import('@/components/ui/lists/ItemList');
 const beforeState = storage.getState();
 
 type MachineCall = Readonly<{ method: string; requestId: string; params: unknown; reply(value: unknown): Promise<void>;
@@ -872,6 +880,66 @@ it('retains supported Vitals through unavailable transport and recovers on Retry
             await vi.waitFor(() => expect(machineResourceStore.getState(input).snapshot?.sample?.sampledAt).toBe(fresh.sampledAt));
             expect(machineResourceStore.getState(input).status).toBe('ready');
         } finally { release(); }
+    });
+});
+
+it('reads Vitals once from Overview Retry when the Home reports an online Machine it cannot reach', async () => {
+    await withMachineHome(async home => {
+        const machineId = 'shared-machine';
+        const input = { serverId: home.serverId, expectedAccountId: 'owner', machineId, view: 'overview' as const };
+        const machine = createMachineFixture({ id: machineId, active: true, activeAt: Date.now(), storageMode: 'plain' });
+        const { sync } = await import('@/sync/sync');
+        const reads = () => home.calls.filter(call => call.method === RPC_METHODS.MACHINES_VITALS_GET);
+        const watches = () => home.calls.filter(call => call.method === RPC_METHODS.DAEMON_VITALS_WATCH);
+        const first = vitals();
+        const fresh = { ...first, sample: { ...first.sample!, sampledAt: first.sample!.sampledAt + 2_000 } };
+        let current = first;
+        home.setAnswer(async call => {
+            if (call.method === RPC_METHODS.MACHINES_VITALS_GET) await call.reply(current);
+            else if (call.method === RPC_METHODS.MACHINES_VITALS_HISTORY_GET) await call.reply({
+                range: '1h', bucketMs: 60_000, points: [], today: { rxBytes: 0, txBytes: 0 },
+            });
+        });
+
+        let pageStatus: ReturnType<typeof useMachinePageStatus>;
+        function Overview() {
+            const online = useMachinePageOnline();
+            pageStatus = useMachinePageStatus();
+            const managedEnrolled = useManagedEnrolledMachine({ enrolledMachineId: machineId, serverId: home.serverId });
+            return React.createElement(MachinePageStateContext.Provider, { value: {
+                target: { machineId, requestedServerId: home.serverId, serverId: home.serverId, activeServerId: home.serverId,
+                    machine, machineName: 'Test Machine', machineSentenceName: 'Test Machine', isServerSwitching: false,
+                    isHydratingMachine: false, switchReady: true },
+                managedEnrolled, refreshKey: 0,
+                reload: () => sync.refreshMachines({ serverId: home.serverId, machineId }),
+            } }, React.createElement(MachineOverview, { serverId: home.serverId, machineId, machineName: 'Test Machine',
+                online, params: { id: 'overview' }, setParams: () => {} }));
+        }
+        const screen = await renderScreen(React.createElement(AuthProvider,
+            { initialCredentials: { token: createAccountTokenForTests('owner', { currentAccount: true }) } },
+            React.createElement(ModalProvider, null, React.createElement(MachineWorkingCountsProvider, null,
+                React.createElement(MachinePagePresenceProvider, { serverId: home.serverId, machineId },
+                    React.createElement(ItemList, null, React.createElement(Overview)))))));
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('machine-vitals-live')).not.toBeNull();
+                expect(watches()).toHaveLength(1);
+            });
+            await act(async () => { watches()[0]!.refuse('target_unavailable'); });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-vitals-offline-retry')).not.toBeNull());
+            expect(pageStatus!).toMatchObject({ reachability: 'unreachable', presenceOnline: true });
+            const beforeRetry = reads().length;
+            current = fresh;
+            await screen.pressByTestIdAsync('machine-vitals-offline-retry');
+            await vi.waitFor(() => expect(reads().length).toBeGreaterThan(beforeRetry));
+            await vi.waitFor(() => expect(screen.findByTestId('machine-vitals-live')).not.toBeNull());
+            expect(screen.findByTestId('machine-vitals-offline')).toBeNull();
+            await vi.waitFor(() => expect(watches().length).toBeGreaterThan(1));
+            const next = { ...fresh.sample!, sampledAt: fresh.sample!.sampledAt + 2_000 };
+            await act(async () => { await watches().at(-1)!.reply({ changed: true, samples: [next] }); });
+            await vi.waitFor(() => expect(machineResourceStore.getState(input).snapshot?.sample?.sampledAt).toBe(next.sampledAt));
+            expect(reads()).toHaveLength(beforeRetry + 1);
+        } finally { await screen.unmount(); }
     });
 });
 
