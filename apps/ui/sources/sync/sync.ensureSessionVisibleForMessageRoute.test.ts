@@ -1950,6 +1950,77 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(result).not.toHaveProperty('messageCounts');
     });
 
+    it.each([true, false])('settles a cold activity recap with delivered worker update %s', async (hasUpdate) => {
+        const home = await upsertServerProfile({ serverUrl: 'https://activity-recap.example.test', name: 'Activity recap' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest();
+        const sessionId = 'uncached-recap';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, seq: hasUpdate ? 1 : 0,
+        }, { memoryEnabled: false }));
+        const messagesPath = `/v1/sessions/${sessionId}/messages`;
+        let bodyReads = 0;
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== messagesPath) return undefined;
+            bodyReads += 1;
+            return Response.json({
+                messages: hasUpdate ? [{
+                    id: 'worker-update', seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'worker-event',
+                        data: { type: 'worker-update', update: { v: 1, workerKind: 'session', workerId: 'worker',
+                            ownerState: 'settled', wake: 'finished', headline: 'Worker finished', canInspect: true,
+                            result: 'The runbook is ready.' } } } } },
+                }] : [],
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+            });
+        });
+        expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const recap = () => createDefaultActionExecutor().execute('session.activity.get', { sessionId, view: 'recap' },
+            { surface: 'ui', serverId: home.id });
+        const expected = hasUpdate
+            ? { status: 'ready', recap: { source: 'worker_update', body: 'The runbook is ready.', workerSessionId: 'worker' } }
+            : { status: 'empty', recap: null };
+        await expect(recap()).resolves.toMatchObject({ ok: true, result: expected });
+        expect(bodyReads).toBe(1);
+        expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
+
+        const { sync } = await import('./sync');
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId: home.id, forceRefresh: true, hydrateMessages: true, awaitMessageHydration: true,
+        })).resolves.toMatchObject({ kind: 'available' });
+        expect(storage.getState().sessionMessages[sessionId]?.isLoaded).toBe(true);
+        const readsAfterOpening = bodyReads;
+        await expect(recap()).resolves.toMatchObject({ ok: true, result: expected });
+        expect(bodyReads).toBe(readsAfterOpening);
+    });
+
+    it('settles a cancelled cold recap while its transcript read waits', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://cancel-recap.example.test', name: 'Cancel recap' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest();
+        const sessionId = 'cancel-recap';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, seq: 1 }, { memoryEnabled: false }));
+        let transcriptSignal: AbortSignal | null | undefined;
+        requestMock.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== `/v1/sessions/${sessionId}/messages`) return undefined;
+            transcriptSignal = init?.signal;
+            return await new Promise<Response>((_resolve, reject) => {
+                transcriptSignal?.addEventListener('abort', () => reject(transcriptSignal?.reason), { once: true });
+            });
+        });
+        const controller = new AbortController();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const recap = createDefaultActionExecutor().execute('session.activity.get', { sessionId, view: 'recap' },
+            { surface: 'ui', serverId: home.id, signal: controller.signal });
+        await waitForAssertion(() => expect(transcriptSignal).toBeDefined());
+        controller.abort();
+        await expect(recap).rejects.toMatchObject({ name: 'AbortError' });
+        expect(transcriptSignal?.aborted).toBe(true);
+    });
+
     it('returns the canonical marked awareness projection when activity explicitly requests it', async () => {
         const home = await upsertServerProfile({ serverUrl: 'https://activity-awareness-view.example.test', name: 'Activity Awareness View' });
         await setActiveServerId(home.id, { scope: 'device' });

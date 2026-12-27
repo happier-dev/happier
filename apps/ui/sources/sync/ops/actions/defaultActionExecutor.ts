@@ -6541,7 +6541,12 @@ function deferActionPort<T>(create: () => T): () => T {
       accountContext.assertCurrent();
       return parsed.success ? parsed.data : { ok: false, errorCode: 'exchange_unavailable', error: 'exchange_unavailable' };
     },
-    sessionActivityGet: async (params) => await getSessionActivityForVoiceTool(params),
+    sessionActivityGet: async (params) => await getSessionActivityForVoiceTool(params, async address =>
+      await readTranscriptInActionAccount(accountContext, { ...params, serverId: address.serverId }, async scope =>
+        areServerProfileIdentifiersEquivalent(scope.serverId, address.serverId)
+          ? await readSessionTranscriptForAction({ context: params.context, sessionId: address.sessionId, signal: params.signal,
+            roles: [], includeEvents: true, includeStructuredPayload: true }, scope)
+          : { ok: false, errorCode: 'session_not_found', errorMessage: 'session_not_found' })),
     sessionEventsGet: async (_params, invocation) => {
       if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
       return await createUiAccountAction({ account: accountContext })(invocation);
@@ -6614,31 +6619,10 @@ function deferActionPort<T>(create: () => T): () => T {
         ...(transcript.selectedToolContextIncomplete ? { selectedToolContextIncomplete: true } : {}),
       };
     },
-    sessionTranscriptGet: async (input) => {
-      // Natural Voice references acquire their exact Home at the target resolver,
-      // after the outer executor's Account capture. Borrow that resolved Home's
-      // canonical lifetime here; focus and attempt-local state confer no authority.
-      let captured: LazyActionAccountContext | undefined;
-      try {
-        if (!accountContext && input.serverId) captured = await captureLazyActionAccountContext(input.serverId, input.signal);
-        const account = accountContext ?? captured;
-        if (!account) return { ok: false, errorCode: 'admission_unavailable', errorMessage: 'admission_unavailable' };
-        assertExpectedActionAccount(account, input.context);
-        account.assertCurrent();
-        const scope = { serverId: account.serverId, accountId: account.accountId };
-        const result = input.context.surface === 'voice'
-          ? await getSessionTranscriptForVoiceTool(input, scope)
-          : await readSessionTranscriptForAction(input, scope);
-        account.assertCurrent();
-        return result;
-      } catch (error) {
-        if (isActionAccountScopeChangedError(error)) return { ok: false, errorCode: 'action_account_scope_changed', errorMessage: 'action_account_scope_changed' };
-        if (error instanceof ActionAdmissionHomeUnreachableError) return { ok: false, errorCode: 'server_unreachable', errorMessage: 'server_unreachable' };
-        throw error;
-      } finally {
-        captured?.dispose();
-      }
-    },
+    sessionTranscriptGet: async (input) => await readTranscriptInActionAccount(accountContext, input, async scope =>
+      input.context.surface === 'voice'
+        ? await getSessionTranscriptForVoiceTool(input, scope)
+        : await readSessionTranscriptForAction(input, scope)),
 
     resetGlobalVoiceAgent: async () => {
       await resetVoiceAgentPersistenceState({
@@ -7484,6 +7468,33 @@ function assertExpectedActionAccount(account: Pick<LazyActionAccountContext, 'ac
   if ((context?.expectedAccountId !== undefined && account.accountId !== context.expectedAccountId)
     || (context?.externalActionCredential && account.accountId !== context.externalActionCredential.accountId)) {
     throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+  }
+}
+
+async function readTranscriptInActionAccount(
+  accountContext: LazyActionAccountContext | undefined,
+  input: Pick<Parameters<typeof readSessionTranscriptForAction>[0], 'context' | 'serverId' | 'signal'>,
+  read: (scope: Parameters<typeof readSessionTranscriptForAction>[1]) => ReturnType<typeof readSessionTranscriptForAction>,
+): ReturnType<typeof readSessionTranscriptForAction> {
+  // Natural Voice references acquire their exact Home at the target resolver,
+  // after the outer executor's Account capture. Borrow that resolved Home's
+  // canonical lifetime here; focus and attempt-local state confer no authority.
+  let captured: LazyActionAccountContext | undefined;
+  try {
+    if (!accountContext && input.serverId) captured = await captureLazyActionAccountContext(input.serverId, input.signal);
+    const account = accountContext ?? captured;
+    if (!account) return { ok: false, errorCode: 'admission_unavailable', errorMessage: 'admission_unavailable' };
+    assertExpectedActionAccount(account, input.context);
+    account.assertCurrent();
+    const result = await read({ serverId: account.serverId, accountId: account.accountId });
+    account.assertCurrent();
+    return result;
+  } catch (error) {
+    if (isActionAccountScopeChangedError(error)) return { ok: false, errorCode: 'action_account_scope_changed', errorMessage: 'action_account_scope_changed' };
+    if (error instanceof ActionAdmissionHomeUnreachableError) return { ok: false, errorCode: 'server_unreachable', errorMessage: 'server_unreachable' };
+    throw error;
+  } finally {
+    captured?.dispose();
   }
 }
 

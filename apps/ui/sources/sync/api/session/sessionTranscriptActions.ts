@@ -24,12 +24,12 @@ export async function readSessionTranscriptForAction(input: Input, scope: Server
     try {
         return await runWithServerAccountScopeRequestGuard({ scope, signal: input.signal,
             staleError: () => Object.assign(new Error('Session transcript scope retired'), { code: 'action_account_scope_changed' }),
-        }, async guard => runWithServerRequestAuthorityForServerAccountScope({ scope,
+        }, async guard => runWithServerRequestAuthorityForServerAccountScope({ scope, signal: guard.signal,
             activeRequest: async () => { throw new Error('Transcript requires captured Account authority'); },
         }, async authority => {
             const encryptionCurrentness = captureEncryptionGenerationCurrentness(authority.context.encryption, scope);
             const check = () => { guard.check(); if (!encryptionCurrentness.isCurrent()) refuse('action_account_scope_changed'); };
-            const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: input.sessionId,
+            const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: input.sessionId, includeTurns: false, signal: guard.signal,
                 isCurrent: () => { check(); return true; } });
             check();
             if (session.access?.capabilities.readTranscript !== true) return failure('session_access_denied');
