@@ -472,7 +472,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     ? props.machine.machineId
     : null;
   const [machineId, setMachineId] = React.useState<string | null>(initialMachineId);
-  const [addingMachine, setAddingMachine] = React.useState(false);
+  const [machineSetup, setMachineSetup] = React.useState<'connect' | 'create' | null>(null);
+  const addingMachine = machineSetup !== null;
   const [machineHomeMismatch, setMachineHomeMismatch] = React.useState(false);
   const [machineCreationDraft, setMachineCreationDraft] = React.useState<MachineCreationContinuationDraft | null>(null);
   const [detailsOpen, setDetailsOpen] = React.useState(false);
@@ -682,9 +683,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   ) : null;
   const addComputer = React.useCallback(() => {
     setMachineHomeMismatch(false);
-    setAddingMachine(true);
+    setMachineSetup('connect');
   }, []);
-  const returnFromMachineSetup = React.useCallback(() => setAddingMachine(false), []);
+  const createMachine = React.useCallback(() => setMachineSetup('create'), []);
+  const returnFromMachineSetup = React.useCallback(() => setMachineSetup(null), []);
   const selectAddedMachine = React.useCallback((added: Readonly<{ machineId: string; serverId: string }>) => {
     if (!scope || !areServerProfileIdentifiersEquivalent(added.serverId, scope.serverId)) {
       setMachineHomeMismatch(true);
@@ -692,7 +694,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
     setMachineHomeMismatch(false);
     setMachineId(added.machineId);
-    setAddingMachine(false);
+    setMachineCreationDraft(null);
+    setMachineSetup(null);
     return true;
   }, [scope]);
 
@@ -960,8 +963,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // A phone keeps what Setup's press waits on or asks in view beside the press (R7 #2, #3); wide, Setup's own line says it
   // where the person is looking, so the footer stays quiet (R6 D7).
   const footerStatus = phone && !addingMachine && deployStep === 'configure' ? deployFrame?.status ?? null : null;
-  // A selected managed creation owns Cancel, including its disabled state while acquisition is pending.
-  const machineOwnsExit = addingMachine && machineCreationDraft !== null;
+  // The managed creation flow owns Back and Cancel from its first step.
+  const machineOwnsExit = machineSetup === 'create';
   const showBack = !starterReceipt && !machineOwnsExit && (
     addingMachine ||
     (step === 'auto' && (autoKind === 'describe' || autoKind === 'nothing' || autoKind === 'failed')) ||
@@ -1031,8 +1034,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             title={t('newApp.machineHomeMismatch')} />
         ) : null}
         <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
-          <NewAppMachineSetup serverId={scope.serverId} draft={machineCreationDraft}
-            onDraftChange={setMachineCreationDraft} onArrived={selectAddedMachine} onCancel={returnFromMachineSetup} />
+          <NewAppMachineSetup serverId={scope.serverId} creating={machineOwnsExit} draft={machineCreationDraft}
+            onCreate={createMachine} onDraftChange={setMachineCreationDraft} onArrived={selectAddedMachine} onCancel={returnFromMachineSetup} />
         </React.Suspense>
       </View>
     );

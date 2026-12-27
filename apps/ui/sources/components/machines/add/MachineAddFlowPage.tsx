@@ -13,7 +13,7 @@ type UseMachine = (machine: Readonly<{ machineId: string; serverId: string }>) =
 /**
  * Add a machine on a wide page (lab machine-pick-1204 n-1…n-3): the Connect a machine flow sheet's body, head and footer,
  * placed on the page by `ModalCardPageFlow`. The page header keeps its way out (Discard), so the first step has no Back.
- * Create one opens the shared one-off flow as its own sheet.
+ * By default, Create one opens the shared one-off flow as its own sheet.
  */
 export function MachineAddFlowPage(props: Readonly<{
     testID: string;
@@ -25,6 +25,8 @@ export function MachineAddFlowPage(props: Readonly<{
     creationServerId?: string;
     /** A link named Create one: its sheet opens once on its own. */
     openCreate?: boolean;
+    /** A retaining host can place the creation flow in its own surface. */
+    onCreate?: () => void;
     /** A link named a connection way: a way that joins by its command opens on it. */
     startOnWay?: boolean;
     /** A machine joined and the person chose to use it. */
@@ -35,8 +37,9 @@ export function MachineAddFlowPage(props: Readonly<{
     onUseManagedMachine?: ManagedMachineUse;
 }>): React.ReactElement {
     const { flow, testID, purpose, canCreate, onUseMachine, startOnWay } = props;
-    const openCreate = useMachineAddCreate({ serverId: props.creationServerId ?? flow.serverId,
-        enabled: canCreate && props.openCreate === true, onUse: props.onUseManagedMachine });
+    const openCreateSheet = useMachineAddCreate({ serverId: props.creationServerId ?? flow.serverId,
+        enabled: !props.onCreate && canCreate && props.openCreate === true, onUse: props.onUseManagedMachine });
+    const openCreate = props.onCreate ?? openCreateSheet;
     useReportMachineArrival(flow, props.onArrived);
     const render = React.useCallback((setChrome: ModalCardPageFlowSetChrome) => (
         <MachineAddFlowSheet

@@ -99,14 +99,14 @@ describe('the start subtitle and footer (lab f-b1)', () => {
   });
 });
 
-async function starterHome(serverUrl: string, catalogResponse?: Promise<Response>, onRead?: () => void) {
+async function starterHome(serverUrl: string, catalogResponse?: Promise<Response>, onRead?: () => void, settings?: object) {
   const catalog = JSON.parse(readFileSync(new URL('../../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8'));
   return createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
     key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{
       id: 'starter-catalog', title: 'Project starters', format: 'happier-catalog', kinds: ['starter'],
       url: serverUrl + '/starters.json', enabled: true, addedAt: 0,
     }] },
-  }, 'updated', { handleRequest: async path => {
+  }, 'updated', { settings, handleRequest: async path => {
     if (path !== '/starters.json') return null;
     onRead?.();
     return catalogResponse ?? Response.json(catalog);
@@ -488,23 +488,28 @@ it('shows a single starter state while a search replaces an unavailable Machine 
   }
 });
 
-it('leaves Back with the Machine owner once a managed creation draft exists', async () => {
-  const fixture = await starterHome('https://new-app-starter-managed-back.test');
+it('opens Create one inside phone New App and returns with the writing intact', async () => {
+  const fixture = await starterHome('https://new-app-starter-managed-back.test', undefined, undefined, {
+    managedMachineCreationEnabled: true,
+  });
   try {
     const { NewAppMachineSetup } = await import('./NewAppMachineSetup');
-    const { storage } = await import('@/sync/domains/state/storageStore');
-    const scope = storage.getState().settingsScope;
-    if (!scope) throw new Error('Expected admitted Home Account');
+    viewport.width = 390;
+    viewport.height = 844;
     const screen = await describeApp(vi.fn());
     await screen.pressByTestIdAsync('newApp.addComputer');
     await waitForHomeGovernance(() => expect(screen.findAllByType(NewAppMachineSetup)).toHaveLength(1));
-    expect(screen.findByTestId('newApp.back')).toBeTruthy();
-    await act(async () => screen.findByType(NewAppMachineSetup).props.onDraftChange({
-      kind: 'created', serverId: scope.serverId, managedId: 'new-app-created-machine',
-    }));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.machineConnection.choice:create'), screen.getTextContent()).toBeTruthy());
+    await screen.pressByTestIdAsync('newApp.machineConnection.choice:create');
+    await screen.pressByTestIdAsync('newApp.machineConnection.primary');
+    expect(screen.findByTestId('newApp.machineCreation')).toBeTruthy();
     expect(screen.findByTestId('newApp.back')).toBeNull();
-    expect(screen.findByTestId('newApp.addMachine')).toBeTruthy();
+    await screen.pressByTestIdAsync('newApp.machineCreation.back');
+    expect(screen.findByTestId('newApp.description')?.props.value).toBe('An order page for my bakery.');
+    expect(screen.findByTestId('newApp.nameField')?.props.value).toBe('Rye orders');
   } finally {
+    viewport.width = 1440;
+    viewport.height = 1000;
     await standardCleanup();
     await fixture.dispose();
   }

@@ -10,6 +10,7 @@ export function createPromptLibraryCatalogBoundary(options: Readonly<{
     tombstones?: readonly PromptLibraryCatalogKeyV1[];
     mutationOutcome?: 'updated' | 'conflict';
     settingsVersion?: number;
+    settings?: object;
 }> = {}) {
     const records = new Map(PromptLibraryCatalogKeyV1Schema.options.map(key => [key, emptyPromptLibraryRecordV1(key)]));
     const revisions = new Map(PromptLibraryCatalogKeyV1Schema.options.map(key => [key, options.revision ?? 1]));
@@ -22,7 +23,7 @@ export function createPromptLibraryCatalogBoundary(options: Readonly<{
         requests,
         async handle(path: string, init?: RequestInit): Promise<Response | null> {
             const root = '/v1/account/entity-rows/prompt-library';
-            if (path === '/v2/account/settings') return Response.json({ version: options.settingsVersion ?? 2, content: { t: 'plain', v: {} } });
+            if (path === '/v2/account/settings') return Response.json({ version: options.settingsVersion ?? 2, content: { t: 'plain', v: options.settings ?? {} } });
             if (path === root && (init?.method ?? 'GET') === 'GET') return Response.json({ status: 'listed',
                 rows: [...records.values()].map(record => ({ key: record.key, revision: revisions.get(record.key),
                     content: tombstones.has(record.key) ? null : { t: 'plain', v: record } })) });
@@ -54,10 +55,11 @@ export async function createPlainPromptLibraryCatalogHomeFixture(serverUrl: stri
         handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>;
         handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>;
         serverFeatures?: unknown;
+        settings?: object;
     }>) {
     const tombstoneKeys = PromptLibraryCatalogKeyV1Schema.options.filter(key => key !== initial.key);
     const catalog = createPromptLibraryCatalogBoundary({ records: [initial], revision: 4,
-        tombstones: tombstoneKeys, mutationOutcome: outcome, settingsVersion: 7 });
+        tombstones: tombstoneKeys, mutationOutcome: outcome, settingsVersion: 7, settings: options?.settings });
     let settingsWrites = 0;
     const fixture = await createPlainArtifactHomeFixture(serverUrl, { handleExternalRequest: options?.handleExternalRequest,
         ...(options?.serverFeatures === undefined ? {} : { serverFeatures: options.serverFeatures }), handleRequest: async (path, init) => {
