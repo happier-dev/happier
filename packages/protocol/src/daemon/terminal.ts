@@ -148,6 +148,8 @@ export const DaemonTerminalEnsureResponseSchema = lazyZodSchema(() => z.union([
     ok: z.literal(true),
     terminalId: z.string().check(z.minLength(1)),
     reused: z.boolean(),
+    /** Whether the reused PTY is running the requested native sign-in launch. */
+    agentLoginLaunchMatched: z.optional(z.boolean()),
     // Display evidence from the admitted launch. Never accepts request input or grants terminal access.
     personShell: z.optional(DaemonPersonTerminalPresentationV1Schema),
   }),

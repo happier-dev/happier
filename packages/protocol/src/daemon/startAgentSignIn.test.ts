@@ -49,7 +49,7 @@ describe('native machine Agent sign-in execution', () => {
     }
   });
 
-  it('replaces an open sign-in when a launch is asked for by name, since the daemon would hand back the one already running', async () => {
+  it('switches to a named sign-in launch when the daemon only reports reuse', async () => {
     const operations = boundary();
     operations.ensureTerminal.mockResolvedValueOnce({ ok: true, terminalId: 'browser-login', reused: true })
       .mockResolvedValueOnce({ ok: true, terminalId: 'device-login', reused: false });

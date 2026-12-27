@@ -37,6 +37,7 @@ import { createUtf8StreamDecoder } from './decode';
 import { createTerminalPtyMetrics, type TerminalPtyMetrics } from './metrics';
 import type { Disposable, PtyProvider, PtyProcess } from './provider';
 import type { TerminalLaunchProcess } from './launch';
+import type { AgentSignInLaunchId } from '@happier-dev/protocol/daemon/agentSignIn';
 import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { resolveTerminalShell } from './shells';
@@ -62,7 +63,13 @@ type ErrorResult = Readonly<{
   spawnFailure?: SpawnFailure;
 }>;
 
-type EnsureOk = Readonly<{ ok: true; terminalId: string; reused: boolean; personShell?: import('@happier-dev/protocol/daemon/terminal').DaemonPersonTerminalPresentationV1 }>;
+type EnsureOk = Readonly<{
+  ok: true;
+  terminalId: string;
+  reused: boolean;
+  agentLoginLaunchMatched?: boolean;
+  personShell?: import('@happier-dev/protocol/daemon/terminal').DaemonPersonTerminalPresentationV1;
+}>;
 type EnsureResult = EnsureOk | ErrorResult | NonNullable<ReturnType<typeof readAgentLaunchTerminalExecFailure>>;
 type SimpleOk = Readonly<{ ok: true }>;
 
@@ -113,6 +120,7 @@ export type TerminalPtyEnsureInput = Readonly<{
   cols?: number;
   rows?: number;
   launchProcess?: TerminalLaunchProcess;
+  agentLoginLaunchId?: AgentSignInLaunchId;
   /** Launch environment retained by this owner for a Session restart. */
   recordedEnvironment?: NodeJS.ProcessEnv;
   /** Actual B4 final tuple, supplied only by the host Project preparation owner. */
@@ -356,6 +364,7 @@ type PtySession = {
   onOperationRuntimeSelfRetired?: () => void;
   nativeExecutionIdentity?: AgentIsolationMemberNativeIdentity;
   personShell?: EnsureOk['personShell'];
+  agentLoginLaunchId?: AgentSignInLaunchId;
   agent?: TerminalPtyAgentLaunch;
   /** The size each viewer last asked for. */
   viewerSizes: Map<string, Readonly<{ cols: number; rows: number }>>;
@@ -733,7 +742,11 @@ export function createTerminalPtySessionManager(params: Readonly<{
             return okDisabled(isTerminalResizeUnavailableError(error) ? 'terminal_resize_unavailable' : 'terminal_not_found');
           }
         }
-        return { ok: true, terminalId: existingId, reused: true, ...(existing.personShell ? { personShell: existing.personShell } : {}) };
+        return {
+          ok: true, terminalId: existingId, reused: true,
+          ...(input.agentLoginLaunchId === undefined ? {} : { agentLoginLaunchMatched: input.agentLoginLaunchId === existing.agentLoginLaunchId }),
+          ...(existing.personShell ? { personShell: existing.personShell } : {}),
+        };
       }
     }
 
@@ -864,6 +877,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       ...(onSelfRetired ? { onOperationRuntimeSelfRetired: onSelfRetired } : {}),
       ...(input.nativeExecutionIdentity ? { nativeExecutionIdentity: input.nativeExecutionIdentity } : {}),
       ...(input.personShell ? { personShell: input.personShell } : {}),
+      ...(input.agentLoginLaunchId !== undefined ? { agentLoginLaunchId: input.agentLoginLaunchId } : {}),
       ...(input.agent ? { agent: input.agent } : {}),
       terminalId,
       terminalKey: input.terminalKey,

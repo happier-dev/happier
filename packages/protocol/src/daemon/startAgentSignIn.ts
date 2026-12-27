@@ -46,9 +46,8 @@ export async function startMachineAgentSignIn(
   // response identifies the process that needs closing. The daemon owns reuse
   // and initial dimensions; visual attachment is not launch admission.
   let ensured = await operations.ensureTerminal({ terminalKey, launch: prepared.launch });
-  // One terminal serves every way into this agent's sign-in, so the daemon hands back whichever is still open. A launch
-  // asked for by name has to be the one that runs: the person's other, unfinished sign-in gives way to it.
-  if (ensured.ok && ensured.reused && request.launchId && !operations.signal?.aborted) {
+  // A named launch joins a matching PTY. Daemons without match evidence still use the close-and-ensure sequence.
+  if (ensured.ok && ensured.reused && request.launchId && ensured.agentLoginLaunchMatched !== true && !operations.signal?.aborted) {
     const closed = await operations.closeTerminal(ensured.terminalId);
     if (!closed.ok) return closed;
     ensured = await operations.ensureTerminal({ terminalKey, launch: prepared.launch });

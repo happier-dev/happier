@@ -1037,6 +1037,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
         ...(homeServerIdentityId ? { homeServerIdentityId } : {}) } } : {}),
       cols: parsed.data.cols,
       rows: parsed.data.rows,
+      ...(parsed.data.launch?.kind === 'agent_login' ? { agentLoginLaunchId: parsed.data.launch.launchId ?? 'primary' } : {}),
       ...(launchProcess ? { launchProcess } : {}),
       ...(prepared ? { authorizedProjectLaunch: prepared.authorizedProjectLaunch } : {}),
       ...(nativeOperation?.memberIdentity ? { nativeExecutionIdentity: nativeOperation.memberIdentity } : {}),
