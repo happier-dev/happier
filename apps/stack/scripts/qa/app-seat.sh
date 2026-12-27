@@ -26,7 +26,8 @@ valid_label() { [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 40 ]]; }
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 placement="$here/app-seat-placement.mjs"
 worker=$(<"$here/app-seat-worker.sh")
-mode=app target_override= owner=
+mode=app target_override= owner= scratch=
+trap '[[ -z ${scratch-} ]] || rm -rf -- "$scratch"' EXIT
 case "${1-}" in
   -h|--help) usage; exit 0 ;;
   start|app|home|list|stop|refresh|placement|reclaim-ports) mode=$1; shift ;;
@@ -127,6 +128,28 @@ start_at_source_cut() {
   wait "$worker_pid"
 }
 
+check_app() {
+  scratch=${scratch:-$(mktemp -d)}
+  curl -fsS "$app_url/" >/dev/null
+  local bundle_route='/apps/ui/index.ts.bundle?platform=web&dev=true&hot=false&lazy=true&transform.engine=hermes&transform.routerRoot=.%2Fsources%2Fapp&unstable_transformProfile=hermes-stable'
+  printf 'Fetching web bundle from %s\n' "$app_url" >&2
+  metrics=$(curl -fsS "$app_url$bundle_route" -o "$scratch/app.js" -w 'HTTP %{http_code}, %{size_download} bytes, %{time_total}s, %{content_type}')
+  [[ $metrics == 'HTTP 200,'*application/javascript* ]] || fail "$metrics"
+  grep -aFq -- "$1" "$scratch/app.js" || fail "Served bundle lacks configured Home: $1"
+  witness=${HAPPIER_QA_APP_WITNESS:-__d(}
+  grep -aFq -- "$witness" "$scratch/app.js" || fail "Served bundle lacks witness: $witness"
+  printf 'App bundle ready after %ss\n' "$SECONDS" >&2
+}
+
+report_ready() {
+  printf 'Seat command took %ss\n' "$SECONDS" >&2
+  if [[ $home_url != - ]]; then curl -fsS "$home_url/health" >/dev/null; fi
+  if [[ $app_url != - ]]; then check_app "$1"; fi
+  if [[ $home_url != - ]]; then printf 'HOME %s\n' "$home_url"; fi
+  if [[ $app_url != - ]]; then printf 'APP %s\n' "$app_url"; fi
+  printf 'TARGET %s\nSOURCE %s overlay=none\n' "$target" "$revision"
+}
+
 if [[ $mode == placement ]]; then
   [[ $# == 0 ]] || fail 'placement takes no positional arguments'
   selection=$(node "$placement" select "$target_override" "$only")
@@ -157,10 +180,7 @@ if [[ $mode == refresh ]]; then
   fi
   read -r source_marker revision <<< "${result##*$'\n'}"
   [[ $source_marker == SOURCE && $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Seat worker returned no refreshed revision'
-  if [[ $home_url != - ]]; then curl -fsS "$home_url/health" >/dev/null; printf 'HOME %s\n' "$home_url"; fi
-  if [[ $app_url != - ]]; then curl -fsS "$app_url/" >/dev/null; printf 'APP %s\n' "$app_url"; fi
-  printf 'TARGET %s\nSOURCE %s overlay=none\n' "$target" "$revision"
-  exit
+  report_ready "${result%%$'\n'*}"; exit
 fi
 if [[ $mode == list || $mode == stop ]]; then
   valid_label "$owner" || fail 'Pass your lane as --owner'
@@ -236,11 +256,9 @@ if [[ $home_ui == true ]]; then placement_mode=both; fi
 selection=$(node "$placement" select "$target_override" "$placement_mode")
 IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
 printf 'Seat %s owned by %s on %s\n' "$label" "$owner" "$target" >&2
-base=$revision
-bundle=
+base=$revision bundle=
 if [[ $current_source == false ]]; then
   scratch=$(mktemp -d)
-  trap 'rm -rf -- "$scratch"' EXIT
   # The worker fetches the base alone, without its history. A commit made on refs/p03/generated-current, which lies beside
   # v0.3, needs that one as its base.
   base=$(git merge-base "$revision" refs/remotes/origin/v0.3 $(git rev-parse --verify --quiet refs/p03/generated-current))
@@ -265,19 +283,10 @@ mapfile -t seat_result <<< "$result"
 if [[ $current_source == true ]]; then
   read -r source_marker revision <<< "${seat_result[${#seat_result[@]}-1]}"
   [[ $source_marker == SOURCE && $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Seat worker returned no acquired revision'
-  if [[ $mode != app ]]; then
-    home_url=${seat_result[0]}
-    curl -fsS "$home_url/health" >/dev/null
-  fi
-  if [[ $mode != home ]]; then
-    app_url=${seat_result[0]}
-    if [[ $mode == both ]]; then app_url=${seat_result[3]}; fi
-    curl -fsS "$app_url/" >/dev/null
-  fi
-  if [[ $mode != app ]]; then printf 'HOME %s\n' "$home_url"; fi
-  if [[ $mode != home ]]; then printf 'APP %s\n' "$app_url"; fi
-  printf 'TARGET %s\nSOURCE %s overlay=none\n' "$target" "$revision"
-  exit
+  home_url=${seat_result[0]} app_url=-
+  if [[ $mode == app ]]; then app_url=$home_url home_url=-; fi
+  if [[ $mode == both ]]; then app_url=${seat_result[3]} home_origin=${seat_result[5]}; fi
+  report_ready "$home_origin"; exit
 fi
 app_url=${seat_result[0]}
 metro_port=${seat_result[1]}
@@ -287,15 +296,7 @@ if [[ $mode == home ]]; then
   printf 'OWNED_HOME %s\nHOME_PORT %s\nHOME_REVISION %s overlay=none\nTARGET %s\n' "$app_url" "$metro_port" "$revision" "$target"
   exit
 fi
-# Check the HTTPS route from the controller, including the actual web bundle.
-curl -fsS "$app_url/" -o "$scratch/index.html"
-bundle_route='/apps/ui/index.ts.bundle?platform=web&dev=true&hot=false&lazy=true&transform.engine=hermes&transform.routerRoot=.%2Fsources%2Fapp&unstable_transformProfile=hermes-stable'
-printf 'Fetching web bundle from %s\n' "$app_url" >&2
-metrics=$(curl -fsS "$app_url$bundle_route" -o "$scratch/app.js" -w 'HTTP %{http_code}, %{size_download} bytes, %{time_total}s, %{content_type}')
-[[ $metrics == 'HTTP 200,'*application/javascript* ]] || fail "$metrics"
-grep -aFq -- "$home_origin" "$scratch/app.js" || fail "Served bundle lacks configured Home: $home_origin"
-witness=${HAPPIER_QA_APP_WITNESS:-__d(}
-grep -aFq -- "$witness" "$scratch/app.js" || fail "Served bundle lacks witness: $witness"
+check_app "$home_origin"
 printf 'READY %s\nTarget %s\nMetro port %s\nCommit %s overlay=none\nHome %s\nBundle %s\nWitness %s\nInstall warning %s\n' \
   "$app_url" "$target" "$metro_port" "$revision" "$home_origin" "$metrics" "$witness" "$warning"
 }

@@ -530,7 +530,7 @@ launch() {
   git -C "$checkout" update-ref "$seat_refresh_ref" "$revision"
   printf '%s %s %s\n' "$home_url" "$app_url" "$peer_origin" > "$seat/urls"
   printf '%s\n%s\n%s\n' "$url" "$backend" "$warning"
-  if [[ $mode == both ]]; then printf '%s\n%s\n' "$app_url" "$app_backend"; fi
+  if [[ $mode == both ]]; then printf '%s\n%s\n%s\n' "$app_url" "$app_backend" "$public_url"; fi
 }
 
 # Move a seat to another revision. Its checkout moves in place, then its running
@@ -578,7 +578,7 @@ refresh_seat() {
   local state="$1/app-seats" seat="$1/app-seats/$4" stack="app-seat-$4"
   local repo="$state/source.git" checkout="$seat/checkout" report="$seat/install.log"
   local warning=none recorded_mode previous unit home_url app_url peer_origin dns
-  local home_ui=false public_url=- hstack https_port backend app_https app_backend
+  local home_ui=false public_url= hstack https_port backend app_https app_backend
   local -a service_args port_lines
   require_owner "$seat" "$owner"
   recorded_mode=$(sed -n '2p' "$seat/owner")
@@ -634,8 +634,7 @@ refresh_seat() {
       apps/stack/scripts/qa/app-seat-computers.mjs "$stack" "$previous" >&2
   ) fi
   git -C "$checkout" update-ref "$seat_refresh_ref" "$revision"
-  printf '%s\n' "$warning"
-  printf 'SOURCE %s\n' "$revision"
+  printf '%s\nSOURCE %s\n' "${public_url:-$peer_origin}" "$revision"
 }
 
 cleanup_failed_start() {

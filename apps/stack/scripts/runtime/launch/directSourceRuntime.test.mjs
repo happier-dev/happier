@@ -171,7 +171,7 @@ test('stack daemon start in direct mode launches the checkout CLI instead of a s
 test('direct daemon launch publishes screens, admits screen-only refreshes and survives a broken screen', async t => {
   const { renderIndexedBundledDeclaration } = await import(
     '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
-  const { computersLoadChange } = await import('../../qa/app-seat-computers.mjs');
+  const { computerReloadFilter } = await import('../../qa/app-seat-computers.mjs');
   const fixture = await createCheckout(t, 'hstack-direct-daemon-screens-');
   const write = async (path, content) => {
     await mkdir(fixture.path(path, '..'), { recursive: true });
@@ -219,9 +219,9 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   await writeFile(loaded, fixture.path('apps/cli/src/index.ts') + '\n');
   const stackBaseDir = fixture.path('stacks', 'direct-screens');
   for (const changed of [current, neighbor]) {
-    assert.equal(await computersLoadChange({ repoDir: fixture.root, stackBaseDir, changed: [changed] }), true, changed);
+    assert.equal((await computerReloadFilter({ repoDir: fixture.root, stackBaseDir, changed: [changed] }))?.(), true, changed);
   }
-  assert.equal(await computersLoadChange({ repoDir: fixture.root, stackBaseDir, changed: ['docs/testing.md'] }), false);
+  assert.equal(await computerReloadFilter({ repoDir: fixture.root, stackBaseDir, changed: ['docs/testing.md'] }), null);
 
   const inventory = fixture.path('.project/tmp/source-cli-plugin-ui/inventory.js');
   const firstInode = (await stat(fixture.path(output))).ino;

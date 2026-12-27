@@ -1181,11 +1181,12 @@ test('a Stack without --watch takes its checkout when the reload-now file appear
   await fs.writeFile(source, 'first');
   const loaded = [];
   let serving;
+  let planError;
   let refuse = false;
   let duringRestart = null;
   const coordinator = startDevReloadCoordinator({ gatherMs: 120_000, observeChanges: false,
     descriptors: [{ id: 'server:source', target: 'server', paths: [source] }],
-    executors: [{ target: 'server', async build() {}, async restart() {
+    executors: [{ target: 'server', createPlan() { if (planError) throw planError; }, async build() {}, async restart() {
       loaded.push(await fs.readFile(source, 'utf8'));
       const work = duringRestart; duringRestart = null; await work?.();
       if (refuse) throw new Error('the Home refused to start');
@@ -1222,6 +1223,33 @@ test('a Stack without --watch takes its checkout when the reload-now file appear
   await settled();
   assert.equal(loaded.at(-1), 'fifth, this one starts again');
   assert.equal(fsSync.existsSync(join(stackBaseDir, 'reload-failed')), false);
+
+  planError = new Error('could not plan the Home reload');
+  await fs.writeFile(source, 'sixth, planning fails');
+  await fs.writeFile(wish, '');
+  await settled();
+  assert.equal(serving, 'fifth, this one starts again');
+  assert.match(fsSync.existsSync(join(stackBaseDir, 'reload-failed'))
+    ? await fs.readFile(join(stackBaseDir, 'reload-failed'), 'utf8') : '', /could not plan the Home reload/);
+  planError = null;
+  await fs.writeFile(wish, '');
+  await settled();
+  assert.equal(serving, 'sixth, planning fails');
+  assert.equal(fsSync.existsSync(join(stackBaseDir, 'reload-failed')), false);
+});
+
+test('a rejected reload settles the file request with its cause', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-reload-rejection-' });
+  const wish = fixture.path('reload-now');
+  await fs.writeFile(wish, '');
+  const follower = followReloadNowFile({ stackBaseDir: fixture.root,
+    async reloadNow() { throw new Error('could not inspect the current Home'); },
+    logger: { error() {} },
+  });
+  t.after(() => follower.close());
+  await Promise.resolve();
+  assert.equal(fsSync.existsSync(wish), false, 'a rejected refresh still ends the wait');
+  assert.match(await fs.readFile(fixture.path('reload-failed'), 'utf8'), /could not inspect the current Home/);
 });
 
 test('explicit startup reconciliation rebuilds one requested target without a filesystem edit', async () => {

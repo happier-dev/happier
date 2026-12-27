@@ -167,7 +167,7 @@ test('seat placement leaves 10 GB of live host memory after the measured peak fo
       '  *) exit 84;;',
       'esac',
     ].join('\n'),
-    curl: 'exit 0',
+    curl: 'if [ "$3" = -o ]; then echo "__d( https://home.test" > "$4"; echo "HTTP 200, 21 bytes, 0s, application/javascript"; fi',
   })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
   const config = join(root, 'dev-targets.json');
   writeFileSync(config, JSON.stringify({ version: 3, targets: [{
@@ -701,7 +701,9 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
     export const checkDaemonState = () => ({ status: 'stopped' });
     export const checkDaemonStatePingAware = async (_home, { env }) =>
       env.HAPPIER_STACK_CLI_IDENTITY === 'fixture' && existsSync(process.env.TEST_COMPUTER_REFUSAL)
-        ? { status: 'unreachable', reason: 'ping_failed' } : { status: 'running' };
+        ? { status: 'unreachable', reason: 'ping_failed' }
+        : { status: 'running', pid: Number(env.HAPPIER_STACK_CLI_IDENTITY === 'fixture'
+          ? process.env.TEST_COMPUTER_PID : process.env.TEST_OTHER_COMPUTER_PID) };
   `;
   const daemonLaunch = `
     import { appendFileSync } from 'node:fs';
@@ -719,6 +721,7 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': '',
     'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
     'apps/cli/src/index.js': "console.log('first')\n",
+    'apps/cli/src/other.js': "console.log('other')\n",
     'apps/stack/scripts/qa/app-seat-computers.mjs': readFileSync(computerRefresh, 'utf8'),
     'packages/cli-common/registerSourceRuntime.mjs': `
       import { appendFileSync } from 'node:fs';
@@ -777,8 +780,26 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   writeFileSync(fixture.env.TEST_STACK_CALLS, '');
   const stackDir = join(fixture.root, 'stack-state', 'app-seat-demo');
   writeFileSync(join(stackDir, 'stack.runtime.json'), JSON.stringify({
-    daemon: { desiredStateByIdentity: { fixture: 'running', off: 'stopped' } },
+    daemon: { desiredStateByIdentity: { fixture: 'running', other: 'running', off: 'stopped' } },
   }));
+  const lists = join(stackDir, 'cache/direct-source-loaded/daemon');
+  mkdirSync(lists, { recursive: true });
+  const runningComputer = async (name, loaded) => {
+    const list = join(lists, name);
+    writeFileSync(list, `${join(seat, 'checkout', 'apps/cli/src', loaded)}\n`);
+    const computer = spawn(process.execPath, ['-e', `
+      require('node:fs').openSync(process.argv[1], 'a');
+      process.stdin.resume();
+      process.stdout.write('ready');
+    `, list], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const exited = once(computer, 'exit');
+    t.after(async () => { computer.stdin.end(); await exited; });
+    assert.equal(await Promise.race([once(computer.stdout, 'data').then(([data]) => String(data)), exited]), 'ready');
+    return String(computer.pid);
+  };
+  [fixture.env.TEST_COMPUTER_PID, fixture.env.TEST_OTHER_COMPUTER_PID] = await Promise.all([
+    runningComputer('direct-a.txt', 'index.js'), runningComputer('direct-b.txt', 'other.js'),
+  ]);
   // The running Stack answers each request: the file goes when the reload is over.
   const loaded = join(fixture.root, 'loaded');
   const stack = spawn('bash', ['-c', `while :; do if [ -e "$1/reload-now" ]; then
@@ -793,10 +814,11 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   assert.match(foreign.stderr, /does not belong/u);
   const refreshed = refresh('lane-a');
   assert.equal(refreshed.status, 0, refreshed.stderr);
-  assert.equal(refreshed.stdout.trimEnd().split('\n').at(-1), `SOURCE ${next}`);
+  assert.equal(refreshed.stdout, `https://public.test:10000\nSOURCE ${next}\n`);
   assert.equal(readFileSync(loaded, 'utf8').trim(), next, 'the running Stack loads the new revision');
   assert.equal(existsSync(fixture.env.TEST_STOPS), false, 'nothing is stopped');
   assert.equal(readFileSync(fixture.env.TEST_STACK_CALLS, 'utf8'), `computers app-seat-demo ${first}\n`);
+  assert.equal(readFileSync(fixture.env.TEST_DAEMON_LAUNCHES, 'utf8'), 'restart --identity=fixture next\n');
 
   const lastComputerCall = () => readFileSync(fixture.env.TEST_STACK_CALLS, 'utf8').trimEnd().split('\n').at(-1);
   // An existing seat can enter its first refresh without a saved baseline.
@@ -874,13 +896,13 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
     curl: 'echo packager-status:running',
   });
 
-  for (const [mode, publicOrigin] of [['home', 'https://viewer.test:10004'], ['app', ''], ['both', '']]) {
+  for (const [mode, publicOrigin] of [['home', 'https://viewer.test:10004'], ['app', ''], ['both', 'https://paired.test:10005']]) {
     const pairs = publicOrigin ? [`HAPPIER_PUBLIC_SERVER_URL=${publicOrigin}`, 'HAPPIER_FEATURE_EXAMPLE=1'] : [];
     const result = fixture.start(mode, mode, ...pairs);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(existsSync(join(fixture.env.XDG_CONFIG_HOME, 'systemd/user/happier-qa.slice')), false,
       'seat startup must leave slice policy to the worker administrator');
-    const [ingress, , , pairedAppIngress] = result.stdout.split('\n');
+    const [ingress, , , pairedAppIngress, , pairedPublicHome] = result.stdout.split('\n');
     assert.equal(ingress, 'https://worker.test:9480');
     const serviceArgs = readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8').trimEnd().split('\n');
     assert.equal(serviceArgs.some(arg => /Memory(?:High|Max)=/.test(arg)), false);
@@ -894,7 +916,7 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
     if (mode !== 'app') assert.ok(envPairs.includes('HAPPIER_STACK_SERVER_BACKEND_PORT=19600'), 'the server port lies outside the claimed range');
     if (publicOrigin) assert.ok(envPairs.includes('HAPPIER_FEATURE_EXAMPLE=1'));
     const expectedAppOrigin = mode === 'both' ? [pairedAppIngress] : mode === 'app' ? [ingress] : [];
-    if (mode === 'both') assert.equal(pairedAppIngress, 'https://worker.test:9481');
+    if (mode === 'both') assert.deepEqual([pairedAppIngress, pairedPublicHome], ['https://worker.test:9481', publicOrigin]);
     assert.deepEqual(envPairs.filter(pair => pair.startsWith('EXPO_PACKAGER_PROXY_URL=')),
       expectedAppOrigin.map(origin => `EXPO_PACKAGER_PROXY_URL=${origin}`),
       `${mode} must give Expo the published App ingress`);
@@ -928,6 +950,7 @@ test('one command starts a paired bed at the revision acquired by the worker and
       'for arg; do case "$arg" in nl1|nl3|nl4) host=$arg;; -n) no_stdin=yes;; esac; last=$arg; done',
       'case "$last" in *" app-seat \'list\' "*) if [ "${no_stdin:-no}" != yes ]; then cat >/dev/null; fi;; esac',
       'case "$last" in',
+      '  HAPPIER_QA_SEAT_OPERATION=refresh*) printf "%s\\n" https://nl1.test:9480 "SOURCE $TEST_REVISION";;',
       '  *"/proc/meminfo"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n%s\\n%s.test\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
       '  *"node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\'"*)',
       '    [ "$host" = nl1 ] || exit 86',
@@ -936,7 +959,7 @@ test('one command starts a paired bed at the revision acquired by the worker and
           printf "HSTACK_SEAT_GENERATED_CUT\\n"
           read -r picked && [ "$picked" = "$TEST_EXPECTED_CUT" ] || exit 89
           if [ "$picked" = current ]; then picked=$TEST_REVISION; fi
-          printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $picked"
+          printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 https://nl1.test:9480 "SOURCE $picked"
         }
         eval "$1"
       ' app-seat-ssh "$last";;`,
@@ -956,8 +979,13 @@ test('one command starts a paired bed at the revision acquired by the worker and
       'esac',
     ],
     curl: [
-      'for arg; do case "$arg" in https://nl1.test:9480/health|https://nl1.test:9481/) echo "$arg" >> "$TEST_PROBES"; exit 0;; esac; done',
-      'exit 85',
+      'case "$2" in',
+      '  https://nl1.test:9480/health|https://nl1.test:9481/) exit 0;;',
+      '  https://nl1.test:9481/*.bundle\\?*)',
+      '    printf "%s\\n" "__d( $TEST_BUNDLE_HOME" > "$4"',
+      '    printf "HTTP 200, 32 bytes, 0s, application/javascript";;',
+      '  *) exit 85;;',
+      'esac',
     ],
   };
   for (const [command, lines] of Object.entries(commands)) {
@@ -975,13 +1003,12 @@ test('one command starts a paired bed at the revision acquired by the worker and
   const nextHomeReload = join(root, 'next-reload.json');
   writeFileSync(homeReload, JSON.stringify({ status: 'ready', sourceCaptures: { server: { revision } } }));
   writeFileSync(nextHomeReload, JSON.stringify({ status: 'ready', sourceCaptures: { server: { revision: nextRevision } } }));
-  const probes = join(root, 'probes');
   const env = {
     ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
     HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
     TEST_HOME_RELOAD: homeReload, TEST_NEXT_REVISION: nextRevision,
     TEST_NEXT_HOME_RELOAD: nextHomeReload,
-    TEST_REVISION: revision, TEST_EXPECTED_CUT: generated, TEST_PROBES: probes, TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
+    TEST_REVISION: revision, TEST_EXPECTED_CUT: generated, TEST_BUNDLE_HOME: 'https://nl1.test:9480', TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
   };
   const flow = (...args) => spawnSync('bash', [launcher, ...args, '--owner=lane-a'], { cwd: root, env, encoding: 'utf8' });
   const start = flow('start', 'demo');
@@ -989,7 +1016,18 @@ test('one command starts a paired bed at the revision acquired by the worker and
   assert.match(start.stdout, /HOME https:\/\/nl1\.test:9480/);
   assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);
   assert.deepEqual(start.stdout.split('\n').filter(line => line.includes(generated)), [`SOURCE ${generated} overlay=none`]);
-  assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl1.test:9480/health\nhttps://nl1.test:9481/\n');
+  const refresh = () => flow('refresh', '--target=nl1', `--revision=${revision}`, 'demo');
+  const refreshed = refresh();
+  assert.equal(refreshed.status, 0, refreshed.stderr);
+  assert.match(refreshed.stdout, /^APP https:\/\/nl1\.test:9481$/m);
+  for (const result of [start, refreshed]) {
+    assert.match(result.stderr, /Seat command took \d+s[\s\S]*App bundle ready after \d+s/);
+  }
+  env.TEST_BUNDLE_HOME = 'https://wrong.test';
+  const premature = [flow('start', 'demo'), refresh()].flatMap((result, index) =>
+    result.status === 0 || /^APP /m.test(result.stdout) ? [index === 0 ? 'start' : 'refresh'] : []);
+  assert.deepEqual(premature, [], 'commands that accepted a bundle for the wrong Home');
+  env.TEST_BUNDLE_HOME = 'https://nl1.test:9480';
   realGit('update-ref', '-d', 'refs/p03/generated-current');
   env.TEST_EXPECTED_CUT = 'current';
   const reoffer = flow('start', '--target=nl1', 'demo');

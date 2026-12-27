@@ -49,7 +49,13 @@ export function followReloadNowFile({ stackBaseDir, reloadNow, logger = console 
       while (again) {
         again = false;
         rmSync(failed, { force: true });
-        const failures = await reloadNow();
+        let failures;
+        try {
+          failures = await reloadNow();
+        } catch (error) {
+          failures = [`reload failed: ${error?.message ?? error}`];
+          logger.error?.(`[local] watch: reload-now failed: ${formatError(error)}`);
+        }
         if (again) continue;
         if (failures.length) writeFileSync(failed, `${failures.join('\n')}\n`);
         rmSync(wish, { force: true });
@@ -968,6 +974,7 @@ export function startDevReloadCoordinator(
       } catch (error) {
         logger.error?.('[local] watch: unexpected reload coordinator error (continuing):');
         logger.error?.(formatError(error));
+        return `reload failed: ${error?.message ?? error}`;
       } finally {
         inFlight = false;
         inFlightPromise = null;
@@ -1064,8 +1071,8 @@ export function startDevReloadCoordinator(
         for (const target of failedTargets) forcedTargets.add(target);
       }
       this.requestReconcile();
-      await inFlightPromise;
-      return [...failures.values()];
+      const cycleFailure = await inFlightPromise;
+      return [...failures.values(), ...(cycleFailure ? [cycleFailure] : [])];
     },
     requestReload(target) {
       if (closed || !executorsByTarget.has(target)) return Promise.resolve();

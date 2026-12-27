@@ -28,6 +28,7 @@ export async function readRunningStackIdentityDaemons({
   failures = [],
 } = {}, {
   checkDaemonStateImpl = checkDaemonStatePingAware,
+  shouldRefresh,
 } = {}) {
   const identities = (await listStackCliIdentities({ cliHomeDir, runtimeState }))
     .filter((identity) => identity !== 'default');
@@ -52,6 +53,7 @@ export async function readRunningStackIdentityDaemons({
         return { identity, kind: 'refused', reason: typedReason(observation.reason, 'unreachable') };
       }
       if (observation?.status === 'running') {
+        if (shouldRefresh && !await shouldRefresh(observation)) return null;
         if (observation.startupSource === 'self-restart' && observation.workObserved === false) {
           return { identity, kind: 'skip', reason: UNUSED_SINCE_RELOAD };
         }
@@ -64,6 +66,7 @@ export async function readRunningStackIdentityDaemons({
     }
   }));
   for (const item of outcomes) {
+    if (!item) continue;
     if (item.kind === 'running') {
       running.push(item.identity);
     } else if (item.kind === 'refused') {
