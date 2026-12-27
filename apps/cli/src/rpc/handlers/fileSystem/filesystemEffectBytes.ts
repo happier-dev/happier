@@ -152,6 +152,8 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
       import('./directoryHandlers'),
       import('./pathMutationHandlers'),
       import('../machineFileBrowser/registerMachineFileBrowserHandlers'),
+      import('../workspaceAnchors/registerWorkspaceAnchorHandlers'),
+      import('../workspaceFavicon/registerWorkspaceFaviconHandlers'),
     ]).then(([
       { registerSessionCreationDirectoryPreflightRpc },
       { registerReadFileHandler },
@@ -159,6 +161,8 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
       { registerDirectoryHandlers },
       { registerFilesystemMutationActionHandlers },
       { registerMachineFileBrowserHandlers },
+      { registerWorkspaceAnchorHandlers },
+      { registerWorkspaceFaviconHandlers },
     ]) => {
       registerSessionCreationDirectoryPreflightRpc({ rpcHandlerManager: registrar, onDirectoryPreflightRefused });
       registerReadFileHandler(registrar, filesystemDeps);
@@ -174,6 +178,9 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
         ...(configuration.machineId ? { machineId: configuration.machineId } : {}),
         startAtUserDirectories: configuration.capabilityAgentInstallExecutionScope === 'member',
       });
+      const workspaceDeps = { defaultDirectory: configuration.workingDirectory, accessPolicy: configuration.accessPolicy };
+      registerWorkspaceAnchorHandlers(registrar, workspaceDeps);
+      registerWorkspaceFaviconHandlers(registrar, workspaceDeps);
     });
     return extendedRpcHandlersLoaded;
   };

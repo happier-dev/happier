@@ -5,12 +5,17 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { DaemonFilesystemListRootsResponseSchema } from '@happier-dev/protocol/machines/fileBrowser';
+import { computeLineContentHashV1 } from '@happier-dev/protocol';
 
 import { bindTransferEnvelope } from '@happier-dev/transfers';
 import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { configuration } from '@/configuration';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { registerWorkspaceAnchorHandlers } from '../workspaceAnchors/registerWorkspaceAnchorHandlers';
+import { registerWorkspaceFaviconHandlers } from '../workspaceFavicon/registerWorkspaceFaviconHandlers';
+import { createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar } from './accessPolicy/filesystemEffectAdmission';
 import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createDirectTransferImportSessionManager } from '@/machines/transfer/directTransferImportSession';
 import { createDirectPeerTransferApp, requestDirectPeerTransferToFile } from '@/machines/transfer/directPeerTransport';
@@ -49,6 +54,51 @@ async function openNativePipe(root: string, configuration: Partial<FilesystemEff
 }
 
 describe('native filesystem mounted byte corridor', () => {
+  it.skipIf(process.platform !== 'linux')('delivers workspace anchors and favicons for an admitted native member', async () => {
+    await withTempDir('native-workspace-metadata-', async root => {
+      await writeFile(join(root, 'index.ts'), 'const first = 1;\nconst moved = 2;\n');
+      const icon = '<svg xmlns="http://www.w3.org/2000/svg" />';
+      await writeFile(join(root, 'favicon.svg'), icon);
+      const handlers = new Map<string, RpcHandler<unknown, unknown>>();
+      const rpc = createFilesystemEffectRpcRegistrar({ registerHandler(method, handler) {
+        handlers.set(method, handler as RpcHandler<unknown, unknown>);
+      } }, createFilesystemEffectAdmission({
+        resolveHomeServerIdentityId: async () => 'native-home',
+        async executeNativeRpc({ identity, method, input }) {
+          const channel = await openNativePipe(root, { requesterAccountId: identity.requester.accountId,
+            capabilityAgentInstallExecutionScope: 'member' });
+          try { return await channel.request({ kind: 'filesystem.rpc', method, input }); }
+          finally { await channel.dispose(); }
+        },
+      }));
+      const deps = { defaultDirectory: root, accessPolicy: { kind: 'restrictedRoots' as const, roots: [root] } };
+      registerWorkspaceAnchorHandlers(rpc, deps);
+      registerWorkspaceFaviconHandlers(rpc, deps);
+      const invoke = async (method: string, input: unknown, actorAccountId: string) => {
+        const context: RpcHandlerContext = {
+          signal: new AbortController().signal, callerAuthority: 'present_user',
+          machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'machine',
+            installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+          verifyMachineAdmissionCurrent: async () => true,
+        };
+        return await handlers.get(method)!(input, context);
+      };
+      const cases = [
+        { method: RPC_METHODS.WORKSPACE_ANCHORS_RESOLVE, input: { workspacePath: root, comments: [{ id: 'moved',
+          filePath: 'index.ts', source: 'file', anchor: { kind: 'line', filePath: 'index.ts', line: 99,
+            lineHash: computeLineContentHashV1('const moved = 2;') } }] }, expected: { success: true,
+          resolutions: [{ id: 'moved', status: 'hash', resolvedAnchor: { kind: 'line', line: 2 } }] } },
+        { method: RPC_METHODS.WORKSPACE_FAVICON_RESOLVE, input: { workspacePath: root }, expected: { success: true,
+          found: true, relativePath: 'favicon.svg', contentBase64: Buffer.from(icon).toString('base64') } },
+      ];
+      for (const { method, input, expected } of cases) {
+        const ordinary = await invoke(method, input, 'owner');
+        expect(ordinary, method).toMatchObject(expected);
+        expect.soft(await invoke(method, input, nativeTransferAdmission.accountId), method).toEqual(ordinary);
+      }
+    });
+  });
+
   it('reads the exact byte range and file size through the admitted native worktree', async () => {
     await withTempDir('native-worktree-range-', async root => {
       const checkout = join(root, 'checkout');
