@@ -47,7 +47,7 @@ export function CrewApprovalFields(props: Readonly<{
         const rows: Row[] = loading ? [{ kind: 'value', path: 'crew.reading', title: t('crews.crew'), value: t('common.loading') }]
             : [...describeText('crew.name', t('crews.name'), crew.name, saved?.name),
                 ...describeText('crew.description', t('crews.description'), crew.description, saved?.description),
-                ...changes.flatMap(change => describeMember(change, titleOf))];
+                ...changes.flatMap(change => describeMember(change, titleOf, { previous: saved, next: crew }))];
         // Nothing a person reads differs (an icon, the order): the request's own fields then stay in view.
         if (rows.length === 0) return props.presentation;
         return { ...props.presentation, rows: [...props.presentation.rows.map(row => row.kind === 'value'
@@ -62,10 +62,11 @@ function describeText(path: string, title: string, now: string | undefined, befo
     return [{ kind: 'value', path, title, value: before ? t('crews.changeWas', { now: now || none, was: before }) : now ?? '' }];
 }
 
-function describeMember(change: CrewUpdateChangeV1, titleOf: (row: CrewRowV1) => string): readonly Row[] {
+function describeMember(change: CrewUpdateChangeV1, titleOf: (row: CrewRowV1) => string,
+    crews: Parameters<typeof crewRowChangeFacts>[2]): readonly Row[] {
     const path = `crew.member.${change.rowId}`;
     const title = titleOf(change.kind === 'removed' ? change.previous : change.row);
-    const facts = crewRowChangeFacts(change, titleOf);
+    const facts = crewRowChangeFacts(change, titleOf, crews);
     const setup = change.kind !== 'removed' && change.row.setup?.kind === 'custom' ? change.row.setup.setup : null;
     // A Custom agent has no page of its own to open, so what it may do and with which account reads here in full.
     const entries = setup ? (describeActionResultFields({ result: setup })?.rows ?? []).flatMap((row): Entries => row.kind !== 'value' ? [] : [

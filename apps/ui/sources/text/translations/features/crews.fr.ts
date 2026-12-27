@@ -106,7 +106,7 @@ export const frCrews = {
     updateDescription: "La prochaine session que vous démarrerez avec elle commencera comme celle-ci.",
     updateTeamDescription: "Toute personne qui la démarrera ensuite commencera comme cette session.",
     updateFootnote: "Rien de la conversation n’est enregistré. Les sessions en cours ne changent pas.",
-    changedSinceStart: "Quelqu’un a modifié cette équipe depuis le début de la session. Ses modifications sont conservées.",
+    changedSinceStart: "Quelqu’un a modifié cette équipe depuis le début de la session.",
     changeNewSession: "Nouvelle session",
     changeNewSubagent: "Nouveau sous-agent",
     changeChanged: "Modifié",

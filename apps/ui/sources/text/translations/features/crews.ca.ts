@@ -106,7 +106,7 @@ export const caCrews = {
     updateDescription: "La pròxima sessió que hi iniciïs començarà com aquesta.",
     updateTeamDescription: "Qui l’iniciï a partir d’ara començarà com aquesta sessió.",
     updateFootnote: "No es desa res de la conversa. Les sessions en curs no canvien.",
-    changedSinceStart: "Algú ha canviat aquest equip des que va començar la sessió. Els seus canvis es mantenen.",
+    changedSinceStart: "Algú ha canviat aquest equip des que va començar la sessió.",
     changeNewSession: "Sessió nova",
     changeNewSubagent: "Subagent nou",
     changeChanged: "Canviat",

@@ -106,7 +106,7 @@ export const itCrews = {
     updateDescription: "La prossima sessione che avvii con questa squadra inizierà come questa.",
     updateTeamDescription: "Chi la avvia da ora in poi inizierà come questa sessione.",
     updateFootnote: "Non viene salvato nulla della conversazione. Le sessioni in corso non cambiano.",
-    changedSinceStart: "Qualcuno ha modificato questa squadra dopo l’avvio della sessione. Le sue modifiche restano.",
+    changedSinceStart: "Qualcuno ha modificato questa squadra dopo l’avvio della sessione.",
     changeNewSession: "Nuova sessione",
     changeNewSubagent: "Nuovo sottoagente",
     changeChanged: "Modificato",

@@ -106,7 +106,7 @@ export const zhHansCrews = {
     updateDescription: "你下次用它开始的会话将与此会话相同。",
     updateTeamDescription: "之后任何人启动它，都会像此会话一样开始。",
     updateFootnote: "不会保存对话中的任何内容。正在运行的会话不会改变。",
-    changedSinceStart: "会话开始后有人更改了此小队。对方的更改会保留。",
+    changedSinceStart: "会话开始后有人更改了此小队。",
     changeNewSession: "新会话",
     changeNewSubagent: "新子智能体",
     changeChanged: "已更改",

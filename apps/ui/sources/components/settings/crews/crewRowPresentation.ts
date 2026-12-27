@@ -2,7 +2,7 @@ import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtif
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isCrewRowPresetEligibleV1, type CrewRowV1, type CrewUpdateChangeV1 } from '@happier-dev/protocol/sessions';
+import { isCrewRowPresetEligibleV1, type CrewArtifactV1, type CrewRowV1, type CrewUpdateChangeV1 } from '@happier-dev/protocol/sessions';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 
 import { readSetupEngine } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
@@ -82,7 +82,11 @@ export function crewRowChangeLabel(change: CrewUpdateChangeV1): string {
 }
 
 /** What a new row brings, or what a changed one replaces, one fact each ("Fast preset, was Release preset"). */
-export function crewRowChangeFacts(change: CrewUpdateChangeV1, titleOf: (row: CrewRowV1) => string): readonly string[] {
+export function crewRowChangeFacts(
+    change: CrewUpdateChangeV1,
+    titleOf: (row: CrewRowV1) => string,
+    crews: Readonly<{ previous: CrewArtifactV1 | null; next: CrewArtifactV1 }>,
+): readonly string[] {
     if (change.kind === 'removed') return change.previous.job ? [change.previous.job] : [];
     const { row } = change;
     if (change.kind === 'new') return [...(row.setup ? [rowSetupName(row)] : []), row.job, row.instructions ?? ''].filter(Boolean);
@@ -92,9 +96,17 @@ export function crewRowChangeFacts(change: CrewUpdateChangeV1, titleOf: (row: Cr
         : [t('crews.changeWas', { now: now || none, was: before || none })];
     const kind = (value: CrewRowV1) => t(value.as === 'subagent' ? 'crews.subagent' : 'crews.session');
     const setups = was(rowSetupName(row), rowSetupName(previous));
+    const placement = (parentRowId: string | undefined, crew: CrewArtifactV1 | null) => {
+        const parent = parentRowId === undefined ? crew?.lead : crew?.members.find(member => member.rowId === parentRowId);
+        if (parent) return t('crews.underRow', { name: titleOf(parent) });
+        return parentRowId ?? t('common.none');
+    };
     return [
         ...was(titleOf(row), titleOf(previous)), ...was(kind(row), kind(previous)), ...setups,
         ...(setups.length === 0 && !sameStrictJsonValue(row.setup ?? null, previous.setup ?? null) ? [rowSetupName(row)] : []),
         ...was(row.job, previous.job), ...was(row.instructions, previous.instructions),
+        ...(row.parentRowId !== previous.parentRowId ? [t('crews.changeWas', {
+            now: placement(row.parentRowId, crews.next), was: placement(previous.parentRowId, crews.previous),
+        })] : []),
     ];
 }

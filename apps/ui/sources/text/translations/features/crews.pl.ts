@@ -106,7 +106,7 @@ export const plCrews = {
     updateDescription: "Następna sesja rozpoczęta z tą załogą zacznie się tak jak ta.",
     updateTeamDescription: "Każdy, kto ją teraz uruchomi, zacznie tak jak ta sesja.",
     updateFootnote: "Nic z rozmowy nie zostanie zapisane. Trwające sesje się nie zmienią.",
-    changedSinceStart: "Ktoś zmienił tę załogę od rozpoczęcia sesji. Te zmiany pozostaną.",
+    changedSinceStart: "Ktoś zmienił tę załogę od rozpoczęcia sesji.",
     changeNewSession: "Nowa sesja",
     changeNewSubagent: "Nowy podagent",
     changeChanged: "Zmieniono",

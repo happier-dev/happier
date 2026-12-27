@@ -106,7 +106,7 @@ export const ptCrews = {
     updateDescription: "A próxima sessão que você iniciar com ela começará como esta.",
     updateTeamDescription: "Quem a iniciar a partir de agora começará como esta sessão.",
     updateFootnote: "Nada da conversa é salvo. As sessões em andamento não mudam.",
-    changedSinceStart: "Alguém alterou esta equipe desde o início da sessão. Essas alterações são mantidas.",
+    changedSinceStart: "Alguém alterou esta equipe desde o início da sessão.",
     changeNewSession: "Nova sessão",
     changeNewSubagent: "Novo subagente",
     changeChanged: "Alterado",

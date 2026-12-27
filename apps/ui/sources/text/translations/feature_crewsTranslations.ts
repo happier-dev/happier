@@ -110,7 +110,7 @@ export const enCrews = {
     updateDescription: 'The next session you start with it begins like this one.',
     updateTeamDescription: 'Everyone who starts it next begins like this session.',
     updateFootnote: 'Nothing from the conversation is saved. Running sessions don’t change.',
-    changedSinceStart: 'Someone changed this crew since the session started. Their changes stay.',
+    changedSinceStart: 'Someone changed this crew since the session started.',
     changeNewSession: 'New session',
     changeNewSubagent: 'New subagent',
     changeChanged: 'Changed',

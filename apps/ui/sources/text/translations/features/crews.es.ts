@@ -106,7 +106,7 @@ export const esCrews = {
     updateDescription: "La próxima sesión que inicies con él empezará como esta.",
     updateTeamDescription: "Quien lo inicie a partir de ahora empezará como esta sesión.",
     updateFootnote: "No se guarda nada de la conversación. Las sesiones en curso no cambian.",
-    changedSinceStart: "Alguien ha cambiado este equipo desde que empezó la sesión. Sus cambios se mantienen.",
+    changedSinceStart: "Alguien ha cambiado este equipo desde que empezó la sesión.",
     changeNewSession: "Sesión nueva",
     changeNewSubagent: "Subagente nuevo",
     changeChanged: "Cambiado",

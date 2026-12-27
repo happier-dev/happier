@@ -106,7 +106,7 @@ export const ruCrews = {
     updateDescription: "Следующий сеанс с этой командой начнётся так же, как этот.",
     updateTeamDescription: "Все, кто запустит её после этого, начнут так же, как этот сеанс.",
     updateFootnote: "Из разговора ничего не сохраняется. Текущие сеансы не изменятся.",
-    changedSinceStart: "Кто-то изменил эту команду после начала сеанса. Эти изменения останутся.",
+    changedSinceStart: "Кто-то изменил эту команду после начала сеанса.",
     changeNewSession: "Новый сеанс",
     changeNewSubagent: "Новый субагент",
     changeChanged: "Изменено",

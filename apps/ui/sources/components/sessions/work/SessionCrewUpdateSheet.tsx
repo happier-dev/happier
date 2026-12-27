@@ -82,12 +82,12 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
             <Text variant="body" style={styles.secondary}>{t(team ? 'crews.updateTeamDescription' : 'crews.updateDescription')}</Text>
             {reviewed?.changedSinceStart ? <AttentionBanner testID="session-crew-update-changed" tone="warning" placement="inline" title={t('crews.changedSinceStart')} /> : null}
             <View>
-                {reviewed?.changes.map(change => {
+                {opened && reviewed?.changes.map(change => {
                     const row = change.kind === 'removed' ? change.previous : change.row;
                     return <Item key={change.rowId} testID={`session-crew-update-row:${change.rowId}`} mode="info" density="compact"
                         title={titleOf(row)} quietTitle={change.kind === 'removed'}
                         titleStyle={change.kind === 'removed' ? styles.removed : undefined}
-                        subtitle={crewRowChangeFacts(change, titleOf).join(' · ')}
+                        subtitle={crewRowChangeFacts(change, titleOf, { previous: opened.crew, next: reviewed.crew }).join(' · ')}
                         detail={crewRowChangeLabel(change)} />;
                 })}
             </View>

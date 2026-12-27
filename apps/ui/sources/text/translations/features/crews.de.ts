@@ -106,7 +106,7 @@ export const deCrews = {
     updateDescription: "Die nächste Session, die du damit startest, beginnt wie diese.",
     updateTeamDescription: "Wer sie als Nächstes startet, beginnt wie diese Session.",
     updateFootnote: "Aus der Unterhaltung wird nichts gespeichert. Laufende Sessions ändern sich nicht.",
-    changedSinceStart: "Jemand hat diese Crew seit dem Start der Session geändert. Diese Änderungen bleiben erhalten.",
+    changedSinceStart: "Jemand hat diese Crew seit dem Start der Session geändert.",
     changeNewSession: "Neue Session",
     changeNewSubagent: "Neuer Subagent",
     changeChanged: "Geändert",

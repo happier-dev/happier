@@ -7,6 +7,8 @@ import { acknowledgeSessionCrewUpdateV1, applySessionCrewRowEditV1, readSessionR
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildCrewArtifactHeaderV1, CrewRowV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ActionApprovalFieldsCard } from '@/components/approvals/ActionApprovalFieldsCard';
+import { describeApprovalActionFields } from '@/components/approvals/approvalFieldValues';
 import { SessionAgentsLaunchMenu } from '@/components/sessions/agents/launch/SessionAgentsLaunchMenu';
 import { useStartCrewMember } from '@/components/sessions/agents/launch/useStartCrewMember';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -174,6 +176,38 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         await panel.setRoles(editRoles(acknowledged, { ...scout, job: 'Read nightly failures' }));
         await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')).not.toBeNull());
         expect(panel.screen.findByTestId('session-crew-updated-open')).toBeNull();
+    });
+
+    it.each(['update summary', 'approval detail'] as const)('shows both parents in the %s when a Session edit replaces newer placement', async surface => {
+        const { store, serverId } = await serveCrew();
+        const partner: CrewRowV1 = { ...builder, rowId: 'partner', label: 'Release partner' };
+        const authoredScout = { ...scout, parentRowId: builder.rowId };
+        const roles = editRoles(snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
+            source: { kind: 'crew', crewId: 'release', crewName: crew.name, revision },
+            rows: [builder, partner, authoredScout],
+        } }), { ...authoredScout, job: 'Read overnight CI failures' });
+        const latest = { ...crew, members: [builder, partner, { ...scout, parentRowId: partner.rowId }] };
+        store.replaceStoredRow({
+            ...store.list()[0]!,
+            header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(latest)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(latest) }),
+            headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2,
+        });
+
+        const source = roles.crew?.source;
+        if (source?.kind !== 'session_edit' || !source.crew) throw new Error('Expected Session edits to a Crew');
+        const request = { actionId: 'crews.update', actionArgs: { crewId: 'release', expectedRevision: { headerVersion: 2, bodyVersion: 2 },
+            crew: { ...crew, members: [builder, partner, { ...authoredScout, job: 'Read overnight CI failures' }] } }, preview: undefined };
+        const reviewed = surface === 'update summary'
+            ? await renderScreen(<SessionCrewUpdateSheet sessionId="lead-session" scope={{ serverId, accountId: 'account' }}
+                roster={roles.crew!} source={source.crew} onUpdated={() => {}} onCopy={() => {}} onClose={() => {}} />)
+            : await renderScreen(<ActionApprovalFieldsCard serverId={serverId} request={request}
+                presentation={describeApprovalActionFields(request)} testID="crew-approval" />);
+        await vi.waitFor(() => expect(reviewed.getTextContent()).toContain('Read overnight CI failures'));
+        expect(reviewed.getTextContent()).toContain(t('crews.changeWas', {
+            now: t('crews.underRow', { name: 'Builder' }),
+            was: t('crews.underRow', { name: 'Release partner' }),
+        }));
     });
 
     it('says the edits still show when the Crew was saved but the session could not clear them', async () => {

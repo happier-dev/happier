@@ -106,7 +106,7 @@ export const zhHantCrews = {
     updateDescription: "你下次用它開始的工作階段將與此工作階段相同。",
     updateTeamDescription: "之後任何人啟動它，都會像此工作階段一樣開始。",
     updateFootnote: "不會儲存對話中的任何內容。執行中的工作階段不會改變。",
-    changedSinceStart: "工作階段開始後有人變更了此小隊。對方的變更會保留。",
+    changedSinceStart: "工作階段開始後有人變更了此小隊。",
     changeNewSession: "新工作階段",
     changeNewSubagent: "新子代理程式",
     changeChanged: "已變更",

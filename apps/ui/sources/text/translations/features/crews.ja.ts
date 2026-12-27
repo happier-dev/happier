@@ -106,7 +106,7 @@ export const jaCrews = {
     updateDescription: "次にこのクルーで開始するセッションは、このセッションと同じ構成で始まります。",
     updateTeamDescription: "次に開始する全員が、このセッションと同じ構成で始めます。",
     updateFootnote: "会話の内容は保存されません。実行中のセッションは変わりません。",
-    changedSinceStart: "セッションの開始後に、誰かがこのクルーを変更しました。その変更は残ります。",
+    changedSinceStart: "セッションの開始後に、誰かがこのクルーを変更しました。",
     changeNewSession: "新しいセッション",
     changeNewSubagent: "新しいサブエージェント",
     changeChanged: "変更",
