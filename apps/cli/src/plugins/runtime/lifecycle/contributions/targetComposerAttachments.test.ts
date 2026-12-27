@@ -300,6 +300,36 @@ describe('target composer attachment registry', () => {
     }
   });
 
+  it('resolves a Session turn through a V2-only attachment registration', async () => {
+    const resolveForDispatchV2 = vi.fn(async (
+      request: ComposerAttachmentResolveRequestV2,
+      context: PluginScopedInvocationContextV1,
+    ) => {
+      expect(request).toEqual({
+        scope: { kind: 'session', sessionId: resolveRequest.sessionId },
+        localId: resolveRequest.localId,
+        attachments: resolveRequest.attachments,
+      });
+      expect(context.scope).toEqual(request.scope);
+      return {
+        attachments: request.attachments.map(({ instanceId }) => ({
+          instanceId, status: 'ready' as const, context: 'Session context',
+        })),
+      };
+    });
+    const subject = fixture({ resolveForDispatch: undefined, resolveForDispatchV2 });
+
+    await expect(subject.registry.resolveForDispatch({
+      attachment: ATTACHMENT,
+      request: resolveRequest,
+      signal: new AbortController().signal,
+    })).resolves.toEqual({
+      attachments: resolveRequest.attachments.map(({ instanceId }) => ({
+        instanceId, status: 'ready', context: 'Session context',
+      })),
+    });
+  });
+
   it('uses only the V2 callback for detached execution and exposes no fabricated Session', async () => {
     const resolveForDispatchV2 = vi.fn(async (
       request: ComposerAttachmentResolveRequestV2,

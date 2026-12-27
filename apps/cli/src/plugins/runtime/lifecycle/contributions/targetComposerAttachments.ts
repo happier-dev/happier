@@ -560,12 +560,16 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                         if (!callback) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
                         return await callback.call(runtime, requestV2.data, context);
                     }
-                    const callback = runtime.resolveForDispatch;
-                    if (!callback) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
                     if (!requestV1Data || context.scope.kind !== 'session') {
                         throw invalidRequestError(input.attachment);
                     }
-                    return await callback.call(runtime, requestV1Data, context);
+                    const callback = runtime.resolveForDispatch;
+                    if (callback) return await callback.call(runtime, requestV1Data, context);
+                    const callbackV2 = runtime.resolveForDispatchV2;
+                    if (!callbackV2) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
+                    return await callbackV2.call(runtime, {
+                        scope: context.scope, localId: requestV1Data.localId, attachments: requestV1Data.attachments,
+                    }, context);
                 },
             });
             const parsed = ComposerAttachmentResolveResultV1Schema.safeParse(result);
