@@ -19,12 +19,12 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineLiveStr
     ) => testState.resolveSocket(...args),
 }));
 
-function fakeSocket(disconnect: () => Promise<void>): ServerScopedMachineLiveStreamRelaySocket {
+function fakeSocket(disconnect: () => Promise<void>, socketId = 'viewer-socket-1'): ServerScopedMachineLiveStreamRelaySocket {
     return {
         scopeUserId: 'user_1',
         machineId: 'daemon_1',
         viewerId: 'user_1',
-        socketId: 'viewer-socket-1',
+        socketId,
         onSocketIdChange: () => () => {},
         sendEnvelope: vi.fn(),
         onEnvelope: vi.fn(() => () => {}),
@@ -39,10 +39,12 @@ describe('useSimulatorLiveStreamRelaySocket', () => {
         standardCleanup();
     });
 
-    it('resolves the relay socket when the feature is enabled and a machine id is present', async () => {
+    it('reattaches the simulator viewer to the same target when the certificate connection is retired', async () => {
         testState.useFeatureDecision.mockReturnValue({ state: 'enabled' });
         const disconnect = vi.fn(async () => {});
-        testState.resolveSocket.mockResolvedValue(fakeSocket(disconnect));
+        const disconnectReplacement = vi.fn(async () => {});
+        testState.resolveSocket.mockResolvedValueOnce(fakeSocket(disconnect))
+            .mockResolvedValueOnce(fakeSocket(disconnectReplacement, 'viewer-socket-2'));
         const mod = await import('./useSimulatorLiveStreamRelaySocket');
 
         const hook = await renderHook(() => mod.useSimulatorLiveStreamRelaySocket({
@@ -51,10 +53,18 @@ describe('useSimulatorLiveStreamRelaySocket', () => {
         }));
 
         expect(testState.resolveSocket).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'daemon_1', serverId: 'server_1' }));
-        expect(hook.getCurrent().socket?.machineId).toBe('daemon_1');
+        expect(hook.getCurrent().socket?.socketId).toBe('viewer-socket-1');
 
-        await hook.unmount();
+        const firstAcquisition = testState.resolveSocket.mock.calls[0]![0];
+        await act(async () => { firstAcquisition.onCertificateRetired(); });
+
+        expect(hook.getCurrent().socket?.socketId).toBe('viewer-socket-2');
+        expect(testState.resolveSocket).toHaveBeenNthCalledWith(
+            2, expect.objectContaining({ machineId: 'daemon_1', serverId: 'server_1' }),
+        );
         expect(disconnect).toHaveBeenCalledTimes(1);
+        await hook.unmount();
+        expect(disconnectReplacement).toHaveBeenCalledTimes(1);
     });
 
     it('exposes a refused acquisition until the person retries once', async () => {
