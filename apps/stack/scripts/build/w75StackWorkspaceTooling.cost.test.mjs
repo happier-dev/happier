@@ -262,7 +262,7 @@ test('publishWorkspaceSourceTypecheckProjects overlaps writeJsonAtomic calls', a
     });
   }
   const pubRun = await measureFsConcurrency(() => publishWorkspaceSourceTypecheckProjects({
-    declarationImports: new Map(),
+    declarationPackages: new Set(),
     preparedProjects,
   }));
   assert.deepEqual(pubRun.result, []);

@@ -269,9 +269,7 @@ if (!projectBatchPath && process.platform !== 'win32'
     if (!cancelled && sourceTypecheck) {
       const started = performance.now();
       const failures = await publishWorkspaceSourceTypecheckProjects(sourcePlan, { signal: preparation.signal });
-      reportMeasuredPhase('workspace-declarations', started, { workspaces: [...new Set(
-        [...sourcePlan?.declarationImports.values() ?? []].flatMap(({ workspaceImports }) => [...workspaceImports]),
-      )].sort() });
+      reportMeasuredPhase('workspace-declarations', started, { workspaces: [...sourcePlan?.declarationPackages ?? []].sort() });
       for (const failure of failures) {
         process.stderr.write(`[typecheck-declaration-failure] ${JSON.stringify(failure)}\n`);
         result = { status: failure.status, signal: null };

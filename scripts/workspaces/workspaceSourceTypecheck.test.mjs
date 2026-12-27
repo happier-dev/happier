@@ -19,7 +19,7 @@ function compile(args, cwd, invocationKind) {
   return spawnSync(command, [...argsPrefix, ...args, ...argsSuffix], { cwd, env, encoding: 'utf8' });
 }
 
-test('source reference plans publish only selected explicit or dist-only declarations', async t => {
+test('source reference plans make only the declarations of selected explicit routes', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-source-reference-demand-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cli = join(root, 'apps/cli');
@@ -47,57 +47,9 @@ test('source reference plans publish only selected explicit or dist-only declara
   const { planWorkspaceSourceTypecheckProjects } = await import('./workspaceSourceTypecheck.mjs');
   const workspaceImports = new Set(['@fixture/source', '@fixture/explicit', '@fixture/dist-only']);
   const plan = await planWorkspaceSourceTypecheckProjects([{ project, args: ['--project', project], workspaceImports }], cli);
-  assert.deepEqual([...plan.declarationImports.get(cli).workspaceImports], ['@fixture/explicit', '@fixture/dist-only']);
+  assert.deepEqual([...plan.declarationPackages], ['@fixture/explicit']);
   const projection = plan.preparedProjects.get(project).config;
   assert.deepEqual(projection.compilerOptions.paths['@fixture/source'], [join(root, 'packages/source/src/index.ts')]);
-});
-
-test('foreign source references prepare dist only for the project that reads it', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-foreign-declaration-demand-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const cli = join(root, 'apps/cli');
-  const options = { strict: true, types: [], module: 'ESNext', moduleResolution: 'Bundler' };
-  const files = {
-    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
-    'apps/cli/package.json': '{"name":"@fixture/cli"}',
-    'apps/ui/package.json': '{"name":"@fixture/ui"}',
-    'apps/server/package.json': '{"name":"@fixture/server"}',
-    'apps/cli/tsconfig.json': JSON.stringify({ compilerOptions: { ...options, noEmit: true }, include: ['src/**/*.ts'] }),
-    'apps/cli/src/index.ts': 'export { source } from "@fixture/source-reader"; export type { Dist } from "@fixture/dist-reader";',
-    'packages/shared/src/index.ts': 'export const value = true;',
-    'packages/shared/dist/internal.d.ts': 'export type Dist = boolean;',
-    'packages/source-reader/src/index.ts': 'export { value as source } from "@fixture/shared";',
-    'packages/dist-reader/src/index.ts': 'export type { Dist } from "../../shared/dist/internal";',
-  };
-  for (const name of ['shared', 'source-reader', 'dist-reader']) {
-    files[`packages/${name}/package.json`] = JSON.stringify({ name: `@fixture/${name}`,
-      ...(name === 'shared' ? {} : { dependencies: { '@fixture/shared': 'workspace:*' } }),
-      exports: { '.': { 'happier-source': './src/index.ts', types: './dist/index.d.ts' } },
-    });
-    files[`packages/${name}/tsconfig.json`] = JSON.stringify({ compilerOptions: { ...options, declaration: true },
-      include: ['src/**/*.ts'] });
-  }
-  const names = ['foundation', 'services', 'core', 'source', 'test', 'test-ui'];
-  for (const name of names) files[`apps/cli/tsconfig.${name}.json`] = JSON.stringify({
-    extends: './tsconfig.json', files: [], include: [], references: [],
-    compilerOptions: { disableSourceOfProjectReferenceRedirect: true },
-  });
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
-  const projects = names.map(name => ({ project: join(cli, `tsconfig.${name}.json`),
-    authoredProject: join(cli, `tsconfig.${name}.json`), args: ['--project', join(cli, `tsconfig.${name}.json`)] }));
-  const inventory = await prepareCliTypecheckProjects(projects, cli);
-  const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
-  const sourceReader = join(root, 'packages/source-reader');
-  assert.ok(producers.find(project => project.authoredProject === join(sourceReader, 'tsconfig.json'))
-    ?.workspaceImports.has('@fixture/shared'));
-  const { planWorkspaceSourceTypecheckProjects } = await import('./workspaceSourceTypecheck.mjs');
-  const plan = await planWorkspaceSourceTypecheckProjects([...producers, ...projects], cli);
-  const readers = ['dist-reader', 'source-reader'].filter(name =>
-    plan.declarationImports.get(join(root, 'packages', name))?.workspaceImports.has('@fixture/shared'));
-  assert.deepEqual(readers, ['dist-reader']);
 });
 
 test('prepared consumers reference the producer with the same workspace source resolution', async t => {
@@ -265,8 +217,8 @@ test('workspace consumers check declaration boundaries while producer self impor
     }, include: ['src/**/*.ts'] }),
     'packages/shared/src/index.ts': 'export { value } from "@fixture/shared/value"; const allowed: { optional?: string } = { optional: undefined };',
     'packages/shared/src/value.ts': 'export const value = "current";',
-    'packages/shared/dist/index.d.ts': 'export { value } from "./value.js";',
-    'packages/shared/dist/value.d.ts': 'export declare const value: "boundary";',
+    'packages/shared/.happier/typescript-package-build/declarations/packages/shared/src/index.d.ts': 'export { value } from "./value.js";',
+    'packages/shared/.happier/typescript-package-build/declarations/packages/shared/src/value.d.ts': 'export declare const value: "boundary";',
   };
   for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(root, path)), { recursive: true });
@@ -326,9 +278,6 @@ test('source preparation retains extensionless workspace declaration aliases and
     'packages/shared/src/index.ts': 'export interface Surface { source: true }',
     'packages/shared/src/runtime.ts': 'export interface Surface { source: true }',
     'packages/shared/src/source.ts': 'export const source = true;',
-    'packages/shared/dist/index.d.ts': 'declare const brand: unique symbol; export interface Surface { [brand]: true }',
-    'packages/shared/dist/runtime/index.d.ts': 'export type { Surface } from "../index.js";',
-    'packages/shared/dist/source.d.ts': 'export declare const source: true;',
   };
   for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(root, path)), { recursive: true });
@@ -339,11 +288,14 @@ test('source preparation retains extensionless workspace declaration aliases and
   const options = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(configPath)).options;
   const sources = await readWorkspaceTypecheckSources(dirname(configPath));
   const prepared = { ...options, ...sourceTypecheckCompilerOptions(options, configPath, sources) };
-  for (const specifier of ['@fixture/shared', '@fixture/shared/runtime', '@fixture/shared/source']) {
-    const resolveModule = compilerOptions => ts.resolveModuleName(specifier, join(root, 'apps/cli/index.ts'), compilerOptions, ts.sys).resolvedModule?.resolvedFileName;
-    assert.equal(resolveModule(prepared), resolveModule(options), `${specifier} must retain its authored declaration or source identity`);
+  const made = join(root, 'packages/shared/.happier/typescript-package-build/declarations/packages/shared/src');
+  await mkdir(made, { recursive: true });
+  for (const name of ['index', 'runtime', 'source']) await writeFile(join(made, `${name}.d.ts`), 'export {};');
+  for (const [specifier, expected] of [['@fixture/shared', join(made, 'index.d.ts')], ['@fixture/shared/runtime', join(made, 'runtime.d.ts')],
+    ['@fixture/shared/source', join(root, 'packages/shared/src/source.ts')]]) {
+    assert.equal(ts.resolveModuleName(specifier, join(root, 'apps/cli/index.ts'), prepared, ts.sys).resolvedModule?.resolvedFileName, expected);
   }
-  await rm(join(root, 'packages/shared/dist'), { recursive: true });
+  await rm(made, { recursive: true });
   assert.deepEqual(sourceTypecheckCompilerOptions(options, configPath, sources).paths, prepared.paths,
     'declaration publication timing must not change the prepared module identity');
 });
@@ -388,16 +340,15 @@ test('a non-JSX server consumes its explicit UI declaration boundary without hid
   const options = { noEmit: true, strict: true, module: 'ESNext', moduleResolution: 'Bundler', types: [],
     paths: {
       '@happier-dev/plugin-ui/*': ['../../packages/plugin-ui/dist/*/index.d.ts', '../../packages/plugin-ui/dist/*.d.ts'],
-      '@happier-dev/plugin-ui/presentation/pageMetrics': ['../../packages/plugin-ui/dist/presentation/layout/pageMetrics.d.ts'],
     } };
   const files = {
     'apps/server/tsconfig.json': JSON.stringify({ compilerOptions: options, files: ['index.ts'] }),
     'apps/server/index.ts': 'import type { Profile } from "@happier-dev/plugin-ui/presentation";\nimport { width } from "@happier-dev/plugin-ui/presentation/pageMetrics";\ndeclare const profile: Profile;\nconst invalid: number = profile.title;\nexport const size = width;',
     'packages/plugin-ui/src/presentation/index.ts': 'export { view } from "./view.js"; export interface Profile { title: string }',
     'packages/plugin-ui/src/presentation/view.tsx': 'export const view = <panel />;',
-    'packages/plugin-ui/dist/presentation/index.d.ts': 'export interface Profile { title: string }',
+    'packages/plugin-ui/.happier/typescript-package-build/declarations/packages/plugin-ui/src/presentation/index.d.ts': 'export interface Profile { title: string }',
     'packages/plugin-ui/src/presentation/layout/pageMetrics.ts': 'export { view } from "../view.js"; export const width = 1;',
-    'packages/plugin-ui/dist/presentation/layout/pageMetrics.d.ts': 'export declare const width: 1;',
+    'packages/plugin-ui/.happier/typescript-package-build/declarations/packages/plugin-ui/src/presentation/layout/pageMetrics.d.ts': 'export declare const width: 1;',
   };
   for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(repoRoot, path)), { recursive: true });
@@ -406,7 +357,11 @@ test('a non-JSX server consumes its explicit UI declaration boundary without hid
   const project = join(server, 'source-tsconfig.json');
   await writeFile(project, JSON.stringify({ extends: configPath,
     compilerOptions: sourceTypecheckCompilerOptions({ ...options, noEmit: true }, configPath, {
-      repoRoot, packageNames: new Set(['@happier-dev/plugin-ui']),
+      repoRoot, packageNames: new Set(['@happier-dev/plugin-ui']), packageRoots: new Map([['@happier-dev/plugin-ui', ui]]),
+      declarationPaths: {
+        '@happier-dev/plugin-ui/presentation': [join(ui, '.happier/typescript-package-build/declarations/packages/plugin-ui/src/presentation/index.d.ts')],
+        '@happier-dev/plugin-ui/presentation/pageMetrics': [join(ui, '.happier/typescript-package-build/declarations/packages/plugin-ui/src/presentation/layout/pageMetrics.d.ts')],
+      },
       paths: {
         '@happier-dev/plugin-ui/presentation': [join(ui, 'src/presentation/index.ts')],
         '@happier-dev/plugin-ui/presentation/pageMetrics': [join(ui, 'src/presentation/layout/pageMetrics.ts')],
@@ -445,7 +400,7 @@ test('a CLI-generated Server declaration project keeps its authored UI alias', a
       './profile': { 'happier-source': './src/profile.tsx', types: './dist/profile.d.ts' },
     } }),
     'packages/plugin-ui/src/profile.tsx': 'export const profile = { title: "real UI source", element: <panel /> };',
-    'packages/plugin-ui/dist/profile.d.ts': 'export declare const profile: { title: string };',
+    'packages/plugin-ui/.happier/typescript-package-build/declarations/packages/plugin-ui/src/profile.d.ts': 'export declare const profile: { title: string };',
   };
   for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(root, path)), { recursive: true });
@@ -463,7 +418,7 @@ test('a CLI-generated Server declaration project keeps its authored UI alias', a
   const sources = await readWorkspaceTypecheckSources(cli);
   const prepared = { ...parsed.options, ...sourceTypecheckCompilerOptions(parsed.options, producer.project, sources) };
   assert.equal(ts.resolveModuleName('@happier-dev/plugin-ui/profile', serverProfile, prepared, ts.sys)
-    .resolvedModule?.resolvedFileName, join(root, 'packages/plugin-ui/dist/profile.d.ts'));
+    .resolvedModule?.resolvedFileName, join(root, 'packages/plugin-ui/.happier/typescript-package-build/declarations/packages/plugin-ui/src/profile.d.ts'));
 });
 
 test('CLI partitions keep nested JSX packages and cross-host alias testkits in their compiler environments', async t => {

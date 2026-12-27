@@ -122,8 +122,7 @@ const ambientModulesOfText = oncePerText((file, text) => {
   return { namespaces, modules, moduleDefinitions, hasOtherGlobals };
 });
 
-function workspaceImportOwners(workspaceSources, observedDistImports) {
-  const distOwners = new Map([...workspaceSources.packageRoots].map(([name, root]) => [resolve(root, 'dist'), name]));
+function workspaceImportOwners(workspaceSources) {
   const declarationOwners = new Map(Object.entries(workspaceSources.declarationPaths)
     .flatMap(([specifier, targets]) => targets.map(target => [resolve(target), packageNameOfSpecifier(specifier)])));
   return (selection, specifier, file) => {
@@ -131,14 +130,6 @@ function workspaceImportOwners(workspaceSources, observedDistImports) {
     if (workspaceSources.packageNames.has(name)) selection.add(name);
     const owner = file && declarationOwners.get(resolve(file));
     if (owner) selection.add(owner);
-    if (!observedDistImports || !file || !/[\\/]dist[\\/]/u.test(file)) return;
-    for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
-      const distOwner = distOwners.get(dir);
-      if (!distOwner) continue;
-      selection.add(distOwner);
-      observedDistImports.add(distOwner);
-      return distOwner;
-    }
   };
 }
 
@@ -200,7 +191,7 @@ function readTypecheckImportEdges(file, text, { options, moduleCache, primary, r
 
 /** A single-project invocation has no partition inventory. Follow the same
  * compiler imports from its actual roots without widening demand to its manifest. */
-export function readWorkspaceTypecheckProjectImports(configPath, workspaceSources, overrides, observedDistImports) {
+export function readWorkspaceTypecheckProjectImports(configPath, workspaceSources, overrides) {
   if (!configPath) throw Object.assign(new Error('Cannot determine workspace declaration imports without a TypeScript project'),
     { code: 'TYPECHECK_WORKSPACE_IMPORTS_UNAVAILABLE' });
   const { parsed } = readTypecheckProject(configPath);
@@ -209,7 +200,7 @@ export function readWorkspaceTypecheckProjectImports(configPath, workspaceSource
   const primary = resolveTypecheckPrimaryTypeReferences({ configPath, parsed: { options } });
   const moduleCache = ts.createModuleResolutionCache(dirname(configPath), file => file, options);
   const selection = new Set();
-  const note = workspaceImportOwners(workspaceSources, observedDistImports);
+  const note = workspaceImportOwners(workspaceSources);
   const record = (name, file) => note(selection, name, file);
   const files = [...parsed.fileNames];
   for (const [name, reference] of primary) {
@@ -243,13 +234,11 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     return project;
   };
   const workspaceImports = new Set();
-  const observedDistImports = new Set();
-  const noteWorkspaceImport = workspaceImportOwners(workspaceSources, observedDistImports);
+  const noteWorkspaceImport = workspaceImportOwners(workspaceSources);
   const importsByOwner = new Map();
   const typeImportsByOwner = new Map();
   const recordWorkspaceImport = (selection, specifier, file) => {
-    const distOwner = noteWorkspaceImport(selection.workspaceImports, specifier, file);
-    if (distOwner) (selection.observedDistImports ??= new Set()).add(distOwner);
+    noteWorkspaceImport(selection.workspaceImports, specifier, file);
     for (const name of selection.workspaceImports) workspaceImports.add(name);
   };
   const original = readProject(resolve(packageDir, 'tsconfig.json'));
@@ -600,17 +589,14 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     const imports = importsByOwner.get(project.configPath);
     const primary = typeImportsByOwner.get(project.configPath);
     const selected = new Set(primary?.workspaceImports);
-    const selectedDist = new Set(primary?.observedDistImports);
     for (const file of [...files, ...ambientInputs]) {
       const demand = imports?.get(file);
       for (const name of demand?.workspaceImports ?? []) selected.add(name);
-      for (const name of demand?.observedDistImports ?? []) selectedDist.add(name);
     }
-    return { ...project, files, ambientInputs, workspaceImports: selected, observedDistImports: selectedDist,
+    return { ...project, files, ambientInputs, workspaceImports: selected,
       ambientDependencies: contextualImports.get(project.configPath) };
   });
   inventory.workspaceImports = workspaceImports;
-  inventory.observedDistImports = observedDistImports;
   inventory.testContexts = testContexts;
   inventory.consumerPrimaryAmbientInputs = consumerPrimaryAmbientInputs;
   return inventory;
@@ -630,7 +616,6 @@ export async function prepareDerivedTypecheckProjects(projects, cwd, { names, de
       ? target : arg.startsWith('--project=') ? `--project=${target}` : arg);
     project.project = target;
     project.workspaceImports = inventory.workspaceImports;
-    project.observedDistImports = inventory.observedDistImports;
   }
   process.stderr.write(`[typescript] derived ${basename(packageDir)} partitions: ${inventory.map(({ project, files }) => `${project}=${files}`).join(', ')}\n`);
   return inventory;

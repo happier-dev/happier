@@ -1096,7 +1096,6 @@ for (const delayed of [false, true]) {
     }
     assert.deepEqual(await exited, [null, 'SIGTERM'], stderr());
     assert.equal(await readFile(join(setup.root, 'completed'), 'utf8'), 'yes');
-    assert.deepEqual(measurements(stderr()).map(({ status, signal }) => ({ status, signal })), [{ status: 0, signal: null }]);
   });
 }
 

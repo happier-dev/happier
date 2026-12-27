@@ -1,47 +1,100 @@
 import { existsSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
-import { relative, resolve } from 'node:path';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
+import { packageNameOfSpecifier } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { readWorkspaceTypecheckProjectImports } from './deriveTypecheckProjects.mjs';
-import { typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
-import { resolveNativeTypeScriptThreadBudget } from './typeScriptThreads.mjs';
-import { ensureWorkspacePackagesBuiltByName, readWorkspaceComponentDependencyGraph } from './ensureWorkspacePackagesBuilt.mjs';
-import { WorkspacePackageBuildError } from './buildInputConvergence.mjs';
-import { runCommand, exitWithCommandResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
-import { coerceHappyMonorepoRootFromPath } from '../../apps/stack/scripts/utils/paths/paths.mjs';
-import { readWorkspaceTypecheckSources } from './workspaceSourceTypecheck.mjs';
-import { collectPackageBuildOutputTargets, isPackageBuildDistOutputTarget } from './packageBuildOutputTargets.mjs';
+import { resolveTypeScriptCliInvocation, typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
+import { runCommand, runCaptureResult, exitWithCommandResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { packageDeclarationsDirectory, readWorkspaceTypecheckSources, resolveTypecheckCacheDirectory, sourceTypecheckCompilerOptions } from './workspaceSourceTypecheck.mjs';
+import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 
-function workspaceDeclarationPackageNames(repoDir, graph, workspaceImports, importsFromProjectRoots) {
-  const names = [];
-  // Keep the component's dependency order for builds that form a cycle.
-  // A project's own source traversal can also follow imports through another
-  // workspace's source. Derived partition inventories include ambient
-  // discovery and do not widen the declaring component's dependency closure.
-  const candidates = new Set([...graph.closure].filter(name => workspaceImports.has(name)));
-  for (const name of importsFromProjectRoots) candidates.add(name);
-  for (const name of candidates) {
-    const dir = graph.packageDirsByName.get(name);
-    if (!dir || !relative(repoDir, dir).replaceAll('\\', '/').startsWith('packages/')) continue;
-    const manifest = graph.packageJsonByDir.get(dir);
-    // The package build owns published declarations, including builds with a
-    // separate compiler configuration or a bundler-provided declaration emit.
-    const publishesDeclarations = collectPackageBuildOutputTargets(manifest)
-      .some(target => isPackageBuildDistOutputTarget(target) && /\.d\.[cm]?ts$/u.test(target));
-    if (publishesDeclarations) names.push(name);
+/** Tests and what only they use can import an app; no other package reads their declarations. */
+const TEST_FILES = ['test', 'spec', 'test-support', 'testSupport', 'testkit'].map(kind => `**/*.${kind}.*`).concat('**/testkit/**', '**/__tests__/**');
+
+/** The compiler project that makes the declarations of one package, with the settings of that package. */
+async function writeDeclarationProject(sources, packages, name) {
+  const { root, manifest } = packages.get(name);
+  const authored = resolve(root, 'tsconfig.json');
+  const directory = packageDeclarationsDirectory(root);
+  const { config } = ts.readConfigFile(authored, ts.sys.readFile);
+  const { options } = ts.parseJsonConfigFileContent(config ?? {}, { ...ts.sys, readDirectory: () => [] }, root, undefined, authored);
+  const compilerOptions = { ...sourceTypecheckCompilerOptions(options, authored, sources, { declarations: true }),
+    composite: true, noEmit: false, declaration: true, emitDeclarationOnly: true, declarationMap: false,
+    sourceMap: false, inlineSourceMap: false, inlineSources: false,
+    rootDir: sources.repoRoot, outDir: directory, tsBuildInfoFile: resolve(directory, '.tsbuildinfo') };
+  const absolute = paths => paths.map(path => resolve(root, path));
+  const contents = JSON.stringify({ extends: authored, compilerOptions,
+    files: [...new Set(Object.entries(sources.paths).filter(([specifier]) => packageNameOfSpecifier(specifier) === name)
+      .flatMap(([, [source]]) => source.startsWith(resolve(root, 'src')) && /^[^*]*\.tsx?$/u.test(source) ? [source] : []))].sort(),
+    include: absolute(config?.include ?? ['src/**/*']), exclude: absolute([...config?.exclude ?? ['node_modules', 'dist'], ...TEST_FILES]),
+    references: workspaceDependencies(manifest, packages).map(dependency => ({
+      path: resolve(packageDeclarationsDirectory(packages.get(dependency).root), 'tsconfig.json') })) });
+  const project = resolve(directory, 'tsconfig.json');
+  // The compiler takes a project for changed when this file was written again.
+  if (await readFile(project, 'utf8').catch(() => '') !== contents) {
+    await mkdir(directory, { recursive: true });
+    await writeFile(`${project}.${process.pid}`, contents);
+    await rename(`${project}.${process.pid}`, project);
   }
-  return names;
+  return project;
 }
 
-function firstDeclarationDiagnostic(output, packageDir, repoDir) {
-  if (!packageDir) return undefined;
+/** The compiler leaves what it made of a source that is gone, and an import of it would still find it. */
+async function removeDeclarationsWithoutSource(repoRoot, directory) {
+  for (const path of await readdir(directory, { recursive: true })) {
+    const [, stem, kind] = /^(.*)\.d\.([cm]?)ts$/u.exec(path) ?? [];
+    if (stem && !['ts', 'tsx'].some(extension => existsSync(join(repoRoot, `${stem}.${kind}${extension}`)))) await rm(join(directory, path));
+  }
+}
+
+const workspaceDependencies = (manifest, packages) => Object.keys({ ...manifest.dependencies, ...manifest.devDependencies,
+  ...manifest.peerDependencies, ...manifest.optionalDependencies }).filter(name => packages.has(name));
+
+/** Makes the declarations a type check reads from the sources of these packages and of those they use, in one compiler
+ * run that checks nothing: a package's own type check names its errors. What did not change is not made again. */
+export async function prepareWorkspaceTypecheckDeclarations(directory, names, { env = process.env, signal } = {}) {
+  const sources = await readWorkspaceTypecheckSources(directory);
+  // The apps are no source of declarations here: the compiler projects of a check divide them.
+  const packages = resolve(sources.repoRoot, 'packages');
+  const made = new Map([...sources.packages].filter(([name, { root }]) => root.startsWith(packages) &&
+    Object.entries(sources.declarationPaths).some(([specifier, [target]]) => packageNameOfSpecifier(specifier) === name
+      && target.startsWith(packageDeclarationsDirectory(root)))));
+  const selected = new Set();
+  const visit = name => {
+    if (selected.has(name) || !made.has(name)) return;
+    selected.add(name);
+    for (const dependency of workspaceDependencies(made.get(name).manifest, made)) visit(dependency);
+  };
+  for (const name of names) visit(name);
+  if (!selected.size) return { ok: true };
+  const cache = resolveTypecheckCacheDirectory(sources.repoRoot, '', 'packages');
+  // The one source that Git leaves out. Without it the compiler would take what is in it for anything, and not say so.
+  const policies = resolve(sources.repoRoot, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  return await withWorkspaceBundleLock(async () => {
+    if (existsSync(policies)) await runCommand(process.execPath, [policies], { cwd: sources.repoRoot, env, signal, stdio: 'ignore' });
+    const projects = await Promise.all([...selected].map(name => writeDeclarationProject(sources, made, name)));
+    await Promise.all([...selected].map(name => removeDeclarationsWithoutSource(sources.repoRoot, packageDeclarationsDirectory(made.get(name).root))));
+    const invocation = resolveTypeScriptCliInvocation({ args: ['--project', projects[0]], repoRoot: sources.repoRoot,
+      workspaceDir: sources.repoRoot, env });
+    const result = await runCaptureResult(invocation.command, [...invocation.argsPrefix, '--build', ...projects,
+      '--noCheck', '--builders', '2', '--pretty', 'false'], { cwd: sources.repoRoot, env: { ...env, ...invocation.compilerThreadEnv }, signal });
+    if (result.exitCode === 0) return { ok: true };
+    const output = `${result.out}\n${result.err}`;
+    if (result.signal) throw Object.assign(new Error('Making the declarations was stopped'), { signal: result.signal });
+    const diagnostic = firstDeclarationDiagnostic(output, sources.repoRoot);
+    process.stderr.write(output);
+    return { ok: false, failure: { step: 'declaration-emission', status: result.exitCode ?? 1, ...(diagnostic ? { diagnostics: [diagnostic] } : {}) } };
+  }, { lockPath: resolve(cache, 'packages.lock'), signal, timeoutMs: null });
+}
+
+function firstDeclarationDiagnostic(output, repoDir) {
   for (const line of output.split(/\r?\n/u)) {
     try {
-      const diagnostic = compilerDiagnosticFromLine(line, packageDir, repoDir);
-      // Nested publishers can write relative locations from a different cwd.
-      // Only a location grounded in this worktree can accompany the failure.
-      if (diagnostic && diagnostic.code !== 6305 && existsSync(resolve(repoDir, diagnostic.file))) {
+      const diagnostic = compilerDiagnosticFromLine(line, repoDir, repoDir);
+      if (diagnostic) {
         const { message, ...location } = diagnostic;
         return { ...location, text: message };
       }
@@ -49,58 +102,6 @@ function firstDeclarationDiagnostic(output, packageDir, repoDir) {
       if (!(error instanceof CompilerDiagnosticOutsideRepositoryError)) throw error;
     }
   }
-}
-
-/** Consumers of published declarations share the package owner's verified
- * receipts, emission and staging. The compiler's own project declarations
- * retain their private output paths. */
-export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
-  env = process.env, signal, workspaceImports, importsFromProjectRoots = [],
-} = {}) {
-  const started = performance.now();
-  const repoDir = coerceHappyMonorepoRootFromPath(componentDir);
-  const graph = await readWorkspaceComponentDependencyGraph(componentDir, { monorepoRoot: repoDir });
-  if (graph && !(workspaceImports instanceof Set)) {
-    throw Object.assign(new Error(`Cannot determine workspace declaration imports for ${componentDir}`),
-      { code: 'TYPECHECK_WORKSPACE_IMPORTS_UNAVAILABLE' });
-  }
-  const names = graph ? workspaceDeclarationPackageNames(repoDir, graph, workspaceImports, importsFromProjectRoots) : [];
-  const failed = [];
-  const failure = (status, projects, diagnostics) => ({ ok: false, failure: {
-    step: 'declaration-emission', status, projects, ...(diagnostics.length ? { diagnostics } : {}),
-  } });
-  let built = [];
-  // Finite projects already observed their workspace imports during derivation.
-  // The publisher still prepares every dependency required by those packages.
-  if (names.length) {
-    try {
-      const admittedBytes = process.constrainedMemory();
-      const { compilerThreadEnv } = resolveNativeTypeScriptThreadBudget({ compiler: 'microsoft', args: [], env });
-      // Allow the same 8 GiB as a small worker run: 7 GiB for Go plus room
-      // for the package worker. With no known memory limit, keep one build.
-      const memorySlots = Number.isSafeInteger(admittedBytes) ? Math.floor(admittedBytes / (8 * 1024 ** 3)) : 1;
-      const cpuSlots = Math.floor(availableParallelism() / (Number(compilerThreadEnv.GOMAXPROCS) + 1));
-      const result = await ensureWorkspacePackagesBuiltByName(repoDir, names, {
-        env, signal, buildMode: 'source-dev', maxConcurrentBuilds: Math.max(1, Math.min(memorySlots, cpuSlots)),
-        visitedNames: [graph.componentPackageJson.name],
-        onPackageBuildResult: ({ packageName, reason }) => {
-          if (reason === 'failed') failed.push(packageName);
-        },
-      });
-      if (result.stalePackages?.length) {
-        const projects = result.stalePackages.map(({ packageName }) => packageName);
-        const diagnostics = result.stalePackages.map(({ packageName, diagnosticSummary }) =>
-          firstDeclarationDiagnostic(diagnosticSummary ?? '', graph.packageDirsByName.get(packageName), repoDir)).filter(Boolean);
-        return failure(1, projects, diagnostics);
-      }
-      built = result.built;
-    } catch (error) {
-      if (!(error instanceof WorkspacePackageBuildError) || error.code !== 'EEXIT' || error.cause?.signal) throw error;
-      return failure(error.cause?.exitCode ?? 1, failed,
-        [firstDeclarationDiagnostic(error.message, graph.packageDirsByName.get(failed.at(-1)), repoDir)].filter(Boolean));
-    }
-  }
-  return { ok: true, built, prepared: names, declarations: built.filter(name => names.includes(name)), elapsedMs: Math.round(performance.now() - started) };
 }
 
 if (process.argv[2] === '--prepare-for-typecheck' && process.argv[1]
@@ -121,13 +122,10 @@ if (process.argv[2] === '--prepare-for-typecheck' && process.argv[1]
     const options = typecheckCompilerOptions(args.slice(1), process.cwd());
     const sources = await readWorkspaceTypecheckSources(resolve(componentDir));
     const workspaceImports = readWorkspaceTypecheckProjectImports(options?.configFilePath, sources, options);
-    const result = await prepareWorkspaceTypecheckDeclarations(resolve(componentDir), {
-      signal: cancellation.signal,
-      workspaceImports, importsFromProjectRoots: workspaceImports,
-    });
+    const result = await prepareWorkspaceTypecheckDeclarations(resolve(componentDir), workspaceImports, { signal: cancellation.signal });
     cancellation.signal.throwIfAborted();
-    process.stderr.write(`[typecheck-preparation] ${JSON.stringify({ component: componentDir, packageBuilds: result.built?.length ?? 0,
-      ...(result.ok ? { declarations: result.declarations.length } : { failure: result.failure }),
+    process.stderr.write(`[typecheck-preparation] ${JSON.stringify({ component: componentDir,
+      ...(result.ok ? {} : { failure: result.failure }),
       elapsedMs: Math.round(performance.now() - started), at: new Date().toISOString() })}\n`);
     process.stderr.write(`[typescript] starting ${JSON.stringify({ at: new Date().toISOString() })}\n`);
     const checked = await runCommand(command, args, { cwd: process.cwd(), env: process.env,
@@ -143,8 +141,3 @@ if (process.argv[2] === '--prepare-for-typecheck' && process.argv[1]
 }
 
 export { prepareReferencedTypecheckDeclarations, orderTypecheckProjects } from './prepareTypecheckSourceReferences.mjs';
-if (process.argv[2] === '--workspace-declarations' && process.argv[1]
-  && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  process.stderr.write('[typecheck-declarations] queued preparation expired after the workspace publisher changed; retry the typecheck\n');
-  process.exitCode = 1;
-}
