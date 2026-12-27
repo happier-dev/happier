@@ -763,6 +763,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/agents/codex/nativeHomePolicy': () => import('../../agents/codex/nativeHomePolicy.js'),
     '@happier-dev/protocol/agents/codex/oauth-profile': () => import('../../agents/codex/oauthProfile.js'),
     '@happier-dev/protocol/agents/codex/oauthProfile': () => import('../../agents/codex/oauthProfile.js'),
+    '@happier-dev/protocol/agents/codex/spendLimit': () => import('../../agents/codex/spendLimit.js'),
     '@happier-dev/protocol/agents/defaultAgent': () => import('../../agents/defaultAgent.js'),
     '@happier-dev/protocol/agents/executionTargetV1': () => import('../../agents/executionTargetV1.js'),
     '@happier-dev/protocol/agents/generated/externalSession/sources': () => import('../../agents/generated/externalSession/sources.js'),

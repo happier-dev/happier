@@ -9813,6 +9813,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.when.tomorrow": "Tomorrow, {time}",
   "plugins.telemetry.actions.capture.regressions.publish": "Report a deployment comparison",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Settle incidents after a deployment",
+  "plugins.telemetry.actions.events.bot-traffic": "Read Bot Traffic",
   "plugins.telemetry.actions.events.delete-actor": "Delete an actor’s product events",
   "plugins.telemetry.actions.events.referral-channels": "Read Referral Channels",
   "plugins.telemetry.actions.events.web-vitals": "Read Web Vitals",

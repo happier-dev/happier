@@ -9812,6 +9812,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.when.tomorrow": "Завтра, {time}",
   "plugins.telemetry.actions.capture.regressions.publish": "Сообщить о сравнении развёртывания",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Урегулировать инциденты после развёртывания",
+  "plugins.telemetry.actions.events.bot-traffic": "Прочитать посещения ботов",
   "plugins.telemetry.actions.events.delete-actor": "Удалить события продукта для указанного участника",
   "plugins.telemetry.actions.events.referral-channels": "Прочитать каналы переходов",
   "plugins.telemetry.actions.events.web-vitals": "Прочитать показатели Web Vitals",

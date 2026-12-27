@@ -9811,6 +9811,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.when.tomorrow'
     | 'plugins.telemetry.actions.capture.regressions.publish'
     | 'plugins.telemetry.actions.capture.regressions.settle-incidents'
+    | 'plugins.telemetry.actions.events.bot-traffic'
     | 'plugins.telemetry.actions.events.delete-actor'
     | 'plugins.telemetry.actions.events.referral-channels'
     | 'plugins.telemetry.actions.events.web-vitals'
@@ -21583,6 +21584,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.when.tomorrow",
   "plugins.telemetry.actions.capture.regressions.publish",
   "plugins.telemetry.actions.capture.regressions.settle-incidents",
+  "plugins.telemetry.actions.events.bot-traffic",
   "plugins.telemetry.actions.events.delete-actor",
   "plugins.telemetry.actions.events.referral-channels",
   "plugins.telemetry.actions.events.web-vitals",

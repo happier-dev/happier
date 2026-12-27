@@ -762,6 +762,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/agents/codex/nativeHomePolicy': () => require('@happier-dev/protocol/agents/codex/nativeHomePolicy'),
     '@happier-dev/protocol/agents/codex/oauth-profile': () => require('@happier-dev/protocol/agents/codex/oauth-profile'),
     '@happier-dev/protocol/agents/codex/oauthProfile': () => require('@happier-dev/protocol/agents/codex/oauthProfile'),
+    '@happier-dev/protocol/agents/codex/spendLimit': () => require('@happier-dev/protocol/agents/codex/spendLimit'),
     '@happier-dev/protocol/agents/defaultAgent': () => require('@happier-dev/protocol/agents/defaultAgent'),
     '@happier-dev/protocol/agents/executionTargetV1': () => require('@happier-dev/protocol/agents/executionTargetV1'),
     '@happier-dev/protocol/agents/generated/externalSession/sources': () => require('@happier-dev/protocol/agents/generated/externalSession/sources'),
