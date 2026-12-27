@@ -1,6 +1,7 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryMeResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthSuccessResponseSchema, ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, type KeyChallengeContinuationV1, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -65,17 +66,6 @@ type AuthDependencies = Readonly<{
     resolveAuthorizationUrl(callbackOrigin: string): Promise<string>;
   }>) => Promise<CallbackBinding>;
 }>;
-
-function normalizeEndpoint(raw: string): string | null {
-  try {
-    const parsed = new URL(raw.trim());
-    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
-    parsed.pathname = parsed.pathname.replace(/\/+$/u, '');
-    return parsed.toString().replace(/\/$/u, '');
-  } catch {
-    return null;
-  }
-}
 
 function defaultRequest(endpoint: string): NonNullable<AuthDependencies['request']> {
   return async (path, init) => await fetch(path.startsWith('/') ? `${endpoint}${path}` : path, init);
@@ -212,7 +202,7 @@ export async function authenticateCliAccountService(
   }>,
   deps: AuthDependencies = {},
 ): Promise<CliAccountServiceAuthOutcome> {
-  const endpoint = normalizeEndpoint(input.service.endpoint);
+  const endpoint = normalizeAccountServiceEndpoint(input.service.endpoint);
   const canonicalOrigin = canonicalizeKeyChallengeV2AudienceOrigin(input.service.canonicalServerUrl);
   if (!endpoint || !canonicalOrigin || canonicalOrigin !== input.service.canonicalServerUrl) return { kind: 'destination_mismatch' };
   if (input.signal?.aborted) return { kind: 'cancelled' };

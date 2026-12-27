@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { accountDirectoryAuthCredentials } from '@/auth/storage/tokenStorage';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 
 const network = vi.hoisted(() => ({ request: vi.fn() }));
@@ -40,6 +42,45 @@ describe('AccountServiceSelectionForm', () => {
         network.request.mockReset();
         standardCleanup();
         vi.unstubAllGlobals();
+    });
+
+    it.each(['?', '#'])('reuses the saved sign-in after selecting an address ending in %s', async (delimiter) => {
+        const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test' });
+        try {
+            const endpoint = 'https://saved-service.example.test/sign-in';
+            const serverIdentityId = 'srv_saved_service';
+            const credentials = { token: 'saved-account-service-token' };
+            expect(await accountDirectoryAuthCredentials.set({ endpoint, serverIdentityId }, credentials)).toBe(true);
+            network.request.mockImplementation(async (_endpoint: string, path: string) => path === '/sign-in/v1/auth/entry'
+                ? authEntryResponse() : Response.json(supportedAccountService(serverIdentityId)));
+
+            const { AccountServiceSelectionForm } = await import('./AccountServiceSelectionForm');
+            const onSelect = vi.fn(selectAccountServiceEndpoint);
+            const screen = await renderScreen(
+                <AccountServiceSelectionForm currentEndpoint={null} onBack={vi.fn()} onSelect={onSelect} />,
+            );
+            const input = screen.findByTestId('account-service-url-input');
+            if (!input) throw new Error('Expected service URL form');
+            await act(async () => input.props.onChangeText(`${endpoint}${delimiter}`));
+            await screen.pressByTestIdAsync('account-service-url-submit');
+
+            await expect(onSelect.mock.results[0]?.value).resolves.toEqual({ kind: 'selected' });
+            const selected = getAccountServiceEndpointSnapshot();
+            expect(selected).toMatchObject({ serverIdentityId });
+            await expect(accountDirectoryAuthCredentials.get({
+                endpoint: selected.url,
+                serverIdentityId,
+            })).resolves.toEqual(credentials);
+            expect(selected.url).toBe(endpoint);
+        } finally {
+            browser.restore();
+        }
+    });
+
+    it.each(['?region=test', '#sign-in'])('refuses an address with a populated delimiter %s', async (suffix) => {
+        await expect(selectAccountServiceEndpoint(`https://saved-service.example.test${suffix}`, {
+            signal: new AbortController().signal,
+        })).resolves.toEqual({ kind: 'invalid' });
     });
 
     it('continues with the managed service while a different service remains disabled', async () => {

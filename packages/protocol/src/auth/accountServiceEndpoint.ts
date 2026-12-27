@@ -4,6 +4,8 @@ export function normalizeAccountServiceEndpoint(value: unknown): string | null {
   try {
     const url = new URL(value.trim());
     if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password || url.search || url.hash) return null;
+    url.search = '';
+    url.hash = '';
     url.pathname = url.pathname.replace(/\/+$/u, '');
     return url.toString().replace(/\/$/u, '');
   } catch {
