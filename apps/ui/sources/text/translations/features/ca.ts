@@ -15640,7 +15640,7 @@ const pluginSettingsPresentationTranslations = { ca: {
             updatesTitle: 'Actualitzacions',
             moreDescriptionInSettings: 'D’on venen els connectors, crear-ne de propis i el que informa aquesta màquina. S’obren a Configuració.',
             fix: 'Corregeix',
-            allSources: 'Totes les fonts',
+            allSources: 'Cerca en tots els catàlegs',
             shelfCurated: 'Selecció',
             shelfCuratedDescription: 'Revisats i recomanats per Happier. Cada instal·lació continua mostrant la revisió completa.',
             shelfCommunity: 'Comunitat',

@@ -15658,7 +15658,7 @@ const pluginSettingsPresentationTranslations = { de: {
             updatesTitle: 'Updates',
             moreDescriptionInSettings: 'Woher Plugins kommen, eigene Plugins bauen und was dieser Rechner meldet. Diese Seiten öffnen sich in den Einstellungen.',
             fix: 'Beheben',
-            allSources: 'Alle Quellen',
+            allSources: 'Alle Kataloge durchsuchen',
             shelfCurated: 'Kuratiert',
             shelfCuratedDescription: 'Von Happier geprüft und empfohlen. Jede Installation zeigt trotzdem die vollständige Prüfung.',
             shelfCommunity: 'Community',

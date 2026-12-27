@@ -15553,7 +15553,7 @@ const pluginSettingsPresentationTranslations = { 'zh-Hant': {
             updatesTitle: '更新',
             moreDescriptionInSettings: '外掛程式從哪裡來、建立你自己的外掛程式，以及這台機器回報的內容。這些頁面會在設定中開啟。',
             fix: '修正',
-            allSources: '所有來源',
+            allSources: '搜尋所有目錄',
             shelfCurated: '精選',
             shelfCuratedDescription: '經 Happier 審核並推薦。每次安裝仍會顯示完整審核。',
             shelfCommunity: '社群',

@@ -15648,7 +15648,7 @@ const pluginSettingsPresentationTranslations = { it: {
             updatesTitle: 'Aggiornamenti',
             moreDescriptionInSettings: 'Da dove arrivano i plugin, crearne di tuoi e cosa segnala questa macchina. Si aprono nelle Impostazioni.',
             fix: 'Correggi',
-            allSources: 'Tutte le fonti',
+            allSources: 'Cerca in tutti i cataloghi',
             shelfCurated: 'Selezione',
             shelfCuratedDescription: 'Verificati e consigliati da Happier. Ogni installazione mostra comunque la revisione completa.',
             shelfCommunity: 'Community',

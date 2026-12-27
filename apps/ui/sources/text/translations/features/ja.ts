@@ -15593,7 +15593,7 @@ const pluginSettingsPresentationTranslations = { ja: {
             updatesTitle: 'アップデート',
             moreDescriptionInSettings: 'プラグインの入手元、自作プラグインの開発、このマシンからの報告。これらは設定で開きます。',
             fix: '修正',
-            allSources: 'すべてのソース',
+            allSources: 'すべてのカタログを検索',
             shelfCurated: '厳選',
             shelfCuratedDescription: 'Happier が確認して推奨しています。どのインストールでも完全な確認が表示されます。',
             shelfCommunity: 'コミュニティ',

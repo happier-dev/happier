@@ -15683,7 +15683,7 @@ const pluginSettingsPresentationTranslations = { ru: {
             updatesTitle: 'Обновления',
             moreDescriptionInSettings: 'Откуда берутся плагины, создание своих и что сообщает эта машина. Эти страницы открываются в настройках.',
             fix: 'Исправить',
-            allSources: 'Все источники',
+            allSources: 'Поиск по всем каталогам',
             shelfCurated: 'Подборка',
             shelfCuratedDescription: 'Проверены и рекомендованы Happier. Каждая установка всё равно показывает полную проверку.',
             shelfCommunity: 'Сообщество',

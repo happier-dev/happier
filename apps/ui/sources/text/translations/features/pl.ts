@@ -15673,7 +15673,7 @@ const pluginSettingsPresentationTranslations = { pl: {
             updatesTitle: 'Aktualizacje',
             moreDescriptionInSettings: 'Skąd pochodzą wtyczki, tworzenie własnych i co zgłasza ta maszyna. Otwierają się w Ustawieniach.',
             fix: 'Napraw',
-            allSources: 'Wszystkie źródła',
+            allSources: 'Przeszukaj wszystkie katalogi',
             shelfCurated: 'Wybrane',
             shelfCuratedDescription: 'Sprawdzone i polecane przez Happier. Każda instalacja i tak pokazuje pełny przegląd.',
             shelfCommunity: 'Społeczność',

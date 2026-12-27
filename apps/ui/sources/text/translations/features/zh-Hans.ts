@@ -15533,7 +15533,7 @@ const pluginSettingsPresentationTranslations = { 'zh-Hans': {
             updatesTitle: '更新',
             moreDescriptionInSettings: '插件从哪里来、构建你自己的插件，以及这台机器报告的内容。这些页面会在设置中打开。',
             fix: '修复',
-            allSources: '所有来源',
+            allSources: '搜索所有目录',
             shelfCurated: '精选',
             shelfCuratedDescription: '经 Happier 审核并推荐。每次安装仍会显示完整审核。',
             shelfCommunity: '社区',

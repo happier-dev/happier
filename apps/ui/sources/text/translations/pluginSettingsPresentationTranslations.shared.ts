@@ -39,7 +39,7 @@ export const english = {
         updatesTitle: 'Updates',
         moreDescriptionInSettings: 'Where plugins come from, building your own, and what this machine reports. These open in Settings.',
         fix: 'Fix',
-        allSources: 'All sources',
+        allSources: 'Search all catalogs',
         shelfCurated: 'Curated',
         shelfCuratedDescription: 'Reviewed and recommended by Happier. Every install still shows its full review.',
         shelfCommunity: 'Community',
