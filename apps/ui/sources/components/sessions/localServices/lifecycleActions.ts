@@ -267,7 +267,7 @@ export function useDetectedLocalServiceTerminateAction(
             return undefined;
         }
         return async (target: LocalServiceLaunchTarget | SessionBackgroundStopTarget, options?: LocalServiceActionInvocationOptions) => {
-            const background = 'kind' in target;
+            const background = !('source' in target);
             if (background ? (context.scope !== 'machine' && target.sessionId !== sessionId)
                 : target.source !== 'inventory_entry' || !target.actions.includes('terminate_detected')) {
                 return undefined;

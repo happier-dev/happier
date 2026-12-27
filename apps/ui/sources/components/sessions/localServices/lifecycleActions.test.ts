@@ -89,19 +89,21 @@ describe('local service lifecycle action helpers', () => {
         });
     });
 
-    it('stops a detected listener for the Session it belongs to, not for the one that is open', async () => {
+    it('uses the classified listener’s own Session when another Session is open', async () => {
         const requests: Parameters<RuntimeActionExecute>[0][] = [];
         const hook = await renderHook(() => useDetectedLocalServiceTerminateAction({ runtimeActionExecute: async request => {
             requests.push(request);
             return { status: 'succeeded' };
         }, machineId: 'machine-a', sessionId: 'session-a', serverId: 'home-a' }));
-        const listener: LocalServiceLaunchTarget = { id: 'inventory:entry-a', source: 'inventory_entry', title: 'Web',
-            sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'entry-a' }, machineId: 'machine-a',
+        const listener: LocalServiceLaunchTarget = { id: 'inventory:entry-a', source: 'inventory_entry', title: 'Python HTTP server',
+            kind: 'python-http-server', sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'entry-a' }, machineId: 'machine-a',
             state: 'available', confidence: 'high', actions: ['terminate_detected'] };
         await hook.getCurrent()!(listener);
-        await hook.getCurrent()!({ ...listener, sessionId: 'session-a' });
-        expect(requests.map(request => LocalServiceActionRequestV1Schema.parse(request.input).target))
-            .toEqual([expect.not.objectContaining({ sessionId: expect.anything() }), expect.objectContaining({ sessionId: 'session-a' })]);
+        await hook.getCurrent()!({ ...listener, sessionId: 'session-b' });
+        expect(requests.map(request => LocalServiceActionRequestV1Schema.parse(request.input).target)).toEqual([
+            { kind: 'inventory_entry', inventoryEntryId: 'entry-a', machineId: 'machine-a' },
+            { kind: 'inventory_entry', inventoryEntryId: 'entry-a', machineId: 'machine-a', sessionId: 'session-b' },
+        ]);
     });
 
     it('uses the Session program Stop click as confirmation while leaving the Account approval preference in force', async () => {
@@ -383,21 +385,17 @@ describe('local service lifecycle action helpers', () => {
         expect(target.serviceState).toBe('running');
     });
 
-    it('refuses to derive executable inventory authority from a display id', async () => {
+    it('terminates a classified Project listener only by the inventory identity it was offered', async () => {
         const requests: Parameters<RuntimeActionExecute>[0][] = [];
         const runtimeActionExecute: RuntimeActionExecute = async request => { requests.push(request); return {}; };
-        let terminate: ReturnType<typeof useDetectedLocalServiceTerminateAction>;
-        function Harness() {
-            terminate = useDetectedLocalServiceTerminateAction({ runtimeActionExecute, machineId: 'machine-a' });
-            return React.createElement('View');
-        }
-        await renderScreen(React.createElement(Harness));
-        const target: LocalServiceLaunchTarget = { id: 'inventory:wrong-entry', source: 'inventory_entry', title: 'Web',
-            machineId: 'machine-a', confidence: 'high', state: 'available', actions: ['terminate_detected'] };
-        await act(async () => { await terminate?.(target); });
-        expect(requests).toEqual([]);
-        await act(async () => { await terminate?.({ ...target, sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'real-entry' } }); });
-        expect(requests[0]).toMatchObject({ input: { target: { inventoryEntryId: 'real-entry' } } });
+        const hook = await renderHook(() => useDetectedLocalServiceTerminateAction({ runtimeActionExecute, machineId: 'machine-a' }));
+        const listener: LocalServiceLaunchTarget = { id: 'inventory:entry-a', source: 'inventory_entry', title: 'Python HTTP server',
+            kind: 'python-http-server', machineId: 'machine-a', confidence: 'high', state: 'available', actions: ['terminate_detected'] };
+        await hook.getCurrent()!({ ...listener, sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'entry-a' } });
+        await hook.getCurrent()!(listener);
+        expect(requests.map(request => LocalServiceActionRequestV1Schema.parse(request.input).target)).toEqual([
+            { kind: 'inventory_entry', inventoryEntryId: 'entry-a', machineId: 'machine-a' },
+        ]);
     });
 
     it('offers Undo after a successful Forget and keeps its exact remote target after the row unmounts', async () => {
