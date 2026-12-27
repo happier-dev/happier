@@ -644,6 +644,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
     }>): Promise<AttemptResponse>;
     resolveConfigurationControlTarget(input: Readonly<{
         attemptId: string;
+        record?: ConnectedAccountAttemptTransactionRecord;
     }>): Promise<Readonly<{
         target: Extract<
             PluginConnectedAccountRuntimeConfiguration['target'],
@@ -1771,7 +1772,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         await continueCleanupAttempt(cleanupAttempt);
     }
 
-    function abandonRestoration(attempt: RestoringStoredAttempt): void {
+    function discardLocalAttempt(attempt: ActiveStoredAttempt | RestoringStoredAttempt): void {
         if (attempts.get(attempt.id) === attempt) {
             attempts.delete(attempt.id);
         }
@@ -2831,7 +2832,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             if (ownershipFailure) {
                 return { response: ownershipFailure };
             }
-            abandonRestoration(restoration);
+            discardLocalAttempt(restoration);
             return {
                 response: {
                     status: 'unavailable',
@@ -2859,7 +2860,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         }
         finishDurableOperation();
         if (!transaction) {
-            abandonRestoration(restoration);
+            discardLocalAttempt(restoration);
             return { response: unavailable(attemptId) };
         }
         restoration.oauthTransaction = transaction;
@@ -3183,7 +3184,12 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         },
         async ensureRestored(input) {
             input.signal?.throwIfAborted();
-            if (readAttempt(input.attemptId) || terminalResponses.has(input.attemptId)) return null;
+            const local = readAttempt(input.attemptId);
+            // Another tab can finish OAuth on Home while this tab still has the
+            // pre-exchange attempt. Use the same decoder as a fresh tab.
+            const staleOAuth = local?.phase === 'awaitingOAuth'
+                && input.record?.kind === 'oauth' && input.record.scope.phase === 'configurationRequired' ? local : null;
+            if ((local && !staleOAuth) || terminalResponses.has(input.attemptId)) return null;
             let record: ConnectedAccountAttemptTransactionRecord | null;
             try {
                 record = input.record ?? await params.attemptAddresses?.read(input.attemptId) ?? null;
@@ -3239,7 +3245,12 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                 return response.status === 'awaitingManual' || response.status === 'configurationRequired' ? null : response;
             }
             if (record.kind === 'oauth') {
-                const restored = await restoreOAuthAttempt(input.attemptId, record);
+                // Drop only the tab's projection. The addressed transaction
+                // holds the earned credentials and must survive the handoff.
+                if (staleOAuth) discardLocalAttempt(staleOAuth);
+                const restoring = restoreOAuthAttempt(input.attemptId, record);
+                void staleOAuth?.admission.runtimeCustody?.release().catch(() => undefined);
+                const restored = await restoring;
                 return 'response' in restored ? restored.response : null;
             }
             const response = await owner.resumeDevice({ attemptId: input.attemptId, record, restoreOnly: true });
@@ -3405,7 +3416,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                 finishDurableOperation();
                 const ownershipFailure = attemptOwnershipFailure(restoration);
                 if (ownershipFailure) return ownershipFailure;
-                abandonRestoration(restoration);
+                discardLocalAttempt(restoration);
                 return {
                     status: 'unavailable',
                     attemptId: input.attemptId,
@@ -3433,7 +3444,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             }
             finishDurableOperation();
             if (!snapshot) {
-                abandonRestoration(restoration);
+                discardLocalAttempt(restoration);
                 return unavailable(input.attemptId);
             }
             restoration.createdAtMs = snapshot.createdAtMs;

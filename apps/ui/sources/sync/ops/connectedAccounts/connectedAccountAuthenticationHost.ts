@@ -241,7 +241,7 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
                     if (!record) return unavailable('connected_account_attempt_not_found');
                     if (record.scope.machineId) return nativeControl(record.scope.machineId, command);
                     const retained = await runtime(await selection(record.scope.service));
-                    const basis = await retained.attempts.resolveConfigurationControlTarget({ attemptId: requested.attemptId });
+                    const basis = await retained.attempts.resolveConfigurationControlTarget({ attemptId: requested.attemptId, record });
                     if (!basis) return unavailable('connected_account_configuration_target_unavailable');
                     if (command.operation === 'readConfiguration') {
                         const { mode, ...configuration } = await retained.configuration.inspect(basis);

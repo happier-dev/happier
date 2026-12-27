@@ -1,7 +1,11 @@
 import * as React from 'react';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { fork, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { View } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { invokeTestInstanceHandler, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { t } from '@/text';
@@ -91,6 +95,19 @@ vi.mock('expo-crypto', async original => ({ ...await original<typeof import('exp
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => { throw new Error('Unexpected Markdown in authentication setup'); },
 }));
+
+const PortableCallbackTab = React.createContext(false);
+const callbackTab = new AsyncLocalStorage<boolean>();
+vi.mock('@/components/approvals/useMountedActionExecution', async original => {
+    const actual = await original<typeof import('@/components/approvals/useMountedActionExecution')>();
+    return { ...actual, useMountedActionExecution(...args: Parameters<typeof actual.useMountedActionExecution>) {
+        const execution = actual.useMountedActionExecution(...args);
+        const inCallbackTab = React.useContext(PortableCallbackTab);
+        const execute = React.useCallback((...input: Parameters<typeof execution.execute>) =>
+            callbackTab.run(inCallbackTab, () => execution.execute(...input)), [execution.execute, inCallbackTab]);
+        return { ...execution, execute };
+    } };
+});
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -199,7 +216,7 @@ afterEach(async () => {
 
 function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<ReturnType<typeof restoreServerAccountForTest>>['credentials']>;
     onCancel: () => void; onConnected?: () => void; controllerKey?: number; controllerMounted?: boolean; service?: typeof service; modeId?: string; sheet?: boolean; registry?: ConnectedServiceRegistrySnapshot;
-    initialTarget?: Readonly<{ serverIdentityId: string; machineId: string }> | null; reconnectAccountId?: string; connectSheet?: boolean; linkExistingAccount?: boolean }>) {
+    initialTarget?: Readonly<{ serverIdentityId: string; machineId: string }> | null; reconnectAccountId?: string; connectSheet?: boolean; linkExistingAccount?: boolean; children?: React.ReactNode }>) {
     const [machineRequired, setMachineRequired] = React.useState(false);
     const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
         { enabled: machineRequired, ...(props.initialTarget !== undefined ? { initialTarget: props.initialTarget } : {}) });
@@ -232,6 +249,7 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
             onMachineRequirementChange={setMachineRequired} registry={props.registry} /> : <ConnectedAccountSetupController key={props.controllerKey} service={props.service ?? service} targetSelection={selection}
             panel={{ intent: props.reconnectAccountId ? { kind: 'reconnect', accountId: props.reconnectAccountId } : { kind: 'add' }, modeId: props.modeId, onConnected: props.onConnected ?? (() => {}), onCancel: props.onCancel,
                 onMachineRequirementChange: setMachineRequired }} />}
+        {props.children}
         </AppShellPluginUiProjectionProvider>
     </InjectedAuthProvider>;
 }
@@ -239,8 +257,8 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
 async function restorePortableFixture(requestedService = service, homeClient = false, vendorResponseReady?: Promise<void>, machinePresence: boolean | 'online' | 'legacy' | 'reconnecting' | 'guests' | 'mixed' | 'restricted' | 'restricted_mixed' = false, offlineMachineId?: string, vendorStatus = 503,
     accountsReady?: Promise<void>, rejectVercelToken?: string, machineInventoryReady?: Promise<void>,
     providerRpc?: ProviderSettingsHarness, vercelProjects = false, vercelTeamStatus = 200, accountId = 'portable-controller',
-    accountMode: 'plain' | 'e2ee' = 'plain') {
-    const token = createAccountTokenForTests(accountId);
+    accountMode: 'plain' | 'e2ee' = 'plain', connectedAccountsHome?: Readonly<{ token: string; request: typeof fetch }>) {
+    const token = connectedAccountsHome?.token ?? createAccountTokenForTests(accountId);
     const credentials = accountMode === 'e2ee' ? { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') } : { token };
     const serverUrl = 'https://portable-controller.test';
     const serverIdentityId = 'srv_portable_controller';
@@ -383,6 +401,8 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                 return machine ? Response.json({ machine }) : Response.json({ error: 'machine_not_found' }, { status: 404 });
             }
             if (request.pathname.startsWith('/v2/connect/connected-account-attempt-transactions/') && init?.method === 'POST') creates += 1;
+            if (connectedAccountsHome && (request.pathname.startsWith('/v2/connect/connected-account-attempt-transactions')
+                || request.pathname.startsWith('/v4/connect/qualified/'))) return connectedAccountsHome.request(request, init);
             const transaction = await answerAttemptTransaction(request, init, transactions);
             if (transaction) {
                 // Model a real expiry/removal after discovery, before the addressed read.
@@ -648,6 +668,132 @@ it.each(['persists it', 'cannot persist it'] as const)('returns a Vercel project
         if (!signInClosed) await signIn.unmount();
     }
 }));
+
+describe('Vercel browser sign-in with a shared Home and separate tab runtimes', () => {
+    const nativeFetch = globalThis.fetch.bind(globalThis);
+    let child: ChildProcess;
+    let exited: Promise<unknown>;
+    let home: { baseUrl: string; accounts: Array<{ accountId: string; token: string }> };
+
+    beforeAll(async () => {
+        const server = new URL('../../../../../../server/', import.meta.url);
+        const loader = new URL('../../../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
+        child = fork(fileURLToPath(new URL('sources/testkit/connectedAccountRoutesProcess.ts', server)), {
+            cwd: fileURLToPath(server),
+            execArgv: ['--conditions=happier-source', '--import', loader.href],
+            env: { ...process.env, TSX_TSCONFIG_PATH: fileURLToPath(new URL('tsconfig.exec.json', server)) },
+        });
+        exited = once(child, 'exit');
+        const ready = await Promise.race([
+            once(child, 'message'),
+            exited.then(result => { throw new Error(`Connected Account route fixture exited during startup: ${result}`); }),
+        ]);
+        home = ready[0];
+    }, 120_000);
+
+    afterAll(async () => {
+        if (child?.connected) child.disconnect();
+        await exited;
+    });
+
+    it.each(['opens the form', 'recovers the form on Retry'] as const)('%s in the tab that started OAuth', scenario => withPortableSheetBrowser(async () => {
+        const { accountId, token } = home.accounts[scenario === 'opens the form' ? 0 : 1]!;
+        const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+        const { encodeQualifiedConnectedAccountV4StructuredQueryValue } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+        const { QualifiedConnectedAccountServiceRefSchema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+        const existing = { service: vercel, accountId: 'already-connected-vercel' };
+        const seeded = await nativeFetch(home.baseUrl + '/v4/connect/qualified/credential', { method: 'POST', headers,
+            body: JSON.stringify({ ref: existing, authenticationModeId: 'token', expectedCredentialRevision: null,
+                content: { t: 'plain', v: { token: 'existing-fixture-token' } },
+                metadata: { providerIdentity: { accountId: 'existing-vercel-user' } } }) });
+        expect(seeded.status, await seeded.text()).toBe(200);
+        const inventoryUrl = new URL('/v4/connect/qualified/accounts', home.baseUrl);
+        inventoryUrl.searchParams.set('service', encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, vercel));
+        const inventory = await nativeFetch(inventoryUrl, { headers });
+        const { accounts } = await inventory.json();
+        expect(accounts).toMatchObject([{ ref: existing, status: 'connected' }]);
+
+        const registrations = await import('@/components/plugins/reactNative/clientExecutableContributions');
+        const resolveRegistration = registrations.resolvePluginUiAccountConnectedAccountRegistration;
+        type Acquisition = NonNullable<import('@/components/plugins/reactNative/clientExecutableContributions')
+            .PluginUiClientExecutableRegistration['connectedAccountAuthentication']>;
+        const runtimes = new Map<boolean, ReturnType<Acquisition['acquire']>>();
+        const slot = (isCallback: boolean): Acquisition => ({ acquire(create) {
+            const runtime = runtimes.get(isCallback) ?? create();
+            runtimes.set(isCallback, runtime);
+            return runtime;
+        } });
+        const startingSlot = slot(false);
+        const callbackSlot = slot(true);
+        // One shared test React root supplies App metadata. Each simulated Document
+        // has its own runtime slot, as in the browser. Actions use the real host.
+        vi.spyOn(registrations, 'resolvePluginUiAccountConnectedAccountRegistration').mockImplementation(async input => {
+            const selected = await resolveRegistration(input);
+            return selected ? { ...selected, registration: { ...selected.registration,
+                connectedAccountAuthentication: callbackTab.getStore() ? callbackSlot : startingSlot,
+            } } : selected;
+        });
+        let failFirstFormRead = scenario === 'recovers the form on Retry';
+        let lostFormRead = false;
+        const fixture = await restorePortableFixture(vercel, true, undefined, false, undefined, 503,
+            undefined, undefined, undefined, undefined, true, 200, accountId, 'plain',
+            { token, async request(input, init) {
+                const request = new URL(String(input));
+                const response = await nativeFetch(home.baseUrl + request.pathname + request.search, init);
+                if (failFirstFormRead && !callbackTab.getStore() && (init?.method ?? 'GET') === 'GET'
+                    && request.pathname.includes('/connected-account-attempt-transactions/')
+                    && response.ok && (await response.clone().json()).scope?.phase === 'configurationRequired') {
+                    failFirstFormRead = false;
+                    lostFormRead = true;
+                    return new Response(null, { status: 503 });
+                }
+                return response;
+            } });
+        await publishPortableProfile(fixture.serverId, accounts, accountId);
+        const { ConnectedAccountOAuthCallbackPage } = await import('../setup/ConnectedAccountOAuthCallbackPage');
+        const { captureConnectedAccountOAuthCallbackUrl } = await import('@/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl');
+        const open = vi.fn<(url: string, target: string, features: string) => void>();
+        vi.stubGlobal('open', open);
+        const onCancel = () => {};
+        const setup = (callback?: React.ReactNode) => <PortableSetup credentials={fixture.credentials}
+            service={vercel} connectSheet onCancel={onCancel}>{callback}</PortableSetup>;
+        const screen = await renderScreen(setup());
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:start')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('connected-account-oauth:start');
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:open')).not.toBeNull());
+            await screen.pressByTestIdAsync('connected-account-oauth:open');
+            await vi.waitFor(() => expect(open).toHaveBeenCalledWith(expect.any(String), '_blank', 'noopener,noreferrer'));
+            const authorization = new URL(open.mock.calls[0]![0]);
+            const answer = new URL(authorization.searchParams.get('redirect_uri')!);
+            answer.searchParams.set('state', authorization.searchParams.get('state')!);
+            answer.searchParams.set('code', 'fixture-vercel-code');
+            vi.stubGlobal('location', answer);
+            captureConnectedAccountOAuthCallbackUrl({ location: answer, history: { state: null, replaceState: vi.fn() } });
+            await screen.update(setup(<PortableCallbackTab.Provider value={true}>
+                <ConnectedAccountOAuthCallbackPage />
+            </PortableCallbackTab.Provider>));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('capabilities.connectedAccountCallback.finishInStartingTab')));
+            expect(runtimes.get(true), 'Callback must use its own authentication owner').toBeDefined();
+            expect(runtimes.get(false), 'The starting tab must retain its authentication owner').toBeDefined();
+            expect(await runtimes.get(true)).not.toBe(await runtimes.get(false));
+            if (scenario === 'recovers the form on Retry') {
+                await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry'), screen.getTextContent()).not.toBeNull());
+                expect(lostFormRead).toBe(true);
+                await screen.pressByTestIdAsync('connected-account:error:retry');
+            }
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-configuration:projectId.trigger'),
+                screen.getTextContent()).not.toBeNull());
+            expect(screen.findHostByTestId('connected-account-oauth:open')).toBeNull();
+            expect(screen.findHostByTestId('connected-account-oauth-callback:answer')).toBeNull();
+            expect(fixture.creates).toBe(1);
+            expect(fixture.vendorRequests.filter(url => url.endsWith('/login/oauth/token'))).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+            vi.unstubAllGlobals();
+        }
+    }));
+});
 
 it('starts adding a Vercel account with its token when the Home has no client for the browser sign-in', () => withPortableSheetBrowser(async () => {
     const fixture = await restorePortableFixture(vercel);
