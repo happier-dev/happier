@@ -161,7 +161,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
         } finally { setBusy(null); }
     };
     const install = () => matching ? run('install', THEME_ACTION_IDS.keep, { previewRef: matching.previewRef })
-        : run('install', THEME_ACTION_IDS.install, { listing: { sourceId, itemId } });
+        : opened ? run('install', THEME_ACTION_IDS.install, { listing: opened.listing.pointer }) : undefined;
     const update = () => run('update', THEME_ACTION_IDS.install, { listing: { sourceId, itemId } });
     if (failed?.restriction) return props.children({ kind: 'restricted', status: failed.restriction });
     return props.children({ kind: 'theme', view: {

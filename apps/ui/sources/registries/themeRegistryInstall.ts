@@ -160,7 +160,7 @@ export function createThemeRegistryLifecycle(deps: Readonly<{
         if (result.selection?.entry) await options.recordUse?.(input.acquired);
         return result;
     };
-    const install = async (input: Readonly<{ listing: ThemeRegistryItemKey; faceIds?: readonly string[] }>, options: ThemeRegistryOperationOptions): Promise<ThemeInstallResult> =>
+    const install = async (input: Readonly<{ listing: ThemeRegistryItemKey & Partial<Pick<RegistryItemPointerV1, 'version'>>; faceIds?: readonly string[] }>, options: ThemeRegistryOperationOptions): Promise<ThemeInstallResult> =>
         ({ faces: (await installFaces({ ...input, acquired: await acquire(input.listing, options) }, options)).faces });
     const keepStore = async (snapshot: ThemeTryOnSnapshot, options: ThemeRegistryOperationOptions): Promise<ThemeLibraryMutationResult> => {
         if (snapshot.origin.kind !== 'store' || !('listing' in snapshot.origin) || !snapshot.document || snapshot.document.profile.source?.kind !== 'store') {

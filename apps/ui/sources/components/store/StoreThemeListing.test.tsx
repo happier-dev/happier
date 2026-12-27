@@ -572,12 +572,15 @@ it("shows the moderator's restriction when reopening a pinned Home Store theme a
     const itemId = 'moss';
     const version = '1.0.0';
     const exactUrl = communityIndexVersionUrlV1(catalogUrl, itemId, version);
+    const latestUrl = communityIndexVersionUrlV1(catalogUrl, itemId);
+    const latestVersion = '2.0.0';
     const reason = 'Under review by this Home’s moderators.';
     const summary = { kind: 'theme', itemId, sourceId, title: 'Moss', version,
         publisher: { accountId: 'moss-creator', name: 'Moss Creator' } };
     const profileUrl = 'https://profiles.example.test/moss-creator';
     const avatarUrl = 'https://profiles.example.test/moss.png';
     const profileExactUrl = communityIndexVersionUrlV1(catalogUrl, itemId, version, true);
+    const detailExactUrl = communityIndexVersionUrlV1(catalogUrl, itemId, version, true, true);
     let publicAvatar = true;
     const followRequests: unknown[] = [];
     const face = { key: 'dark', label: 'Dark', mode: 'dark' as const };
@@ -597,11 +600,18 @@ it("shows the moderator's restriction when reopening a pinned Home Store theme a
             followRequests.push(JSON.parse(String(init?.body)));
             return Response.json({ recorded: true });
         }
-        if (url.href === exactUrl || url.href === profileExactUrl) {
+        if (url.href === latestUrl) {
+            return Response.json({ summary: { ...summary, version: latestVersion }, fetchedAt: 1,
+                payload: { kind: 'theme', state: 'ready', version: latestVersion,
+                    ref: { kind: 'version', version: latestVersion }, listing: { includes: [face] },
+                    themes: [{ ...face, document: { ...theme.document,
+                        profile: { ...theme.document.profile, name: 'New Moss' } } }] } });
+        }
+        if (url.href === exactUrl || url.href === profileExactUrl || url.href === detailExactUrl) {
             exactStatuses.push(restricted ? 403 : 200);
             return restricted ? Response.json({ status: 'restricted', reason }, { status: 403 })
                 : Response.json({ summary, fetchedAt: 1,
-                    ...(url.href === profileExactUrl ? { creatorProfile: { profileUrl, ...(publicAvatar ? { avatarUrl } : {}) } } : {}),
+                    ...(url.href !== exactUrl ? { creatorProfile: { profileUrl, ...(publicAvatar ? { avatarUrl } : {}) } } : {}),
                     payload: { kind: 'theme', state: 'ready', version,
                     ref: { kind: 'version', version }, listing: { includes: [face] }, themes: [{ ...face, document: theme.document }] } });
         }
@@ -635,6 +645,30 @@ it("shows the moderator's restriction when reopening a pinned Home Store theme a
     await vi.waitFor(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
     await screen.pressByTestIdAsync('store.listing.follow');
     await vi.waitFor(() => expect(followRequests).toEqual([{ following: true }]));
+    await act(async () => { await view()!.onInstall(); });
+    await vi.waitFor(() => expect(view()?.installed).toBe(true));
+    const selected = ThemeReferenceSchema.parse(storage.getState().localSettings.themeProfileSelection?.dark);
+    if (selected.kind !== 'artifact') throw new Error('Expected the installed dark face to be selected');
+    const selectedHeader = artifacts.read(selected.id)?.header;
+    if (typeof selectedHeader !== 'string') throw new Error('Expected an installed Theme artifact');
+    expect(ThemeProfileArtifactHeaderSchema.parse(decodePlainArtifactStoredContent(selectedHeader))).toMatchObject({
+        title: 'Moss', themeSource: { contributionId: face.key, provenance: { ref: { kind: 'version', version } } },
+    });
+    await act(async () => { await view()!.onUninstall!(); });
+    await vi.waitFor(() => expect(view()?.installed).toBe(false));
+
+    restricted = true;
+    await act(async () => { await view()!.onInstall(); });
+    expect(view()?.installFailures).toHaveLength(1);
+    expect(artifacts.list()).toHaveLength(0);
+    restricted = false;
+    await act(async () => { await view()!.onRetryFaces(); });
+    await vi.waitFor(() => expect(view()?.installed).toBe(true));
+    expect(ThemeProfileArtifactHeaderSchema.parse(decodePlainArtifactStoredContent(artifacts.list()[0]!.header)).themeSource)
+        .toMatchObject({ provenance: { ref: { kind: 'version', version } } });
+    await act(async () => { await view()!.onUninstall!(); });
+    await vi.waitFor(() => expect(view()?.installed).toBe(false));
+
     await act(async () => { await view()!.onTryFace(face.key); });
     await act(async () => { await view()!.onInstall(); });
     await vi.waitFor(() => expect(view()?.installed).toBe(true));

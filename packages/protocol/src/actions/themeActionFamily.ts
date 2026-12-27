@@ -127,7 +127,7 @@ export const ThemeActionInputSchemas = {
   [THEME_ACTION_IDS.undo]: z.strictObject({ undoHandle: identifier }),
   [THEME_ACTION_IDS.delete]: referenceInput,
   [THEME_ACTION_IDS.storeGet]: z.strictObject({ listing: z.partial(RegistryItemPointerV1Schema, { version: true }) }),
-  [THEME_ACTION_IDS.install]: z.strictObject({ listing: ThemeRegistryItemKeySchema, faceIds: z.optional(z.array(identifier)) }),
+  [THEME_ACTION_IDS.install]: z.strictObject({ listing: z.partial(RegistryItemPointerV1Schema, { version: true }), faceIds: z.optional(z.array(identifier)) }),
   [THEME_ACTION_IDS.uninstall]: z.strictObject({ listing: ThemeRegistryItemKeySchema }),
   [THEME_ACTION_IDS.import]: z.strictObject({ file }),
   [THEME_ACTION_IDS.export]: referenceInput,
