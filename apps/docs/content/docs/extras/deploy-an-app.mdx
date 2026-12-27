@@ -830,8 +830,9 @@ on your own Machine. It isn't offered for other databases, or for data that is
 backed up as a volume.
 
 To repeat a drill on a schedule, open the **Restore Drill** starter in the
-Workflow library and select the exact snapshot, an existing isolated Environment, and a read-only query for checking
-the recovered data. Save and schedule the Workflow when those choices are in
+Workflow library and select the exact snapshot, a PostgreSQL database in an
+existing isolated Environment, and a read-only query for checking the recovered
+data. Save and schedule the Workflow when those choices are in
 place. If the restore or the query fails, the drill ends as failed and says why.
 Either way it stops the isolated Environment's services after the run and keeps
 the Environment for the next drill.

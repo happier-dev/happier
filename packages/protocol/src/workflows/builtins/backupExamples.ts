@@ -69,7 +69,7 @@ export function createRestoreDrillWorkflowV1(): WorkflowDefinitionV1 {
       { name: 'drillTarget', valueType: 'json', required: true,
         description: 'The existing isolated destination and its current serving deployment. Keep this Environment and its sealed grants between runs.' },
       { name: 'restoreDestination', valueType: 'json', required: true,
-        description: 'The database or volume inside the isolated drill Environment.' },
+        description: 'The PostgreSQL database inside the isolated drill Environment.' },
       { name: 'verificationLevel', valueType: 'string', required: true },
       { name: 'dataCheck', valueType: 'json', required: true,
         description: 'The selected drill database target and a read-only statement with ordered typed parameters that prove the restored data is usable.' },
