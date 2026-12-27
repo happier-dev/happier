@@ -250,15 +250,22 @@ function buildAvccDescription(sps: Uint8Array, pps: Uint8Array): Uint8Array {
 function buildAccessUnitEnvelope(
     type: MachineLiveStreamAvccChunkTypeV1,
     nalUnits: readonly AndroidScrcpyAnnexBNalUnit[],
+    description?: Uint8Array,
 ): Uint8Array {
     let payloadBytes = 0;
     for (const nalUnit of nalUnits) {
         payloadBytes += 4 + nalUnit.payload.length;
     }
-    const envelope = new Uint8Array(5 + payloadBytes);
-    writeUint32(envelope, 0, payloadBytes + 1);
-    envelope[4] = MACHINE_LIVE_STREAM_AVCC_ENVELOPE_TAGS_V1[type];
-    let offset = 5;
+    const descriptionBytes = description ? 5 + description.length : 0;
+    const envelope = new Uint8Array(descriptionBytes + 5 + payloadBytes);
+    if (description) {
+        writeUint32(envelope, 0, description.length + 1);
+        envelope[4] = MACHINE_LIVE_STREAM_AVCC_ENVELOPE_TAGS_V1.description;
+        envelope.set(description, 5);
+    }
+    writeUint32(envelope, descriptionBytes, payloadBytes + 1);
+    envelope[descriptionBytes + 4] = MACHINE_LIVE_STREAM_AVCC_ENVELOPE_TAGS_V1[type];
+    let offset = descriptionBytes + 5;
     for (const nalUnit of nalUnits) {
         writeUint32(envelope, offset, nalUnit.payload.length);
         envelope.set(nalUnit.payload, offset + 4);
@@ -387,19 +394,19 @@ export function createAndroidScrcpyAvccConverter(input: Readonly<{
                 sawKeyframe: accessUnitKeyframe,
             };
         }
-        if (descriptionDirty) {
+        if (descriptionDirty && !accessUnitKeyframe) {
             chunks.push({
                 type: 'description',
                 payload: buildEnvelope('description', buildAvccDescription(sps, pps)),
                 keyframe: true,
             });
-            descriptionDirty = false;
         }
+        descriptionDirty = false;
 
         const type = accessUnitKeyframe ? 'keyframe' : 'delta';
         chunks.push({
             type,
-            payload: buildAccessUnitEnvelope(type, videoNalUnits),
+            payload: buildAccessUnitEnvelope(type, videoNalUnits, accessUnitKeyframe ? buildAvccDescription(sps, pps) : undefined),
             keyframe: accessUnitKeyframe,
         });
         return { sawKeyframe: accessUnitKeyframe };

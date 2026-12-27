@@ -10,6 +10,7 @@ import { expect, it, vi } from 'vitest';
 import { createActionExecutor, createPlainSessionOwnerMetadataEnvelopeV1, FeaturesResponseSchema,
     type ActionId, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
 import { BROWSER_RECORDING_ACTION_IDS_V1 as RECORDING } from '@happier-dev/protocol/actions/recordingActionIds';
+import { demuxMachineLiveStreamAvccPayload } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -67,7 +68,8 @@ it.for([
     const encoded = ffmpeg && (await run(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=32x32:r=12',
         '-frames:v', '8', '-c:v', 'libx264', '-tune', 'zerolatency', '-f', 'h264', 'pipe:1'], { encoding: 'buffer' })).stdout;
     const chunks = encoded ? createAndroidScrcpyAvccConverter({ maxBufferedBytes: encoded.length }).push(encoded).chunks : [];
-    if (simulator) expect(chunks.map(chunk => chunk.type)).toEqual(expect.arrayContaining(['description', 'keyframe', 'delta']));
+    if (simulator) expect(chunks.flatMap(frame => demuxMachineLiveStreamAvccPayload(frame.payload).chunks.map(chunk => chunk.type)))
+        .toEqual(expect.arrayContaining(['description', 'keyframe', 'delta']));
     const root = await mkdtemp(join(tmpdir(), 'recording-grantee-'));
     environment.home = root;
     const sessionId = `${account}-recording-session`;

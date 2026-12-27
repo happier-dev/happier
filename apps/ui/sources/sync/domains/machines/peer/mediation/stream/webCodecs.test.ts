@@ -17,6 +17,26 @@ describe('browser WebCodecs stream adapter', () => {
         adapter.close();
         await expect(adapter.decode(chunk)).rejects.toThrow('webcodecs_decoder_not_configured');
     });
+    it('keeps the active decoder for identical descriptions and replaces it when the description changes', async () => {
+        const configure = vi.fn();
+        const close = vi.fn();
+        class VideoDecoder {
+            configure = configure;
+            close = close;
+        }
+        class EncodedVideoChunk {}
+        const adapter = createBrowserLiveStreamWebCodecsAdapter({ scope: { VideoDecoder, EncodedVideoChunk } });
+        const description = new Uint8Array([1, 0x64, 0, 0x28]);
+        await adapter.configure({ description });
+        await adapter.configure({ description: description.slice() });
+        expect(configure).toHaveBeenCalledTimes(1);
+        expect(close).not.toHaveBeenCalled();
+
+        await adapter.configure({ description: new Uint8Array([1, 0x64, 0, 0x2a]) });
+        expect(configure).toHaveBeenCalledTimes(2);
+        expect(close).toHaveBeenCalledTimes(1);
+    });
+
     it('resolves decode only after an output frame is delivered', async () => {
         let output: ((frame: { close?: () => void }) => void) | null = null;
         const getOutput = (): (frame: { close?: () => void }) => void => {

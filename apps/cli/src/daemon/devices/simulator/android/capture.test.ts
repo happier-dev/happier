@@ -157,14 +157,7 @@ describe('Android scrcpy raw-stream capture bridge', () => {
                 sequence: 1,
                 payloadKind: 'image_keyframe',
                 codecId: 'h264.avcc',
-                payloadSizeBytes: 23,
-            }),
-            expect.objectContaining({
-                streamId: 'stream_android',
-                sequence: 2,
-                payloadKind: 'image_keyframe',
-                codecId: 'h264.avcc',
-                payloadSizeBytes: 12,
+                payloadSizeBytes: 35,
             }),
         ]);
     });
@@ -481,8 +474,7 @@ describe('Android scrcpy raw-stream capture bridge', () => {
 
         expect(result).toMatchObject({ ok: true });
         expect(ensureServer).toHaveBeenCalledWith({ serial: 'emulator-5554' });
-        expect(offeredFrames).toHaveLength(2);
-        expect(offeredFrames.map((frame) => frame.codecId)).toEqual(['h264.avcc', 'h264.avcc']);
+        expect(offeredFrames.map((frame) => frame.codecId)).toEqual(['h264.avcc']);
         if (result.ok) {
             await result.session.stop();
             await result.session.stop();
@@ -490,7 +482,12 @@ describe('Android scrcpy raw-stream capture bridge', () => {
         expect(stopServer).toHaveBeenCalledTimes(1);
     });
 
-    it('shares an active scrcpy stream with a late recording capture and leaves preview running after Stop', async () => {
+    it.each([
+        { restartCapable: true, closeFirst: 'preview' },
+        { restartCapable: true, closeFirst: 'recording' },
+        { restartCapable: false, closeFirst: 'preview' },
+        { restartCapable: false, closeFirst: 'recording' },
+    ] as const)('shares capture with restart=$restartCapable when $closeFirst stops first', async ({ restartCapable, closeFirst }) => {
         const { createAndroidScrcpyServerCaptureAdapter } = await import('./capture');
         const { demuxMachineLiveStreamAvccPayload } = await import('@happier-dev/protocol/machines/peer/mediation/stream/codecsV1');
         const rawStream = createPushableRawStream([
@@ -517,15 +514,16 @@ describe('Android scrcpy raw-stream capture bridge', () => {
             transportStatus: 'running' as const,
         };
         // The tunnel owner returns the existing socket when capture is requested for this serial.
-        const ensureServer = async (): Promise<AndroidScrcpyServerHandleResult> => ({
+        const ensureServer = vi.fn(async (): Promise<AndroidScrcpyServerHandleResult> => ({
             ok: true,
             handle: { state, readState: () => state, stop: stopServer, rawVideoStream: rawStream.stream },
-        });
+        }));
+        const restartServer = vi.fn(ensureServer.getMockImplementation()!);
         const adapter = createAndroidScrcpyServerCaptureAdapter({
             serial: state.serial,
             sourceId: 'simulator:android:emulator-5554:screen',
             ensureServer,
-            restartServer: ensureServer,
+            ...(restartCapable ? { restartServer } : {}),
         });
         const payloadTypes = (frames: MachineLiveStreamFrameV1[]) => frames.flatMap((frame) =>
             demuxMachineLiveStreamAvccPayload(Buffer.from(frame.payloadBase64, 'base64')).chunks.map((chunk) => chunk.type));
@@ -542,9 +540,17 @@ describe('Android scrcpy raw-stream capture bridge', () => {
         if (!preview.ok) throw new Error(preview.reasonCode);
         try {
             await vi.waitFor(() => expect(payloadTypes(previewFrames)).toEqual(['description', 'keyframe']));
-            const recording = await start('recording', recordingFrames);
+            const pendingRecording = start('recording', recordingFrames);
+            expect(ensureServer).toHaveBeenCalledTimes(1);
+            const recording = await pendingRecording;
             if (!recording.ok) throw new Error(recording.reasonCode);
             try {
+                if (restartCapable) {
+                    expect(recording.session.applyControl?.({ v: 1, streamId: 'recording', kind: 'keyframe_required',
+                        reasonCode: 'startup_keyframe_required' })).toEqual({ ok: true });
+                    await Promise.resolve();
+                    expect(restartServer).not.toHaveBeenCalled();
+                }
                 rawStream.push(bytes(
                     ...startCode(), 0x65, 0x80, 0x85,
                     ...startCode(), 0x41, 0x80, 0x9c,
@@ -553,22 +559,86 @@ describe('Android scrcpy raw-stream capture bridge', () => {
                 ));
                 await vi.waitFor(() => {
                     expect(payloadTypes(recordingFrames)).toEqual(['description', 'keyframe', 'delta']);
-                    expect(recordingFrames[1]?.payloadBase64).toBe(previewFrames.findLast((frame) =>
+                    expect(recordingFrames[0]?.payloadBase64).toBe(previewFrames.findLast((frame) =>
                         frame.payloadKind === 'image_keyframe')?.payloadBase64);
                 });
+                const first = closeFirst === 'preview' ? preview : recording;
+                const survivingFrames = closeFirst === 'preview' ? recordingFrames : previewFrames;
+                await first.session.stop();
+                expect(stopServer).not.toHaveBeenCalled();
+                const before = survivingFrames.length;
+                rawStream.push(bytes(...startCode(), 0x41, 0x80, 0x9f, ...startCode(), 0x41, 0x80, 0xa0));
+                await vi.waitFor(() => expect(survivingFrames.length).toBeGreaterThan(before));
             } finally {
                 await recording.session.stop();
             }
-
-            expect(stopServer).not.toHaveBeenCalled();
-            const before = previewFrames.length;
-            rawStream.push(bytes(...startCode(), 0x41, 0x80, 0x9f, ...startCode(), 0x41, 0x80, 0xa0));
-            await vi.waitFor(() => expect(previewFrames.length).toBeGreaterThan(before));
         } finally {
             await preview.session.stop();
             rawStream.close();
         }
         expect(stopServer).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['relay', 'pump'] as const)('uses %s pressure to lower the Android capture bitrate without treating startup as pressure', async (pressure) => {
+        const { createAndroidScrcpyServerCaptureAdapter } = await import('./capture');
+        const { DEFAULT_SIMULATOR_BITRATE_ADAPTATION_BOUNDS } = await import('../adaptation');
+        const bitrate = DEFAULT_SIMULATOR_BITRATE_ADAPTATION_BOUNDS.initialBitrateBps;
+        const state = {
+            serial: 'emulator-5554',
+            artifact: { path: '/tmp/scrcpy-server.jar', version: '3.2',
+                digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+            remotePath: '/data/local/tmp/happier/scrcpy-server.jar',
+            transportStatus: 'running' as const,
+        };
+        let raw: ReturnType<typeof createPushableRawStream>;
+        const launch = (): AndroidScrcpyServerHandleResult => {
+            const stream = createPushableRawStream([bytes(
+                ...startCode(), 0x67, 0x64, 0x00, 0x1f,
+                ...startCode(), 0x68, 0xeb, 0xec,
+                ...startCode(), 0x65, 0x80, 0x84,
+                ...startCode(), 0x41, 0x80, 0x9a,
+                ...startCode(), 0x41, 0x80, 0x9b,
+            )]);
+            raw = stream;
+            return { ok: true, handle: { state, readState: () => state, rawVideoStream: stream.stream, stop: async () => {
+                stream.close();
+                return { status: 'stopped', diagnostics: [] };
+            } } };
+        };
+        const restartServer = vi.fn((_options: { encoder?: { videoBitRateBps?: number } }) => launch());
+        const adapter = createAndroidScrcpyServerCaptureAdapter({
+            serial: state.serial, sourceId: 'android-screen', ensureServer: launch, restartServer,
+            initialEncoder: { videoBitRateBps: bitrate }, adaptiveBitrate: true,
+        });
+        let rejectNext = false;
+        const offerFrame = vi.fn<MachineLiveStreamCaptureStartInput['offerFrame']>(() => {
+            if (!rejectNext) return { ok: true };
+            rejectNext = false;
+            return { ok: false, reasonCode: 'backpressure_window_exhausted' };
+        });
+        const result = await adapter.start(startInput({ offerFrame }));
+        if (!result.ok) throw new Error(result.reasonCode);
+        const recover = (reasonCode: string) => result.session.applyControl?.({
+            v: 1, streamId: 'stream_android', kind: 'keyframe_required', reasonCode,
+        });
+        try {
+            expect(recover('startup_keyframe_required')).toEqual({ ok: true });
+            await vi.waitFor(() => expect(restartServer).toHaveBeenCalledWith(
+                expect.objectContaining({ encoder: expect.objectContaining({ videoBitRateBps: bitrate }) })));
+            const initialRestarts = restartServer.mock.calls.length;
+            for (let index = 0; index < 2; index++) {
+                if (pressure === 'relay') {
+                    expect(recover('relay_window_pressure')).toEqual({ ok: true });
+                } else {
+                    rejectNext = true;
+                    raw!.push(bytes(...startCode(), 0x41, 0x80, 0x9c, ...startCode(), 0x41, 0x80, 0x9d));
+                }
+                await vi.waitFor(() => expect(restartServer).toHaveBeenCalledTimes(initialRestarts + index + 1));
+                expect(restartServer.mock.lastCall?.[0].encoder?.videoBitRateBps).toBeLessThan(bitrate);
+            }
+        } finally {
+            await result.session.stop();
+        }
     });
 
     it('fails closed when scrcpy starts without exposing a raw video stream', async () => {
