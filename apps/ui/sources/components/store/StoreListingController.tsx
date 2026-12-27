@@ -64,8 +64,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { Modal } from '@/modal';
-import { StoreThemeListingController } from './StoreThemeListingController';
-import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
+import { StoreThemeListingController, type StoreRegistryThemeListingState } from './StoreThemeListingController';
 
 type RegistryListingState = Readonly<{
     config: CapabilityListingConfig<RegistryItemV1>;
@@ -215,7 +214,7 @@ function StoreBrowserExtensionListing({ reference, children }: Readonly<{
 }
 
 export type StoreListingState =
-    | Readonly<{ kind: 'theme'; view: StoreThemeListingViewProps }>
+    | StoreRegistryThemeListingState
     | (Readonly<{ kind: 'mcpServer' }> & StoreMcpListingState)
     | (Readonly<{ kind: 'skill' }> & StoreSkillListingState)
     | (Readonly<{ kind: 'agent' }> & StoreAgentListingState)
@@ -462,7 +461,7 @@ export function StoreThemeKindListing({ reference, children }: StoreKindListingP
         {view => <StoreThemeListing {...view} />}
     </StorePluginThemeListingController>;
     return reference.type === 'registryItem'
-        ? <StoreThemeListingController listing={reference}>{view => children({ kind: 'theme', view })}</StoreThemeListingController>
+        ? <StoreThemeListingController listing={reference}>{children}</StoreThemeListingController>
         : children({ kind: 'unavailable' });
 }
 

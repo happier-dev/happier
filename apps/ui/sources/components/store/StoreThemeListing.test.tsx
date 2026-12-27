@@ -10,6 +10,9 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { ThemeProfileArtifactHeaderSchema } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { ThemeReferenceSchema } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
+import { communityIndexCatalogUrlV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { communityIndexVersionUrlV1 } from '@happier-dev/protocol/registries/communityIndexReadV1';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { RegistryThemeListingV1 } from '@happier-dev/protocol/registries/registryThemeV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -559,4 +562,68 @@ it('retries acquisition, checks installed versions, updates latest through retry
     await act(async () => { await view()!.onUninstall!(); });
     await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
     expect(ThemeProfileArtifactHeaderSchema.parse(decodePlainArtifactStoredContent(artifacts.list()[0]!.header)).themeSource.kind).toBe('yours');
+});
+
+it("shows the moderator's restriction when reopening a pinned Home Store theme and keeps the installed copy", async () => {
+    const { createThemeProfileDraft } = await import('@/theme/profiles/createThemeProfileDraft');
+    const { parseThemeProfileDocument } = await import('@happier-dev/protocol/account/settings/themeProfiles');
+    const catalogUrl = communityIndexCatalogUrlV1('https://artifact-demand.example.test');
+    const sourceId = deriveMarketplaceSourceId(catalogUrl);
+    const itemId = 'moss';
+    const version = '1.0.0';
+    const exactUrl = communityIndexVersionUrlV1(catalogUrl, itemId, version);
+    const reason = 'Under review by this Home’s moderators.';
+    const summary = { kind: 'theme', itemId, sourceId, title: 'Moss', version };
+    const face = { key: 'dark', label: 'Dark', mode: 'dark' as const };
+    const theme = parseThemeProfileDocument(createThemeProfileDraft({ id: itemId, name: 'Moss', now: '2026-11-16' }));
+    if (!theme.ok) throw new Error('Expected a valid fixture theme');
+    const catalog = createPromptLibraryCatalogBoundary();
+    const features = createRootLayoutFeaturesResponse({ features: { communityIndex: { enabled: true } } });
+    let restricted = false;
+    const exactStatuses: number[] = [];
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(features);
+        if (url.href === catalogUrl) return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary }] });
+        if (url.href === exactUrl) {
+            exactStatuses.push(restricted ? 403 : 200);
+            return restricted ? Response.json({ status: 'restricted', reason }, { status: 403 })
+                : Response.json({ summary, fetchedAt: 1, payload: { kind: 'theme', state: 'ready', version,
+                    ref: { kind: 'version', version }, listing: { includes: [face] }, themes: [{ ...face, document: theme.document }] } });
+        }
+        return catalog.handle(`${url.pathname}${url.search}`, init);
+    } });
+    fixture.inventory = [];
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => fixture.accountId, encryptionMode: 'plain' });
+    fixture.artifactStore = artifacts;
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+
+    const browse = await renderHook(() => useRegistryItems({ kind: 'theme', sourceIds: [sourceId] }));
+    await vi.waitFor(() => expect(browse.getCurrent().items).toHaveLength(1));
+    const card = projectStoreThemeCard(browse.getCurrent().items[0]!, 'This Home');
+    if (!card.listing) throw new Error('Expected a pinned reference from the Home Store');
+    const { sourceId: listedSource, itemId: listedItem, version: listedVersion } = card.listing;
+    const reference = { type: 'registryItem', kind: 'theme', sourceId: listedSource, itemId: listedItem, version: listedVersion } as const;
+    expect(reference).toMatchObject({ sourceId, itemId, version });
+    await getThemeRegistryLifecycle().acquirePreview({ sourceId, itemId, version }, { expectedScope: storage.getState().settingsScope });
+    expect(exactStatuses).toEqual([200]);
+
+    const listing = <StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />;
+    const screen = await renderScreen(listing);
+    const view = () => screen.findAllByType<typeof StoreThemeListing>(StoreThemeListing)[0]?.props;
+    await vi.waitFor(() => expect(view()?.facesState).toBe('ready'));
+    await act(async () => { await view()!.onTryFace(face.key); });
+    await act(async () => { await view()!.onInstall(); });
+    await vi.waitFor(() => expect(view()?.installed).toBe(true));
+    const kept = artifacts.list();
+    expect(kept).toHaveLength(1);
+
+    await screen.update(<></>);
+    restricted = true;
+    const readsBeforeReopen = exactStatuses.length;
+    await screen.update(listing);
+    await vi.waitFor(() => expect(exactStatuses.slice(readsBeforeReopen), `Reopened faces: ${view()?.facesState}`).toEqual([403]));
+    await vi.waitFor(() => expect(screen.findByTestId('store.listing.restricted')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(reason);
+    expect(view()).toBeUndefined();
+    expect(artifacts.list()).toEqual(kept);
 });

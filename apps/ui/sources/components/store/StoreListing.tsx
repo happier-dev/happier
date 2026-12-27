@@ -406,8 +406,14 @@ function ListingContent(
   const catalogFailure = (failures: CapabilityAddModalConfig<unknown>['catalog']['sourceFailures']) =>
     failures?.length ? <RegistrySourcesUnavailable testID="store.listing.failed" size={size === 'line' ? 'line' : 'page'}
       failures={failures.map(failure => ({ key: failure.sourceId, message: failure.message, onRetry: failure.onRetry }))} /> : removed;
+  const restricted = (reason: string | undefined) => (
+    <ListingState kind="unavailable" size={size}
+      testID="store.listing.restricted" title={t('capabilities.store.community.listing.restrictedTitle')}
+      body={reason || t('capabilities.store.community.listing.restrictedFallback')} />
+  );
   switch (state.kind) {
     case 'theme': return <StoreThemeListing {...state.view} />;
+    case 'restricted': return restricted(state.status.reason);
     case 'starter':
     case 'designTemplate':
     case 'designSystem':
@@ -427,10 +433,7 @@ function ListingContent(
       if (state.item) return <CapabilityListingDetail config={state.config} item={state.item}
         onClose={props.onClose} pushed={props.pushed} />;
       if (state.resolving) return loading;
-      // The Store's moderators restricted this listing: a decision, not a failure, so it names the reason and offers no retry.
-      if (state.status?.state === 'restricted') return <ListingState kind="unavailable" size={size}
-        testID="store.listing.restricted" title={t('capabilities.store.community.listing.restrictedTitle')}
-        body={state.status.reason || t('capabilities.store.community.listing.restrictedFallback')} />;
+      if (state.status?.state === 'restricted') return restricted(state.status.reason);
       return state.error ? <ListingState kind="error" size={size} testID="store.listing.failed"
         title={t('capabilities.store.listing.failed')} body={state.error} diagnosticCode={state.status?.state}
         action={{ label: t('capabilities.store.retry'), onPress: state.refresh }} /> : removed;

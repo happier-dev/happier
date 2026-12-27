@@ -158,7 +158,7 @@ it('acquires only measured near-viewport packages and reuses them across scroll-
     expect(rows.getCurrent().rows.some(row => row.card.listing?.itemId === 'icons')).toBe(false);
     expect(rows.getCurrent().rows).toHaveLength(59);
     const listing = await renderScreen(<StoreThemeListingController listing={cards[0]!.listing}>
-        {view => <StoreThemeListing {...view} />}
+        {state => state.kind === 'theme' ? <StoreThemeListing {...state.view} /> : null}
     </StoreThemeListingController>);
     await vi.waitFor(() => expect(listing.findAllByType(StoreThemeListing)[0]?.props.facesState).toBe('ready'));
     expect(listing.findAllByType(StoreThemeListing)[0]?.props.faces).toHaveLength(1);

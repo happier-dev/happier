@@ -3,7 +3,7 @@ import { createActionExecuteFailureError, readActionErrorCodeV1 } from '@happier
 import type { RegistryItemPointerV1 } from '@happier-dev/protocol/registries/registryContentRefV1';
 import { createThemeProfileLibrary, createThemeProfileSourceAdapter, type ThemeProfileLibraryContext } from '@/theme/profiles/themeProfileLibrary';
 import { projectThemeMiniature } from '@/theme/profiles/themeProfilePresentation';
-import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { isCommunityIndexCatalogUrlV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 import type { RegistryThemeAcquisitionV1 } from '@happier-dev/protocol/registries/registryThemeV1';
 import type { ThemeTryOnSnapshot } from '@/theme/profiles/themeTryOn';
 import type { ThemeInstallFaceOutcome, ThemeInstallResult, ThemeRegistryItemKey } from '@happier-dev/protocol/actions/themeActionFamily';
@@ -80,18 +80,26 @@ export function createThemeRegistryLifecycle(deps: Readonly<{
         previewAcquisitions.set(key, pending);
         return pending.promise;
     };
-    const acquireForPreview = (listing: ThemeRegistryItemKey & Partial<Pick<RegistryItemPointerV1, 'version'>>, options: ThemeRegistryOperationOptions) => {
-        // Community availability can change even when the version is pinned.
-        if (listing.version === undefined || listing.sourceId === HAPPIER_COMMUNITY_SOURCE_ID) return acquire(listing, options);
-        if (options.expectedScope) {
-            const key = serverAccountScopedResourceKey(options.expectedScope, listing.sourceId, listing.itemId, listing.version);
-            // Opening a listing or explicitly trying again may recover a failure; scrolling cards never retries it.
-            if (previewAcquisitions.get(key)?.failed) previewAcquisitions.delete(key);
+    const acquireForPreview = async (listing: ThemeRegistryItemKey & Partial<Pick<RegistryItemPointerV1, 'version'>>, options: ThemeRegistryOperationOptions) => {
+        if (listing.version === undefined || !options.expectedScope) return acquire(listing, options);
+        const pinned = { ...listing, version: listing.version };
+        const key = previewKey(pinned, options.expectedScope);
+        const retained = previewAcquisitions.get(key);
+        if (retained?.failed) {
+            // Opening or explicitly retrying may recover a failed card acquisition.
+            previewAcquisitions.delete(key);
+        } else if (retained) {
+            const preview = await retained.promise;
+            const { format, sourceUrl } = preview.provenance;
+            // A Community Index can withdraw an exact version even when its gallery preview is cached.
+            return format === 'happier-catalog' && sourceUrl && isCommunityIndexCatalogUrlV1(sourceUrl)
+                ? acquire(listing, options)
+                : preview;
         }
-        return acquirePreview({ ...listing, version: listing.version }, options);
+        return acquirePreview(pinned, options);
     };
     const get = async (listing: ThemeRegistryItemKey & Partial<Pick<RegistryItemPointerV1, 'version'>>, options: ThemeRegistryOperationOptions) => {
-        if (listing.sourceId === HAPPIER_COMMUNITY_SOURCE_ID) releaseOpened(listing, options);
+        releaseOpened(listing, options);
         const acquired = await acquireForPreview(listing, options);
         if (!options.signal?.aborted) opened = { acquired, expectedScope: options.expectedScope };
         return acquired;

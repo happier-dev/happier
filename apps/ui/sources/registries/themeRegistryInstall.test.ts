@@ -8,7 +8,7 @@ import * as themeColors from '@/theme/profiles/deriveThemeColors';
 import { clearEffectiveThemeCache, resolveThemeProfileWithPaint } from '@/theme/profiles/resolveThemeProfile';
 import { createThemeRegistryLifecycle } from './themeRegistryInstall';
 import { createThemeActionExecute } from '@/sync/ops/actions/themeActionDeps';
-import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { HAPPIER_COMMUNITY_SOURCE_ID, createHappierCommunitySourceV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 
 function document(id: string, css?: string) {
@@ -19,7 +19,7 @@ function document(id: string, css?: string) {
     return result.document;
 }
 
-function setup(acquisitionGate?: Promise<void>) {
+function setup(acquisitionGate?: Promise<void>, source?: Pick<RegistryRemoteProvenanceV1, 'format' | 'sourceUrl'>) {
     // Persistence and selected registry acquisition are boundaries; MODEL logic remains real.
     const rows = new Map<string, { document: ReturnType<typeof document>; revision: number; headerVersion: number }>();
     const selection = { light: null as ThemeReference | null, dark: null as ThemeReference | null };
@@ -60,7 +60,7 @@ function setup(acquisitionGate?: Promise<void>) {
         item: { summary: { kind: 'theme', ...listing, title: 'Paper', version: '1.0.0' }, fetchedAt: 0,
             payload: { kind: 'theme', state: 'ready', version: '1.0.0', ref, themes,
                 listing: { includes: themes.map(({ key, label, mode }) => ({ key, label, mode })), license: 'LicenseRef-Custom' } } },
-        provenance: { ...listing, format: 'git', sourceUrl: 'https://themes.example.test/catalog', ref, importedAt: 0 },
+        provenance: { ...listing, ...(source ?? { format: 'git', sourceUrl: 'https://themes.example.test/catalog' }), ref, importedAt: 0 },
     };
     const reverted: typeof listing[] = [];
     let upstream = acquired;
@@ -92,7 +92,8 @@ function setup(acquisitionGate?: Promise<void>) {
 
 describe('Store theme lifecycle through the MODEL library', () => {
     it('rechecks a pinned Community theme when reopened after restriction', async () => {
-        const state = setup();
+        const community = createHappierCommunitySourceV1('https://community.example.test');
+        const state = setup(undefined, { format: community.format, sourceUrl: community.url });
         const listing = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: 'paper', version: '1.0.0' };
         const other = { ...listing, itemId: 'canvas' };
         await state.lifecycle.acquirePreview(listing, state.options);
