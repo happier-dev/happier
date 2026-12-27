@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
@@ -20,7 +20,8 @@ import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/execut
 import { logger } from '@/ui/logger';
 import { createFilesystemEffectChannel, createFilesystemEffectTransferAdapter, initializeFilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
 import { runFilesystemEffectInternal } from '@/rpc/handlers/fileSystem/filesystemEffectInternal';
-import { buildDirectPeerTransferEndpointPath } from './directPeerTransport';
+import { buildDirectPeerTransferEndpointPath, startDirectPeerTransferServer } from './directPeerTransport';
+import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
 import { resolveInMemoryTransferMaxBytes } from './inMemoryTransferSizeLimit';
 
 
@@ -53,6 +54,85 @@ vi.mock('node:child_process', async importOriginal => {
 });
 
 describe('headless prepared filesystem client', () => {
+  it.each([
+    ['upload', 'recovery'], ['copy', 'recovery'],
+    ['upload', 'generic'], ['copy', 'generic'],
+    ['upload', 'malformed'], ['copy', 'malformed'],
+  ] as const)('handles a finalize HTTP 500 during %s with a %s body', async (operation, mode) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-prepared-finalize-'));
+    const bytes = Buffer.from([0, 255, 42]);
+    const stagedPaths = new Set<string>();
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'],
+      startServer: input => startDirectPeerTransferServer({ ...input, finalizeFileOperations: ({ tempPath, destPath }) => ({
+        copyFile, rename,
+        rm: async (path, options) => {
+          if (path === tempPath || path === destPath) {
+            stagedPaths.add(tempPath);
+            throw Object.assign(new Error('Simulated filesystem cleanup failure'), { code: 'EPERM' });
+          }
+          await rm(path, options);
+        },
+      }) }),
+    });
+    const owner = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: directory,
+      accessPolicy: { kind: 'restrictedRoots', roots: [directory] } });
+    const store = createActionOperationStore();
+    let sequence = 0;
+    const runner = createActionOperationRunner({ store, generateOperationId: () => `finalize-${++sequence}`,
+      resolveAction: actionId => ({ actionId, title: 'File transfer', operation: { version: 1, visibility: 'activity',
+        progress: 'reported', presentation: { onStart: 'activity' } } }) });
+    const client = createPreparedFilesystemTransferClient({
+      openMachineTunnel: async ({ targetMachineId }) => {
+        const admission = { homeId: 'home', accountId: 'account', grantId: `${targetMachineId}-finalize` };
+        const proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(
+          admission.grantId, new AbortController().signal, admission));
+        return { ...proxy, finiteAdmission: admission };
+      },
+      executeAction: async (actionId, input, context) => {
+        if (actionId === 'action.operations.get') throw new Error('Rejected finalize must return before polling');
+        const machineId = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : '';
+        return await runner.observe({ actionId, scope: { accountId: 'account', machineId },
+          execute: async ({ operationAcceptance, signal }) => projectPreparedFilesystemActionResult(await owner({ actionId, input,
+            context: { ...context, runtimeAccountId: 'account', operationAcceptance, signal } })) });
+      },
+    });
+    const nativeFetch = globalThis.fetch;
+    const aborts: string[] = [];
+    const recoveries: Array<{ error: string }> = [];
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+      const url = new URL(String(args[0]));
+      if (url.pathname.endsWith('/abort')) aborts.push(url.pathname);
+      const response = await nativeFetch(...args);
+      if (!url.pathname.endsWith('/finalize') || response.status !== 500) return response;
+      recoveries.push(await response.clone().json());
+      if (mode === 'recovery') return response;
+      await response.body?.cancel();
+      return Response.json(mode === 'generic' ? { error: 'Server error' }
+        : { ...recoveries.at(-1), keepSession: false }, { status: 500 });
+    });
+    try {
+      await mkdir(join(directory, 'source'));
+      const sourcePath = join(directory, 'source', 'payload');
+      await writeFile(sourcePath, bytes);
+      const result = operation === 'upload'
+        ? await client.upload({ targetMachineId: 'destination', rootPath: directory, path: 'received', sourcePath, overwrite: false })
+        : await client.copy({ source: { serverId: 'home', machineId: 'source', rootPath: directory, path: 'source' },
+          destination: { serverId: 'home', machineId: 'destination', rootPath: directory, path: 'received' },
+          overwrite: false, recursive: true });
+      expect(recoveries.length).toBeGreaterThan(0);
+      expect(recoveries[0]).toMatchObject({ success: false, errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE, keepSession: true });
+      expect(aborts).toEqual([]);
+      expect(result).toMatchObject(mode === 'recovery'
+        ? { success: false, status: 'unknown', errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE, error: recoveries[0]?.error }
+        : { success: false, status: 'unknown', errorCode: 'indeterminate' });
+      for (const path of stagedPaths) await expect(stat(path)).resolves.toBeDefined();
+    } finally {
+      fetchBoundary.mockRestore();
+      await lifecycle.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['upload', 'download', 'copy'] as const)('retains a native tunnel cause for %s', async direction => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-transfer-tunnel-cause-'));
     const sourcePath = join(rootPath, 'source.bin');

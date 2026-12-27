@@ -4,7 +4,7 @@ import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cl
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
-import { createFiniteUploadSender } from '@happier-dev/transfers/node';
+import { createFiniteUploadSender, TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
 import { bindPreparedUploadEnvelope, bindTransferEnvelope, selectTransferEnvelopeFormat, uploadInChunks, type FiniteCarrierAdmission, type TransferEnvelope } from '@happier-dev/transfers';
 import {
   FilesystemUploadOutputSchema, FilesystemDownloadOutputSchema, FilesystemCopyOutputSchema,
@@ -18,7 +18,7 @@ import { MACHINE_CARRIER_UNAVAILABLE_CODE, MachineCarrierError, machineCarrierUn
 import { logger } from '@/ui/logger';
 import type { FiniteTransferMachineTunnel } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { requestDirectPeerTransferToFile } from './directPeerTransport';
-import { encodeDirectPeerTransferPathKey } from './directPeerTransport/protocol';
+import { DirectTransferImportFinalizeRecoveryFailureResponseSchema, encodeDirectPeerTransferPathKey } from './directPeerTransport/protocol';
 import { createFileTransferPayloadSource, resolveTransferPayloadManifestHash } from './transferPayloadSource';
 import { readJsonResponseWithBodyLimit } from './directPeerTransport/requestTransfer';
 import { resolveDirectPeerTransferOpenBodyMaxBytes } from './transferRuntimeConfig';
@@ -352,7 +352,6 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       let firstUploadError: unknown;
       let hasUploadError = false;
       let firstUploadFailure: Extract<Awaited<ReturnType<typeof uploadPreparedFile>>, { success: false }> | undefined;
-      let anyIndeterminate = false;
       const uploadWorkers = Math.min(ENTRY_TREE_PAYLOAD_CONCURRENCY, preparedUploads.length);
       await Promise.all(Array.from({ length: uploadWorkers }, async () => {
         while (!hasUploadError && !firstUploadFailure) {
@@ -365,8 +364,9 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
               envelope: item.envelope,
               abort: async () => await postJson(appendEndpoint(item.endpoint, 'abort')) });
             if (!uploaded.success) {
-              if (uploaded.errorCode === 'indeterminate') anyIndeterminate = true;
-              if (!firstUploadFailure) {
+              const recoveryRequired = uploaded.errorCode === TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE;
+              if (recoveryRequired || uploaded.errorCode === 'indeterminate') retainImports = true;
+              if (recoveryRequired || !firstUploadFailure) {
                 firstUploadFailure = uploaded;
                 uploadAbort.abort();
               }
@@ -384,8 +384,9 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           }
         }
       }));
-      if (anyIndeterminate) retainImports = true;
-      if (hasUploadError) throw firstUploadError;
+      if (hasUploadError && firstUploadFailure?.errorCode !== TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE) {
+        throw firstUploadError;
+      }
       if (firstUploadFailure) {
         return carryActionFailureDiagnostic({
           success: false,
@@ -477,12 +478,14 @@ async function postJson(url: string, body?: unknown, signal?: AbortSignal, metho
     ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...(signal ? { signal } : {}) });
   const preCommitRefusal = acceptFinalizeRefusal && (response.status === 400 || response.status === 404 || response.status === 409);
-  if (!response.ok && !preCommitRefusal) throw new Error(`Prepared transfer HTTP request failed (${response.status})`);
+  const recoveryRefusal = acceptFinalizeRefusal && response.status === 500;
+  if (!response.ok && !preCommitRefusal && !recoveryRefusal) throw new Error(`Prepared transfer HTTP request failed (${response.status})`);
   const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
   if (contentType !== 'application/json') throw new Error('Prepared transfer response is not JSON');
   const decoded = await readJsonResponseWithBodyLimit({ response, maxBodyBytes: resolveDirectPeerTransferOpenBodyMaxBytes(),
     onInvalidJson: () => new Error('Prepared transfer response is invalid JSON'),
     onOverLimit: () => new Error('Prepared transfer response exceeds the canonical metadata budget') });
+  if (recoveryRefusal) return DirectTransferImportFinalizeRecoveryFailureResponseSchema.parse(decoded);
   if (preCommitRefusal) {
     const failure = FinalizeSchema.parse(decoded);
     if (failure.success) throw new Error('Prepared transfer refusal returned a successful result');

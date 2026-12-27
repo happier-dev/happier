@@ -42,6 +42,7 @@ import { clampTransferChunkBytes } from '@happier-dev/transfers/node';
 import {
   DirectPeerTransferFailureSchema,
   DirectPeerTransferResponseSchema,
+  DirectTransferImportFinalizeRecoveryFailureResponseSchema,
   decodeDirectPeerTransferPathKey,
   DIRECT_PEER_AUTH_TOKEN_HARD_MAX_CHARS,
   DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER,
@@ -745,13 +746,6 @@ const DirectTransferImportFinalizeOrdinaryFailureResponseSchema = lazyZodSchema(
     error: z.string(),
     errorCode: z.optional(z.string()),
     keepSession: z.optional(z.boolean()),
-  }));
-
-const DirectTransferImportFinalizeRecoveryFailureResponseSchema = lazyZodSchema(() => z.strictObject({
-    success: z.literal(false),
-    error: z.string(),
-    errorCode: z.literal(TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE),
-    keepSession: z.literal(true),
   }));
 
 const DirectTransferImportFinalizeResponseSchema = lazyZodSchema(() => z.union([z.union([z.strictObject({

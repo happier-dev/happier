@@ -5,6 +5,14 @@ import { createHash } from 'node:crypto';
 import { normalizeDirectPeerTransferEndpointBaseUrl } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH } from '@happier-dev/transfers';
+import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
+
+export const DirectTransferImportFinalizeRecoveryFailureResponseSchema = lazyZodSchema(() => z.strictObject({
+    success: z.literal(false),
+    error: z.string(),
+    errorCode: z.literal(TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE),
+    keepSession: z.literal(true),
+  }));
 
 export const DirectPeerTransferResponseSchema = lazyZodSchema(() => z.strictObject({
     transferId: z.string().check(z.minLength(1)),
