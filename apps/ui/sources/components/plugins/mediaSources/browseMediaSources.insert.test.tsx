@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import {
     PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1,
     type PluginUiBrowseMediaRequestV1,
@@ -11,6 +12,7 @@ import {
 
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createPricingWork } from '../../../../../../packages/plugins/design/src/testkit/pricingWork';
 import type { DesignInsertSources } from '../../../../../../packages/plugins/design/src/ui/editor/DesignInsertPanel';
 
@@ -24,8 +26,21 @@ const { createHostedExpressionHandlers } = await import('@/components/plugins/su
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 
-it('opens cold All stickers with only the first page pack demanded, then pages and searches other installed packs', async () => {
-    const fixture = await createArtifactInventoryDemandHarness();
+it('pages installed stickers on demand and keeps the search when switching to Store to insert a sticker', async () => {
+    const catalog = createPromptLibraryCatalogBoundary();
+    const summary = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: 'moods', kind: 'asset', title: 'Moods', version: '1',
+        assetPackMetadata: { itemType: 'sticker', itemCount: 2 } };
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname === COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1) {
+            return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary }] });
+        }
+        if (url.pathname.endsWith('/listings/moods/versions/1')) {
+            return Response.json({ summary, fetchedAt: 1, payload: { kind: 'asset', version: '1', itemType: 'sticker',
+                rights: { label: 'CC BY' }, credit: { text: 'Ada' },
+                items: ['Happy face', 'Heart'].map((label, index) => ({ id: String(index), label, mediaType: 'image/png', contentBase64: 'Z2lm' })) } });
+        }
+        return catalog.handle(url.pathname, init);
+    } });
     const pack = (id: string, title: string, itemType: 'sticker' | 'emoji', prefix: string, count: number, updatedAt: number) =>
         createPlainArtifactHttpFixture({
             id, isDecrypted: true, title, rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title },
@@ -77,8 +92,9 @@ it('opens cold All stickers with only the first page pack demanded, then pages a
             // The boundary schema is selected by this request's operation.
             return result as PluginUiBrowseMediaResultV1<TRequest['op']>;
         };
+        const placed: unknown[] = [];
         await act(async () => root.render(<DesignInsertPanel placement="dock" category="stickers" onCategory={() => {}}
-            sources={{ browse }} commands={{ shape() {}, media: async () => true }} work={createPricingWork()} onClose={() => {}} />));
+            sources={{ browse }} commands={{ shape() {}, media: async item => { placed.push(item); return true; } }} work={createPricingWork()} onClose={() => {}} />));
         const labels = () => [...host.querySelectorAll<HTMLButtonElement>('.dci-tile')].map(button => button.getAttribute('aria-label'));
         const button = (label: string) => {
             const found = [...host.querySelectorAll<HTMLButtonElement>('button')].find(row => row.textContent === label);
@@ -141,6 +157,13 @@ it('opens cold All stickers with only the first page pack demanded, then pages a
             expect(labels()).toEqual(['face 0']);
         }, { timeout: 30_000 });
         expect(demandedPacks()).toEqual([ships.id, emoji.id, faces.id]);
+        await act(async () => button('Store').click());
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(labels()).toEqual([expect.stringMatching(/Happy face.*Ada/)]);
+        }, { timeout: 30_000 });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dci-tile')!.click());
+        await vi.waitFor(() => expect(placed).toMatchObject([{ label: 'Happy face', credit: { text: 'Ada' }, rights: { label: 'CC BY' } }]));
     } finally {
         await act(async () => root.unmount());
         host.remove();

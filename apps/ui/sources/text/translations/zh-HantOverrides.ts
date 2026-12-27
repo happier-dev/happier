@@ -7660,6 +7660,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         requesterReadmissionRequired: "請從您的裝置重新請求核准，以更新帳戶憑證。",
         dataViewQueryFailed: "資料庫無法執行查詢。請檢查已儲存的查詢及其欄位。",
         heartbeatPluginWebhooksDisabled: "此 Home 已關閉外掛 Webhook。Home 擁有者可以在 Home 設定的「功能」中開啟它們。",
+        unsplashNotConfigured: "此 Home 尚未設定 Unsplash。",
         /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
         envelopeRefusal: {
             authorization: "這台機器無法確認你的 Home 已核准此請求，因此沒有執行任何內容。",

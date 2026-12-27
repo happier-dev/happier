@@ -8329,6 +8329,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         requesterReadmissionRequired: "Torna a demanar l’aprovació des del teu dispositiu per actualitzar les credencials del compte.",
         dataViewQueryFailed: "La base de dades no ha pogut executar la consulta. Revisa la consulta desada i les seves columnes.",
         heartbeatPluginWebhooksDisabled: "Els webhooks dels connectors estan desactivats en aquest Home. Un propietari del Home pot activar-los a la secció Funcions de la configuració del Home.",
+        unsplashNotConfigured: "Unsplash no està configurat en aquest Home.",
         /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
         envelopeRefusal: {
             authorization: "Aquesta màquina no ha pogut confirmar que el teu Home hagi aprovat aquesta sol·licitud, així que no s’ha executat res.",

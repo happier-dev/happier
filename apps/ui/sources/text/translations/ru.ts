@@ -8581,6 +8581,7 @@ export const ru: TranslationStructure = {
     requesterReadmissionRequired: "Запросите одобрение ещё раз со своего устройства, чтобы обновить данные для входа в аккаунт.",
     dataViewQueryFailed: "База данных не смогла выполнить запрос. Проверьте сохранённый запрос и его столбцы.",
     heartbeatPluginWebhooksDisabled: "Вебхуки плагинов отключены на этом Home. Владелец Home может включить их в разделе «Функции» в настройках Home.",
+    unsplashNotConfigured: "На этом Home не настроен Unsplash.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {
         authorization: "Эта машина не смогла подтвердить, что ваш Home одобрил этот запрос, поэтому ничего не запущено.",

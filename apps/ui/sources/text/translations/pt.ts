@@ -8937,6 +8937,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     requesterReadmissionRequired: "Solicite a aprovação novamente no seu dispositivo para atualizar as credenciais da sua conta.",
     dataViewQueryFailed: "A base de dados não conseguiu executar a consulta. Verifica a consulta guardada e as respetivas colunas.",
     heartbeatPluginWebhooksDisabled: "Os webhooks de plugins estão desativados neste Home. Um proprietário do Home pode ativá-los na seção Recursos das configurações do Home.",
+    unsplashNotConfigured: "O Unsplash não está configurado neste Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {
         authorization: "Esta máquina não conseguiu confirmar que seu Home aprovou esta solicitação, então nada foi executado.",

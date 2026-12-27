@@ -8682,6 +8682,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     requesterReadmissionRequired: "Poproś ponownie o zatwierdzenie ze swojego urządzenia, aby odświeżyć dane uwierzytelniające konta.",
     dataViewQueryFailed: "Baza danych nie mogła wykonać zapytania. Sprawdź zapisane zapytanie i jego kolumny.",
     heartbeatPluginWebhooksDisabled: "Webhooki wtyczek są wyłączone w tym Home. Właściciel Home może je włączyć w sekcji Funkcje w ustawieniach Home.",
+    unsplashNotConfigured: "Na tym Home nie skonfigurowano usługi Unsplash.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {
         authorization: "Ta maszyna nie mogła potwierdzić, że Twój Home zatwierdził to żądanie, więc nic nie zostało uruchomione.",

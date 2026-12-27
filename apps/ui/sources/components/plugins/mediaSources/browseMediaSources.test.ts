@@ -15,6 +15,8 @@ import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSour
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginMediaSourceHostContext } from './resolvePluginMediaSources';
@@ -84,6 +86,7 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
         expect(listed).toMatchObject({ sources: expect.arrayContaining([
             expect.objectContaining({ sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo', name: 'Unsplash', delivery: 'linked' }),
             expect.objectContaining({ kind: 'sticker', delivery: 'copied', offline: true }),
+            expect.objectContaining({ sourceId: 'happier.store', kind: 'sticker' }),
         ]) });
         expect(packBodies()).toEqual([]);
         if (listed.kind !== 'sources') throw new Error('Expected the source list');
@@ -120,6 +123,57 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
     }
 }, 120_000);
 
+it('browses Store art before installing anything and places one credited member from its exact pack version', async () => {
+    const catalog = createPromptLibraryCatalogBoundary();
+    const pack = (itemId: string, itemType: 'illustration' | 'sticker', label: string) => ({
+        fetchedAt: 1,
+        summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId, kind: 'asset', title: itemId, version: '2',
+            assetPackMetadata: { itemType, itemCount: 1 } },
+        payload: { kind: 'asset', version: '2', itemType, rights: { label: 'CC BY' }, credit: { text: 'Ada' },
+            items: [{ id: 'one', label, mediaType: 'image/png', contentBase64: 'Z2lm' }] },
+    });
+    const packs = [pack('flora', 'illustration', 'Red tulip'), pack('faces', 'sticker', 'Happy')];
+    const reads: string[] = [];
+    let unavailable = true;
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname === COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1) {
+            if (unavailable) return new Response(null, { status: 502 });
+            return Response.json({ v: 1, kind: 'happier-catalog', items: packs.map(({ summary }) => ({ summary })) });
+        }
+        if (url.pathname.includes('/listings/')) {
+            reads.push(url.pathname);
+            return Response.json(packs.find(row => url.pathname.endsWith('/' + row.summary.itemId + '/versions/2')));
+        }
+        return catalog.handle(url.pathname, init);
+    } });
+    try {
+        const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+        const browse = mountPage(accountLifetime, { accountLifetime, readProjection: () => null });
+        const listed = await browse({ op: 'sources', kinds: ['illustration', 'sticker'] });
+        expect(listed).toMatchObject({ sources: expect.arrayContaining(['illustration', 'sticker'].map(kind =>
+            expect.objectContaining({ sourceId: 'happier.store', kind, delivery: 'copied' }))) });
+        expect(reads).toEqual([]);
+        const art = { sourceId: 'happier.store', kind: 'illustration' as const };
+        const { t } = await import('@/text');
+        expect(await browse({ op: 'search', ...art, query: 'tulip' })).toMatchObject({
+            kind: 'refused', code: 'unreachable', message: expect.stringContaining(t('settingsPlugins.surfaces.storeTitle')),
+        });
+        unavailable = false;
+        const page = await browse({ op: 'search', ...art, query: 'tulip' });
+        expect(page).toMatchObject({ kind: 'results', items: [{ label: 'Red tulip', previewUrl: 'data:image/png;base64,Z2lm' }],
+            collections: [{ title: 'flora', rights: { label: 'CC BY' } }] });
+        if (page.kind !== 'results') throw new Error('Expected Store art');
+        expect(reads).toEqual(['/v1/community-index/listings/flora/versions/2']);
+        const itemRef = page.items[0]!.itemRef;
+        expect(await browse({ op: 'acquire', ...art, itemRef })).toMatchObject({ kind: 'bytes', credit: { text: 'Ada' },
+            rights: { label: 'CC BY' }, contentBase64: 'Z2lm' });
+        expect(await browse({ op: 'acquire', ...art, kind: 'sticker', itemRef })).toMatchObject({ kind: 'refused' });
+        expect(await browse({ op: 'search', ...art, kind: 'sticker', query: '' })).toMatchObject({
+            kind: 'results', items: [{ label: 'Happy' }] });
+        expect(fixture.inventory.some(row => row.kindHint === ASSET_PACK_ARTIFACT_KIND_V1)).toBe(false);
+    } finally { await fixture.dispose(); }
+}, 120_000);
+
 it('honors the Account Action policy before the mounted page searches Home photos', async () => {
     const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {
         [UNSPLASH_MEDIA_ACTION_IDS_V1.search]: { enabled: false },
@@ -153,9 +207,12 @@ it('honors the Account Action policy before the mounted page searches Home photo
     }
 }, 120_000);
 
-it('preserves the keyless Home’s Unsplash refusal with a readable unavailable state', async () => {
+it('explains missing Unsplash setup on search and placement without mislabeling a provider outage', async () => {
+    const { t } = await import('@/text');
+    let outage = false;
     const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async url => {
         if (url.pathname === UNSPLASH_MEDIA_SOURCE_PATHS_V1.search || url.pathname === UNSPLASH_MEDIA_SOURCE_PATHS_V1.acquire) {
+            if (outage) return Response.json({ error: 'unsplash_provider_unavailable' }, { status: 502 });
             return Response.json({ error: 'unsplash_unavailable' }, { status: 404 });
         }
         return null;
@@ -170,9 +227,17 @@ it('preserves the keyless Home’s Unsplash refusal with a readable unavailable 
         } }) } });
         const browse = mountPage(accountLifetime, { accountLifetime, readProjection: () => null });
         const source = { sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo' as const };
-        const unavailable = { kind: 'refused', code: 'unsplash_unavailable', message: expect.any(String) };
+        const unavailable = { kind: 'refused', code: 'unsplash_unavailable', message: t('errors.unsplashNotConfigured') };
         expect(await browse({ op: 'search', ...source, query: 'mountain' })).toEqual(unavailable);
         expect(await browse({ op: 'acquire', ...source, itemRef: 'mountain' })).toEqual(unavailable);
+        outage = true;
+        const failed = await browse({ op: 'search', ...source, query: 'forest' });
+        expect(failed).toMatchObject({ kind: 'refused', code: 'unsplash_provider_unavailable' });
+        expect(failed).not.toHaveProperty('message', unavailable.message);
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+            happierCloud: { builtInContentServices: { enabled: false } },
+        } }) } });
+        expect(await browse({ op: 'sources', kinds: ['photo'] })).toEqual({ kind: 'sources', sources: [] });
     } finally {
         if (serverId) deleteServerFeaturesSnapshot({ serverId });
         await fixture.dispose();

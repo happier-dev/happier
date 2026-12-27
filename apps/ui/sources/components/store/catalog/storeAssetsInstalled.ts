@@ -252,7 +252,7 @@ function selectsInstalledPack(packId: string, publishedPackId: string | null | u
 
 type AssetPackItemType = RegistryAssetPackPayloadV1['itemType'];
 
-function matchesPackType(held: AssetPackItemType | null, requested?: AssetPackItemType): boolean {
+export function matchesPackType(held: AssetPackItemType | null, requested?: AssetPackItemType): boolean {
     // Older packs can lack the header projection. Their body establishes the type.
     return requested === undefined || held === null || requested === held;
 }

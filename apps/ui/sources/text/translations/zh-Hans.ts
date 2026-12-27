@@ -8561,6 +8561,7 @@ export const zhHans: TranslationStructure = {
     requesterReadmissionRequired: "请从您的设备重新请求批准，以刷新账户凭据。",
     dataViewQueryFailed: "数据库无法运行查询。请检查已保存的查询及其列。",
     heartbeatPluginWebhooksDisabled: "此 Home 已关闭插件 Webhook。Home 所有者可以在 Home 设置的「功能」中开启它们。",
+    unsplashNotConfigured: "此 Home 尚未配置 Unsplash。",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {
         authorization: "这台机器无法确认你的 Home 已批准此请求，因此没有运行任何内容。",

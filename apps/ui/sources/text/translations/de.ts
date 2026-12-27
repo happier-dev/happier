@@ -8825,6 +8825,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         requesterReadmissionRequired: "Fordere die Genehmigung erneut auf deinem Gerät an, um die Zugangsdaten deines Kontos zu aktualisieren.",
         dataViewQueryFailed: "Die Datenbank konnte die Abfrage nicht ausführen. Prüfe die gespeicherte Abfrage und ihre Spalten.",
         heartbeatPluginWebhooksDisabled: "Plugin-Webhooks sind auf diesem Home ausgeschaltet. Ein Home-Eigentümer kann sie in den Home-Einstellungen unter Funktionen einschalten.",
+        unsplashNotConfigured: "Unsplash ist auf diesem Home nicht eingerichtet.",
         /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
         envelopeRefusal: {
             authorization: "Dieser Rechner konnte nicht bestätigen, dass dein Home diese Anfrage freigegeben hat, deshalb wurde nichts ausgeführt.",

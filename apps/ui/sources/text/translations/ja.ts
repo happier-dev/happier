@@ -9150,6 +9150,7 @@ localTailscale: {
     requesterReadmissionRequired: "アカウントの認証情報を更新するには、ご自身のデバイスから承認をもう一度リクエストしてください。",
     dataViewQueryFailed: "データベースでクエリを実行できませんでした。保存済みクエリとその列を確認してください。",
     heartbeatPluginWebhooksDisabled: "この Home ではプラグインの Webhook が無効です。Home の所有者は、Home 設定の「機能」で有効にできます。",
+    unsplashNotConfigured: "この Home では Unsplash が設定されていません。",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {
         authorization: "このマシンは、あなたの Home がこのリクエストを承認したことを確認できなかったため、何も実行されていません。",

@@ -9198,6 +9198,7 @@ const enErrors = {
   requesterReadmissionRequired: "Request approval again from your device to refresh your Account credentials.",
   dataViewQueryFailed: "The database couldn’t run the query. Check the saved query and its columns.",
   heartbeatPluginWebhooksDisabled: "Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.",
+  unsplashNotConfigured: "Unsplash isn’t configured on this Home.",
   /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
   envelopeRefusal: {
       authorization: "This machine couldn’t confirm that your Home approved this request, so nothing ran.",

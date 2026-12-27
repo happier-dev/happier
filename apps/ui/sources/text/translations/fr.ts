@@ -8658,6 +8658,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     requesterReadmissionRequired: "Demandez à nouveau l’approbation depuis votre appareil pour actualiser les identifiants de votre compte.",
     dataViewQueryFailed: "La base de données n’a pas pu exécuter la requête. Vérifiez la requête enregistrée et ses colonnes.",
     heartbeatPluginWebhooksDisabled: "Les webhooks des extensions sont désactivés sur ce Home. Un propriétaire du Home peut les activer dans la section Fonctionnalités des paramètres du Home.",
+    unsplashNotConfigured: "Unsplash n’est pas configuré sur ce Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {
         authorization: "Cette machine n’a pas pu confirmer que votre Home a approuvé cette demande, donc rien n’a été exécuté.",
