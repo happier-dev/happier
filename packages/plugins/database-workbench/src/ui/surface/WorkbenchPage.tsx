@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema } from '@happier-dev/database-protocol/v1';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema } from '@happier-dev/database-protocol/v1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -25,6 +25,7 @@ import {
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
+import { usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui/data';
 import {
   useHostDatabaseWorkbench,
   usePluginSurfaceActivity,
@@ -211,17 +212,34 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
   const t = usePluginTranslation();
   const { active } = usePluginSurfaceActivity();
   const client = React.useMemo(() => createHostTargetCatalogueClient(hostApi), [hostApi]);
+  const dataClient = usePluginUiDataClientOrNull();
   const teams = useSavedQueryTeams(active);
   const [teamId, setTeamId] = React.useState<string>();
   const { resource, readPage } = React.useMemo(() => {
     let cursor: string | undefined;
-    const resource = createResource(signal => client.targets({ scope: { kind: 'catalog', teamId, cursor } }, signal));
+    const resource = createResource(
+      signal => client.targets({ scope: { kind: 'catalog', teamId, cursor } }, signal),
+      undefined,
+      // Grant changes can shift the Team's page boundaries.
+      () => { cursor = undefined; },
+    );
     return { resource, readPage(next: string) {
       if (next === cursor) return;
       cursor = next;
       resource.invalidate();
     } };
   }, [client, teamId]);
+  React.useEffect(() => {
+    if (!active || teamId === undefined || !dataClient) return;
+    const controller = new AbortController();
+    // The mounted Account client registers synchronously and releases on abort.
+    // Its only setup refusal is a retired Account or surface.
+    void dataClient.watchAccountData({ kind: 'collection', collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1 },
+      () => { void resource.refresh(); }, { signal: controller.signal }).catch(() => undefined);
+    // Acquire the current page on activation, including grants changed while hidden.
+    void resource.refresh();
+    return () => controller.abort();
+  }, [active, dataClient, resource, teamId]);
   const { data: page, error: readError } = useResource(resource);
   const nextCursor = page?.nextCursor;
   const discoveryUnavailable = page?.completeness.complete === false && page.completeness.reason === 'transport_unproven';
