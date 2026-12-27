@@ -199,6 +199,19 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         // Each code says what it is.
         expect(card.getTextContent()).toContain(t('approvals.failureTechnicalLabels.httpStatus'));
     });
+    it('leads a Run whose answer could not be read with what the Agent wrote, once', async () => {
+        const wrote = 'The model is unavailable right now (503).';
+        const base = { v: 1, workerKind: 'execution_run', workerId: 'unreadable-answer', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Delegated task failed', canInspect: true,
+            executionRunOutcome: { error: { code: 'invalid_output', message: wrote } },
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'invalid_output', source: 'unknown', occurredAt: 1000 },
+        } satisfies WorkerUpdateV1;
+        for (const update of [base, { ...base, result: wrote }]) {
+            const card = await renderCard(update, getActiveServerSnapshot().serverId);
+            expect(card.findByTestId('worker-update-issue')?.props.children).toBe(wrote);
+            expect(card.getTextContent().split(wrote).length - 1).toBe(1);
+        }
+    });
     it('explains a Run credential refusal even when it carries only the typed code', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-credential', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,

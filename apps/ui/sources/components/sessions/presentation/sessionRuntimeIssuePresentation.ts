@@ -448,6 +448,11 @@ export function readExecutionRunIssueReason(presented: ReturnType<typeof present
 
 type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure'>>;
 
+/** What the Agent wrote when its answer could not be read as a result; the Run's producer has redacted it. */
+export function readUnreadableRunAnswer(error: Readonly<Pick<ExecutionRunError, 'code' | 'message'>> | undefined): string | null {
+    return error?.code === 'invalid_output' ? error.message || null : null;
+}
+
 function presentSetupProcessFailure(outcome: Readonly<{ exitCode: number | null; signal: number | null }> | undefined): string | null {
     if (!outcome) return null;
     const { exitCode, signal } = outcome;
@@ -508,7 +513,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
             ...(issue.recoveryAction === 'choose_model' ? { modelDetails: issue.technicalLines } : {}),
         };
     }
-    if (error.code === 'invalid_output' && error.message) return { message: error.message, reset: null, recovery: null };
+    const unreadableAnswer = readUnreadableRunAnswer(error);
+    if (unreadableAnswer) return { message: unreadableAnswer, reset: null, recovery: null };
     return {
         message: presentSessionStartupFailureRecovery([error.code])?.message ?? presentSessionStartupFailureCause(error.code)
             ?? (error.code === 'execution_run_failed' ? t('runs.runDetails.failedWithoutCause')

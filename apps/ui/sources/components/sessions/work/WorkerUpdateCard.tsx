@@ -24,7 +24,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { Text } from '@/components/ui/text/Text';
 import { describeWorkerUpdateHeadline, isContentFreeWorkerUpdateHeadline, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { presentSessionRuntimeIssue, readExecutionRunIssueReason, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionRuntimeIssue, readExecutionRunIssueReason, readUnexplainedTurnReason, readUnreadableRunAnswer } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readableRuntimeIssue } from '@/components/sessions/presentation/visitorRuntimeIssue';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
@@ -70,8 +70,10 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     // A failed worker's result that carries its runtime issue is that failure, not a result: the shared
     // presenter says it once, as one line, and keeps the raw text for Details.
     const preview = update.runtimeIssueV1?.sanitizedPreview;
+    const unreadableAnswer = update.workerKind === 'execution_run' && !isEmbedWindowContext()
+        ? readUnreadableRunAnswer(update.executionRunOutcome?.error) : null;
     const resultIsFailure = Boolean(update.runtimeIssueV1 && update.result
-        && (update.result === update.runtimeIssueV1.code || update.result === preview || (preview && update.result.includes(preview))));
+        && (update.result === unreadableAnswer || update.result === update.runtimeIssueV1.code || update.result === preview || (preview && update.result.includes(preview))));
     // A Run worker is run again, never restarted as a Session; a Session worker is a Session the person can restart.
     const runtimeIssue = update.runtimeIssueV1 && readableRuntimeIssue(update.runtimeIssueV1);
     const issue = presentSessionRuntimeIssue(runtimeIssue, {
@@ -80,7 +82,7 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     });
     // Why, where the worker carries the Agent's reason; a known cause keeps its own words.
     const readIssueReason = update.workerKind === 'execution_run' ? readExecutionRunIssueReason : readUnexplainedTurnReason;
-    const issueText = (runtimeIssue ? readIssueReason(issue, runtimeIssue) : null)
+    const issueText = unreadableAnswer ?? (runtimeIssue ? readIssueReason(issue, runtimeIssue) : null)
         ?? (issue.unexplained && issue.details === runtimeIssue?.code ? `${issue.summary} ${t('approvals.failureNoReason')}` : issue.summary);
     const event = classifyWorkerUpdateEventV1(update);
     const workflowEvent = update.workerKind === 'workflow_run' ? event : null;
