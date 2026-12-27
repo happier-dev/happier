@@ -743,6 +743,7 @@ describe('CLI Board Action family', () => {
     Object.assign(deps, createCliWidgetDefinitionActionDepsV1({ accountId: 'account', getDeps: () => deps,
       readCandidates: async () => [], transport: {
         read: async id => artifacts.get(id) ?? null,
+        readHeader: async id => artifacts.get(id) ?? null,
         list: async () => ({ items: [] }),
         create: async args => {
           const row = { artifactId: args.artifactId, ownerAccountId: 'account', header: args.header, body: args.body,

@@ -28,7 +28,7 @@ import { DiscussionSecondOpinionStartInputV1Schema, DiscussionSecondOpinionStart
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { resolveDiscussionSecondOpinionSourceGrantsV1 } from '@happier-dev/protocol/discussions/secondOpinion';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionInitialParticipantsV1Schema, DiscussionInviteRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -322,7 +322,7 @@ describe('Second opinion source admission (SQLite)', () => {
             ]);
             const question = page.messages[1]?.content;
             if (question?.t !== 'plain') throw new Error('Expected the addressed question');
-            expect(readDiscussionMentionedParticipantIdsV1(question.v).mentionedAccountIds ?? [])
+            expect(readDiscussionMentionedParticipantIdsV1(DiscussionMessageContentV1Schema.parse(question.v)).mentionedAccountIds ?? [])
                 .toEqual(relationship === 'friend' ? [reader.id] : []);
             const fixedContext = await app.inject({ method: 'GET', url: `${url}?throughSeq=2`, headers: { 'x-test-user-id': reader.id } });
             expect(fixedContext.statusCode).toBe(200);
