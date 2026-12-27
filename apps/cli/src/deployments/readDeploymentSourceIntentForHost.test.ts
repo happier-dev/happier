@@ -734,6 +734,7 @@ it.each([
 it.each([
     ['Upload', 'removed', true], ['pinned Upload', 'removed', true],
     ['published Git', 'removed', true], ['pinned Upload', 'main only', true], ['pinned Upload', 'main only', false],
+    ['Upload', 'main only', true], ['Upload', 'main only', false],
 ] as const)('selects the reviewed checkout for %s with an old %s checkout and a replacement: %s', async (method, oldCheckout, addReplacement) => {
     const runtime = await mountReviewedCheckoutGit();
     onTestFinished(() => runtime.dispose());
@@ -751,6 +752,7 @@ it.each([
             id, serverId: 'home', machineId: 'controller', rootPath, createdAtMs, source: { sourceId, revision: 1 },
         });
         await withTempDir('deployment-old-checkout-', async mainDir => {
+            const cloneUrl = 'https://github.com/example/app.git';
             if (oldCheckout === 'main only') {
                 const main = (...args: string[]) => execFileSync('git', args, { cwd: mainDir, encoding: 'utf8' }).trim();
                 main('init', '--quiet', '--initial-branch=main');
@@ -758,6 +760,14 @@ it.each([
                 main('add', 'index.html');
                 main('-c', 'user.name=Source Fixture', '-c', 'user.email=source@example.test', 'commit', '--quiet', '-m', 'Main only');
                 expect(main('rev-parse', 'HEAD')).not.toBe(sha);
+                if (method === 'Upload') {
+                    // Both checkouts use a local transport for the remote without release.
+                    const remoteRewrite = `url.${pathToFileURL(mainDir).href}.insteadOf`;
+                    main('remote', 'add', 'origin', cloneUrl);
+                    git('remote', 'add', 'origin', cloneUrl);
+                    main('config', remoteRewrite, cloneUrl);
+                    git('config', remoteRewrite, cloneUrl);
+                }
             }
             mockProjectAccountRowsHttpBoundary([
                 workspaceRow('old', oldCheckout === 'removed' ? join(directory, 'removed') : mainDir, 1),
@@ -767,7 +777,7 @@ it.each([
                 ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'App', audience: [],
                     owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github',
                         displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: {
-                        nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } },
+                        nameWithOwner: 'example/app', cloneUrl } } },
             }) });
             const publishedGit = method === 'published Git';
             const source = readDeploymentSourceIntentForHost({ request: { environment, context: {}, requireWorkspace: !publishedGit,
@@ -778,7 +788,11 @@ it.each([
                         return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
                             machineId: 'controller', installationId: 'installation' } };
                     } } });
-            if (!addReplacement) {
+            if (!addReplacement && method === 'Upload') {
+                await expect(source.catch(projectDeploymentException)).resolves.toMatchObject({
+                    ok: false, errorCode: 'deployment_source_unavailable', failureCause: { errorCode: 'not_found' },
+                });
+            } else if (!addReplacement) {
                 await expect(source).rejects.toMatchObject({ code: 'deployment_source_checkout_required' });
             } else {
                 await expect(source).resolves.toMatchObject({ workspace: { id: 'new', rootPath: directory },

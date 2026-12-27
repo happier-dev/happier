@@ -311,6 +311,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     if (repository && needsWorkspace) {
         await runWithAdmittedDaemonScmRunner(signal, async () => {
         let checkoutMissingCommit: typeof workspace;
+        let missingUnpinnedRef: Error | undefined;
         for (const checkout of machineCheckouts) {
             if (checkout.source?.sourceId !== sourceId || checkout.source.revision !== sourceRevision) continue;
             try {
@@ -321,7 +322,12 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                     // Without a connected account of their own, a member's Git reads no remote here: they deploy what it holds.
                     const readsRemote = !withRepositoryCredentials || readScmRequesterCredentials()?.repositoryRelay === true;
                     sha = await runRepositoryGit(() => resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath,
-                        ref: definition.ref, ...(cloneUrl && readsRemote ? { cloneUrl } : {}), signal }));
+                        ref: definition.ref, ...(cloneUrl && readsRemote ? { cloneUrl } : {}), signal })).catch(error => {
+                        if (!(error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND)) throw error;
+                        missingUnpinnedRef ??= error;
+                        return undefined;
+                    });
+                    if (!sha) continue;
                 } else if (publishedGitProviders || pullRequestHead) {
                     // The platform builds the published commit; a PR head is fetched into this repository.
                     await runRepositoryGit(() => requireWorkspaceCommitRepository(checkout.rootPath, signal));
@@ -348,6 +354,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             workspace = checkout;
             break;
         }
+        if (!workspace && missingUnpinnedRef) rethrowDeploymentSourceAcquisitionFailure(missingUnpinnedRef);
         if (!workspace && checkoutMissingCommit && fetchableCommitSha && sourceRepository) {
             const cloneUrl = sourceRepository.protocol === 'ssh'
                 ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
