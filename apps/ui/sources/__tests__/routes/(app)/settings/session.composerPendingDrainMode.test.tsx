@@ -11,6 +11,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { storage } from '@/sync/domains/state/storageStore';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { Item } from '@/components/ui/lists/Item';
 import {
@@ -63,6 +64,8 @@ function segmentIds(screen: SettingsScreen, testID: string): string[] {
 
 async function renderComposerSettings(): Promise<SettingsScreen> {
     account = await createSecretSettingsTestHarness({ settings: settingsParse(sessionSettingsEntryState.settingsState), sharedEnabled: false });
+    const binding = await resolveServerCredentialAccountScope(account.scope.serverId);
+    expect(binding).toMatchObject({ kind: 'bound', scope: account.scope });
     const mod = await import('@/app/(app)/settings/session/composer');
     const credentials = account.credentials;
     const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
