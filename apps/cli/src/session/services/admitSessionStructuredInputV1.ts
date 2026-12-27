@@ -4,7 +4,7 @@ import { BrowserContextMessageMetaV1Schema, BrowserContextMessagePayloadV1Schema
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sanitizeSessionUserMessageSendMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
-import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { sameIssuedSessionAttachmentSelectionV1, type SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { buildReviewCommentsV1MessageMeta } from '@happier-dev/protocol/messages/structured/reviewCommentsInput';
 import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1, HappierStructuredInputV1, SessionMediaItemV1 } from '@happier-dev/protocol';
 
@@ -186,10 +186,7 @@ export function validateComposerAttachmentRejoinCorrespondenceV1(params: Readonl
   const raw = RawIngressStructuredInputV1Schema.safeParse(params.meta[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]);
   const selected = raw.success ? raw.data.sessionAttachments ?? [] : [];
   const prepared = params.preparedSessionAttachments ?? [];
-  if (selected.length !== prepared.length || selected.some((handle, index) => {
-    const issued = prepared[index]?.attachmentHandle;
-    return !issued || issued.v !== handle.v || issued.sessionId !== handle.sessionId || issued.id !== handle.id;
-  })) {
+  if (!sameIssuedSessionAttachmentSelectionV1(selected, prepared)) {
     throwAdmissionFailure('session_structured_input_session_attachment_invalid');
   }
 }

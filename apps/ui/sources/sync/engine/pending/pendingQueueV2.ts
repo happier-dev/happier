@@ -310,7 +310,7 @@ function findComposerPendingProjection(
         && (!message.accountActor || areServerAccountScopesEqual(message.accountActor, outboxScope)));
 }
 
-function findCanonicalPendingProjection(
+export function findCanonicalPendingProjection(
     sessionId: string,
     pendingId: string,
     outboxScope: ServerAccountScope,

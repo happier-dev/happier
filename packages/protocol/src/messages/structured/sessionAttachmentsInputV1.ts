@@ -72,6 +72,16 @@ export function readSessionAttachmentDescriptorsV1(meta: unknown): readonly Sess
   });
 }
 
+export function sameIssuedSessionAttachmentSelectionV1(
+  selected: readonly SessionAttachmentHandleV1[],
+  retained: readonly SessionAttachmentDescriptorV1[],
+): boolean {
+  return selected.length === retained.length && selected.every((handle, index) => {
+    const issued = retained[index]?.attachmentHandle;
+    return issued?.v === handle.v && issued.sessionId === handle.sessionId && issued.id === handle.id;
+  });
+}
+
 /** Authored selection preview; only a target-issued upload can supply an accessible path. */
 export function formatAttachmentSelectionSummary(selected: readonly Readonly<
   Pick<UploadedAttachment, 'name' | 'mimeType'> & { sizeBytes?: number }

@@ -3,10 +3,12 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { SessionPendingEditResultV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
+import { readSessionAttachmentDescriptorsV1, sameIssuedSessionAttachmentSelectionV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { storage } from '@/sync/domains/state/storage';
+import { findCanonicalPendingProjection } from '@/sync/engine/pending/pendingQueueV2';
 import { sync } from '@/sync/sync';
-import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, preparePendingMessageComposerAdmission, requiresPendingMessageComposerAdmission } from '@/sync/ops/pendingMessageComposerAdmission';
+import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, decidePendingMessageComposerRotation, preparePendingMessageComposerAdmission, requiresPendingMessageComposerAdmission } from '@/sync/ops/pendingMessageComposerAdmission';
 import { HappyError } from '@/utils/errors/errors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
@@ -23,9 +25,18 @@ export function createUiPendingEditAction(account: LazyActionAccountContext, edi
     // Focus is not mutation authority: the existing writer fences the exact
     // Pending projection against this captured Account, including another Home.
     if (!session || session.serverId !== account.serverId) return failure('pending_message_not_loaded');
-    const replacementLocalId = input.replacementLocalId
-      // Mounted Composer already owns retry-stable rotation; semantic callers have no prepared candidate.
-      ?? (!editorCurrent && (input.structuredInput.composerAttachments?.length ?? 0) > 0 ? randomUUID() : undefined);
+    let replacementLocalId = input.replacementLocalId;
+    if (!replacementLocalId && !editorCurrent) {
+      const selected = input.structuredInput.sessionAttachments ?? [];
+      const retained = selected.length === 0 ? [] : readSessionAttachmentDescriptorsV1(
+        findCanonicalPendingProjection(input.sessionId, input.localId, account.accountLifetime.scope)?.rawRecord?.meta,
+      );
+      replacementLocalId = decidePendingMessageComposerRotation({
+        pendingId: input.localId, fingerprint: null, exposed: null, allocateLocalId: randomUUID,
+        requiresPreparation: (input.structuredInput.composerAttachments?.length ?? 0) > 0
+          || (selected.length > 0 && !sameIssuedSessionAttachmentSelectionV1(selected, retained)),
+      }).replacementLocalId;
+    }
     const localId = replacementLocalId ?? input.localId;
     const options = { serverId: account.serverId, accountLifetime: account.accountLifetime };
     let prepared: Extract<SessionPendingMessageComposerAdmissionPrepareResponseV1, { ok: true }> | undefined;
