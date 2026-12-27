@@ -818,8 +818,9 @@ export function createAccountArtifactStore(params: Readonly<{
       let cursor: string | undefined;
       let sawUnreadable = false;
       do {
+        // The indexed selector can exhaust both frontiers in one call when there is no logical page limit.
         const page = indexed
-          ? await listInternal({ limit: 500, kinds: ['account_notice.v1', 'usage_notice.v1'], ownerAccountId: accountId, cursor, signal: scanSignal },
+          ? await listInternal({ kinds: ['account_notice.v1', 'usage_notice.v1'], ownerAccountId: accountId, signal: scanSignal },
             undefined, undefined, { includeProvenance: false })
           : await listHeaderPage({ limit: 500, cursor, signal: scanSignal }, undefined, undefined, { includeProvenance: false });
         sawUnreadable ||= page.coverage !== 'complete';
