@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import type {
@@ -272,7 +271,7 @@ describe("directApnsLiveActivityProvider", () => {
         expect(updated.lastFailureCode).toBe("BadDeviceToken");
     });
 
-    it("rejects APNs payloads that exceed the ActivityKit budget after APNs wrapping", async () => {
+    it("rejects APNs payloads whose indispensable links exceed the final budget", async () => {
         const mod = await loadProviderModule();
         expect(mod).not.toBeNull();
         if (!mod) return;
@@ -295,9 +294,8 @@ describe("directApnsLiveActivityProvider", () => {
             config,
             now: new Date("2026-05-03T12:00:00.000Z"),
             deviceToken: "activity-token-budget",
-        }).payload;
-        expect(Buffer.byteLength(JSON.stringify(apnsPayload), "utf8"))
-            .toBeGreaterThan(LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES);
+        });
+        expect(apnsPayload).toBeNull();
         const sendApnsRequest = vi.fn<SendApnsRequest>(async () => ({ status: 200 }));
 
         const result = await mod.sendDirectApnsLiveActivityUpdate({

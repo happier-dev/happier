@@ -1,7 +1,7 @@
 import { createHash, createSign, randomUUID } from "node:crypto";
 
 import { classifyLiveActivityApnsDeliveryResponse, deriveLiveActivityApnsDeliveryFields, type LiveActivityApnsDeliveryClassification, type LiveActivityApnsTemplate } from '@happier-dev/protocol/activity/live/apnsDelivery';
-import { LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES, type LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { fitLiveActivityContent, LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES, type LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { AccountLiveActivityTarget } from "@prisma/client";
 
 import { decryptString, encryptString } from "@/modules/encrypt";
@@ -255,7 +255,7 @@ function isAllowed(value: string | null, allowlist: readonly string[]): value is
 
 export function buildDirectApnsLiveActivityHttp2Request(
     params: BuildDirectApnsLiveActivityHttp2RequestParams,
-): ApnsLiveActivityHttp2Request {
+): ApnsLiveActivityHttp2Request | null {
     const nowEpochSeconds = Math.floor(params.now.getTime() / 1000);
     const fields = deriveLiveActivityApnsDeliveryFields({
         bundleId: params.target.bundleId,
@@ -266,16 +266,22 @@ export function buildDirectApnsLiveActivityHttp2Request(
         quietHoursActive: false,
         alertRequested: params.request.event === "update" && Boolean(params.request.interruptiveAlert),
     });
+    const payloadOptions = { allowsAlert: fields.allowsAlert, timestampEpochSeconds: nowEpochSeconds };
+    let payload = buildApnsPayload(params.request, payloadOptions);
+    if (countJsonBytes(payload) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
+        const { contentState } = params.request;
+        if (!contentState) return null;
+        const encode = (state: typeof contentState) => buildApnsPayload({ ...params.request, contentState: state }, payloadOptions);
+        const fitted = fitLiveActivityContent(contentState, encode);
+        if (!fitted) return null;
+        payload = encode(fitted);
+    }
     const jwt = resolveCachedApnsLiveActivityJwt({
         teamId: params.config.teamId ?? "",
         keyId: params.config.keyId ?? "",
         privateKeyPem: params.config.privateKeyPem ?? "",
         privateKeySha256: params.config.privateKeySha256,
         issuedAtEpochSeconds: nowEpochSeconds,
-    });
-    const payload = buildApnsPayload(params.request, {
-        allowsAlert: fields.allowsAlert,
-        timestampEpochSeconds: nowEpochSeconds,
     });
 
     return {
@@ -324,7 +330,7 @@ export async function sendDirectApnsLiveActivityUpdate(
         return { targetId: target.id, status: "failed", classification };
     }
 
-    let apnsRequest: ApnsLiveActivityHttp2Request;
+    let apnsRequest: ApnsLiveActivityHttp2Request | null;
     try {
         apnsRequest = buildDirectApnsLiveActivityHttp2Request({
             target: {
@@ -341,7 +347,7 @@ export async function sendDirectApnsLiveActivityUpdate(
         await recordFailure(target.id, params.now, "apns_provider_token_invalid", classification);
         return { targetId: target.id, status: "failed", classification };
     }
-    if (countJsonBytes(apnsRequest.payload) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
+    if (!apnsRequest) {
         const classification = buildPayloadFailure("PayloadTooLarge");
         await recordFailure(target.id, params.now, "PayloadTooLarge", classification);
         return { targetId: target.id, status: "failed", classification };

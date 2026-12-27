@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
 import { classifyLiveActivityApnsDeliveryResponse } from '@happier-dev/protocol/activity/live/apnsDelivery';
-import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES, LiveActivityRemoteUpdateRequestV1Schema } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, LiveActivityRemoteUpdateRequestV1Schema } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { z } from "zod/mini";
 
 import { buildDirectApnsLiveActivityHttp2Request } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
@@ -131,10 +131,6 @@ function hostedRelayRateLimitKey(request: ApiRateLimitRequest): string {
         ? ip.slice(0, HOSTED_RELAY_RATE_LIMIT_MAX_IP_KEY_LENGTH)
         : ip;
     return safeIp ? `ip:${safeIp}` : "ip:unknown";
-}
-
-function countJsonBytes(value: unknown): number {
-    return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
 
 function cleanupDuplicateCache(nowMs: number, maxEntries: number): void {
@@ -290,7 +286,7 @@ export function liveActivityHostedRelayRoutes(app: Fastify) {
             now: new Date(now),
             deviceToken: relayRequest.activityKitUpdateToken,
         });
-        if (countJsonBytes(apnsRequest.payload) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
+        if (!apnsRequest) {
             return reply.code(413).send({ code: "live_activity_hosted_relay_payload_too_large" });
         }
 
