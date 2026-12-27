@@ -379,8 +379,12 @@ export async function reserveHostedSandboxLease(input: Parameters<typeof reserve
 }
 
 export function withinHomeProviderMonthlySpend(entry: HomeComputeProviderV1, millicredits: number): boolean {
-    return entry.monthlySpendUsd === undefined || entry.standardHourUsd === undefined
-        || millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * entry.standardHourUsd < entry.monthlySpendUsd;
+    const { monthlySpendUsd, standardHourUsd } = entry;
+    if (monthlySpendUsd === undefined || standardHourUsd === undefined) return true;
+    if (standardHourUsd === 0) return monthlySpendUsd > 0;
+    // The first whole millicredit at or above the configured limit refuses admission.
+    const limit = new Prisma.Decimal(monthlySpendUsd).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR).div(standardHourUsd).ceil();
+    return limit.gt(millicredits);
 }
 
 async function isSeatedTeamComputeMemberInTx(tx: Tx, input: Readonly<{

@@ -278,13 +278,15 @@ it.each([
     { action: 'start', scenario: 'on the next UTC day', daily: '2', month: 10, rollover: true, refuse: false },
     { action: 'start', scenario: 'with a blank daily limit', daily: undefined, month: 10, refuse: false },
     { action: 'start', scenario: 'at a monthly limit alone', daily: undefined, month: 1, refuse: true },
+    { action: 'start', scenario: 'exactly at a fractional monthly limit', month: 0.07, rate: 0.10, credits: 700, refuse: true },
+    { action: 'start', scenario: 'one millicredit below a fractional monthly limit', month: 0.07, rate: 0.10, credits: 699, refuse: false },
     { action: 'wake', scenario: 'at the daily limit', daily: '2', month: 10, refuse: true },
     { action: 'wake', scenario: 'just below the daily limit', daily: '2.001', month: 10, refuse: false },
     { action: 'wake', scenario: 'on the next UTC day', daily: '2', month: 10, rollover: true, refuse: false },
     { action: 'wake', scenario: 'with a blank daily limit', daily: undefined, month: 10, refuse: false },
     { action: 'wake', scenario: 'at a monthly limit alone', daily: undefined, month: 1, refuse: true },
-])('admits a $action only within the configured thresholds $scenario', async ({ action, daily, month, rollover, refuse }) => {
-    const first = entry('first', { standardHourUsd: 1, monthlySpendUsd: month });
+])('admits a $action only within the configured thresholds $scenario', async ({ action, daily, month, rate = 1, credits = 1000, rollover, refuse }) => {
+    const first = entry('first', { standardHourUsd: rate, monthlySpendUsd: month });
     const second = entry('second', { standardHourUsd: 2, monthlySpendUsd: 10, state: 'draining' });
     const home = await openHome([first, second]);
     let sleeping: string | undefined;
@@ -298,12 +300,12 @@ it.each([
         home.clock.ahead = 86_400_000;
     }
 
-    // $1 of measured spend and $1 of unused time already held at a different rate.
+    // Measured spend at the first provider and $1 of unused time held at the second.
     const now = new Date(Date.now() + home.clock.ahead);
     const day = new Date(now.toISOString().slice(0, 10));
     if (rollover) day.setUTCDate(day.getUTCDate() - 1);
     await db.sandboxCreditEntry.create({ data: { key: randomUUID(), accountId: home.account.id,
-        kind: 'provider_spend', bucket: first.id, credits: 1000, createdAt: day } });
+        kind: 'provider_spend', bucket: first.id, credits, createdAt: day } });
     await reserveHostedSandboxLease({ accountId: home.account.id, managedMachineId: randomUUID(), provider: second.id,
         resourceTier: 'standard_2vcpu_4gb', now });
     if (daily === undefined) delete process.env.HAPPIER_COMPUTE_DAILY_SPEND_USD;
