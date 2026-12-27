@@ -1,3 +1,7 @@
+import { compareTurnChangeSetChronology } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
+
+import { buildRepositoryCheckpointScopePrefix, createRepositoryCheckpointScopeMatcher } from '../refs';
+import { iterateRepositoryCheckpointTurnEvidence, readRepositoryCheckpointTurnEvidence } from '../sessionEvidence';
 import { CHECKPOINT_ROLLBACK_RECEIPT_IDS } from './receipts';
 import type { CheckpointCodeRollbackRequest } from './types';
 import {
@@ -252,22 +256,57 @@ async function readChangedPaths(input: Readonly<{
         const source = fields[index++];
         const path = header[3] === 'R' || header[3] === 'C' ? fields[index++] : source;
         if (!source || !path) return invalid;
+        if (header[3] === 'R') paths.push(source);
         paths.push(path);
         if (header[1] === '160000' || header[2] === '160000') submodulePaths.push(path);
     }
     return { success: true, paths, submodulePaths };
 }
 
+async function canCompareOnlyTurnPaths(cwd: string, request: CheckpointCodeRollbackRequest): Promise<boolean> {
+    const scopeId = buildGitCheckpointRollbackScopeId({ repoRoot: cwd, sessionId: request.sessionId });
+    try {
+        const selected = await readRepositoryCheckpointTurnEvidence({ cwd, scopeId, turnId: request.turnId });
+        const checkpoint = selected?.repositoryCheckpoint;
+        if (selected?.sessionId !== request.sessionId || selected.turnId !== request.turnId
+            || checkpoint?.scopeId !== scopeId || checkpoint.startRef !== request.expectedStartRef
+            || checkpoint.finalRef !== request.expectedFinalRef || checkpoint.contentConfidence !== 'exact'
+            || checkpoint.attributionScope !== 'no_happier_checkpoint_overlap_observed') return false;
+
+        const knownFinalRefs = new Set([request.expectedFinalRef]);
+        for await (const turn of iterateRepositoryCheckpointTurnEvidence({ cwd, scopeId, excludeTurnId: selected.turnId })) {
+            const other = turn.repositoryCheckpoint;
+            if (turn.sessionId !== request.sessionId || other?.scopeId !== scopeId) continue;
+            // Runtime sequences can restart on resume. A conflicting timestamp leaves the order uncertain.
+            if ((turn.derivedAt >= selected.derivedAt || compareTurnChangeSetChronology(turn, selected) >= 0)
+                && (turn.files.length > 0 || other.contentConfidence !== 'exact')) return false;
+            if (other.finalRef) knownFinalRefs.add(other.finalRef);
+        }
+
+        // A final checkpoint can outlive a failed evidence write. Its order and delta are unknown.
+        const refs = await runGitCheckpointCommand({
+            cwd, args: ['for-each-ref', '--format=%(refname)', buildRepositoryCheckpointScopePrefix(scopeId)],
+        });
+        if (!refs.success) return false;
+        const matcher = createRepositoryCheckpointScopeMatcher(scopeId);
+        return refs.stdout.split('\n').every(ref => knownFinalRefs.has(ref) || matcher.parseRef(ref)?.phase !== 'turn-final');
+    } catch {
+        // Missing or unreadable evidence keeps the whole-worktree comparison.
+        return false;
+    }
+}
+
 async function compareCurrentWorktreeToExpectedFinal(input: Readonly<{
     cwd: string;
-    expectedFinalRef: string;
+    request: CheckpointCodeRollbackRequest;
+    changedPaths: readonly string[];
 }>): Promise<
     | { success: true; diverged: boolean }
     | { success: false; diagnostics: readonly string[] }
 > {
     const expectedTree = await runGitCheckpointCommand({
         cwd: input.cwd,
-        args: ['rev-parse', `${input.expectedFinalRef}^{tree}`],
+        args: ['rev-parse', `${input.request.expectedFinalRef}^{tree}`],
         timeoutMs: 5000,
     });
     if (!expectedTree.success) {
@@ -305,7 +344,17 @@ async function compareCurrentWorktreeToExpectedFinal(input: Readonly<{
         const currentTreeSha = currentTree.stdout.trim();
         if (!currentTreeSha) return { success: false, diagnostics: ['Failed to write current rollback candidate tree'] };
 
-        return { success: true, diverged: currentTreeSha !== expectedTreeSha };
+        if (currentTreeSha === expectedTreeSha) return { success: true, diverged: false };
+        // Paths that did not survive the command's UTF-8 output cannot be compared by name.
+        if (input.changedPaths.length === 0 || input.changedPaths.some(path => path.includes('\uFFFD'))
+            || !await canCompareOnlyTurnPaths(input.cwd, input.request)) {
+            return { success: true, diverged: true };
+        }
+
+        const since = await readChangedPaths({ cwd: input.cwd, expectedStartRef: expectedTreeSha, expectedFinalRef: currentTreeSha });
+        if (!since.success) return since;
+        const turnPaths = new Set(input.changedPaths);
+        return { success: true, diverged: since.paths.some(path => turnPaths.has(path)) };
     } finally {
         await temporaryIndex.tempIndex.cleanup();
     }
@@ -378,7 +427,8 @@ export async function applyGitCheckpointReversePatch(input: Readonly<{
 
     const currentMatchesExpectedFinal = await compareCurrentWorktreeToExpectedFinal({
         cwd: availability.repoRoot,
-        expectedFinalRef: input.request.expectedFinalRef,
+        request: input.request,
+        changedPaths,
     });
     if (!currentMatchesExpectedFinal.success) {
         return {

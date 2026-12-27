@@ -19724,6 +19724,12 @@ and `unknown` when the observation is unavailable. The former development-only
 stable/preview CLI and UI tags and the current predecessor corridor showed no producer.
 No compatibility adapter reinterprets that unshipped exclusivity claim.
 
+A file rollback of a turn with that fact, and with no later turn of the Session that
+changed files, compares only the turn's own files with their final state. Other changed
+files stay as they are. The registry sees one process: an edit made during the turn by
+hand or by a Session in another process counts as part of the turn, and the rollback
+takes it back too. The backup checkpoint taken before keeps that content.
+
 The clean prospective predecessor corridor at
 `b23f95ed354e8d49183017e487bdb75f217017de`,
 `packages/protocol/src/sessionChanges`, names Agent turn correlation `providerTurnId`.

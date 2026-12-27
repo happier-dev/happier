@@ -16,7 +16,7 @@ import { buildTurnChangeSetDiffInput } from '@/agent/tools/diff/buildTurnChangeS
 import { deriveTurnChangeSetsFromMessages } from '../../../../../ui/sources/sync/domains/session/changes/derivation/deriveTurnChangeSetsFromMessages';
 import type { Message } from '@happier-dev/session-core';
 
-import { createRepositoryCheckpointPromptLifecycle } from './repositoryCheckpointPromptLifecycle';
+import { createRepositoryCheckpointCodeRollback, createRepositoryCheckpointPromptLifecycle } from './repositoryCheckpointPromptLifecycle';
 import { createWorktreeAttributionRegistry } from './worktreeAttributionRegistry';
 import * as scmRuntime from '@/scm/runtime';
 import { readRepositoryCheckpointInitialEvidence } from '@/scm/checkpoints/sessionEvidence';
@@ -113,6 +113,110 @@ function readCheckpointMeta(messages: readonly ACPMessageData[]): Record<string,
 }
 
 describe('createRepositoryCheckpointPromptLifecycle', () => {
+    it.each([
+        'hand edits outside the turn',
+        'a hand edit to a turn file',
+        'a recorded overlap',
+        'an older checkpoint without attribution',
+        'a later turn that changed a neighbour',
+        'a later final checkpoint without retained evidence',
+    ] as const)('rewinds using retained checkpoint evidence with %s', async (scenario) => {
+        const repoRoot = await createGitRepo();
+        const { session } = createMessageCapturingSession('rewind-session');
+        const attributionRegistry = createWorktreeAttributionRegistry();
+        const lifecycle = createRepositoryCheckpointPromptLifecycle({
+            session, runtimeDirectory: repoRoot, provider: 'codex',
+            source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            attributionRegistry,
+        });
+        const scopeId = `${session.sessionId}:${repoRoot}`;
+        const tracked = join(repoRoot, 'tracked.txt');
+        const neighbour = join(repoRoot, 'neighbour.txt');
+        const deleted = join(repoRoot, 'deleted.txt');
+        const untracked = join(repoRoot, 'untracked.txt');
+        const neighbourBytes = Buffer.from([0x00, 0xff, 0x0d, 0x0a]);
+        const evidenceDirectory = join(repoRoot, await runGit(repoRoot, ['rev-parse', '--git-path', 'happier/checkpoint-evidence']),
+            encodeRepositoryCheckpointScope(scopeId), 'turns');
+        const evidencePath = (turnId: string) => join(evidenceDirectory, `${encodeRepositoryCheckpointScope(turnId)}.json`);
+        const begin = async (turnId: string, sequence: number) => {
+            await lifecycle.onBeforePromptDispatch?.({ messageId: turnId });
+            await lifecycle.onTurnStarted?.({ messageId: turnId, turnId, sequence });
+        };
+        const finish = async (turnId: string, sequence: number) => {
+            await lifecycle.onTurnFinal?.({ messageId: turnId, turnId, status: 'completed', sequence });
+        };
+
+        try {
+            await writeFile(neighbour, 'original neighbour\n');
+            await writeFile(deleted, 'original deleted file\n');
+            await runGit(repoRoot, ['add', '--', 'neighbour.txt', 'deleted.txt']);
+            await runGit(repoRoot, ['commit', '-m', 'Add neighbours']);
+            if (scenario === 'hand edits outside the turn') {
+                await begin('earlier-turn', 1);
+                await writeFile(neighbour, 'earlier turn edit\n');
+                await finish('earlier-turn', 2);
+            }
+            await begin('rewound-turn', 3);
+            const peer = scenario === 'a recorded overlap'
+                ? attributionRegistry.begin({ repoRoot, intervalId: 'peer-session:peer-turn' })
+                : undefined;
+            await writeFile(tracked, 'turn edit\n');
+            await finish('rewound-turn', 4);
+            if (peer) attributionRegistry.end(peer);
+
+            if (scenario === 'an older checkpoint without attribution') {
+                const stored = JSON.parse(await readFile(evidencePath('rewound-turn'), 'utf8')) as {
+                    repositoryCheckpoint: { attributionScope?: unknown };
+                };
+                delete stored.repositoryCheckpoint.attributionScope;
+                await writeFile(evidencePath('rewound-turn'), JSON.stringify(stored));
+            }
+            const later = scenario === 'a later turn that changed a neighbour'
+                || scenario === 'a later final checkpoint without retained evidence';
+            if (later) await begin('later-turn', 5);
+            await writeFile(neighbour, neighbourBytes);
+            if (later) await finish('later-turn', 6);
+            if (scenario === 'a later final checkpoint without retained evidence') await rm(evidencePath('later-turn'));
+            const trackedAfter = scenario === 'a hand edit to a turn file' ? 'hand edit to turn file\n' : 'turn edit\n';
+            await writeFile(tracked, trackedAfter);
+            if (scenario === 'hand edits outside the turn') {
+                await rm(deleted);
+                await writeFile(untracked, neighbourBytes);
+            }
+
+            const refs = buildRepositoryCheckpointRefs({ scopeId, turnId: 'rewound-turn' });
+            const rollback = createRepositoryCheckpointCodeRollback({ session, runtimeDirectory: repoRoot });
+            const result = await rollback({
+                v: 1, sessionId: session.sessionId, turnId: 'rewound-turn', cwd: repoRoot,
+                codeMode: 'code_only_without_stash', backupMode: 'happier_checkpoint_only',
+                expectedStartRef: refs.turnStart!.ref, expectedFinalRef: refs.turnFinal!.ref,
+                codeOnlyTranscriptDivergenceConfirmed: true,
+            });
+
+            expect(await readFile(neighbour)).toEqual(neighbourBytes);
+            expect(result.backupCheckpointRef).toBeDefined();
+            expect(await runGit(repoRoot, ['show', `${result.backupCheckpointRef}:tracked.txt`])).toBe(trackedAfter.trim());
+            if (scenario === 'hand edits outside the turn') {
+                expect(result).toMatchObject({
+                    status: 'applied', changedPaths: ['tracked.txt'],
+                    receipts: ['checkpoint.rollback_backup_captured', 'checkpoint.rollback_applied'],
+                });
+                expect(await readFile(tracked, 'utf8')).toBe('initial\n');
+                await expect(readFile(deleted)).rejects.toMatchObject({ code: 'ENOENT' });
+                expect(await readFile(untracked)).toEqual(neighbourBytes);
+            } else {
+                expect(result).toMatchObject({
+                    status: 'conflict', changedPaths: [], skippedPaths: ['tracked.txt'],
+                    diagnostics: ['checkpoint_rollback_worktree_diverged'],
+                });
+                expect(await readFile(tracked, 'utf8')).toBe(trackedAfter);
+            }
+        } finally {
+            await lifecycle.onSessionEnd?.();
+            await rm(repoRoot, { recursive: true, force: true });
+        }
+    });
+
     it('captures the target workspace diff when the controller Agent runs in a different directory', async () => {
         const [controller, target] = await Promise.all([createGitRepo(), createGitRepo()]);
         const { session, messages } = createMessageCapturingSession('controller-target-diff');
