@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { collectBlockingPluginReloadDiagnostics } from './diagnostics';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -382,7 +384,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           : await resolveCandidateContributes(candidate!, params.startupMode ?? 'normal', params.happyHomeDir,
               params.accountStorageDependencies, params.publishDaemonDeclarations ? observed => { census = observed; } : undefined,
               activeRegistry?.contributes.pluginEnablementById);
-      const changedPluginIdList = developmentCandidate
+      const directlyChangedPluginIds = developmentCandidate
         ? Object.freeze([developmentCandidate.pluginId])
         : developmentRemoval
           ? Object.freeze([developmentRemoval.pluginId])
@@ -397,6 +399,19 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
               return !arePluginEnablementsEqual(before, after);
             })
           : candidate!.changedPluginIds;
+      const changedPluginIds = new Set(directlyChangedPluginIds);
+      // A rebuilt admission graph can change a peer's declarations even when its
+      // source and enablement are unchanged. Its previous component cannot serve those declarations.
+      if (candidate && activeRegistry && candidate.changedPluginIds.length > 0
+        && candidate.runtimeRefresh !== 'mcpEventDeclarations') {
+        const previousDeclarations = new Map((activeRegistry.declarationContributes ?? activeRegistry.contributes)
+          .pluginDeclarations?.map(({ pluginId, manifest }) => [pluginId, manifest.contributes]));
+        for (const { pluginId, manifest } of candidateContributes.pluginDeclarations ?? []) {
+          const previous = previousDeclarations.get(pluginId);
+          if (previous && !isDeepStrictEqual(previous, manifest.contributes)) changedPluginIds.add(pluginId);
+        }
+      }
+      const changedPluginIdList = [...changedPluginIds];
       if (candidate?.runtimeRefresh && activeRegistry && changedPluginIdList.length === 0) {
         return Object.freeze({
           abort: async () => undefined,
@@ -418,7 +433,6 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
             candidate: candidate!,
             isValid: () => valid,
           });
-      const changedPluginIds = new Set(changedPluginIdList);
       const candidatePluginGenerations: PluginRegistryRuntimeCandidate['pluginOccurrenceIds'] =
         candidate?.pluginOccurrenceIds ?? Object.freeze({});
       const retainedPreparedPeerActivationLeases: PluginRuntimeActivationRegistryLease[] = [];
