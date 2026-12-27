@@ -52,7 +52,9 @@ import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPlugin
 import { PluginReactNativeSurface } from '@/components/plugins/reactNative/PluginReactNativeSurface';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { Modal } from '@/modal';
+import { t } from '@/text';
+import { readPresentationNotice, retirePresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { encodeBase64 } from '@/encryption/base64';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
@@ -97,6 +99,8 @@ const state = vi.hoisted(() => ({
     projectionsByMachine: {} as Record<string, PluginProjectionV2>,
     deferredProjection: null as Promise<unknown> | null,
     sessionResponses: {} as Record<string, Promise<Response>>,
+    copySourceRecord: null as { item: SessionSurfaceItemV1; revision: string } | null,
+    copyWrites: [] as string[],
     sessionRequests: [] as Array<{ method: string; path: string; parts?: unknown }>,
     requiredApprovalPolicy: null as ReturnType<typeof normalizeActionsSettingsV1> | null,
     artifactReads: 0,
@@ -577,6 +581,8 @@ describe('SessionWidgetHost installed surface placements', () => {
         state.deferredProjection = null;
         state.sessionResponses = {};
         state.sessionRequests = [];
+        state.copySourceRecord = null;
+        state.copyWrites = [];
         state.requiredApprovalPolicy = null;
         state.artifactReads = 0;
         state.projectionRequests = [];
@@ -616,6 +622,19 @@ describe('SessionWidgetHost installed surface placements', () => {
                 content: { t: 'plain', v: { actionsSettingsV1: state.requiredApprovalPolicy } }, version: 2,
             });
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === '/v2/sessions/session-2/board' && init?.method === 'PUT') {
+                state.copyWrites.push(String(init.body));
+                throw new Error('Unexpected destination write');
+            }
+            if (path === '/v2/sessions/session-1/system-records/record'
+                && new URL(String(input)).searchParams.get('localId') === 'copy-source' && state.copySourceRecord) {
+                return Response.json({ record: {
+                    id: 'source-row',
+                    address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'copy-source' },
+                    revision: state.copySourceRecord.revision, content: { t: 'plain', v: state.copySourceRecord.item },
+                    createdAt: '2026-11-09T00:00:00.000Z', updatedAt: '2026-11-09T00:00:00.000Z',
+                } });
+            }
             // Dynamic Widget options discover their consuming descriptor
             // through the real Board port; this Home has an empty Board.
             if (path === '/v2/sessions/session-1/system-records/record') return Response.json({ record: null });
@@ -683,6 +702,46 @@ describe('SessionWidgetHost installed surface placements', () => {
         restoreExecutorLoader = undefined;
         await accountConnection?.dispose();
         accountConnection = undefined;
+    });
+
+    it('warns without copying when the source changes while the destination picker is open', async ({ onTestFinished }) => {
+        const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
+        const source = SessionSurfaceItemV1Schema.parse({
+            v: 1, title: 'Source visual', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Source visual' } } },
+        });
+        state.copySourceRecord = { item: source, revision };
+        state.httpSessions['session-2'] = createSessionFixture({ id: 'session-2', serverId: state.serverId });
+        item = { itemId: 'copy-source', revision, state: { kind: 'ready', item: source } };
+        const screen = await renderPlacement({ host: 'details', density: 'full', width: 'medium' });
+
+        const picker = vi.spyOn(Modal, 'show').mockImplementationOnce(() => 'session-picker');
+        onTestFinished(() => { picker.mockRestore(); });
+        const copy = actionsOf(screen).find(action => action.id === 'copyToSession')?.onPress;
+        if (typeof copy !== 'function') throw new Error('Missing copy action');
+        await act(async () => { copy(); });
+        const pickerProps = picker.mock.calls[0]?.[0].props;
+        if (!pickerProps || !('onResolve' in pickerProps) || typeof pickerProps.onResolve !== 'function') {
+            throw new Error('Expected the Session picker');
+        }
+
+        const select = pickerProps.onResolve;
+        state.copySourceRecord = { item: source, revision: 'ssr1.AAAACHN5c3JlY18xAAAAAg' };
+        const notice = new Promise<ReturnType<typeof readPresentationNotice>>(resolve => {
+            const unsubscribe = subscribePresentationNotices(() => {
+                const current = readPresentationNotice();
+                if (current?.key !== 'session-1:copy-source:copyToSession') return;
+                unsubscribe();
+                resolve(current);
+            });
+            onTestFinished(unsubscribe);
+        });
+        await act(async () => {
+            select({ kind: 'existingSession', sessionId: 'session-2', serverId: state.serverId });
+            await notice;
+        });
+        expect(await notice).toMatchObject({ severity: 'warning', message: t('widgetDefinition.visualCopySourceChanged') });
+        expect(state.copyWrites).toEqual([]);
     });
 
     it('defers hidden bodies, reopens fresh, and retains visible state through presentation-only record revisions', async () => {

@@ -953,7 +953,7 @@ function parseBoardFailure(
   const parsedSessionBoardErrorCode = SessionBoardErrorCodeSchema.safeParse(errorCode);
   if (parsedSessionBoardErrorCode.success) {
     const errorCode = parsedSessionBoardErrorCode.data;
-    if (errorCode !== 'session_board_revision_conflict') {
+    if (errorCode !== 'session_board_revision_conflict' || result.details === undefined) {
       if (result.details !== undefined) return { success: false };
       const parsedFailure = SessionBoardActionFailureV1Schema.safeParse({
         ok: false,

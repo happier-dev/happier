@@ -30,6 +30,7 @@ import {
   projectSessionBoardActionFailureV1,
   parseSessionBoardActionExecuteOutcomeV1,
   parseSessionBoardActionPortResultV1,
+  parseStoredSessionBoardActionFailureV1,
   projectSessionBoardAdapterFailureV1,
   projectSessionBoardGetResultV1,
 } from './actions.js';
@@ -321,6 +322,19 @@ describe('Session Board Action contracts', () => {
       ...getResult,
       items: [{ itemId: 'note', revision, title: 'Note', sourceKind: 'hostedHtml', item }],
     }).success).toBe(false);
+  });
+
+  it('keeps revision conflicts readable with or without details in live and stored results', () => {
+    const input = { itemId: 'note', expectedItemRevision: revision };
+    const conflict = createSessionBoardFailureV1('session_board_revision_conflict');
+    for (const read of [parseSessionBoardActionPortResultV1, parseStoredSessionBoardActionFailureV1]) {
+      for (const failure of [conflict, { ...conflict, details: { currentItemRevision: revision } }]) {
+        expect(read('session.board.item.remove', input, failure)).toEqual({ success: true, kind: 'failure', data: failure });
+      }
+      for (const details of [null, [], { currentItemRevision: 'invalid' }]) {
+        expect(read('session.board.item.remove', input, { ...conflict, details })).toEqual({ success: false });
+      }
+    }
   });
 
   it('validates and correlates every Board Action-port failure envelope', () => {
