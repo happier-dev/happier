@@ -88,6 +88,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   titleSession?: PublicAcpComposerDependencies['titleSession'];
   resumeHistorySession?: AcpReplayHistorySessionClient;
   sidechainSession?: AcpReplaySidechainSessionClient;
+  sendAgentSessionMediaCommitted?: PublicAcpComposerDependencies['sendAgentSessionMediaCommitted'];
   transformAgentChildLaunchEnvironment?: (
     environment: Readonly<Record<string, string>>,
   ) => Readonly<Record<string, string>>;
@@ -131,6 +132,8 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
     ...(scope === 'session' && params.planWorkState ? { planWorkState: params.planWorkState() } : {}),
     ...(scope === 'session' && params.titleSession ? { titleSession: params.titleSession } : {}),
     ...(scope === 'session' && params.sidechainSession ? { sidechainSession: params.sidechainSession } : {}),
+    sendAgentSessionMediaCommitted: params.sendAgentSessionMediaCommitted
+      ?? (scope === 'session' ? params.sidechainSession?.sendAgentSessionMediaCommitted?.bind(params.sidechainSession) : undefined),
     ...(scope === 'session' && params.resumeHistorySession
       ? { resumeHistorySession: params.resumeHistorySession }
       : {}),

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
+import type { SendAgentSessionMediaCommittedRequest } from '@/api/session/client/transcript/sessionMediaBridge';
 
 import { extractAcpMediaContentBlocks } from '../../media/extractAcpMediaContentBlocks';
 import type { MergedAcpToolResult } from '../types';
@@ -32,7 +33,7 @@ export class LegacyAcpSessionMediaPublisher {
                         role: 'output',
                         category: 'tool-artifact',
                         media: extracted.media,
-                    },
+                    } satisfies SendAgentSessionMediaCommittedRequest,
                 });
             }
         }

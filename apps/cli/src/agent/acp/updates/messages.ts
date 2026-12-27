@@ -1,3 +1,4 @@
+import type { SendAgentSessionMediaCommittedRequest } from '@/api/session/client/transcript/sessionMediaBridge';
 import { logger } from '@/ui/logger';
 
 import { extractAcpMediaContentBlocks, isPlainTextAcpContentBlock } from '../media/extractAcpMediaContentBlocks';
@@ -62,7 +63,7 @@ function emitSessionMediaExtractionResult(
         category: 'generated',
         ...(typeof options?.messageText === 'string' ? { messageText: options.messageText } : {}),
         media: result.media,
-      },
+      } satisfies SendAgentSessionMediaCommittedRequest,
     });
   }
   if (result.diagnostics.length > 0) {

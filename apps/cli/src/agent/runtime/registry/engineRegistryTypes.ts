@@ -105,6 +105,7 @@ export type NativeAgentSessionRunTranscriptTarget = Pick<ApiSessionClient,
 > & Readonly<{
     sessionId: string;
     requiresDurableTurnCompletionMarker: true;
+    sendAgentSessionMediaCommitted?: ApiSessionClient['sendAgentSessionMediaCommitted'];
     readHostTurnCompletionPublication?: (turnId: string) => Promise<void> | undefined;
     enqueueUserTextMessageCommitted?: ApiSessionClient['enqueueUserTextMessageCommitted'];
 }>;
@@ -153,6 +154,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'publishRunHelperActivity'
         | 'fetchCommittedTranscriptLocalIdBaseline'
         | 'enqueueUserTextMessageCommitted'
+        | 'sendAgentSessionMediaCommitted'
         | 'enqueueSessionEventCommitted'
         | 'enqueueSessionUserMessage'
         | 'enqueueSessionUserMessageWithDisposition'

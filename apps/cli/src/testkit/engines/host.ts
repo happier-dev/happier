@@ -292,16 +292,25 @@ function normalizeEngineTranscriptRow(row: unknown, index: number): NormalizedMe
 export function createRunParentSession(engine: SimulatedEngine, flush?: () => Promise<void>) {
   let store: AgentStateRequestStore | null = null;
   const sessionId = 'engine-run-parent';
+  const transcript: unknown[] = [];
+  const write: ApiSessionClient['enqueueAgentMessageCommitted'] = async (...row) => ({
+    persisted: true, delivered: true, committedSequence: transcript.push(row),
+  });
   const rpc = new ServerBoundPermissionRpcHandlerManager(sessionId);
   const session = createMutableApiSessionClientFixture({
     sessionId,
     metadata: createTestMetadata({ path: engine.cwd, machineId: ENGINE_MACHINE_ID, permissionMode: 'default' }),
     overrides: { bindAgentStateRequestStore: value => { store = value; }, getAgentStateRequestStore: () => store,
       rpcHandlerManager: rpc as never,
+      enqueueAgentMessageCommitted: write,
+      sendAgentSessionMediaCommitted: (provider, request) => commitSessionMediaForTranscript({
+        sessionId, workingDirectory: engine.cwd, provider, request,
+        enqueueAgent: write, enqueueUser: session.enqueueUserTextMessageCommitted, clearAssistantSnapshot: () => {},
+      }),
       ...(flush ? { flush } : {}) },
   });
   const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[engine Run test]', getWorkspaceWrites: () => undefined });
-  return { session, permissionHandler, rpc, getStore: () => store };
+  return { session, permissionHandler, rpc, transcript, getStore: () => store };
 }
 
 function createAskStore() {
@@ -881,7 +890,8 @@ export async function startRun(
       },
       shown: () => JSON.stringify([written, host.getPublic(runId)]),
       readAppTranscriptSources: () => ({
-        rows: readEngineTranscriptRows([...retainedRows, ...written], drafts), agentState: readAskState(), sidechainId: host.getPublic(runId)?.sidechainId,
+        rows: readEngineTranscriptRows([...retainedRows, ...written, ...(runOptions?.attached?.transcript ?? [])], drafts),
+        agentState: readAskState(), sidechainId: host.getPublic(runId)?.sidechainId,
       }),
       shownChoice() {
         // As the App names them: the model the Run was launched with before the one asked for, and the effort it was started with.

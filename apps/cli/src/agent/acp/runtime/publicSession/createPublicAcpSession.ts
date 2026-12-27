@@ -83,6 +83,7 @@ import { DEFAULT_IDLE_TIMEOUT_MS } from '@/agent/acp/sessionUpdateHandlers';
 import { carryHolderReplayRange, getHolderReplayRecord, setHolderReplayCommit, type HolderReplayCommit } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 import { createAgentSessionRuntimeEventStream } from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
 import type { AcpReplayHistorySessionClient, AcpReplaySidechainSessionClient } from '@/agent/acp/sessionClient';
+import type { SendAgentSessionMediaCommittedRequest } from '@/api/session/client/transcript/sessionMediaBridge';
 import { createAcpTransportHandlerFromDefinition } from '@/agent/acp/runtime/definition/transport';
 import { appendAcpPermissionModeArgs } from '@/agent/acp/runtime/definition/launch';
 import {
@@ -172,6 +173,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   titleSession?: AcpSessionTitleTarget;
   resumeHistorySession?: AcpReplayHistorySessionClient;
   sidechainSession?: AcpReplaySidechainSessionClient;
+  sendAgentSessionMediaCommitted?: AcpReplaySidechainSessionClient['sendAgentSessionMediaCommitted'];
   transformAgentChildLaunchEnvironment?: (
     environment: Readonly<Record<string, string>>,
   ) => Readonly<Record<string, string>>;
@@ -1511,7 +1513,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
         return;
       case 'event': {
-        if (message.name === 'session_media') turn.hasVisibleOutput = true;
         const retry = message.sessionUpdateProjection?.retry;
         if (retry !== undefined && activeTurn === turn && !disposed && !runtimeEnded
           && !dependencies.signal.aborted && dependencies.isCurrent()) {
@@ -1935,7 +1936,32 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   );
   const authenticationSetupFailure = options.definition?.auth?.setupFailure;
   const pendingHolderMessageProjections = new WeakMap<ProjectedBackendMessage, HolderReplayCommit>();
+  const projectBackendMedia = async (
+    message: Extract<ProjectedBackendMessage, { type: 'event' }>, turn: ActiveTurn | null,
+  ): Promise<void> => {
+    // Both ACP media producers emit this internal request after extracting the content.
+    const media = message.payload as SendAgentSessionMediaCommittedRequest;
+    const commit = dependencies.sendAgentSessionMediaCommitted;
+    if (!commit) {
+      if (turn && media.messageText) {
+        await emitBackendMessage({ type: 'model-output', textDelta: media.messageText }, turn);
+      }
+    } else {
+      try {
+        await commit(dependencies.agentId, media);
+      } catch {
+        logger.debug('[ACP] Could not commit Session media to the transcript');
+        return;
+      }
+      if (turn) turn.hasVisibleOutput = true;
+    }
+    pendingHolderMessageProjections.get(message)?.onCommitted();
+  };
   const projectBackendMessage = async (message: ProjectedBackendMessage, turn: ActiveTurn): Promise<void> => {
+    if (message.type === 'event' && message.name === 'session_media') {
+      await projectBackendMedia(message, turn);
+      return;
+    }
     await emitBackendMessage(message, turn);
     pendingHolderMessageProjections.get(message)?.onCommitted();
   };
@@ -1943,7 +1969,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const replay = getHolderReplayRecord(message);
     const durable = message.type === 'model-output' || message.type === 'native-subagent-chunk' || message.type === 'tool-call'
       || message.type === 'tool-result' || message.type === 'fs-edit'
-      || (message.type === 'event' && message.name === 'thinking');
+      || (message.type === 'event' && (message.name === 'thinking' || message.name === 'session_media'));
     if (durable && replay) pendingHolderMessageProjections.set(message, replay.beginEffect());
     if (disposed || runtimeEnded) return;
     if (message.type === 'model-output' && message.sessionScoped) {
@@ -1975,7 +2001,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         pendingHolderMessageProjections.get(message)?.onCommitted();
       });
     } else if (!turn) {
-      if (message.type === 'token-count') {
+      if (message.type === 'event' && message.name === 'session_media') {
+        backendMessageProjectionTail = backendMessageProjectionTail.then(() => projectBackendMedia(message, null));
+      } else if (message.type === 'token-count') {
         const turnId = message.turnId;
         backendMessageProjectionTail = backendMessageProjectionTail.then(() => publishUsage(message, turnId));
       } else if (message.type === 'tool-result') {

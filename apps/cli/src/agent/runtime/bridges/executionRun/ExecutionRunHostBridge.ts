@@ -930,7 +930,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       projectRunTranscriptSession: () => {
         const existing = completingController ? undefined : this.runTranscriptTargets.get(runId);
         if (existing) return existing;
+        const commitMedia = parentSession.sendAgentSessionMediaCommitted?.bind(parentSession);
         const target: NativeAgentSessionRunTranscriptTarget = {
+          ...(commitMedia ? {
+            sendAgentSessionMediaCommitted: async (provider, request) => {
+              const controller = this.controllers.get(runId);
+              if (controller?.kind !== 'backend') throw createExecutionRunTranscriptCustodyError();
+              await runWithExecutionRunTranscriptCustody({
+                controller,
+                isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }),
+                write: () => commitMedia(provider, { ...request, sidechainId, provenanceSource: 'sidechain' }),
+              });
+            },
+          } : {}),
           sessionId: parentSession.sessionId,
           requiresDurableTurnCompletionMarker: true,
           readHostTurnCompletionPublication: (turnId) => {
