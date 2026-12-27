@@ -152,6 +152,7 @@ const host = vi.hoisted(() => ({
     cloudPublication: null as CloudDesignPreviewPublicationV1 | null,
     cloudRequests: [] as Array<Readonly<{ path: string; method: string; accountId: string | null }>>,
     cloudUnreachable: false,
+    cloudCreateResponse: null as (() => Response) | null,
     previewAssociationRows: [] as PluginCollectionRowV1[],
     previewAssociationReads: null as number | null,
     previewAssociationWrites: [] as unknown[],
@@ -285,7 +286,7 @@ async function serveHome(): Promise<void> {
                 if (host.cloudUnreachable) throw new TypeError('Cloud test transport unreachable');
                 if (request.accountId === CLOUD_ACCOUNT && request.method === 'POST'
                     && request.path === CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1) {
-                    return Response.json({ error: 'public_share_isolation_unavailable' }, { status: 503 });
+                    return host.cloudCreateResponse?.() ?? Response.json({ error: 'public_share_isolation_unavailable' }, { status: 503 });
                 }
                 const share = host.cloudPublication?.publicShare;
                 const publicationPath = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${share?.subject.id}`;
@@ -1099,6 +1100,7 @@ describe('DocumentShareSheet', () => {
         host.cloudPublication = null;
         host.cloudRequests = [];
         host.cloudUnreachable = false;
+        host.cloudCreateResponse = null;
         modal.alert.mockClear();
         confirmAction.mockClear();
         showNetworkConfirmation.mockClear();
@@ -2254,7 +2256,22 @@ describe('DocumentShareSheet', () => {
         }
     });
 
-    it('keeps Cloud isolation recovery in the Link card when the source Home setup cannot resolve the refusal', async () => {
+    it.each([
+        { reason: 'public_share_isolation_unavailable', response: null },
+        {
+            reason: 'cloud_link_destination_outcome_unknown',
+            response: () => new Response(new ReadableStream({
+                start(controller) { controller.enqueue(new TextEncoder().encode('{"publicShare":')); },
+                pull(controller) { controller.error(new TypeError('Connection closed while reading the response')); },
+            })),
+        },
+        { reason: 'invalid_action_output', response: () => new Response('{"publicShare":') },
+        {
+            reason: 'quota_exceeded',
+            response: () => Response.json({ error: 'quota_exceeded', budget: 'account', limitBytes: 512, usedBytes: 512 }, { status: 413 }),
+        },
+    ])('reports $reason from Cloud link creation without replaying the POST', async ({ reason, response }) => {
+        host.cloudCreateResponse = response;
         const disconnect = await connectCloudAccount();
         const directory = createAccountServiceDesignPreviewPublicationClient(CLOUD_DESTINATION);
         const scope = { serverId: host.serverId, accountId: 'owner' };
@@ -2273,7 +2290,7 @@ describe('DocumentShareSheet', () => {
         try {
             await screen.pressByTestIdAsync('session-public-link-options-create');
             await settle();
-            expect(diagnosticCodes(screen, 'session-public-link-mutation-error')).toContain('public_share_isolation_unavailable');
+            expect(diagnosticCodes(screen, 'session-public-link-mutation-error')).toContain(reason);
             expect(host.cloudRequests).toEqual([{ path: CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, method: 'POST', accountId: CLOUD_ACCOUNT }]);
             expect(screen.findByTestId('session-public-link-configure')).toBeNull();
             expect(screen.findByTestId('session-public-link-options-create')).not.toBeNull();

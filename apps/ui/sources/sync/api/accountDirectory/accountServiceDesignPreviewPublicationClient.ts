@@ -77,7 +77,16 @@ export function createAccountServiceDesignPreviewPublicationClient(target: Accou
         try {
             result = await directory.requestResponse(path, { method, signal,
                 ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) },
-            async response => ({ status: response.status, ok: response.ok, payload: await response.json().catch(() => undefined) }),
+            async response => {
+                const text = await response.text();
+                let payload: unknown;
+                try {
+                    payload = JSON.parse(text);
+                } catch {
+                    // A complete response with invalid JSON still has an HTTP status.
+                }
+                return { status: response.status, ok: response.ok, payload };
+            },
             () => { issued = true; });
         } catch (error) {
             assertCurrent();
