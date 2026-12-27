@@ -119,6 +119,13 @@ export type MachineConnectionActionInputById = {
         };
         machineId: string;
         expectedVersion?: number | undefined;
+        expectedFields?: undefined | {
+            displayName?: null | string | undefined;
+            windowsRemoteSession?: undefined | {
+                launchMode: 'console' | 'hidden' | 'windows_terminal' | null;
+                legacyConsole: 'hidden' | 'visible' | null;
+            };
+        };
         serverId?: string | undefined;
     } & {
         clientId?: string | undefined;

@@ -21,6 +21,7 @@ export type MachineGuardActionInputById = {
         range: '30d' | '7d' | 'today';
         machineId: string;
         filter?: 'all' | 'cleaned_up' | 'needs_look' | 'stopped' | undefined;
+        dayStartMs?: number | undefined;
         serverId?: string | undefined;
     };
     readonly "machines.guard.activity.undo": {
