@@ -17,7 +17,7 @@ export function SideChatDraft(props: Readonly<{
     scope: ServerAccountScope;
     route: SideChatCurrentUiRouteV1;
     params?: NewSessionHostParams;
-    onCreated: (address: SessionAddress) => void;
+    onCreated: (address: SessionAddress) => void | Promise<void>;
     onComposerAgentChange: NonNullable<NewSessionEmbeddedHost['onComposerAgentChange']>;
     withdrawn: boolean;
 }>) {
@@ -37,7 +37,7 @@ export function SideChatDraft(props: Readonly<{
             : route?.routeKey === 'session/[id]' ? route.params.id : null;
         const serverId = typeof href === 'string' ? new URLSearchParams(href.split('?', 2)[1]).get('serverId') : href.params?.serverId;
         const address = normalizeSessionAddress(serverId ?? scope.serverId, id);
-        if (address) onCreated(address);
+        if (address) return onCreated(address);
     }, [onCreated, scope.serverId]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
         ...embedded, kind: 'sideChat', createdSessionPresentation: 'inPlace', onHandedOff: handoff, demanded: !props.withdrawn,

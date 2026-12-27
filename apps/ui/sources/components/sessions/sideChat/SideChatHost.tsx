@@ -271,6 +271,11 @@ function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
     return { lifetime, presentation };
 }
 
+function readSavedSideChatRecord({ sessionId }: SideChatTarget): CurrentUiContextRecordRef | undefined {
+    const session = storage.getState().sessions[sessionId];
+    return session ? readSessionOwnerMetadataView(session)?.sideChatUiRouteV1?.recordPin : undefined;
+}
+
 type SwitcherAnchor = React.RefObject<unknown>;
 type SeededDraft = Parameters<NonNullable<React.ContextType<typeof SideChatContext>>['openDraft']>[1];
 type ActiveSideChatDraft = Readonly<{
@@ -387,10 +392,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 return hydrated.kind === 'awaiting_push' ? hydrated.errorCode : hydrated.errorCode ?? hydrated.cause;
             },
             claim: (target, pin) => claimRecord(target, pin, isCurrent),
-            readSavedRecord: ({ sessionId }) => {
-                const session = storage.getState().sessions[sessionId];
-                return session ? readSessionOwnerMetadataView(session)?.sideChatUiRouteV1?.recordPin : undefined;
-            },
+            readSavedRecord: readSavedSideChatRecord,
         });
         if (isSideChatOpenPresented(result)) {
             if (fromOutsideOverlay) focusOrigin.current = origin;
@@ -465,13 +467,27 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
             return { ...current, identity: { agentId, label, machineId } };
         });
     }, [draftWindowId, presentation]);
-    const handoffNew = React.useCallback((target: SideChatTarget) => {
-        const current = draftPresented.current;
-        if (!current || current.owner !== presentation || current.frame.stagger !== draftWindowId || !lifetime?.isCurrent()
-            || !presentation.open(target, current.route.recordPin, current.frame)) return;
+    const handoffNew = React.useCallback(async (target: SideChatTarget) => {
+        const readCurrentDraft = () => {
+            const current = draftPresented.current;
+            return current && current.owner === presentation && current.frame.stagger === draftWindowId && lifetime?.isCurrent()
+                ? current : null;
+        };
+        let current = readCurrentDraft();
+        if (!current) return;
+        const pin = current.route.recordPin;
+        // First Save can promote the mounted composer after Send has captured the birth route.
+        if (pin?.kind === 'artifact') {
+            const savedPin = readSavedSideChatRecord(target);
+            if (savedPin?.kind === 'artifact-draft' && savedPin.id === pin.id) {
+                await claimRecord(target, pin, () => readCurrentDraft() !== null);
+                current = readCurrentDraft();
+            }
+        }
+        if (!current || !current.owner.open(target, current.route.recordPin, current.frame)) return;
         setDraft(null);
         current.seed?.onCreated?.(target);
-    }, [draftWindowId, lifetime, presentation]);
+    }, [claimRecord, draftWindowId, lifetime, presentation]);
     const placeDraft = useEventCallback((placement: SideChatPlacement, options?: { remember: boolean }) => {
         if (!desktopRef.current || !draftVisible) return false;
         if (options?.remember !== false) presentation?.choosePlacement(placement);

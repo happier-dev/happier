@@ -121,7 +121,8 @@ describe('ArtifactEditor', () => {
         await act(async () => { getStorage().setState(initialState, true); });
         vi.restoreAllMocks();
     });
-    async function restoreEditorHome(serverUrl: string) {
+    async function restoreEditorHome(serverUrl: string,
+        configureSocket?: Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']) {
         installHomeGovernanceBoundaries(homes);
         await homes.reset();
         const serverId = await homes.addHome({ name: 'Editor', serverUrl, accountId: 'owner', currentAccount: true });
@@ -129,7 +130,7 @@ describe('ArtifactEditor', () => {
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         await loadSyncSingletonForTests();
         disposeHome = await installRealActionExecutorModuleLoader();
-        connection = await restoreServerAccountForTest({ serverUrl, accountId: 'owner', request: homes.request,
+        connection = await restoreServerAccountForTest({ serverUrl, accountId: 'owner', request: homes.request, configureSocket,
             credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }) } });
         installHomeGovernanceBoundaries(homes);
         // This suite substitutes the raw platform editor boundary below.
@@ -287,6 +288,111 @@ describe('ArtifactEditor', () => {
         await expect(loadRecordSessionHistory({ scope, record: savedRecord })).resolves.toEqual({
             sessions: [{ ...sessionRow, serverId }], nextCursor: null,
         });
+    });
+
+    it.each(['while the Machine starts', 'before Send'])('reads the saved document when first Save happens %s', async timing => {
+        const serverUrl = 'https://artifact-editor-side-chat-start.test';
+        const { configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const serverId = await restoreEditorHome(serverUrl, socket => {
+            configureConnectedServerSocketBoundary(socket);
+            socket.id = 'artifact-side-chat-window';
+        });
+        const scope = { serverId, accountId: 'owner' };
+        const target = { serverId, sessionId: 'artifact-side-chat-start' };
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const { CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } =
+            await import('@happier-dev/protocol/actions/actionIds');
+        const { executeCurrentUiContextAction } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
+        const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+        const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+        const { sync } = await import('@/sync/sync');
+        const { t } = await import('@/text');
+        const current = { reader: null as ReturnType<typeof useOptionalCurrentUiContextReader>,
+            sideChat: null as ReturnType<typeof useSideChat> };
+        function ReadContext() {
+            current.reader = useOptionalCurrentUiContextReader();
+            current.sideChat = useSideChat();
+            return null;
+        }
+        const tree = (artifact?: DecryptedArtifact) => <SideChatHost enabled>
+            <ReadContext />
+            <ArtifactEditor key={artifact?.id ?? 'new'} artifact={artifact ?? null} mode={artifact ? 'edit' : 'new'} />
+        </SideChatHost>;
+        navigation.pathname = '/artifacts/new';
+        const screen = await renderMountedCurrentUiContext(tree());
+        try {
+            const draft = current.reader?.readCurrentRecordRef?.();
+            if (!draft || !current.sideChat) throw new Error('Missing document or Side Chat');
+            await act(async () => { expect(current.sideChat?.openDraft(scope, { params: {}, recordRef: draft })).toBe(true); });
+            const readComposerHost = () => screen.findByType(NewSessionEmbeddedHostProvider).props.host as
+                React.ComponentProps<typeof NewSessionEmbeddedHostProvider>['host'];
+
+            // The Machine receives an immutable New Session request at Send.
+            const machine = createDeferred<void>();
+            const start = () => {
+                const host = readComposerHost();
+                const sentRoute = host.sideChatUiRouteV1;
+                return machine.promise.then(async () => {
+                    const base = createSessionFixture({ id: target.sessionId, serverId });
+                    const born = { ...base, metadata: { ...base.metadata!, sideChatUiRouteV1: sentRoute } };
+                    const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [born.id]: born }));
+                    const endpoint = `/v2/sessions/${target.sessionId}`;
+                    for (const method of ['GET', 'PATCH'] as const) {
+                        homes.answer(serverId, `${method} ${endpoint}`, { select: async input => {
+                            const response = sessionHttp.handle(new URL(endpoint, serverUrl), {
+                                method, ...(method === 'PATCH' ? { body: JSON.stringify(input) } : {}),
+                            });
+                            if (!response) throw new Error('Missing Session metadata fixture');
+                            return { status: response.status, body: await response.json() };
+                        } });
+                    }
+                    homes.answer(serverId, `GET /v1/sessions/${target.sessionId}/messages`, { body: { messages: [], hasMore: false } });
+                    expect((await sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId })).kind).toBe('available');
+                    await host.onHandedOff({ pathname: '/session/[id]', params: { id: target.sessionId, serverId } });
+                });
+            };
+            const delayedStart = timing === 'while the Machine starts' ? start() : null;
+            await act(async () => {
+                changeTextTestInstance(screen.findHostByTestId('artifact-editor:title'), 'Saved trip plan');
+                changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Text saved while the computer starts.');
+            });
+            await screen.pressByTestIdAsync('artifact-editor:save');
+            const saved = await sync.fetchArtifactWithBody(draft.id, { fresh: true });
+            if (!saved) throw new Error('Expected the saved document');
+            navigation.pathname = `/artifacts/edit/${saved.id}`;
+            await screen.update(tree(saved));
+            const launch = delayedStart ?? start();
+            await act(async () => { machine.resolve(); await launch; });
+
+            const refreshed = await sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId, forceRefresh: true });
+            expect(refreshed.kind).toBe('available');
+            const session = getStorage().getState().sessions[target.sessionId];
+            if (!session) throw new Error('Missing created Session');
+            const sideChatUiRouteV1 = readSessionOwnerMetadataView(session)?.sideChatUiRouteV1;
+            expect(sideChatUiRouteV1).toEqual({ rendererId: 'artifact-side-chat-window', recordPin: { kind: 'artifact', id: saved.id } });
+            const context = { surface: 'agent', authority: 'account_automation', serverId, runtimeAccountId: scope.accountId,
+                sideChatUiRouteV1 } as const;
+            const read = await executeCurrentUiContextAction({ actionId: CURRENT_UI_CONTEXT_READ_ACTION_ID, input: {}, context });
+            expect(read).toMatchObject({ ok: true, result: { entity: { reference: { artifactId: saved.id } } } });
+            const result = read.ok ? read.result as { commands: readonly { title: string; id: string }[] } : null;
+            const commandId = result?.commands.find(command => command.title === t('sideChat.agentEdit.readDraft'))?.id;
+            if (!commandId) throw new Error('Missing the saved document read command');
+            await expect(executeCurrentUiContextAction({ actionId: CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
+                input: { commandId }, context })).resolves.toMatchObject({ ok: true,
+                result: { value: { title: 'Saved trip plan', text: 'Text saved while the computer starts.' } } });
+            const other = { ...saved, id: 'unrelated-artifact' };
+            navigation.pathname = `/artifacts/edit/${other.id}`;
+            await screen.update(tree(other));
+            await expect(executeCurrentUiContextAction({ actionId: CURRENT_UI_CONTEXT_READ_ACTION_ID, input: {}, context }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('keeps an agent edit\'s Redo after a refusal and takes Undo away while it waits for approval', async () => {
