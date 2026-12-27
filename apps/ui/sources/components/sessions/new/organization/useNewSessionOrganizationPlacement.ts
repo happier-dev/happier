@@ -239,20 +239,6 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
         return { spaces: spaceBinding.spaces, selectedSpaceId: spaceMembership?.spaceId ?? null,
             onSelect: spaceId => setSpaceMembership(spaceId === null ? null : { spaceId, spaceSettingsTarget: spaceTarget }) };
     }, [spaceBinding.spaces, spaceBinding.spacesEnabled, spaceMembership, spaceTarget]);
-    const actionChips = React.useMemo(() => createNewSessionOrganizationPlacementActionChips({
-        enabled,
-        sectionAddress: selectedSectionAddress,
-        tagIds: placement.tagIds,
-        sections,
-        folderTargets,
-        tags,
-        iconColor: theme.colors.text.secondary,
-        onSectionSelect: setSectionAddress,
-        ...(sectionCreationReady ? { onSectionCreate: createSection } : {}),
-        onTagToggle: toggleTagId,
-        onTagCreate: createTag,
-        ...(spaceChoice ? { space: spaceChoice } : {}),
-    }), [createSection, createTag, enabled, folderTargets, spaceChoice, placement.tagIds, sectionCreationReady, sections, selectedSectionAddress, setSectionAddress, tags, theme.colors.text.secondary, toggleTagId]);
     const valid = isNewSessionOrganizationPlacementAvailable({
         featureEnabled: enabled,
         placement,
@@ -263,7 +249,22 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
             folders: placementTargets,
         }) === placement,
     });
-
-    return { enabled, valid, placement, spaceMembership, setSpaceMembership, selectedSectionAddress, sectionSelectionValid: placement.folderId === null || valid,
+    const sectionSelectionValid = placement.folderId === null || valid;
+    const actionChips = React.useMemo(() => createNewSessionOrganizationPlacementActionChips({
+        enabled,
+        sectionAddress: selectedSectionAddress,
+        sectionSelectionValid,
+        tagIds: placement.tagIds,
+        sections,
+        folderTargets,
+        tags,
+        iconColor: theme.colors.text.secondary,
+        onSectionSelect: setSectionAddress,
+        ...(sectionCreationReady ? { onSectionCreate: createSection } : {}),
+        onTagToggle: toggleTagId,
+        onTagCreate: createTag,
+        ...(spaceChoice ? { space: spaceChoice } : {}),
+    }), [createSection, createTag, enabled, folderTargets, spaceChoice, placement.tagIds, sectionCreationReady, sectionSelectionValid, sections, selectedSectionAddress, setSectionAddress, tags, theme.colors.text.secondary, toggleTagId]);
+    return { enabled, valid, placement, spaceMembership, setSpaceMembership, selectedSectionAddress, sectionSelectionValid,
         sections, setSectionAddress, folderTargets, actionChips, setFolderId, setTagIds };
 }

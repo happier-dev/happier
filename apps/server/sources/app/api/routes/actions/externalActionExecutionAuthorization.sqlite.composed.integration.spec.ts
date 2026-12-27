@@ -10004,14 +10004,27 @@ describe("external Action execution authorization", () => {
                             externalActionExecutionAuthorization: authorization, externalActionTarget: root.binding.target });
                     } finally { account.dispose(); }
                 };
-                const createFolder = async (name: string, project: unknown) => {
-                    const created = await execute('session.folders.create', { name, project });
+                const createFolder = async (name: string, project: unknown, pat = fixture.pat.token) => {
+                    const created = await execute('session.folders.create', { name, project }, pat);
                     if (!created.ok || !created.result || typeof created.result !== 'object' || !('folder' in created.result)) {
                         throw new Error(JSON.stringify(created));
                     }
                     return SessionFolderActionProjectionV1Schema.parse(created.result.folder).folderId;
                 };
-                const shop = await createFolder('Launch', { t: 'workspaceRef', serverId: homeId, workspaceRefId: 'shop' });
+                const shopProject = { t: 'workspaceRef', serverId: homeId, workspaceRefId: 'shop' };
+                const checkoutSibling = await createFolder('Checkout sibling', {
+                    t: 'workspaceScope', serverId: homeId, machineId: fixture.machine.id, rootPath: '/work/shop',
+                });
+                projectRowReads.length = 0;
+                const shop = await createFolder('Launch', shopProject);
+                expect.soft(projectRowReads).toEqual([{ kinds: ['workspace-ref'], serverId: homeId }]);
+                const reopened = await execute('session.folders.list', {});
+                expect.soft(reopened).toMatchObject({ ok: true, result: { folders: [
+                    { folderId: checkoutSibling }, { folderId: shop },
+                ] } });
+                projectRowReads.length = 0;
+                await createFolder('Targeted key', shopProject, targeted.token);
+                expect(projectRowReads).toEqual([]);
                 const copy = await createFolder('Fixes', { t: 'workspaceRef', serverId: homeId, workspaceRefId: 'shop-copy' });
                 const other = await createFolder('Other', { t: 'workspaceRef', serverId: homeId, workspaceRefId: 'other' });
                 const file = (folderId: string, pat = fixture.pat.token) => execute('session.folder.set', { sessionIds: [session.id], folderId }, pat);

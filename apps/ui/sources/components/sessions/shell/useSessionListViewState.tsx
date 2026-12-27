@@ -2076,7 +2076,7 @@ export function useSessionListViewStateFromPaneState(
     const handleRenameSection = React.useCallback(async (item: Extract<SessionListIndexItem, { type: 'header' }>) => {
         const folderId = item.folderId;
         if (!folderId) return;
-        await requestSessionSectionName(item.title, 'section', async (name) => {
+        await requestSessionSectionName(item.title, resolveSessionListTreeLevel(item) > 0 ? 'folder' : 'section', async (name) => {
             await writeSessionSectionDefinition({
                 scope: await getAvailableOrganizationMutationScope(item.serverId),
                 actionId: 'session.folders.update',
@@ -2177,9 +2177,11 @@ export function useSessionListViewStateFromPaneState(
     sectionMoveSourcesRef.current = { sections: sessionSections, projectDisplayByKey };
     const handleRequestBulkMoveToFolder = React.useCallback(async (targets: readonly SessionBulkActionTarget[]) => {
         if (!folderActionsEnabled || targets.length === 0) return null;
+        const selectedItemsByKey = new Map(selectedSessionListItems.map((item) =>
+            [buildServerScopedSessionKey(item.sessionId, item.serverId, item.keyParts), item] as const));
         const firstMovableItem = targets
             .filter((target) => target.canMoveToFolder === true)
-            .map((target) => sessionListItemBySelectionKey.get(target.key) ?? null)
+            .map((target) => selectedItemsByKey.get(target.key) ?? null)
             .find((item): item is Extract<SessionListIndexItem, { type: 'session' }> => Boolean(item && item.serverId
                 && resolveSessionListItemOrganizationEligibility(item, { foldersFeatureEnabled: isFolderActionsEnabledForServerId(item.serverId) }).canUseSessionFolders));
         if (!firstMovableItem) return null;
@@ -2190,7 +2192,7 @@ export function useSessionListViewStateFromPaneState(
         const scope = await getAvailableOrganizationMutationScope(destinationServerId);
         const currentFolderIds = targets.flatMap((target) => {
             if (target.canMoveToFolder !== true) return [];
-            const item = sessionListItemBySelectionKey.get(target.key);
+            const item = selectedItemsByKey.get(target.key);
             if (!item || !resolveSessionListItemOrganizationEligibility(item, {
                 foldersFeatureEnabled: isFolderActionsEnabledForServerId(item.serverId),
                 destinationServerId,
@@ -2198,7 +2200,7 @@ export function useSessionListViewStateFromPaneState(
             return [item.folderId ?? null];
         });
         // Bulk move offers the row menu's own choices (lab `clsections:menu`: sections, New section…, Back to project).
-        const shared = readSharedProjectSessionItem(targets.map((target) => sessionListItemBySelectionKey.get(target.key)));
+        const shared = readSharedProjectSessionItem(targets.map((target) => selectedItemsByKey.get(target.key)));
         const selected = await openSessionFolderSelection({
             sourceLabel: t('sessionsList.selectionMoveSheetSourceLabel', { count: targets.length }),
             sourceLabelKind: 'selection',
@@ -2234,7 +2236,7 @@ export function useSessionListViewStateFromPaneState(
             },
         };
     }, [folderActionsEnabled, getAvailableOrganizationMutationScope, isFolderActionsEnabledForServerId,
-        sessionSections, projectDisplayByKey, requestNewSection, sessionListItemBySelectionKey]);
+        sessionSections, projectDisplayByKey, requestNewSection, selectedSessionListItems]);
 
     useSessionListWorkspaceLabelMigration({
         workspaceLabels: normalizedShellState.workspaceLabels,

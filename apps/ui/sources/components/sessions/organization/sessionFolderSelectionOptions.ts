@@ -19,6 +19,12 @@ export type SessionFolderSelectionOption = Readonly<{
     id: string; folderId: string | null; label: string; depth: number; group?: SessionFolderSelectionGroup;
 }>;
 
+export function formatSessionFolderSelectionPath(row: Pick<SessionFolderPickerRow, 'path'> & Readonly<{ group?: SessionFolderSelectionGroup }>): string {
+    const ancestors = row.path.slice(0, -1);
+    if (row.group?.kind === 'project') ancestors.unshift(row.group.title);
+    return ancestors.join(' › ');
+}
+
 type FolderProjectRows = Pick<ProjectAccountRowsSnapshot, 'workspaceRefs' | 'organizations' | 'sessionProjectKeyResolver'>;
 
 export function buildSessionFolderProjectDisplay(rows: FolderProjectRows) {

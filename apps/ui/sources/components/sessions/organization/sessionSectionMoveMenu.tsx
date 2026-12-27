@@ -4,7 +4,7 @@ import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMe
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
-import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, type useSessionFolderProjectDisplay } from './sessionFolderSelectionOptions';
+import { formatSessionFolderSelectionPath, groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, type useSessionFolderProjectDisplay } from './sessionFolderSelectionOptions';
 import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { t } from '@/text';
 
@@ -61,8 +61,6 @@ export type SessionSectionMoveMenuInput = Readonly<{
 /** A place in the choice list. `path` names the Section, Project and folders it sits in, for a list that shows it out of its tree. */
 export type SessionSectionMoveMenuItem = DropdownMenuItem & Readonly<{ path?: string }>;
 
-const PATH_SEPARATOR = ' › ';
-
 /**
  * The one Move to section choice list (lab `fFolders-moveto`): this Home's sections and their folders under
  * "Sections", then the moved Session's project as its own group (Back to {project}, then that Project's folders one
@@ -98,10 +96,8 @@ export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuIn
         && input.currentSectionIds.every((current) => current === sectionId);
     const projectCategory = input.entityKind === 'workflow' ? null : projectTitle;
     const toItem = (row: (typeof rows)[number], category: string, treeDepth: number): SessionSectionMoveMenuItem => {
-        const { section, title, depth, group } = row;
-        const ancestors = row.path.slice(0, -1);
-        if (group.kind === 'project') ancestors.unshift(group.title);
-        const path = ancestors.join(PATH_SEPARATOR);
+        const { section, title, depth } = row;
+        const path = formatSessionFolderSelectionPath(row);
         return {
             id: `${SECTION_ITEM_PREFIX}${section.address.sectionId}`,
             title,

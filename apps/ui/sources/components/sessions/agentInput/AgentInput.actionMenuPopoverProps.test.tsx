@@ -1056,7 +1056,7 @@ describe('AgentInput (action menu popover props)', () => {
             await import('../new/organization/newSessionOrganizationPlacementActionChips');
         const address = { serverId: 'home-a', sectionId: 'section-hotfix' };
         const organization = createNewSessionOrganizationPlacementActionChips({
-            enabled: true, sectionAddress: address, tagIds: [], tags: [], iconColor: '#fff',
+            enabled: true, sectionAddress: address, sectionSelectionValid: true, tagIds: [], tags: [], iconColor: '#fff',
             sections: [{ address, sortKey: 'a0', display: { status: 'available', value: { name: 'Hotfixes', icon: 'rocket' } } }],
             onSectionSelect: () => {}, onTagToggle: () => {},
         });

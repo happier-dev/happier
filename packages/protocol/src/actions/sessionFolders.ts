@@ -1,7 +1,7 @@
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { collectSessionOrganizationFolderSubtreeIds, readSessionOrganizationFolderProject, projectSessionOrganizationFolderTreeV1,
+import { collectSessionOrganizationFolderSubtreeIds, projectSessionOrganizationFolderTreeV1,
   createSessionFolderSiblingIdentityV1, createSessionFolderWorkspaceIdentityV1,
   projectSessionSectionV1, compareSessionSectionOrderV1, resolveSessionSectionCreatePlacementV1, sessionFolderProjectAcceptsSessionV1,
   SessionSectionV1Schema, SessionSectionDisplayV1Schema, type SessionSectionV1, type SessionFolderProjectFactsV1,
@@ -61,7 +61,8 @@ export type SessionSectionActionIdV1 = 'session.folders.list' | 'session.folders
   | 'session.folders.reorder' | 'session.folders.delete' | 'session.folders.archive' | 'session.folder.set';
 /** The folder Actions that decide by Project, and so may read which Project a checkout belongs to now. */
 export function decidesSessionSectionProjectV1(actionId: string): boolean {
-  return actionId === 'session.folders.reorder' || actionId === 'session.folders.update' || actionId === 'session.folder.set';
+  return actionId === 'session.folders.create' || actionId === 'session.folders.reorder'
+    || actionId === 'session.folders.update' || actionId === 'session.folder.set';
 }
 
 export function isSessionSectionActionIdV1(actionId: string): actionId is SessionSectionActionIdV1 {
@@ -162,13 +163,17 @@ function folderRequest(folder: SessionSectionFolderV1, sortKey = folder.sortKey)
 
 function siblingFolders(
   folders: readonly SessionSectionFolderV1[],
+  tree: ReadonlyMap<string, SessionSectionV1>,
   parentId: string | null,
-  project: ReturnType<typeof readSessionOrganizationFolderProject>,
+  project: SessionSectionV1['project'],
   siblingIdentity: ReturnType<typeof createSessionFolderSiblingIdentityV1>,
 ): SessionSectionFolderV1[] {
   const home = project?.serverId ?? null;
   const identity = siblingIdentity(home, parentId, project);
-  return folders.filter(folder => siblingIdentity(home, folder.parentFolderId, readSessionOrganizationFolderProject(folder)) === identity);
+  return folders.filter(folder => {
+    const section = tree.get(folder.folderId)!;
+    return siblingIdentity(home, section.parentId, section.project) === identity;
+  });
 }
 
 function nextFolderSortKey(folders: readonly SessionSectionFolderV1[]): string {
@@ -323,10 +328,10 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
     if (!folder) return fail('folder_not_found');
     const section = tree.get(folder.folderId)!;
     if (section.displayState.status === 'locked') return fail(section.displayState.reason);
-    const parentId = request.parentId === undefined ? folder.parentFolderId : request.parentId;
+    const parentId = request.parentId === undefined ? section.parentId : request.parentId;
     const parent = parentId === null ? null : folders.find(row => row.folderId === parentId);
     if (parentId !== null && !parent) return fail('invalid-parent-folder');
-    const moving = parentId !== folder.parentFolderId;
+    const moving = parentId !== section.parentId;
     const parentScope = parent && tree.get(parent.folderId);
     if (moving && parentScope?.projectLockedReason) return fail(parentScope.projectLockedReason);
     const siblingIdentity = moving ? await readSiblingIdentity(section.project) : null;
@@ -339,7 +344,7 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
       name: request.name ?? section.displayState.value.name,
       icon: request.icon === undefined ? section.displayState.value.icon : request.icon,
       ...(moving && section.project ? { workspace: section.project } : {}) };
-    const sortKey = siblingIdentity ? nextFolderSortKey(siblingFolders(folders, parentId, section.project, siblingIdentity)) : folder.sortKey;
+    const sortKey = siblingIdentity ? nextFolderSortKey(siblingFolders(folders, tree, parentId, section.project, siblingIdentity)) : folder.sortKey;
     await port.assertCurrent();
     const result = await port.upsertFolder({ ...folderRequest(folder, sortKey),
       parentFolderId: parentId, parentFolderKey: parent?.folderKey ?? null, display: { t: 'plain', v: display } });
@@ -356,7 +361,7 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
     if (parentScope?.projectLockedReason) return fail(parentScope.projectLockedReason);
     const project = parentScope ? parentScope.project : request.project ?? null;
     const siblingIdentity = await readSiblingIdentity(parent ? null : project);
-    const sortKey = nextFolderSortKey(siblingFolders(folders, request.parentId ?? null, project, siblingIdentity));
+    const sortKey = nextFolderSortKey(siblingFolders(folders, tree, request.parentId ?? null, project, siblingIdentity));
     const folderId = createFolderId!;
     await port.assertCurrent();
     const result = await port.upsertFolder({ folderId, folderKey: folderId, parentFolderId: parent?.folderId ?? null,
@@ -367,12 +372,12 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
   const request = SessionSectionsReorderInputV1Schema.parse(input);
   const folder = folders.find(row => row.folderId === request.folderId);
   if (!folder) return fail('folder_not_found');
-  const section = projectSessionSectionV1(folder);
-  const siblingIdentity = await readSiblingIdentity(folder.parentFolderId === null ? section.project : null);
+  const section = tree.get(folder.folderId)!;
+  const siblingIdentity = await readSiblingIdentity(section.parentId === null ? section.project : null);
   if (section.displayState.status === 'locked') return fail(section.displayState.reason);
   // A locked root's Project is unknown. A known parent still establishes sibling identity.
-  const ordered = siblingFolders(folders, folder.parentFolderId, section.project, siblingIdentity)
-    .filter(row => row.parentFolderId !== null || !tree.get(row.folderId)?.projectLockedReason);
+  const ordered = siblingFolders(folders, tree, section.parentId, section.project, siblingIdentity)
+    .filter(row => section.parentId !== null || !tree.get(row.folderId)?.projectLockedReason);
   if (request.beforeFolderId !== null && !ordered.some(row => row.folderId === request.beforeFolderId)) return fail('folder_not_found');
   if (request.beforeFolderId === request.folderId) return { folderId: folder.folderId, sortKey: folder.sortKey };
   const siblings = ordered.filter(row => row.folderId !== request.folderId);
@@ -399,6 +404,8 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
   await port.assertCurrent();
   const result = await port.upsertFolder({
     ...folderRequest(folder, sortKey),
+    parentFolderId: section.parentId,
+    parentFolderKey: section.parentId === null ? null : folder.parentFolderKey,
     ...(sortKeyRepairs?.length ? { sortKeyRepairs } : {}),
   });
   return 'ok' in result ? result : { folderId: result.folderId, sortKey: result.sortKey };

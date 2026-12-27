@@ -79,6 +79,29 @@ export async function resolveActiveSessionOrganizationParentFolder(params: Reado
     return parent;
 }
 
+export async function findActiveSessionOrganizationFoldersByKey(params: Readonly<{
+    tx: SessionOrganizationTx;
+    accountId: string;
+    folderKeys: readonly string[];
+}>): Promise<ReadonlyMap<string, ActiveSessionOrganizationFolderTreeRow>> {
+    const folderKeys = new Set(params.folderKeys);
+    const results = new Map<string, ActiveSessionOrganizationFolderTreeRow>();
+    for (const chunk of portableQueryChunks({ values: [...folderKeys], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await params.tx.sessionOrganizationFolder.findMany({
+            where: {
+                accountId: params.accountId,
+                folderHash: { in: chunk.map(hashSessionOrganizationKey) },
+                archivedAt: null,
+            },
+            select: { folderKey: true, parentKey: true },
+        });
+        for (const row of rows) {
+            if (folderKeys.has(row.folderKey)) results.set(row.folderKey, row);
+        }
+    }
+    return results;
+}
+
 export async function validateSessionOrganizationFolderParentChange(params: Readonly<{
     tx: SessionOrganizationTx;
     accountId: string;
@@ -92,16 +115,11 @@ export async function validateSessionOrganizationFolderParentChange(params: Read
     if (params.parentFolderKey === null) return true;
     if (params.parentFolderKey === params.folderKey) return false;
 
-    const findActiveByKey = async (folderKey: string): Promise<ActiveSessionOrganizationFolderTreeRow | null> => {
-        const folders = await params.tx.sessionOrganizationFolder.findMany({
-            where: {
-                accountId: params.accountId,
-                folderHash: hashSessionOrganizationKey(folderKey),
-                archivedAt: null,
-            },
-            select: { folderKey: true, parentKey: true },
-        }) as ActiveSessionOrganizationFolderTreeRow[];
-        return folders.find((folder) => folder.folderKey === folderKey) ?? null;
+    const findActiveByKey = async (folderKey: string) => {
+        const folders = await findActiveSessionOrganizationFoldersByKey({
+            tx: params.tx, accountId: params.accountId, folderKeys: [folderKey],
+        });
+        return folders.get(folderKey) ?? null;
     };
     const existingFolder = params.existingFolder === undefined
         ? await findActiveByKey(params.folderKey)

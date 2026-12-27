@@ -37,7 +37,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/sessions/organization/constants';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -110,6 +110,7 @@ let sectionRowsByHomeId: Record<string, SessionOrganizationFolder[]> = {};
 let organizationFolderAssignments: Record<string, string> = {};
 let backendEnabledByTargetKey: Settings['backendEnabledByTargetKey'] | null = null;
 let resolvedServerId = 'server-1';
+let projectCheckoutsForHttp: readonly import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceRefV1[] = [];
 let sessionHandoffFeatureEnabled = false;
 let sessionFoldersFeatureEnabled = false;
 const sessionInfoProjectionHomeIdentity = ServerIdentityCapabilitiesSchema.parse({
@@ -497,6 +498,7 @@ describe('/session/[id]/info', () => {
         organizationFolderAssignments = {};
         backendEnabledByTargetKey = null;
         resolvedServerId = 'server-1';
+        projectCheckoutsForHttp = [];
         sessionHandoffFeatureEnabled = false;
         sessionFoldersFeatureEnabled = false;
         machineListByServerIdState.current = {};
@@ -573,7 +575,9 @@ describe('/session/[id]/info', () => {
             if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json({ rows: [] });
             if (url.pathname === '/v1/artifacts') return Response.json([]);
             if (bootstrapSessionResponses.size && url.pathname === '/v1/kv/bulk') return Response.json({ values: [] });
-            if (url.pathname === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
+            if (url.pathname === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({
+                workspaceRefs: fixtureHomeId === 'server-1' ? projectCheckoutsForHttp : [],
+            }));
             if (url.pathname === '/v2/session-organization' && method === 'GET') return Response.json(SessionOrganizationSnapshotResponseSchema.parse({
                 snapshot: buildSessionOrganizationSnapshotFromFixtures(fixtureHomeId),
             }));
@@ -2187,7 +2191,7 @@ describe('/session/[id]/info', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['select', 'cancel', 'project'] as const)('files across Projects within the Session Home through the mounted Section chooser (%s)', async (choice) => {
+    it.each(['select', 'cancel', 'project', 'unstamped'] as const)('files within the Session Home through the mounted Section chooser (%s)', async (choice) => {
             mockServerId = 'server-1';
             sessionFoldersFeatureEnabled = true;
             await restoreInfoAccountIfNeeded();
@@ -2202,6 +2206,16 @@ describe('/session/[id]/info', () => {
                     updatedAt: 1,
                 }],
             };
+            const selectsFolder = choice === 'select' || choice === 'unstamped';
+            const checkout = { id: 'check-out-repo', serverId: accountConnection.serverId, machineId: 'machine-1',
+                rootPath: '/repo', label: 'Repo', createdAtMs: 1, lastOpenedAtMs: null };
+            if (choice === 'unstamped') {
+                projectCheckoutsForHttp = [checkout, { ...checkout, id: 'other-project', rootPath: '/other', label: 'Other' }];
+                organizationFolders = { v: 1, folders: [
+                    { id: 'folder-1', name: 'Planning', workspace: { t: 'workspaceRef', serverId: checkout.serverId, workspaceRefId: checkout.id } },
+                    { id: 'other-folder', name: 'Other Project folder', workspace: { t: 'workspaceRef', serverId: checkout.serverId, workspaceRefId: 'other-project' } },
+                ] };
+            }
             organizationFolderAssignments = { 'session-1': 'folder-existing' };
             mockSession = {
                 id: 'session-1',
@@ -2236,6 +2250,9 @@ describe('/session/[id]/info', () => {
                 expect(network.httpRequests).toContainEqual(expect.objectContaining({
                     url: 'https://server-1.example/v1/features/authenticated',
                 }));
+                if (choice === 'unstamped') {
+                    await act(async () => applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: projectCheckoutsForHttp }));
+                }
                 await screen.pressByTestIdAsync('session-info-session-move-to-folder');
                 await waitForHeaderMenuOutcome(() => {
                     expect(modalShowSpy).toHaveBeenCalledOnce();
@@ -2244,22 +2261,24 @@ describe('/session/[id]/info', () => {
                 const config = modalShowSpy.mock.calls[0]![0];
                 const chooser = await renderScreen(React.createElement(config.component, config.props));
                 try {
+                    expect(chooser.getTextContent()).not.toContain('Other Project folder');
                     expect(chooser.getTextContent()).toContain('Planning');
                     if (choice === 'cancel') await act(async () => { config.onRequestClose?.(); });
                     else await chooser.pressByTestIdAsync(`session-folder-selection:root:option:session.section.move:${
-                        choice === 'select' ? 'section:folder-1' : 'project'}`);
+                        selectsFolder ? 'section:folder-1' : 'project'}`);
 
                 await vi.waitFor(() => {
+                    expect(modalAlertSpy).not.toHaveBeenCalled();
                     const assignment = getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[
                         sessionAddressKey({ serverId: addressedHomeId, sessionId: 'session-1' })
                     ];
                     if (choice !== 'cancel') {
                         expect(organizationRequestsFor('folder')).toEqual([
                             expect.objectContaining({ serverUrl: 'https://server-1.example', method: 'POST',
-                                body: { sessionIds: ['session-1'], op: { kind: 'folder', request: { folderId: choice === 'select' ? 'folder-1' : null } } } }),
+                                body: { sessionIds: ['session-1'], op: { kind: 'folder', request: { folderId: selectsFolder ? 'folder-1' : null } } } }),
                         ]);
-                        expect(assignment).toEqual({ sessionId: 'session-1', folderId: choice === 'select' ? 'folder-1' : null });
-                        expect(network.credentialRequests).toContainEqual({ serverUrl: 'https://server-1.example', serverId: 'server-1' });
+                        expect(assignment).toEqual({ sessionId: 'session-1', folderId: selectsFolder ? 'folder-1' : null });
+                        expect(network.credentialRequests).toContainEqual({ serverUrl: 'https://server-1.example', serverId: addressedHomeId });
                     } else {
                         expect(organizationRequestsFor('folder')).toEqual([]);
                         expect(assignment).toEqual({ sessionId: 'session-1', folderId: 'folder-existing' });

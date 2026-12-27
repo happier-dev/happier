@@ -750,6 +750,38 @@ describe("session organization routes", () => {
         expect(txSessionOrganizationFolderUpsert).not.toHaveBeenCalled();
     });
 
+    it.each(["missing moved parent", "missing sibling parent", "active moved parent", "active sibling parent"] as const)(
+        "validates a root reorder with sort-key repairs and a %s", async (scenario) => {
+            const parent = { id: "parent", folderKey: "folder:parent", parentKey: null };
+            const parentExists = scenario.startsWith("active");
+            serveOrganizationFolders([
+                { id: "folder-1", folderKey: "folder:1", parentKey: scenario.endsWith("moved parent") ? parent.folderKey : null },
+                { id: "folder-2", folderKey: "folder:2", parentKey: scenario.endsWith("sibling parent") ? parent.folderKey : null },
+                ...(parentExists ? [parent] : []),
+            ]);
+            txSessionOrganizationFolderUpsert.mockResolvedValue({
+                id: "folder-1", folderKey: "folder:1", parentKey: null, sortKey: "a0",
+                displayDbValue: JSON.stringify(encryptedDisplay), archivedAt: null,
+                createdAt: organizationDate(1_000), updatedAt: organizationDate(2_000),
+            });
+
+            const route = await createSessionRouteTestBuilder("POST", "/v2/session-organization/folders");
+            const { response, reply } = await route.invoke({
+                body: {
+                    folderId: "folder-1", folderKey: "folder:1", parentFolderId: null, parentFolderKey: null,
+                    sortKey: "a0", sortKeyRepairs: [{ folderId: "folder-2", sortKey: "a1" }], display: encryptedDisplay,
+                },
+            });
+
+            if (parentExists) {
+                expect(reply.code).toHaveBeenCalledWith(400);
+                expect(response).toEqual({ error: "invalid-session-organization-folder" });
+            } else {
+                expect(response).toMatchObject({ folder: { folderId: "folder-1", parentFolderId: null, parentFolderKey: null, sortKey: "a0" } });
+            }
+        },
+    );
+
     it("archives one folder and reparents direct children plus its own assignments", async () => {
         txSessionOrganizationFolderFindMany.mockResolvedValueOnce([
             { id: "folder-a-id", folderKey: "folder-a-key", parentKey: "parent-key" },

@@ -24,6 +24,7 @@ import {
 } from "./contentEnvelope";
 import {
     findActiveSessionOrganizationFoldersById,
+    findActiveSessionOrganizationFoldersByKey,
     resolveActiveSessionOrganizationParentFolder,
     validateSessionOrganizationFolderParentChange,
 } from "./folderIdentity";
@@ -887,10 +888,19 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
     const repairedFolderIds = repairs?.map(repair => repair.folderId) ?? [];
     if (repairs) {
         const siblings = await findActiveSessionOrganizationFoldersById({ tx, accountId: params.accountId, folderIds: repairedFolderIds });
-        if (!existingFolder || existingFolder.id !== params.request.folderId
-            || existingFolder.parentKey !== params.request.parentFolderKey
-            || siblings.length !== repairedFolderIds.length
-            || siblings.some(sibling => sibling.parentKey !== existingFolder.parentKey)) {
+        if (!existingFolder || existingFolder.id !== params.request.folderId || siblings.length !== repairedFolderIds.length) {
+            return { error: "invalid-session-organization-folder" };
+        }
+        const otherParentKeys = [existingFolder, ...siblings]
+            .map(folder => folder.parentKey)
+            .filter(parentKey => parentKey !== params.request.parentFolderKey);
+        // The folder tree projects a retained row with a missing parent at the root.
+        if (otherParentKeys.length > 0 && (params.request.parentFolderKey !== null
+            || (await findActiveSessionOrganizationFoldersByKey({
+                tx,
+                accountId: params.accountId,
+                folderKeys: otherParentKeys.filter(parentKey => parentKey !== null),
+            })).size > 0)) {
             return { error: "invalid-session-organization-folder" };
         }
     }

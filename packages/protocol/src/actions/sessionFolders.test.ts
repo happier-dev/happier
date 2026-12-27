@@ -248,6 +248,41 @@ describe('Session section Actions', () => {
     expect(await executeSessionSectionActionV1('session.folder.set', { sessionIds: ['s'], folderId: 'launch' }, port))
       .toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
   });
+  it.each(['rename', 'reorder'] as const)('can %s a Folder displayed at the root after its parent disappeared', async operation => {
+    const folders = ['peer', 'orphan'].map((folderId, index): SessionSectionFolderV1 => {
+      const display = { t: 'plain' as const, v: { name: folderId } };
+      return { folderId, folderKey: folderId, parentFolderId: index ? 'missing' : null,
+        parentFolderKey: index ? 'missing' : null, sortKey: index ? 'a1' : 'a0', display,
+        displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: display }), archivedAt: null, createdAt: 1, updatedAt: 1 };
+    });
+    const port: SessionSectionActionPortV1 = {
+      assertCurrent: () => {}, allocateFolderId: () => 'unused',
+      readSnapshot: async () => ({ folders, folderAssignments: [] }),
+      upsertFolder: async request => {
+        const index = folders.findIndex(folder => folder.folderId === request.folderId);
+        if (request.parentFolderId !== null && !folders.some(folder => folder.folderId === request.parentFolderId)) {
+          return { ok: false, errorCode: 'invalid-parent-folder', error: 'invalid-parent-folder' };
+        }
+        const { displayState: _openedDisplay, ...row } = folders[index]!;
+        const stored = SessionOrganizationFolderSchema.parse({ ...row, ...request });
+        const opened = { ...stored, displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: stored.display }) };
+        folders[index] = opened;
+        return opened;
+      },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
+    };
+    if (operation === 'rename') {
+      expect(await executeSessionSectionActionV1('session.folders.update', { folderId: 'orphan', name: 'Recovered' }, port))
+        .toMatchObject({ folder: { parentId: null, displayState: { value: { name: 'Recovered' } } } });
+    } else {
+      expect(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'orphan', beforeFolderId: 'peer' }, port))
+        .toMatchObject({ folderId: 'orphan', sortKey: expect.any(String) });
+      expect(await executeSessionSectionActionV1('session.folders.list', {}, port))
+        .toMatchObject({ folders: [{ folderId: 'orphan', parentId: null }, { folderId: 'peer', parentId: null }] });
+    }
+  });
+
   it.each([
     { name: 'mixed retained keys', keys: [null, 'a0', 'a0', 'a1', 'a2', 'zzz'], expectedKey: 'a3' },
     { name: 'only null or invalid retained keys', keys: [null, '0001', 'zzz'], expectedKey: 'a0' },

@@ -265,7 +265,15 @@ describe('Session organization Action scope', () => {
         const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const };
         expect(await execute('session.folders.create', { name: 'Launch', icon: 'rocket-outline' }, context))
             .toMatchObject({ ok: true, result: { folder: { displayState: { status: 'available', value: { name: 'Launch', icon: 'rocket-outline' } } } } });
+        expect(home.requests.filter(request => request.path.startsWith('/v2/session-organization'))
+            .map(request => request.path.split('?')[0])).toEqual(['/v2/session-organization', '/v2/session-organization/folders']);
         const folderId = folders[0]!.folderId;
+        const requestCountBeforeCreate = home.requests.length;
+        expect(await execute('session.folders.create', { name: 'Second section' }, context))
+            .toMatchObject({ ok: true, result: { folder: { displayState: { value: { name: 'Second section' } } } } });
+        expect(home.requests.slice(requestCountBeforeCreate)
+            .filter(request => request.path.startsWith('/v2/session-organization'))
+            .map(request => request.path)).toEqual(['/v2/session-organization/folders']);
         expect(await execute('session.folders.update', { folderId, name: 'Release' }, context))
             .toMatchObject({ ok: true, result: { folder: { displayState: { value: { name: 'Release', icon: 'rocket-outline' } } } } });
         expect(await execute('session.folder.set', { sessionIds: ['session-a'], folderId }, context))

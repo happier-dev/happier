@@ -88,8 +88,9 @@ export function useSessionOrganizationEditors({ target, sourceLabel, projection,
         const facts = readSessionFolderProjectFactsV1({ serverId, projectKey: target.session.projectKey,
             metadata: readSessionOwnerMetadataView(target.session) });
         // The Session keeps its checkout's own Project; the Account's checkouts say which Project that is now.
-        const project = { ...facts, projectKey: facts.projectKey && refs
-            ? createSessionFolderWorkspaceIdentityV1(refs, workspaceRefResolutionContextV1())(serverId, facts.projectKey).projectKey : facts.projectKey };
+        const identity = facts.projectKey ?? facts.workspace;
+        const project = { ...facts, projectKey: identity && refs
+            ? createSessionFolderWorkspaceIdentityV1(refs, workspaceRefResolutionContextV1())(serverId, identity).projectKey : facts.projectKey };
         const projectTitle = project.projectKey && rows && refs
             ? readSessionListProjectDisplay({ projectKey: project.projectKey }, buildProjectGroupDisplayIndex(refs, rows.organizations))?.title
             : null;

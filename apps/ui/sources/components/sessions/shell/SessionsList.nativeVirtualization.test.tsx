@@ -56,6 +56,7 @@ const hydrateSessionListRowsMock = vi.spyOn(sync, 'hydrateSessionListRows');
 const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let pendingSessionPage: Promise<void> | null = null;
+let folderSnapshot: ReturnType<typeof buildSessionOrganizationSnapshotFromLegacyTestSettings> | undefined;
 let answerLatestMessages: ((ids: string[]) => Response) | null = null;
 let answerPreviewSessionSnapshots: ((ids: string[]) => Response) | null = null;
 const request: typeof home.request = async (url, init) => {
@@ -67,7 +68,7 @@ const request: typeof home.request = async (url, init) => {
         if (body.includeSnapshot === true && answerPreviewSessionSnapshots) return answerPreviewSessionSnapshots(body.sessionIds);
     }
     if (parsed.pathname === '/v2/session-organization') return Response.json({
-        snapshot: buildSessionOrganizationSnapshotFromLegacyTestSettings({ serverId: 'srv_server_a', pinnedSessionKeysV1, sessionTagsV1 }),
+        snapshot: folderSnapshot ?? buildSessionOrganizationSnapshotFromLegacyTestSettings({ serverId: 'srv_server_a', pinnedSessionKeysV1, sessionTagsV1 }),
     });
     return createEmptyAccountBootstrapHttpResponse(`${parsed.pathname}${parsed.search}`, init) ?? home.request(url, init);
 };
@@ -370,6 +371,10 @@ function SessionsList(props: React.ComponentProps<typeof import('./SessionsList'
 
 async function publishOrganizationFixture() {
     for (const serverId of mockAllowedServerIds) {
+        if (serverId === 'srv_server_a' && folderSnapshot) {
+            realStorage.getState().applySessionOrganizationSnapshot(serverId, folderSnapshot, { includeAllFolderAssignments: true });
+            continue;
+        }
         await applySessionOrganizationLegacyTestSettings({ serverId, pinnedSessionKeysV1, sessionTagsV1 });
     }
 }
@@ -558,6 +563,7 @@ describe('SessionsList (native virtualization)', () => {
         hydrateSessionListRowsMock.mockClear();
         refreshSessionsMock.mockClear();
         pendingSessionPage = null;
+        folderSnapshot = undefined;
         answerLatestMessages = null;
         answerPreviewSessionSnapshots = null;
         preloadEnrichedMarkdownRuntimeSpy.mockClear();
@@ -1200,6 +1206,115 @@ describe('SessionsList (native virtualization)', () => {
             await screen.pressByTestIdAsync(disclosure);
             expect(findSessionItem(screen, sessionA.id)).not.toBeNull();
         } finally { await screen.unmount(); }
+    });
+
+    it('moves both selected Sessions into a Project folder when one of their different folders is collapsed', async () => {
+        const { Modal } = await import('@/modal');
+        const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
+        const { SessionListSelectionStoreProvider } = await import('./selection/SessionListSelectionContext');
+        const { SESSION_BULK_ACTION_IDS } = await import('@/components/sessions/actions/sessionBulkActionTypes');
+        const { buildSessionSectionGroupKey } = await import('@/sync/domains/session/organization/sections');
+        const { buildServerScopedSessionKey } = await import('@/sync/domains/session/navigation/sessionNavigationOrder');
+        const serverId = 'srv_server_a';
+        const workspace = { t: 'workspaceScope', serverId, machineId: 'machine-stale', rootPath: '/Users/test/stale-repo' } as const;
+        const folders = ['incoming', 'outgoing'].map(id => ({
+            id, workspace, parentId: null, name: id, createdAt: 1, updatedAt: 1,
+        }));
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { sessions: { folders: { enabled: true }, filteredListing: { enabled: false } } },
+        }) } });
+        const sessions = [sessionA, { ...sessionB, metadata: sessionA.metadata }];
+        mockVisibleSessionListViewData = folders.flatMap((folder, index) => {
+            const groupKey = buildSessionSectionGroupKey({ serverId, sectionId: folder.id });
+            const shared = { groupKey, folderId: folder.id, serverId, workspace };
+            return [{ ...shared, type: 'header', headerKind: 'folder', title: folder.name },
+                { ...shared, type: 'session', groupKind: 'folder', session: sessions[index] }];
+        });
+        folderSnapshot = buildSessionOrganizationSnapshotFromLegacyTestSettings({
+            serverId, sessionFoldersV1: { folders }, folderAssignmentsBySessionId: { sess_a: 'incoming', sess_b: 'outgoing' },
+        });
+        for (const session of sessions) {
+            const record = createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata: session.metadata });
+            home.answer(homeA, `/v2/sessions/${session.id}?accessProjectionVersion=1`, { body: { session: record } });
+        }
+        const writes: unknown[] = [];
+        home.answer(homeA, organizationBatchPath, { select: input => {
+            writes.push(input);
+            return { body: { results: sessions.map(({ id }) => ({
+                sessionId: id, ok: true, result: { sessionId: id, folderId: 'incoming' },
+            })) } };
+        } });
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('move-dialog');
+        const screen = await renderSessionsList();
+        try {
+            const store = screen.root.findByType(SessionListSelectionStoreProvider).props.store;
+            await act(async () => {
+                store.enter(buildServerScopedSessionKey(sessionA.id, serverId));
+                store.selectAllVisible();
+            });
+            await screen.pressByTestIdAsync('session-folder-header-outgoing:open');
+            expect(findSessionItem(screen, 'sess_b')).toBeNull();
+            expect(store.getSnapshot().count).toBe(2);
+
+            const bar = screen.root.findByType(SelectionActionBar);
+            const move = expectPresent(bar.props.actions.find((action: { id: string }) =>
+                action.id === SESSION_BULK_ACTION_IDS.moveToFolder), 'expected Move action');
+            await act(async () => { void move.onPress(); });
+            await waitForHomeGovernance(() => expect(show).toHaveBeenCalledOnce());
+            const config = show.mock.calls[0]![0];
+            const chooser = await renderScreen(React.createElement(config.component, config.props));
+            try {
+                expect(config.props.currentSectionIds).toEqual(['incoming', 'outgoing']);
+                await chooser.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:incoming');
+                await waitForHomeGovernance(() => expect(writes).toEqual([{
+                    sessionIds: ['sess_a', 'sess_b'], op: { kind: 'folder', request: { folderId: 'incoming' } },
+                }]));
+            } finally {
+                await act(async () => { config.onRequestClose?.(); });
+                await chooser.unmount();
+            }
+        } finally {
+            show.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+    it('uses the Folder failure message when renaming a subfolder', async () => {
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const { buildSessionSectionGroupKey } = await import('@/sync/domains/session/organization/sections');
+        const serverId = 'srv_server_a';
+        const folderId = 'rename-child';
+        const parentId = 'rename-parent';
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { sessions: { folders: { enabled: true }, filteredListing: { enabled: false } } },
+        }) } });
+        mockVisibleSessionListViewData = [
+            { type: 'header', headerKind: 'folder', title: 'Parent', folderId: parentId, serverId,
+                groupKey: buildSessionSectionGroupKey({ serverId, sectionId: parentId }) },
+            { type: 'header', headerKind: 'folder', title: 'Child', folderDepth: 1, folderId, serverId,
+                groupKey: buildSessionSectionGroupKey({ serverId, sectionId: folderId }) },
+        ];
+        folderSnapshot = buildSessionOrganizationSnapshotFromLegacyTestSettings({
+            serverId, sessionFoldersV1: { folders: [
+                { id: parentId, workspace: null, parentId: null, name: 'Parent', createdAt: 1, updatedAt: 1 },
+                { id: folderId, workspace: null, parentId, name: 'Child', createdAt: 1, updatedAt: 1 },
+            ] },
+        });
+        home.answer(homeA, '/v2/session-organization/folders', { status: 500, body: { error: 'rename unavailable' } });
+        const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(null);
+        const screen = await renderSessionsList();
+        try {
+            const header = screen.root.findAll(node => node.props.item?.folderId === folderId
+                && typeof node.props.onRename === 'function')[0];
+            await act(async () => { await expectPresent(header, 'expected subfolder header').props.onRename(); });
+            const { beforeConfirm, describeFailure } = expectPresent(prompt.mock.calls[0]?.[2], 'expected Rename prompt options');
+            await expect(beforeConfirm?.('Revised')).rejects.toSatisfy((error: unknown) =>
+                describeFailure?.(error) === t('sessionsList.folderCreateFailed'));
+        } finally {
+            prompt.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it('updates the visible Section count when its roster gains an assigned Session', async () => {

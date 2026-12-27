@@ -13,6 +13,7 @@ const launch: SessionSection = {
 };
 const base = {
     enabled: true,
+    sectionSelectionValid: true,
     tagIds: [] as string[],
     tags: [],
     iconColor: '#fff',
@@ -27,6 +28,7 @@ describe('createNewSessionOrganizationPlacementActionChips', () => {
         const onTagCreate = vi.fn();
         const chips = createNewSessionOrganizationPlacementActionChips({
             enabled: true,
+            sectionSelectionValid: true,
             sectionAddress: launch.address,
             tagIds: ['tag-b'],
             sections: [launch],
@@ -62,6 +64,28 @@ describe('createNewSessionOrganizationPlacementActionChips', () => {
         tagStep?.buildInputRow?.('New')?.onSelect?.();
         expect(onTagToggle).toHaveBeenCalledWith('tag-a');
         expect(onTagCreate).toHaveBeenCalledWith('New');
+    });
+
+    it('shows a retained selection as unavailable when its Project no longer fits', () => {
+        const selection = { ...base, sectionAddress: launch.address, sections: [launch] };
+        expect(createNewSessionOrganizationPlacementActionChips(selection)[0]?.collapsedOptionsPopover?.label).toBe('Launch 0.3');
+        const invalid = { ...selection, sectionSelectionValid: false, folderTargets: [] };
+        const chip = createNewSessionOrganizationPlacementActionChips(invalid)[0]?.collapsedOptionsPopover;
+        expect(chip?.label).toBe(t('common.unavailable'));
+        expect(chip?.rootStep?.sections[0]).toMatchObject({ options: [{ id: 'root' }] });
+    });
+
+    it('qualifies identical folder names with their parent in search', () => {
+        const sections: SessionSection[] = ['Intake', 'Delivery'].flatMap((name, index) => {
+            const parent = { ...launch, address: { ...launch.address, sectionId: name },
+                sortKey: `a${index}`, display: { status: 'available' as const, value: { name, icon: null } } };
+            return [parent, { ...parent, address: { ...parent.address, sectionId: `${name}-notes` },
+                parentId: name, display: { status: 'available' as const, value: { name: 'Notes', icon: null } } }];
+        });
+        const step = createNewSessionOrganizationPlacementActionChips({ ...base, sections, sectionAddress: null })[0]?.collapsedOptionsPopover?.rootStep;
+        expect(step?.searchAcrossSections).toBe(true);
+        const rows = step?.sections.flatMap(section => section.kind === 'static' ? section.searchOptions ?? [] : []) ?? [];
+        expect(rows.filter(row => row.label === 'Notes').map(row => row.titleQualifier)).toEqual(['Intake', 'Delivery']);
     });
 
     it('never labels a retained foreign-Home selection with the current Home\'s same-id section', () => {

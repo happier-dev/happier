@@ -10605,19 +10605,20 @@ Use matching 0.3 Home, daemon and App versions for the first reorder of retained
 keys. Older strict 0.3 Homes reject the extended request before writing.
 Ordinary Folder writes keep their existing request shape.
 
-### Signed Project Folder reordering (0.3 development)
+### Signed Project Folder creation and reordering (0.3 development)
 
-The signed Folder reorder uses the existing Project Account rows list for
-workspace refs on the bound Home. The requester-owned Machine opens those
-rows with admitted requester custody and resolves retained checkout scopes to
-stable Project addresses. A grant that admits reorder and has unrestricted
-targets can use this read, including an OAuth or Action-restricted grant. The
-existing Project and Folder storage formats serve both addresses.
+Signed root Project Folder creation and signed Folder reorder use the
+existing Project Account rows list for workspace refs on the bound Home.
+The requester-owned Machine opens those rows with admitted requester custody
+and resolves retained checkout scopes to stable Project addresses. A grant
+that admits the Action and has unrestricted targets can use this read,
+including an OAuth or Action-restricted grant. A targeted key cannot use it.
+The existing Project and Folder storage formats serve both addresses.
 
-Use matching 0.3 Home and daemon versions for signed reorder across retained
-checkout and stable Project Folder addresses. Earlier strict Home purpose
-verification refuses the workspace-ref read. Earlier daemons cannot resolve
-the mixed sibling addresses in a signed reorder.
+Use matching 0.3 Home and daemon versions for signed creation and reorder
+across retained checkout and stable Project Folder addresses. Earlier strict
+Home purpose verification refuses the corresponding workspace-ref read, and
+earlier daemons cannot resolve the mixed sibling addresses for the Action.
 
 ### Browser request headers and CORS
 
