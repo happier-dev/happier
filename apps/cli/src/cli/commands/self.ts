@@ -178,31 +178,32 @@ async function runSelfUpdateStep<T>(
   }
 }
 
+async function recordBinaryUpdateCheck(channel: SelfChannel, current: string | null, resolvedLatest?: string): Promise<void> {
+  const latest = resolvedLatest ?? (await resolveFirstPartyComponentRelease({
+    componentId: 'happier-cli',
+    channel,
+    githubRepo: resolveBinaryUpdateRepo(process.env),
+    githubToken: resolveBinaryUpdateToken(process.env),
+    userAgent: 'happier-cli',
+  })).versionId;
+  recordCliUpdateCheck({
+    happierHomeDir: configuration.happyHomeDir,
+    publicReleaseRing: channel,
+    latest,
+    current,
+    runtimeVersion: null,
+    invokerVersion: configuration.currentCliVersion,
+  });
+}
+
 async function cmdCheck(argv: string[], rawArgv: readonly string[] = process.argv): Promise<void> {
   const channel = resolveSelfReleaseChannel({ args: argv, rawArgv }).ringId;
   const quiet = argv.includes('--quiet');
   const installSource = detectInstallSource(process.argv[1] ?? '');
 
   if (installSource === 'binary') {
-    // The acquisition owner's own release lookup: the version `self update` would install, on
-    // every OS the release publishes (Windows included, plan R13 S-5).
-    const { versionId: latest } = await resolveFirstPartyComponentRelease({
-      componentId: 'happier-cli',
-      channel,
-      githubRepo: resolveBinaryUpdateRepo(process.env),
-      githubToken: resolveBinaryUpdateToken(process.env),
-      userAgent: 'happier-cli',
-    });
     const current = configuration.currentCliVersion || null;
-    // The one writer of the ring's update-check cache (S-1); another ring's version reads as unknown.
-    recordCliUpdateCheck({
-      happierHomeDir: configuration.happyHomeDir,
-      publicReleaseRing: channel,
-      latest,
-      current,
-      runtimeVersion: null,
-      invokerVersion: configuration.currentCliVersion,
-    });
+    await recordBinaryUpdateCheck(channel, current);
     if (quiet) return;
     printCheckResult({ channel, current });
     return;
@@ -338,14 +339,12 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     throw new Error(result.message);
   }
 
-  // Refresh cache best-effort.
-  await runSelfUpdateStep(steps, 'Refreshing update cache', async () => {
-    await cmdCheck([
-      'check',
-      '--quiet',
-      `--channel=${effective.channel}`,
-    ]);
-  });
+  // The step reports its own failure. Activation has already succeeded.
+  await runSelfUpdateStep(steps, 'Refreshing update cache', () => recordBinaryUpdateCheck(
+    effective.channel,
+    result.targetVersion,
+    effective.targetVersion ? undefined : result.targetVersion,
+  )).catch(() => {});
   const updatedToolName = resolveManagedCliToolNameForRing(effective.channel);
   console.log(chalk.green(result.changed
     ? `✓ Updated ${updatedToolName} to ${result.targetVersion}`

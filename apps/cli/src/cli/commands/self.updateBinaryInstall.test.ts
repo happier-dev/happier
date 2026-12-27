@@ -36,6 +36,7 @@ const {
   quiesceInstalledCliWindowsPayloadOwnersMock: vi.fn<(params: unknown) => Promise<void>>(async () => undefined),
   releaseState: {
     version: '9.9.10',
+    rollingLookupUnavailable: false,
     /** What the staged executable prints for `--version` (defaults to `version`). */
     reports: null as string | null,
     scratchDir: '',
@@ -60,7 +61,10 @@ vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime')>();
   return {
     ...actual,
-    resolveFirstPartyComponentRelease: vi.fn(async () => ({ versionId: releaseState.version })),
+    resolveFirstPartyComponentRelease: vi.fn(async () => {
+      if (releaseState.rollingLookupUnavailable) throw new Error('Release lookup unavailable');
+      return { versionId: releaseState.version };
+    }),
     prepareFirstPartyComponentPayloadFromGitHubRelease: vi.fn(async (params: Readonly<{ channel: string; versionId?: string }>) => {
       releaseState.prepared.push({ channel: params.channel, ...(params.versionId ? { versionId: params.versionId } : {}) });
       const version = params.versionId ?? releaseState.version;
@@ -124,7 +128,10 @@ async function runSelf(params: Readonly<{ invokedPath: string; rawArgv: string[]
 
 describe.skipIf(process.platform === 'win32')('happier self update for binary installs', { timeout: 300_000 }, () => {
   const envScope = createEnvKeyScope([
+    'HOME',
+    'USERPROFILE',
     'HAPPIER_HOME_DIR',
+    'HAPPIER_FIRST_PARTY_INSTALL_HOME',
     'HAPPIER_PUBLIC_RELEASE_CHANNEL',
     'HAPPIER_RELEASE_RING',
     'HAPPIER_RELEASE_CHANNEL',
@@ -156,10 +163,14 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     homeDir = mkdtempSync(join(tmpdir(), 'happier-self-update-'));
     releaseState.scratchDir = mkdtempSync(join(tmpdir(), 'happier-self-update-release-'));
     releaseState.version = '9.9.10';
+    releaseState.rollingLookupUnavailable = false;
     releaseState.reports = null;
     releaseState.prepared = [];
     envScope.patch({
+      HOME: homeDir,
+      USERPROFILE: homeDir,
       HAPPIER_HOME_DIR: homeDir,
+      HAPPIER_FIRST_PARTY_INSTALL_HOME: undefined,
       HAPPIER_PUBLIC_RELEASE_CHANNEL: undefined,
       HAPPIER_RELEASE_RING: undefined,
       HAPPIER_RELEASE_CHANNEL: undefined,
@@ -205,6 +216,43 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     }));
     // No service daemon was running before the update: nothing is restarted.
     expect(result.logs).not.toContain('background service now runs');
+  });
+
+  it.each([
+    { args: [], targetVersion: '9.9.10', latest: '9.9.10' },
+    { args: ['--to', '9.9.8'], targetVersion: '9.9.8', latest: null },
+  ])('completes activation of $targetVersion when a post-install release lookup is unavailable', async ({ args, targetVersion, latest }) => {
+    await installInitial('9.9.9');
+    releaseState.rollingLookupUnavailable = true;
+
+    const result = await runSelf({
+      invokedPath: '/opt/happier/bin/happier',
+      rawArgv: ['happier', 'self', 'update', ...args],
+    });
+
+    expect(await currentVersion()).toBe(targetVersion);
+    expect(result.exitCode, result.errors).toBeNull();
+    expect(result.logs).toContain(`Updated happier to ${targetVersion}`);
+    expect(maybeRunVersionGatedRuntimeMigrationMock).toHaveBeenCalledWith(expect.objectContaining({
+      fromVersion: '9.9.9',
+      toVersion: targetVersion,
+    }));
+    expect(maybeRunDoctorRepairMock).toHaveBeenCalledWith(expect.objectContaining({ channel: 'stable' }));
+    if (latest) {
+      expect(JSON.parse(readFileSync(join(homeDir, 'cache', 'update.json'), 'utf8'))).toMatchObject({ latest });
+    }
+  });
+
+  it('records the rolling release separately from the exact version installed', async () => {
+    await installInitial('9.9.9');
+    const result = await runSelf({
+      invokedPath: '/opt/happier/bin/happier',
+      rawArgv: ['happier', 'self', 'update', '--to', '9.9.8'],
+    });
+
+    expect(result.exitCode, result.errors).toBeNull();
+    expect(await currentVersion()).toBe('9.9.8');
+    expect(JSON.parse(readFileSync(join(homeDir, 'cache', 'update.json'), 'utf8'))).toMatchObject({ latest: '9.9.10' });
   });
 
   it('updates a Windows install through the cross-platform acquisition, stopping payload processes before activation (S-5)', async () => {
