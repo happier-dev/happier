@@ -210,30 +210,35 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
 
     /** The recovery input's turn is this loop's own; the Session queue's delivery closes every later one. */
-    function closeInputTurn(turnId: string, state: 'completed' | 'cancelled'): void {
-      repliedTurnId = turnId;
+    function closeRecoveredInputTurn(state: 'completed' | 'cancelled'): void {
       if (recoveredTurnOpen && backendCtrl.currentInputTurn) {
         backendCtrl.lastInputTurn = { ...backendCtrl.currentInputTurn, state };
         backendCtrl.currentInputTurn = undefined;
       }
-      recoveredTurnOpen = false;
     }
 
     /** Another message takes the Run into its next turn, so the ended turn's sender gets that turn's own answer. */
     async function replyToEndedTurn(): Promise<void> {
       const turnId = readUnansweredTurnId();
       if (!turnId) return;
-      closeInputTurn(turnId, 'completed');
+      closeRecoveredInputTurn('completed');
+      keepFinishedAnswer();
       const rawText = backendCtrl.buffer.trim();
-      // This answer is written here, so an end of the Run has no text left to keep.
-      backendCtrl.buffer = '';
       const finishedAtMs = args.getNowMs();
       const streamed = streamedAnswer?.turnId === turnId ? streamedAnswer : null;
       const text = shouldMaterializeInTranscript && !streamed?.localId
-        ? describeAnswer(rawText, profile.onBoundedComplete({ start, rawText, finishedAtMs })) : '';
+        ? describeAnswer(rawText, completeAnswer(rawText, finishedAtMs)) : '';
+      const meta = text ? projectSideQuestionTranscriptMeta(args.runs?.get(runId)) : undefined;
       await args.publishInputReply?.({ turnId, finishedAtMs, result: streamed?.localId
         ? { kind: 'streamed', localId: streamed.localId, ...(streamed.awaitsHome ? { awaitsHome: true } : {}) }
-        : text ? { kind: 'message', text } : { kind: 'terminal_no_result' } });
+        : text ? { kind: 'message', text, ...(meta ? { meta } : {}) } : { kind: 'terminal_no_result' } });
+      if (backendCtrl.homeDeliveryWait?.signal.aborted) {
+        throw createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running');
+      }
+      repliedTurnId = turnId;
+      recoveredTurnOpen = false;
+      // Publication owns the answer now. Until then, finishing the Run still needs this text.
+      backendCtrl.buffer = '';
     }
 
     function completeAnswer(rawText: string, finishedAtMs: number) {
@@ -269,6 +274,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
     /** Puts a finished answer into the Run's record before Home is asked for more, so no end of this host loses it. */
     function keepFinishedAnswer(): void {
+      if (backendCtrl.finishedAnswer) return;
       const run = args.runs?.get(runId);
       if (params.intent === 'review' && (!run || !writesOwnReviewResult(run, args.installedAccountId) || readExecutionRunWorkflowReviewContext(backendCtrl).workflowRunId)) return;
       if (backendCtrl.cancelled || backendCtrl.heldChildJobs?.hasUnfinished()) return;
@@ -291,16 +297,20 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
 
     async function prepareNextTurn(input: AgentSessionInput, interrupted: boolean): Promise<AgentSessionInput> {
-      dropFinishedAnswer();
       if (!interrupted) {
         await flushEndedTurn();
         await replyToEndedTurn();
+        dropFinishedAnswer();
         return { ...input, text: profile.buildFollowUpPrompt?.(input.text) ?? input.text, ...(outputSchema ? { outputSchema } : {}) };
       }
 
+      dropFinishedAnswer();
       await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
-      if (recoveredTurnOpen && exactTurnId) closeInputTurn(exactTurnId, 'cancelled');
-      else if (!backendCtrl.boundedInput?.attachment && backendCtrl.currentInputTurn) {
+      if (recoveredTurnOpen && exactTurnId) {
+        closeRecoveredInputTurn('cancelled');
+        repliedTurnId = exactTurnId;
+        recoveredTurnOpen = false;
+      } else if (!backendCtrl.boundedInput?.attachment && backendCtrl.currentInputTurn) {
         backendCtrl.lastInputTurn = { ...backendCtrl.currentInputTurn, state: 'cancelled',
           ...readUnfinishedExecutionRunTurnResult(backendCtrl.buffer) };
         backendCtrl.currentInputTurn = undefined;

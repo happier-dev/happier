@@ -12,7 +12,8 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { isExecutionRunActive, resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
+import { ExecutionRunGetResponseSchema, isExecutionRunActive, resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSessionClientDurableMutationOutboxPath } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { configuration } from '@/configuration';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
@@ -38,6 +39,7 @@ async function withHandedOffTask(
         /** The Provider connection and model the Run is started with, as the daemon prepares them. */
         provider?: Readonly<{ connectionId: string; modelId: string }>;
         scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void;
+        transcriptSaveFault?: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]>['transcriptSaveFault'];
         /** The Agent takes the message at once and answers the command only when this settles. */
         answerLate?: (text: string) => Promise<void> | undefined }>,
     run: (task: Readonly<{
@@ -73,7 +75,8 @@ async function withHandedOffTask(
         verifiedRunPendingSender: options.first ? 'authenticatedMachine' : 'authenticatedAccount',
         observePublicRunState: state => published.push(state),
         ...(options.steer ? { steer: true } : {}), ...(options.kept ? { resume: true } : {}), observeLiveTranscript: body => live.push(body),
-        observeTranscriptObservation: row => transcript.push(row), run: async fixture => {
+        observeTranscriptObservation: row => transcript.push(row),
+        transcriptSaveFault: options.transcriptSaveFault, run: async fixture => {
             const bridge = fixture.bridge;
             if (!bridge) throw new Error('Expected the attached Session Run owner');
             const native = createNativeSessionBoundary(undefined, options.scheduleAcceptance);
@@ -390,6 +393,77 @@ it('handles waiting messages in order after the current turn, before the task co
         expect(await task.rows()).toEqual([]);
     });
 });
+
+it.each(['reject', 'lose_before_save', 'lose_ack', 'reject_marker', 'stop', 'refuse_save'] as const)(
+    'keeps a buffered reply in its own Run when the Home save hits %s',
+    { timeout: 90_000 },
+    async scenario => {
+        const reply = 'The checked links are in order.';
+        const attemptedLocalIds: string[] = [];
+        let failedMarker: string | undefined;
+        const failed = Promise.withResolvers<void>();
+        let cut = false;
+        await withHandedOffTask({
+            ioMode: 'request_response',
+            transcriptSaveFault: rows => {
+                const row = rows.find(row => row.messageRole === 'agent' && JSON.stringify(row.content).includes(reply));
+                if (row) attemptedLocalIds.push(row.localId);
+                const marker = attemptedLocalIds.length > 0 && rows.find(row => row.localId.endsWith(':task_complete'));
+                if (cut || (scenario === 'reject_marker' ? !marker : !row)) return;
+                if (marker) failedMarker = marker.localId;
+                cut = scenario !== 'refuse_save';
+                failed.resolve();
+                if (scenario === 'stop') return 'lose_before_save';
+                return scenario === 'lose_ack' || scenario === 'lose_before_save' ? scenario : 'reject';
+            },
+        }, async task => {
+            await task.send('check the links');
+            task.native.complete(answer('First draft.'));
+            await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+            await task.accepted('check the links');
+            await task.send('add a heading');
+            task.native.complete(answer(reply));
+            await failed.promise;
+
+            if (scenario === 'stop') {
+                await task.fixture.bridge!.stop(task.runId);
+            } else {
+                await vi.waitFor(() => expect(task.native.inputs.length === 3 || !isExecutionRunActive(task.readRun())).toBe(true),
+                    { timeout: 15_000 });
+            }
+            const continued = task.native.inputs.length === 3;
+            if (continued) {
+                await task.accepted('add a heading');
+                task.native.complete(answer('Heading added.'));
+            }
+            await task.waitForEnd();
+            const reopened = ExecutionRunGetResponseSchema.parse(await task.fixture.rpc.invokeLocal(
+                SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: task.runId }, { verifiedPeerAuthority: 'present_user' }));
+            expect(reopened).toMatchObject({ run: { status: 'succeeded' },
+                latestToolResult: { summary: continued ? 'Heading added.' : reply } });
+            if (scenario === 'refuse_save') {
+                expect(reopened).toMatchObject({ run: { error: { code: 'execution_run_transcript_custody_unavailable' } } });
+            }
+            await vi.waitFor(async () => {
+                const session = await fetch(`${task.fixture.serverHttpBaseUrl}/v1/sessions/${task.fixture.session.sessionId}/messages`,
+                    { headers: { authorization: `Bearer ${task.fixture.credentials.token}`, [OTHER_DEVICE_HEADER]: '1' } });
+                expect(session.status).toBe(200);
+                const { messages } = await session.json();
+                const rows = messages as ReadonlyArray<Readonly<{ localId: string; messageRole: string; content: unknown }>>;
+                const replies = rows.filter(row => row.messageRole === 'agent' && JSON.stringify(row.content).includes(reply));
+                expect(replies).toEqual(scenario === 'refuse_save' ? []
+                    : [expect.objectContaining({ sidechainId: task.sidechainId, localId: attemptedLocalIds[0] })]);
+                if (failedMarker) expect(rows).toContainEqual(expect.objectContaining({ localId: failedMarker, sidechainId: task.sidechainId }));
+            }, { timeout: 10_000 });
+            expect(new Set(attemptedLocalIds).size).toBe(1);
+            if (scenario === 'lose_ack' || scenario === 'lose_before_save' || scenario === 'reject') {
+                expect(attemptedLocalIds).toHaveLength(2);
+            }
+            if (scenario === 'lose_ack' || scenario === 'lose_before_save') expect(continued).toBe(true);
+            if (scenario === 'stop' || scenario === 'refuse_save') expect(continued).toBe(false);
+        });
+    },
+);
 
 it('waits for the added turn when the Agent acknowledges delivery before emitting acceptance', { timeout: 90_000 }, async () => {
     let acceptFollowUp: (() => void) | undefined;

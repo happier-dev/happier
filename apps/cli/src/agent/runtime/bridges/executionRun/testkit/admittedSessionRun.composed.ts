@@ -108,7 +108,7 @@ import { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceVisib
 import type { SessionMessageContent } from '@/api/types';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
-  SessionTranscriptObservationBatchInputV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+  SessionTranscriptObservationBatchInputV1Schema, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
 
 // This is a host attribution contract, not Claude codec/process certification.
@@ -158,6 +158,7 @@ type AdmittedSessionRunOptions = Readonly<{
   beforeRunReportPreferencesRead?: () => Promise<void>;
   beforeTranscriptAck?: () => Promise<void>;
   observeTranscriptObservation?: (payload: unknown) => void;
+  transcriptSaveFault?: (rows: readonly ReturnType<typeof SessionTranscriptObservationInputSchema.parse>[]) => 'reject' | 'lose_before_save' | 'lose_ack' | undefined;
   observePublicRunState?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['onPublicStateUpdated'];
   observeLiveTranscript?: (body: unknown) => void;
   busyParentTurn?: Readonly<{ id: string; observeMutation(mutation: unknown): void }>;
@@ -430,6 +431,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   const activityHome = createSessionRuntimeActivityHomeStub({ machineId: attribution.machineId });
   const transcriptHome = createSessionTranscriptHomeStub();
+  const savedTranscript = new Map<string, ReturnType<typeof SessionTranscriptObservationInputSchema.parse>>();
   const committedPendingInputs: Array<{ id: string; seq: number; localId: string; content: SessionMessageContent;
     sidechainId: string; deliveryResolution?: SessionMessageDeliveryResolutionV1; createdAt: number; updatedAt: number }> = [];
   const runPendingSender = options?.runPendingSender;
@@ -510,15 +512,29 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         return;
       }
       if (event === 'session-turn-mutation') options?.busyParentTurn?.observeMutation(args[0]);
+      const observations = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1
+        ? SessionTranscriptObservationBatchInputV1Schema.parse(args[0]).observations
+        : event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 ? [SessionTranscriptObservationInputSchema.parse(args[0])] : [];
+      const fault = observations.length ? options?.transcriptSaveFault?.(observations) : undefined;
+      if (fault === 'lose_before_save') {
+        socket.conn.close();
+        return;
+      }
+      if (fault === 'reject') {
+        callback({ ok: false, error: 'invalid_observation' });
+        return;
+      }
       const answer = event === 'session-turn-mutation'
         ? createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(args[0]))
         : pendingHome.answer(event, args[0]) ?? activityHome.answer(event, args[0]) ?? transcriptHome.answer(event, args[0]);
-      const observations = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1
-        ? SessionTranscriptObservationBatchInputV1Schema.parse(args[0]).observations
-        : event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 ? [args[0]] : [];
       for (const observation of observations) {
+        if (options?.transcriptSaveFault) savedTranscript.set(observation.localId, observation);
         options?.observeTranscriptObservation?.(observation);
         await options?.beforeTranscriptAck?.();
+      }
+      if (fault === 'lose_ack') {
+        socket.conn.close();
+        return;
       }
       if (answer !== null && typeof callback === 'function') callback(answer);
       else if (options?.parentRuntime && typeof callback === 'function' && !unansweredHomeEvents.has(event)) {
@@ -602,7 +618,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       const message = committedPendingInputs.find(row => row.localId === request.params.localId);
       return message ? { message } : reply.code(404).send({ error: 'Message not found' });
     });
-    home.get('/v1/sessions/admitted-session/messages', async () => ({ messages: committedPendingInputs }));
+    home.get('/v1/sessions/admitted-session/messages', async () => ({ messages: [...committedPendingInputs, ...savedTranscript.values()] }));
     home.get('/v2/sessions/admitted-session', async (_request, reply) => parentSessionRow
       ? { session: { ...parentSessionRow, ...(leftRunIds.size ? { pendingExecutionRunIds: [...leftRunIds]
         .filter(runId => pendingHome.readRows(runId).some(row => row.deliveryStatus.status === 'queued')) } : {}) } }

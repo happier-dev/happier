@@ -1181,6 +1181,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     body: ACPMessageData;
     meta: NonNullable<Parameters<ExecutionRunTranscriptPublisher>[2]>['meta'];
     finishedAtMs: number;
+    localId?: string;
   }>): Promise<void> {
     const { runId, controller, provider, body, meta, finishedAtMs } = params;
     const session = this.sessionInteractionHost?.session;
@@ -1188,7 +1189,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!session || !transcript?.enqueueAgentMessageCommitted || !body.sidechainId) {
       throw createExecutionRunTranscriptCustodyError();
     }
-    const options = { localId: randomUUID(), ...(meta ? { meta } : {}), createdAt: finishedAtMs,
+    const options = { localId: params.localId ?? randomUUID(), ...(meta ? { meta } : {}), createdAt: finishedAtMs,
       provenance: { kind: 'non_dependent' as const, source: 'external' as const },
       admission: readExecutionRunAnswerAdmission(controller) };
     const committed = await transcript.enqueueAgentMessageCommitted(provider, body, options);
@@ -4322,7 +4323,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               ...(result.awaitsHome ? { resultAwaitsHome: true } : {}) };
           } else {
             await this.commitRunCompletionMessage({ runId, controller, provider: this.parentProvider,
-              body: { type: 'message', message: result.text, sidechainId }, meta: { ...result.meta, runtimeTurnId: turnId }, finishedAtMs });
+              body: { type: 'message', message: result.text, sidechainId }, meta: { ...result.meta, runtimeTurnId: turnId },
+              localId: `${turnId}:answer`, finishedAtMs });
           }
           await this.commitRunCompletionMarker(runId, controller, turnId, finishedAtMs);
         }
