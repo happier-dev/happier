@@ -1231,6 +1231,11 @@ own computer. When the computer keeps the same key as historical, it reads that 
 Session with it for this one request. The new Session stays plain. Without a matching
 kept key the start is refused as `session_data_key_unavailable`.
 
+The App shows the older encrypted Session read-only. A computer on which that Session
+was still running when the Account became plain keeps its key, so a message sent from
+the person's own terminal can still be answered there until the Session ends. The
+Session's content stays encrypted; there is no refusal for this case.
+
 One pure decision, `admitReportedAccountMode` in `packages/sync-client`, admits a
 Home-reported `plain` only when this device's custody is historical or absent.
 Active material plus a reported `plain` is the typed, locked, non-retryable
