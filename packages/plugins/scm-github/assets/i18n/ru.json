@@ -1109,6 +1109,7 @@
   "plugins.github.ui.preview.title": "Превью",
   "plugins.github.ui.preview.ready": "Развёрнут {sha}",
   "plugins.github.ui.preview.deploying": "Развёртывается {sha}",
+  "plugins.github.ui.preview.outcomeUnknown": "Результат превью не подтверждён",
   "plugins.github.ui.preview.needsApproval": "Ждёт подтверждения",
   "plugins.github.ui.preview.needsApproval.reason": "Ответственный подтверждает {sha} перед развёртыванием.",
   "plugins.github.ui.preview.failed": "Последний запуск завершился ошибкой",

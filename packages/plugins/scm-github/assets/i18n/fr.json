@@ -1109,6 +1109,7 @@
   "plugins.github.ui.preview.title": "Aperçu",
   "plugins.github.ui.preview.ready": "Déployé {sha}",
   "plugins.github.ui.preview.deploying": "Déploiement de {sha}",
+  "plugins.github.ui.preview.outcomeUnknown": "Résultat de l’aperçu non confirmé",
   "plugins.github.ui.preview.needsApproval": "En attente d’un déployeur",
   "plugins.github.ui.preview.needsApproval.reason": "Un déployeur approuve {sha} avant son déploiement.",
   "plugins.github.ui.preview.failed": "Dernière exécution échouée",

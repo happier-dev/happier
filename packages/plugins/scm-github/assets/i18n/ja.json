@@ -1109,6 +1109,7 @@
   "plugins.github.ui.preview.title": "プレビュー",
   "plugins.github.ui.preview.ready": "{sha} をデプロイ済み",
   "plugins.github.ui.preview.deploying": "{sha} をデプロイ中",
+  "plugins.github.ui.preview.outcomeUnknown": "プレビューの結果は未確認",
   "plugins.github.ui.preview.needsApproval": "デプロイ担当者の承認待ち",
   "plugins.github.ui.preview.needsApproval.reason": "デプロイ前に、担当者が {sha} を承認します。",
   "plugins.github.ui.preview.failed": "前回の実行は失敗しました",

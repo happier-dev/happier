@@ -1113,6 +1113,7 @@
   "plugins.triage.preview.badge.ready": "预览已就绪",
   "plugins.triage.preview.badge.needsApproval": "预览需要你处理",
   "plugins.triage.preview.badge.deploying": "预览部署中",
+  "plugins.triage.preview.outcomeUnknown": "预览结果尚未确认",
   "plugins.triage.preview.badge.removing": "正在移除预览",
   "plugins.triage.preview.badge.failed": "预览失败",
   "plugins.triage.preview.badge.cleanupStopped": "预览清理已停止",

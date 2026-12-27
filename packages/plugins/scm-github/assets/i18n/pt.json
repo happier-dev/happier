@@ -1109,6 +1109,7 @@
   "plugins.github.ui.preview.title": "Pré-visualização",
   "plugins.github.ui.preview.ready": "Implantado {sha}",
   "plugins.github.ui.preview.deploying": "Implantando {sha}",
+  "plugins.github.ui.preview.outcomeUnknown": "Resultado da pré-visualização não confirmado",
   "plugins.github.ui.preview.needsApproval": "Aguardando um responsável",
   "plugins.github.ui.preview.needsApproval.reason": "Um responsável aprova {sha} antes da implantação.",
   "plugins.github.ui.preview.failed": "A última execução falhou",

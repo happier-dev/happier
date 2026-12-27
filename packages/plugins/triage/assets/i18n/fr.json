@@ -1113,6 +1113,7 @@
   "plugins.triage.preview.badge.ready": "Aperçu prêt",
   "plugins.triage.preview.badge.needsApproval": "L’aperçu vous attend",
   "plugins.triage.preview.badge.deploying": "Aperçu en déploiement",
+  "plugins.triage.preview.outcomeUnknown": "Résultat de l’aperçu non confirmé",
   "plugins.triage.preview.badge.removing": "Suppression de l’aperçu",
   "plugins.triage.preview.badge.failed": "Échec de l’aperçu",
   "plugins.triage.preview.badge.cleanupStopped": "Nettoyage de l’aperçu arrêté",

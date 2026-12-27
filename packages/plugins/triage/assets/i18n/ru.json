@@ -1113,6 +1113,7 @@
   "plugins.triage.preview.badge.ready": "Превью готово",
   "plugins.triage.preview.badge.needsApproval": "Превью ждёт вас",
   "plugins.triage.preview.badge.deploying": "Превью развёртывается",
+  "plugins.triage.preview.outcomeUnknown": "Результат превью не подтверждён",
   "plugins.triage.preview.badge.removing": "Превью удаляется",
   "plugins.triage.preview.badge.failed": "Превью не удалось",
   "plugins.triage.preview.badge.cleanupStopped": "Очистка превью остановлена",

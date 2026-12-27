@@ -1113,6 +1113,7 @@
   "plugins.triage.preview.badge.ready": "Vorschau bereit",
   "plugins.triage.preview.badge.needsApproval": "Vorschau braucht dich",
   "plugins.triage.preview.badge.deploying": "Vorschau wird bereitgestellt",
+  "plugins.triage.preview.outcomeUnknown": "Vorschauergebnis nicht bestätigt",
   "plugins.triage.preview.badge.removing": "Vorschau wird entfernt",
   "plugins.triage.preview.badge.failed": "Vorschau fehlgeschlagen",
   "plugins.triage.preview.badge.cleanupStopped": "Vorschau-Bereinigung angehalten",

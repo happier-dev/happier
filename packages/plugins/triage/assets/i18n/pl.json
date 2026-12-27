@@ -1113,6 +1113,7 @@
   "plugins.triage.preview.badge.ready": "Podgląd gotowy",
   "plugins.triage.preview.badge.needsApproval": "Podgląd czeka na ciebie",
   "plugins.triage.preview.badge.deploying": "Wdrażanie podglądu",
+  "plugins.triage.preview.outcomeUnknown": "Wynik podglądu niepotwierdzony",
   "plugins.triage.preview.badge.removing": "Usuwanie podglądu",
   "plugins.triage.preview.badge.failed": "Podgląd nieudany",
   "plugins.triage.preview.badge.cleanupStopped": "Czyszczenie podglądu zatrzymane",

@@ -1109,6 +1109,7 @@
   "plugins.github.ui.preview.title": "Vorschau",
   "plugins.github.ui.preview.ready": "{sha} bereitgestellt",
   "plugins.github.ui.preview.deploying": "{sha} wird bereitgestellt",
+  "plugins.github.ui.preview.outcomeUnknown": "Vorschauergebnis nicht bestätigt",
   "plugins.github.ui.preview.needsApproval": "Wartet auf eine Freigabe",
   "plugins.github.ui.preview.needsApproval.reason": "Eine berechtigte Person gibt {sha} frei, bevor es bereitgestellt wird.",
   "plugins.github.ui.preview.failed": "Letzter Lauf fehlgeschlagen",

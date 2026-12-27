@@ -1110,6 +1110,7 @@
   "plugins.github.ui.preview.title": "Preview",
   "plugins.github.ui.preview.ready": "Deployed {sha}",
   "plugins.github.ui.preview.deploying": "Deploying {sha}",
+  "plugins.github.ui.preview.outcomeUnknown": "Preview outcome not confirmed",
   "plugins.github.ui.preview.needsApproval": "Waiting for a deployer",
   "plugins.github.ui.preview.needsApproval.reason": "A deployer approves {sha} before it deploys.",
   "plugins.github.ui.preview.failed": "Last run failed",

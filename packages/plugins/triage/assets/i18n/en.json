@@ -1113,6 +1113,7 @@
   "plugins.triage.preview.badge.ready": "Preview ready",
   "plugins.triage.preview.badge.needsApproval": "Preview needs you",
   "plugins.triage.preview.badge.deploying": "Preview deploying",
+  "plugins.triage.preview.outcomeUnknown": "Preview outcome not confirmed",
   "plugins.triage.preview.badge.removing": "Removing preview",
   "plugins.triage.preview.badge.failed": "Preview failed",
   "plugins.triage.preview.badge.cleanupStopped": "Preview cleanup stopped",

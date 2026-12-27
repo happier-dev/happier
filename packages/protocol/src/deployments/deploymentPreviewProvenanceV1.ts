@@ -56,6 +56,7 @@ export function projectDeploymentPreviewStateV1(deployment: Pick<DeploymentRecei
   targetUrl: string | null, domainless?: true) {
   if (deployment.operation === 'teardown' && deployment.state === 'succeeded') return 'removed';
   if (deployment.state === 'failed' || deployment.state === 'cancelled') return 'failed';
+  if (deployment.state === 'outcome_unknown') return 'outcome_unknown';
   return deploymentSettledReceiptStateV1(deployment.state) === 'succeeded' && (targetUrl !== null || domainless) ? 'ready' : 'deploying';
 }
 
@@ -65,6 +66,7 @@ export function projectDeploymentPreviewPublicationStatusV1(
   targetUrl: string | null, domainless?: true,
 ): 'pending' | 'ready' | 'failed' | 'removed' | null {
   const state = projectDeploymentPreviewStateV1(deployment, targetUrl, domainless);
+  if (state === 'outcome_unknown') return null;
   const deployed = deploymentSettledReceiptStateV1(deployment.state) === 'succeeded';
   if (state !== 'deploying') return state;
   return deployment.operation !== 'teardown'

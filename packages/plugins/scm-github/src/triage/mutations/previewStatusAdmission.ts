@@ -142,7 +142,8 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
 export async function readGithubStillServingPreview(preview: Extract<PreviewDeployment, { kind: 'deployment' }>,
   context: GithubTriageInvocationContext): Promise<Readonly<{ sha: string; targetUrl: string }> | null> {
   const { activeDeploymentId, deployment, environment } = preview;
-  if (preview.state !== 'failed' && preview.state !== 'deploying' || deployment.operation === 'teardown' || !activeDeploymentId || activeDeploymentId === deployment.id) return null;
+  if (preview.state !== 'failed' && preview.state !== 'deploying' && preview.state !== 'outcome_unknown') return null;
+  if (deployment.operation === 'teardown' || !activeDeploymentId || activeDeploymentId === deployment.id) return null;
   const receipt = await context.services.actions.execute('deployments.receipts.get', { serverId: environment.serverId,
     environmentId: environment.id, deploymentId: activeDeploymentId, projection: 'previewStatus' }, { signal: context.signal });
   if (isPluginActionApprovalRequestCreated(receipt) || !receipt.ok || !receipt.previewStatus?.targetUrl) return null;

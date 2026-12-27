@@ -1109,6 +1109,7 @@
   "plugins.github.ui.preview.title": "Vista previa",
   "plugins.github.ui.preview.ready": "Desplegado {sha}",
   "plugins.github.ui.preview.deploying": "Desplegando {sha}",
+  "plugins.github.ui.preview.outcomeUnknown": "Resultado de la vista previa sin confirmar",
   "plugins.github.ui.preview.needsApproval": "Esperando a un responsable",
   "plugins.github.ui.preview.needsApproval.reason": "Un responsable aprueba {sha} antes de desplegarlo.",
   "plugins.github.ui.preview.failed": "La última ejecución falló",

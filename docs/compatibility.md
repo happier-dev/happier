@@ -4820,6 +4820,12 @@ publication share receipt/provenance/Domain readiness rather than accepting a
 caller-owned URL. The canonical GET binder encodes the structured repository
 selector as JSON; the Home route decodes it before strict input validation.
 
+The preview read for the same pull request head retains `outcome_unknown` from
+an unsettled receipt. It has no GitHub commit publication status and can still
+show an earlier live preview. The additional read result requires matching
+development plugin and UI readers. These changes have no released 0.2
+deployment predecessor.
+
 Preview-template edits use the existing Environment content-update proof and
 sole template schema. The authored patch carries the private operand; prepared
 Home storage rejects it and accepts only the rewritten Artifact reference plus

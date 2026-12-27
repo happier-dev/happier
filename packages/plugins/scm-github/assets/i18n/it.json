@@ -1109,6 +1109,7 @@
   "plugins.github.ui.preview.title": "Anteprima",
   "plugins.github.ui.preview.ready": "Distribuito {sha}",
   "plugins.github.ui.preview.deploying": "Distribuzione di {sha}",
+  "plugins.github.ui.preview.outcomeUnknown": "Esito dell’anteprima non confermato",
   "plugins.github.ui.preview.needsApproval": "In attesa di un responsabile",
   "plugins.github.ui.preview.needsApproval.reason": "Un responsabile approva {sha} prima della distribuzione.",
   "plugins.github.ui.preview.failed": "Ultima esecuzione non riuscita",

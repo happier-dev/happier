@@ -499,6 +499,25 @@ describe('the PR Overview Preview step', () => {
       serving: { sha: servingSha, targetUrl: 'https://pr-1284.example.test/' } }] });
   });
 
+  it('shows an unconfirmed outcome for the same head and keeps the earlier live preview', async () => {
+    const servingSha = 'a1b2c3d4'.repeat(5);
+    const { detail, changed, agentRead, requests } = await mountOverview({
+      operation: 'deploy', receiptState: 'running', stillServingSha: servingSha,
+    });
+    expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'deploying', targetUrl: null }] });
+    const statusPath = /\/(?:statuses|status)\b/u;
+    const before = requests.filter(request => statusPath.test(request.url)).length;
+    await changed({ receiptState: 'outcome_unknown' });
+    const result = GithubPreviewResultV1Schema.parse(await agentRead());
+    expect(result).toMatchObject({ kind: 'preview', previews: [{ state: 'outcome_unknown', targetUrl: null,
+      serving: { sha: servingSha, targetUrl: 'https://pr-1284.example.test/' } }] });
+    if (result.kind !== 'preview') throw new Error('Expected the preview read');
+    expect(result.previews[0]).not.toHaveProperty('publication');
+    await vi.waitFor(() => detail.getByText('Preview outcome not confirmed'));
+    await detail.getByText('a1b2c3d is still live');
+    expect(requests.filter(request => statusPath.test(request.url))).toHaveLength(before);
+  });
+
   it('keeps the address of the live commit while a newer push has no deploy yet', async () => {
     const { detail, agentRead } = await mountOverview({ operation: 'deploy', domainState: 'active', headSha: ADVANCED_HEAD });
     await vi.waitFor(() => detail.getByText('pr-1284.example.test'));

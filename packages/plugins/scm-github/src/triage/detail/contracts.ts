@@ -187,6 +187,7 @@ export const GithubPreviewResultV1Schema = defineProtocolUnion([
         state: defineProtocolUnion([
           defineProtocolLiteral('needsApproval'),
           defineProtocolLiteral('deploying'),
+          defineProtocolLiteral('outcome_unknown'),
           defineProtocolLiteral('ready'),
           defineProtocolLiteral('failed'),
           defineProtocolLiteral('removed'),

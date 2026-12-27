@@ -1109,6 +1109,7 @@
   "plugins.github.ui.preview.title": "預覽",
   "plugins.github.ui.preview.ready": "已部署 {sha}",
   "plugins.github.ui.preview.deploying": "正在部署 {sha}",
+  "plugins.github.ui.preview.outcomeUnknown": "預覽結果尚未確認",
   "plugins.github.ui.preview.needsApproval": "等待部署者核准",
   "plugins.github.ui.preview.needsApproval.reason": "部署前，部署者需核准 {sha}。",
   "plugins.github.ui.preview.failed": "上次執行失敗",

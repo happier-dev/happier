@@ -1113,6 +1113,7 @@
   "plugins.triage.preview.badge.ready": "Anteprima pronta",
   "plugins.triage.preview.badge.needsApproval": "L’anteprima ha bisogno di te",
   "plugins.triage.preview.badge.deploying": "Anteprima in distribuzione",
+  "plugins.triage.preview.outcomeUnknown": "Esito dell’anteprima non confermato",
   "plugins.triage.preview.badge.removing": "Rimozione anteprima",
   "plugins.triage.preview.badge.failed": "Anteprima non riuscita",
   "plugins.triage.preview.badge.cleanupStopped": "Pulizia anteprima interrotta",
