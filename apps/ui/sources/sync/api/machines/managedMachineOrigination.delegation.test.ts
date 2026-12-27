@@ -1,7 +1,7 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machines/managed';
 import nacl from 'tweetnacl';
-import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -13,7 +13,7 @@ import { createManagedMachinePresetAcquireOverrideV1,
     projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema,
-    ExternalActionResponseEnvelopeV1Schema, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -412,6 +412,7 @@ describe('delegated managed preset origination', () => {
         const serverUrl = 'https://delegated-delete.example.test';
         const accountId = 'requester';
         const controller = { machineId: 'company-controller', installationId: 'company-installation' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
         const requestId = 'delegated-delete';
         const token = createAccountTokenForTests(accountId, { currentAccount: true });
         const credentials = { token };
@@ -429,7 +430,7 @@ describe('delegated managed preset origination', () => {
                 launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1,
                     name: 'Team VM private launch', choices: {} } },
             descriptor, custodianAccountId: 'company',
-            installationPublicKey: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
+            installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
         });
         const read = {
             machine: { id: 'created-resource', homeId, custodianAccountId: 'company', enrollmentAccountId: accountId,
@@ -458,13 +459,13 @@ describe('delegated managed preset origination', () => {
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, machineId => machineId === controller.machineId
                 ? { ...createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId: 'company',
                     machine: createMachineFixture({ id: machineId, activeAt: Date.now() }) }),
-                installationId: controller.installationId, installationPublicKey: encodeBase64(new Uint8Array(32).fill(3), 'base64') }
+                installationId: controller.installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64') }
                 : null);
             if (path.endsWith('/execution-authorization')) {
                 authorizations += 1;
                 const request = body as Readonly<{ envelope: unknown }>;
                 const envelope = ExternalActionRequestEnvelopeSchema.parse(request.envelope);
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', installationRecipient: installationRecipientAnswerFixture({ publicKey: new Uint8Array(32).fill(3) }, controller.installationId), binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', installationRecipient: installationRecipientAnswerFixture(installation, controller.installationId), binding: {
                     serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
                     actionId: 'machines.managed.delete', requestId, target: { kind: 'machine', machineId: controller.machineId },
                     machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
@@ -475,15 +476,19 @@ describe('delegated managed preset origination', () => {
             }
             expect(path).toBe('/v1/actions/machines.managed.delete');
             executions += 1;
-            const request = body as Readonly<{ envelope: unknown }>;
-            const envelope = ExternalActionRequestEnvelopeSchema.parse(request.envelope);
-            expect(envelope.v).toBe(1);
-            if (envelope.v !== 1) throw new Error('Expected the Plain Account Action envelope');
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (envelope.v !== 2 || !executionAuthorization) throw new Error('Expected the sealed controller request');
             expect(envelope.target).toEqual({ kind: 'machine', machineId: controller.machineId });
-            expect(envelope.input).toEqual(input);
             expect(JSON.stringify(envelope)).not.toContain('Team VM private launch');
-            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'machines.managed.delete', requestId,
-                execution: { ok: true, result: approval } }));
+            const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization, serverIdentityId: homeId,
+                ...controller, installationXWing: installationXWingFixture(installation.secretKey) });
+            if (!material) throw new Error('Expected the controller to open the Action codec');
+            const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            const opened = openExternalActionRequestV2({ envelope, binding, material,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            expect(opened?.input).toEqual(input);
+            return Response.json(prepareExternalActionResponseV2({ request: envelope, binding, material, randomBytes: getRandomBytes,
+                executedMachineId: controller.machineId, execution: { ok: true, result: approval } }).response);
         });
         onTestFinished(resetRuntimeFetch);
         const account = await captureLazyActionAccountContext(homeId);

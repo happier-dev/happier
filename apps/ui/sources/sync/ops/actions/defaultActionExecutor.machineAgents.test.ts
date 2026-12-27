@@ -16,6 +16,9 @@ import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -706,16 +709,23 @@ describe('UI machine Agent inventory Action transport', () => {
             } });
             harness.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                const codecTarget = { authorization: request.executionAuthorization, machineId: 'machine-1',
+                const { envelope, executionAuthorization } = request;
+                if (envelope.v !== 2 || !executionAuthorization) throw new Error('Expected the sealed shared Machine Action');
+                const codecTarget = { authorization: executionAuthorization, machineId: 'machine-1',
                     installationId: 'installation', serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey) };
                 const codec = openManagedControllerActionCodecV1({ ...codecTarget, includeInvocation: true });
                 expect(codec?.material).toMatchObject({ type: 'dataKey', machineKey: expect.any(Uint8Array) });
                 expect(openExternalActionRequesterAccountContextV1({ ...codecTarget,
                     purpose: { kind: 'external_action' } })).toBeNull();
-                calls.push({ actionId, input: request.envelope.v === 1 ? request.envelope.input : null, invocation: codec?.invocation });
-                return { body: { v: 1, actionId, requestId: request.envelope.requestId,
+                if (!codec) throw new Error('Expected the Machine installation to open the Action codec');
+                const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+                const opened = openExternalActionRequestV2({ envelope, binding, material: codec.material,
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+                calls.push({ actionId, input: opened?.input, invocation: codec.invocation });
+                return { body: prepareExternalActionResponseV2({ request: envelope, binding, material: codec.material,
+                    randomBytes: getRandomBytes, executedMachineId: codecTarget.machineId,
                     execution: actionId === 'machines.agents.install.status'
-                        ? { ok: true, result: snapshot } : { ok: false, errorCode: 'job_not_found', error: 'No job' } } };
+                        ? { ok: true, result: snapshot } : { ok: false, errorCode: 'job_not_found', error: 'No job' } }).response };
             } });
         }
         const executor = createDefaultActionExecutor();
