@@ -216,6 +216,8 @@ function TeamUsageSharingAmounts(props: Readonly<{
     granularity: range.granularity,
     timeZoneOffsetMinutes: range.timeZoneOffsetMinutes,
     breakdown: ['agent', ...(withProjects ? ['project' as const] : []), ...(withSessions ? ['session' as const] : [])],
+    // Sharing folds every row. The preview must include the same rows.
+    topLimit: Number.MAX_SAFE_INTEGER,
     // The Home leaves out what was not proven to run in Happier, exactly as this filter does.
     ...(choice.includeOutside ? {} : { execution: 'happier' }),
     // The Home's own prices, as the owners and admins get them, whatever this person set for themselves.

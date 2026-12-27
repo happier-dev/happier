@@ -3,6 +3,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { buildUsageBreakdownList, type UsageLeaderContribution } from '@happier-dev/protocol/usage/usageLeaderProjection';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 
 import {
@@ -16,6 +19,7 @@ import {
   teamSummaryFixture,
 } from '@/dev/testkit';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { teamSharedUsageMemberFixture as member } from '@/dev/testkit/fixtures/teamSharedUsageFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -634,6 +638,101 @@ describe('What you share', () => {
     return { body: { v: 1, totals: own.totals, series: own.days, breakdowns: { agent: own.agents },
       coverage: { ...own.coverage, sources: [], missingDimensions: [], ranked: [] } } };
   } });
+
+  it('previews every Project and Session that makes up the shared total', async () => {
+    const serverId = await home({ viewRoster: true });
+    const batchPath = '/v2/sessions/read-batch';
+    const count = 21;
+    const own = member({ accountId: 'account-nora', days: [count] }).usage!;
+    const unit = member({ accountId: 'account-nora', days: [1] }).usage!.totals;
+    const entries = Array.from({ length: count }, (_, index) => {
+      const suffix = String(index + 1).padStart(2, '0');
+      return { projectKey: `project-${suffix}`, projectName: `Project ${suffix}`, sessionId: `session-${suffix}`, sessionTitle: `Session ${suffix}` };
+    });
+    const contributions = entries.map(({ projectKey, sessionId }): UsageLeaderContribution => ({
+      ...unit, projectKey, sessionId, agentId: 'codex', modelId: null, backendMode: null, workspaceId: null,
+      source: 'runtime',
+    }));
+    harness.answer(serverId, SHARING_PATH, { body: { level: 'none', includeOutside: false } });
+    harness.answer(serverId, OWN_NAMES_PATH, { body: { membershipId: 'm-nora', sharing: { level: 'none', includeOutside: false } } });
+    harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({
+      workspaceRefs: entries.map(({ projectKey, projectName }) => ({
+        id: projectKey, serverId, machineId: 'laptop', rootPath: `/home/nora/${projectKey}`, createdAtMs: 1, label: projectName,
+      })),
+    }) });
+    harness.answer(serverId, batchPath, { select: (input) => ({ body: {
+      results: SessionReadBatchRequestV1Schema.parse(input).sessionIds.map((sessionId) => ({
+        sessionId, detail: { status: 200, body: { session: createPlainV2SessionRecordFixture({
+          id: sessionId, metadata: { path: '/home/nora', host: 'laptop',
+            summary: { text: entries.find((entry) => entry.sessionId === sessionId)!.sessionTitle, updatedAt: 1 } },
+        }) } },
+      })),
+    } }) });
+    // The test Home answers the App's real query with the same ranking owner as the production Home.
+    harness.answer(serverId, OWN_USAGE_PATH, { select: (input) => {
+      const query = UsageAnalyticsQueryRequestSchema.parse(input);
+      return { body: { v: 1, totals: own.totals, series: own.days, breakdowns: Object.fromEntries(
+        (query.breakdowns ?? []).map((dimension) => [dimension, buildUsageBreakdownList(contributions, dimension, query.topLimit, 'auto')]),
+      ), coverage: { ...own.coverage, sources: [], missingDimensions: [], ranked: [] } } };
+    } });
+    const homeBoundary = harness.findByServerUrl('https://studio.example');
+    if (!homeBoundary?.token) throw new Error('Expected the Team Home credentials');
+    await harness.switchAccount(serverId, 'account-nora', { currentAccount: true });
+    const { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } =
+      await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    installDisconnectedServerSocketBoundary();
+    const connection = await restoreServerAccountForTest({
+      serverUrl: homeBoundary.serverUrl, accountId: 'account-nora', credentials: { token: homeBoundary.token },
+      request: (input, init) => harness.request(input, init),
+    });
+    const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } =
+      await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+    const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    function Publication() {
+      const commands = useCurrentUiContextComposedCommands();
+      usePublishCurrentUiContext(React.useMemo(() => ({ commands }), [commands]));
+      return null;
+    }
+    const screen = await renderMountedCurrentUiContext(
+      <CurrentUiContextCommandsProvider authority={captureActiveServerAccountScopeLifetime()}>
+        <Publication />
+        <TeamUsageSharingScreen serverId={serverId} teamId="team-1" />
+      </CurrentUiContextCommandsProvider>,
+    );
+    try {
+      await vi.waitFor(() => expect(levels(screen)).toContain('sessions'));
+      await act(async () => { screen.pressByTestId('team-usage-sharing-level:sessions'); });
+      const projects = 'team-shared-usage-member-account-nora-projects';
+      const sessions = 'team-shared-usage-member-account-nora-sessions';
+      await vi.waitFor(() => {
+        expect(ids(screen)).toContain(`${sessions}-more`);
+        expect(names(screen, sessions)).toMatch(/Session \d\d/);
+      });
+      await screen.pressByTestIdAsync(`${projects}-more.toggle`);
+      await screen.pressByTestIdAsync(`${sessions}-more.toggle`);
+      await vi.waitFor(() => {
+        expect(names(screen, projects)).toContain('Project 10');
+        expect(names(screen, sessions)).toContain('Session 10');
+      });
+      const sum = (label: string) => [...label.matchAll(/\$(\d+)\.(\d{2})/g)]
+        .reduce((cents, [, dollars, fractional]) => cents + Number(dollars) * 100 + Number(fractional), 0);
+      const projectRows = names(screen, projects);
+      const sessionRows = names(screen, sessions);
+      const batches = harness.requests.filter(({ path, serverUrl }) => new URL(path, serverUrl).pathname === batchPath)
+        .map(({ input }) => SessionReadBatchRequestV1Schema.parse(input).sessionIds.length);
+      expect(text(screen)).toContain('$21.00');
+      expect({
+        projects: entries.filter(({ projectName }) => projectRows.includes(projectName)).length,
+        sessions: entries.filter(({ sessionTitle }) => sessionRows.includes(sessionTitle)).length,
+        projectCents: sum(projectRows), sessionCents: sum(sessionRows), batches,
+      }).toEqual({ projects: count, sessions: count, projectCents: count * 100, sessionCents: count * 100, batches: [count] });
+    } finally {
+      await screen.unmount();
+      await connection.dispose();
+    }
+  });
 
   it('shows the person’s own Projects by name before anything is saved, and removes the names with a lower choice', async () => {
     const serverId = await home({ viewRoster: true });
