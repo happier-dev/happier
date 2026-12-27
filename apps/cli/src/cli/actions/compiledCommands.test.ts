@@ -1199,7 +1199,10 @@ describe('parseActionCliInput without a declared command path', () => {
       draftInput: {}, query: '', committedArgv: [], acceptsServerId: false,
     }, {
       readCredentialsFn: async () => ({ token: 'test-token', encryption: null, credentialProvenance: 'stored_session' }),
-      getServerProfileFn: async () => null,
+      getServerProfileFn: async () => ({
+        id: 'profile-b', name: 'B', serverUrl: 'https://b.example', webappUrl: 'https://b.example',
+        createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+      }),
       createExecutorFn: () => ({
         execute: executor.execute,
         resolveSessionTarget: async () => { throw new Error('Session resolution is unnecessary for this inventory'); },

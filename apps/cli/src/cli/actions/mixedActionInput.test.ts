@@ -30,7 +30,19 @@ const copySource = {
   expectedItemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
 };
 
-describe.each([
+type MixedInputCase = {
+  name: string;
+  path: readonly string[];
+  session?: string;
+  overlay: readonly string[];
+  base: Record<string, unknown>;
+  friendlyBase: readonly string[];
+  complete: Record<string, unknown>;
+  missing: RegExp;
+  collision: Record<string, unknown>;
+};
+
+const mixedInputCases: readonly MixedInputCase[] = [
   {
     name: 'Board item set',
     path: ['session', 'board', 'item', 'set'],
@@ -62,7 +74,9 @@ describe.each([
     missing: /machineId/,
     collision: { skillId: 'exact-skill-id' },
   })),
-])('$name input', ({ path, overlay, base, friendlyBase, complete, missing, collision, session }) => {
+];
+
+describe.each(mixedInputCases)('$name input', ({ path, overlay, base, friendlyBase, complete, missing, collision, session }) => {
   it('accepts input split between friendly arguments and canonical JSON', () => {
     const composed = compose(path, [...overlay, ...json(base)], session);
     expect(composed, JSON.stringify(composed)).toMatchObject({ ok: true, input: complete });

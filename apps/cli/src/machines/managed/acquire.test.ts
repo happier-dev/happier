@@ -4257,7 +4257,10 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const native = nativeFixture({ fixtureManifest: manifest, reconciliation: true, actionHandlers });
         const homeId = 'srv_author_recovery';
         const provider = { pluginId, localId: 'guest' };
-        const producer = await createPluginTestkit({ manifest: machineProvisionerAuthorFixture.manifest, module: machineProvisionerAuthorFixture });
+        const producer = await createPluginTestkit({
+            manifest: machineProvisionerAuthorFixture.manifest,
+            module: { activate: machineProvisionerAuthorFixture.activate },
+        });
         let submitted: ReturnType<typeof AcquireResultV1Schema.parse>;
         try { submitted = AcquireResultV1Schema.parse(await producer.invokeAction('acquire', { launch: { name: 'lost-response' } })); }
         finally { await producer.dispose(); }
