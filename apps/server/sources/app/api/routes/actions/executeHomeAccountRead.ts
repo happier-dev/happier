@@ -137,6 +137,9 @@ async function executeHomeWorkflowRunRead(
 }
 
 async function listHomeDiscussions(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+    if (!await isServerFeatureEnabledForHome("sessions.conversations", { request })) {
+        return { ok: false, errorCode: "discussions_unavailable", error: "discussions_unavailable" };
+    }
     const serverId = await readCurrentServerIdentityId();
     if (!serverId) return { ok: false, errorCode: "server_identity_unavailable", error: "server_identity_unavailable" };
     const page = await listDiscussions({ ...DiscussionListInputV1Schema.parse(input),

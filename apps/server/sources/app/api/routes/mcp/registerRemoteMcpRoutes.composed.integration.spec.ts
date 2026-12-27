@@ -9,6 +9,7 @@ import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol/discussions/api";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
@@ -292,7 +293,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             } });
         });
 
-        it("opens authorized plain Discussions without a Machine", async () => {
+        it("lists plain Discussions over HTTP and MCP when Conversations are available", async () => {
             const created = await createDiscussion({
                 actorAccountId: accountId, authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: "present_user" }),
                 request: {
@@ -302,9 +303,26 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 },
             });
             if (!created.ok) throw new Error(created.error);
+            const listDirectly = () => app.inject({ method: "GET", url: DISCUSSION_HTTP_PATHS_V1.collection,
+                headers: { authorization: `Bearer ${token}` } });
+            const listed = await listDirectly();
+            expect(listed.statusCode).toBe(200);
+            expect(listed.json()).toMatchObject({ discussions: [{ id: created.value.discussion.id }] });
             expect(await call("discussion.list", {})).toMatchObject({
                 value: { incomplete: false, discussions: [{ id: created.value.discussion.id, title: "Test Discussion" }] },
             });
+
+            vi.stubEnv("HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED", "0");
+            try {
+                const unavailable = await listDirectly();
+                expect(unavailable.statusCode).toBe(404);
+                expect(unavailable.json()).toEqual({ error: "discussions_unavailable" });
+                expect(await call("discussion.list", {})).toMatchObject({
+                    isError: true, value: { errorCode: "discussions_unavailable" },
+                });
+            } finally {
+                vi.unstubAllEnvs();
+            }
         });
 
         it("keeps private approval artifacts behind their Action admission", async () => {
