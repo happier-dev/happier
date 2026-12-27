@@ -513,6 +513,33 @@ describe('Design Home (native)', () => {
     expect(listingCalls()).toHaveLength(2);
   });
 
+  it('shows more Home designs, then reloads on return without native signal composition', async () => {
+    const nativeAny = vi.spyOn(AbortSignal, 'any').mockImplementation(() => {
+      throw new Error('AbortSignal.any is unavailable on this device');
+    });
+    onTestFinished(() => { nativeAny.mockRestore(); });
+    const tab = keptTab(renderHome);
+    const view = await mount(tab.surface, (id, input) => {
+      if (id !== 'artifact.list' || input.kind !== DESIGN_WORK_ARTIFACT_KIND_V1) return catalog(id, input);
+      return input.cursor === 'next-works'
+        ? list([header('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch')])
+        : { ...list([header('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing')]), nextCursor: 'next-works' };
+    });
+    expect(view.text()).toContain('Pricing');
+    expect(view.text()).not.toContain('Scratch');
+    await view.press('Show more');
+    expect(view.text()).toContain('Pricing');
+    expect(view.text()).toContain('Scratch');
+    expect(await view.page.queryByRole('button', { name: 'Show more' })).toBeUndefined();
+    expect(view.calls.filter(call => call.id === 'artifact.list')).toHaveLength(3);
+    act(() => tab.present(false));
+    act(() => tab.present(true));
+    await view.settle();
+    expect(view.text()).toContain('Pricing');
+    expect(view.text()).not.toContain('Scratch');
+    expect(view.calls.filter(call => call.id === 'artifact.list')).toHaveLength(5);
+  });
+
   it('draws each Work cover from its stored frames and each system specimen from its stored tokens, reading each record once', async () => {
     const view = await mount(renderHome, catalog);
     // The Work's first three frames, at their viewports, with "{Project} · {n} frames" under its name.

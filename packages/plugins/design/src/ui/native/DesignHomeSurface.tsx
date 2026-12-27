@@ -3,6 +3,7 @@
  * listing. A press opens the hosted Studio (`work/<id>`) or Soul preview (`system/<id>`) through `openSurface`; New
  * design creates an Untitled Work and opens it; Import DESIGN.md opens the Studio's import view, which can read a file.
  */
+import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Action,
@@ -123,6 +124,7 @@ import { say, setDesignTranslations } from '../designText.js';
 
 type Catalog = Readonly<{
   rows: readonly DesignCatalogRow[];
+  cursor?: string;
   pending: boolean;
   error?: string;
 }>;
@@ -162,8 +164,13 @@ function HomeCover(props: Readonly<{ row: HomeRow; covers: DesignCovers }>) {
 /** Every Work, or every design system, the person can open: listed when Home opens or is returned to, and on Try again. */
 function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
   const [catalog, setCatalog] = useState<Catalog>(EMPTY_CATALOG);
+  const catalogRead = useRef<AbortController | null>(null);
   const load = useCallback(
-    async (signal?: AbortSignal, returned = false) => {
+    async (lifetime?: AbortSignal, returned = false, after?: string) => {
+      catalogRead.current?.abort();
+      const request = new AbortController();
+      catalogRead.current = request;
+      const { signal, dispose } = mergeAbortSignals([request.signal, lifetime]);
       setCatalog((current) => ({
         ...current,
         // What the page already showed stays while the list is read again on return.
@@ -174,35 +181,43 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
         const result = await listDesignArtifacts(
           designExecute(hostApi),
           KIND_ARTIFACT[kind],
-          { includeBinaryBodyPresence: true },
-          signal ? { signal } : { signal: new AbortController().signal },
+          { includeBinaryBodyPresence: true, ...(after ? { cursor: after } : {}) },
+          { signal },
         );
-        const { rows } = readDesignCatalogPage(
+        const { rows, cursor } = readDesignCatalogPage(
           kind,
           result,
           listFailure(kind),
         );
-        if (signal?.aborted) return;
-        setCatalog({ rows, pending: false });
+        if (signal.aborted) return;
+        setCatalog((current) => ({
+          rows: after ? [...current.rows, ...rows] : rows,
+          pending: false,
+          ...(cursor ? { cursor } : {}),
+        }));
       } catch (error) {
         const message = await errorText(hostApi, error, listFailure(kind), signal);
-        if (!signal?.aborted)
+        if (!signal.aborted)
           setCatalog((current) => ({
             ...current,
             pending: false,
             error: message,
           }));
+      } finally {
+        dispose();
       }
     },
     [hostApi, kind],
   );
   useEffect(() => {
-    const request = new AbortController();
-    void load(request.signal);
-    return () => request.abort();
+    void load();
+    return () => catalogRead.current?.abort();
   }, [load]);
   useReadOnReturn((signal) => void load(signal, true));
-  return { catalog, load };
+  const loadMore = catalog.cursor && !catalog.pending && !catalog.error
+    ? () => void load(undefined, false, catalog.cursor)
+    : undefined;
+  return { catalog, load, loadMore };
 }
 
 /** Linked Works name their Project the way the host's Project list does; read once, only when a Work is linked. */
@@ -1052,12 +1067,24 @@ export function DesignHomePage({
     };
   }, [covers, projectLabel, view]);
 
+  const showMore = works.loadMore || systems.loadMore ? (
+    <Item
+      title={say('plugins.design.ui.showMore', 'Show more')}
+      showChevron
+      onPress={() => {
+        works.loadMore?.();
+        systems.loadMore?.();
+      }}
+      testID="design.home.more"
+    />
+  ) : undefined;
   const firstRun =
     !works.catalog.pending &&
     !systems.catalog.pending &&
     !works.catalog.error &&
     !systems.catalog.error &&
-    rows.length === 0;
+    rows.length === 0 &&
+    !showMore;
   const noticeBanner =
     notice?.kind === 'failed' ? (
       <Action.Failure execution={notice.execution} onRetry={notice.retry} />
@@ -1192,6 +1219,7 @@ export function DesignHomePage({
         onValueChange: setQuery,
         testID: 'design.home.search',
       }}
+      footer={showMore}
       empty={<EmptyState layout="line" title={`${emptyTitle}.`} />}
       header={(slots) => (
         <>
