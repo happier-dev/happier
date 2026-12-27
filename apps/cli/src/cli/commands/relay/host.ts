@@ -668,22 +668,24 @@ export async function runRelayHostSubcommand(
       if (entries.length === 0) {
         throw new Error('No LAN/Tailscale network interfaces detected. Use --host <ip> to specify a bind address explicitly.');
       }
+      const writeLanLine = json ? console.error : console.log;
+      const promptOutput = json ? 'stderr' : undefined;
       if (entries.length === 1) {
         bindHost = entries[0].address;
-        console.log(chalk.gray(`→ Binding to ${entries[0].label} ${entries[0].address}`));
-      } else if (isInteractiveTerminal()) {
-        console.log('Multiple network interfaces found. Which one should the Home listen on?\n');
+        writeLanLine(chalk.gray(`→ Binding to ${entries[0].label} ${entries[0].address}`));
+      } else if (isInteractiveTerminal(promptOutput)) {
+        writeLanLine('Multiple network interfaces found. Which one should the Home listen on?\n');
         for (let i = 0; i < entries.length; i++) {
-          console.log(`  ${i + 1}) ${entries[i].label}   ${entries[i].address}`);
+          writeLanLine(`  ${i + 1}) ${entries[i].label}   ${entries[i].address}`);
         }
-        console.log('');
-        const answer = await promptInput(`Enter a number (1–${entries.length}): `);
+        writeLanLine('');
+        const answer = await promptInput(`Enter a number (1–${entries.length}): `, { output: promptOutput });
         const index = Number(answer.trim()) - 1;
         if (!Number.isInteger(index) || index < 0 || index >= entries.length) {
           throw new Error(`Invalid selection. Expected a number between 1 and ${entries.length}.`);
         }
         bindHost = entries[index].address;
-        console.log(chalk.gray(`→ Binding to ${entries[index].label} ${bindHost}`));
+        writeLanLine(chalk.gray(`→ Binding to ${entries[index].label} ${bindHost}`));
       } else {
         const list = entries.map((e, i) => `  ${i + 1}) ${e.label}   ${e.address}`).join('\n');
         throw new Error(`Multiple LAN/Tailscale interfaces detected:\n${list}\nUse --host <ip> to specify one explicitly.`);

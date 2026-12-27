@@ -33,7 +33,9 @@ export async function handleProvidersCliCommand(
                 `Agent setup moved to 'happier agents ${subcommand}'; 'happier providers' now manages model providers`,
             );
         }
-        const deps = context.signal ? await resolveDependencies({ signal: context.signal }) : await resolveDependencies();
+        const deps = json || context.signal
+            ? await resolveDependencies({ signal: context.signal, ...(json ? { promptOutput: 'stderr' } : {}) })
+            : await resolveDependencies();
         const { executeProvidersCommand } = await import('./providers/index');
         const result = await executeProvidersCommand(
             args,

@@ -192,6 +192,10 @@ export async function prepareInactiveSessionControlLaunchScope(
     });
     if (!connected.ok) {
       const detail = connected.result.errorDetail;
+      if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.CONNECTED_SERVICE_UX_DIAGNOSTIC) {
+        const { uxDiagnostic } = detail;
+        throw new PluginError({ code: uxDiagnostic.code, retryable: uxDiagnostic.retryable, details: { uxDiagnostic } });
+      }
       if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR && detail.code === CONNECTED_SERVICE_PROFILE_MISSING_CODE) {
         throw new InactiveSessionControlLaunchRefusal({ code: detail.code, message: detail.message });
       }

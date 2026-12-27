@@ -639,39 +639,38 @@ async function describeService(
 
 async function handleConnectTarget(
   client: ConnectedAccountDaemonClient,
-  target: ConnectTarget,
+  targets: readonly ConnectTarget[],
   word: string,
   options: ConnectParsedOptions,
   signal?: AbortSignal,
 ): Promise<void> {
+  const { filterConnectTargets, selectConnectMode } = await import('./connect/resolveConnectSelection');
+  const profileName = options.accountId === null ? options.profileId : null;
+  const chosen = options.accountId ?? profileName;
+  const candidates = chosen ? filterConnectTargets(targets, word, options)
+    : [targets.length === 1 ? targets[0]! : selectConnectMode(targets, word, options).target];
+  const services = await Promise.all(candidates.map(async target => ({ target, described: await describeService(client, target) })));
+  let labels: ReturnType<NonNullable<ConnectedAccountDaemonClient['readAccountLabels']>> | undefined;
+  const readAccountLabels = () => labels ??= client.readAccountLabels?.() ?? Promise.resolve(null);
+  // A new name is allowed only with `--profile`.
+  const account = chosen
+    ? await resolveChosenAccount({ readAccountLabels }, services.flatMap(({ described }) => described.accounts), candidates,
+      chosen, profileName !== null ? 'connect' : 'reconnect') : null;
+  const { target, described } = account
+    ? services.find(service => sameService(service.target.service, account.ref.service))!
+    : services[0]!;
+  const nativeImport = options.import ? resolveConnectNativeImportIntent(described.descriptor.authentication.modes, options.source) : null;
   console.log(
     `\n${banner(`Connecting ${localizedText(target.descriptor.title) || target.commandId}`, {
       subtitle: 'Happier daemon',
     })}\n`,
   );
-  const described = await describeService(client, target);
-  const nativeImport = options.import ? resolveConnectNativeImportIntent(described.descriptor.authentication.modes, options.source) : null;
-  let labels: ReturnType<NonNullable<ConnectedAccountDaemonClient['readAccountLabels']>> | undefined;
-  const readAccountLabels = () => labels ??= client.readAccountLabels?.() ?? Promise.resolve(null);
-  const profileName = options.accountId === null && options.profileId !== 'default' ? options.profileId : null;
-  const chosen = options.accountId ?? profileName;
-  // `--profile` names an account whether or not it exists yet; `--account` only ever means one that does.
-  const accountId = chosen
-    ? (await resolveChosenAccount({ readAccountLabels }, described.accounts, [target], chosen,
-      profileName !== null ? 'connect' : 'reconnect'))?.ref.accountId ?? null : null;
-  const newAccountName = accountId === null ? profileName : null;
+  const newAccountName = account === null ? profileName : null;
   if (newAccountName) {
     console.log(`No ${localizedText(target.descriptor.title) || target.commandId} account is called "${newAccountName}". Adding a new account with that name.\n`);
   }
-  const { selectConnectMode } = await import('./connect/resolveConnectSelection');
-  const intent: AuthenticationIntent = accountId
-    ? {
-        kind: 'reconnect',
-        account: {
-          service: target.service,
-          accountId,
-        },
-      }
+  const intent: AuthenticationIntent = account
+    ? { kind: 'reconnect', account: account.ref }
     : {
         kind: 'connect',
         service: target.service,
@@ -807,7 +806,7 @@ export async function handleConnectCommand(args: string[], signal?: AbortSignal)
       return;
     }
     // Reads the Agent catalog, which `status` and `help` do not need.
-    const { filterConnectTargets, resolveConnectTargets, selectConnectMode } = await import('./connect/resolveConnectSelection');
+    const { filterConnectTargets, resolveConnectTargets } = await import('./connect/resolveConnectSelection');
     const selected = resolveConnectTargets(targets, word);
     if (selected.length === 0) {
       throw new Error(`Unknown or ambiguous connected-account service: ${word}`);
@@ -822,8 +821,7 @@ export async function handleConnectCommand(args: string[], signal?: AbortSignal)
         chosen: options.accountId, removeFromPools: options.removeFromPools === true });
       return;
     }
-    const target = selected.length === 1 ? selected[0]! : selectConnectMode(selected, subcommand, options).target;
-    await handleConnectTarget(client, target, subcommand, options, signal);
+    await handleConnectTarget(client, selected, subcommand, options, signal);
   } finally {
     await client.dispose();
   }

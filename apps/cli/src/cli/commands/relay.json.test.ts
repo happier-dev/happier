@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, type NetworkInterfaceInfo } from 'node:os';
+import { PassThrough } from 'node:stream';
 import fastify from 'fastify';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
 import { basename, join } from 'node:path';
@@ -11,6 +12,7 @@ import { addServerProfile, getActiveServerProfile, listServerProfiles, removeSer
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { captureConsoleLogAndMuteStdout, captureStderr } from '@/testkit/logger/captureOutput';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
@@ -19,6 +21,17 @@ import * as terminal from '@/terminal/prompts/promptInput';
 import { commandRegistry } from '@/cli/commandRegistry';
 // Prepare the real lazy command owner during collection, before output capture.
 import './relay';
+
+const lanInterfaces = vi.hoisted(() => ({ value: null as Record<string, NetworkInterfaceInfo[]> | null }));
+vi.mock('node:os', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:os')>();
+    return { ...actual, networkInterfaces: () => lanInterfaces.value ?? actual.networkInterfaces() };
+});
+vi.mock('node:fs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, existsSync: (path: Parameters<typeof actual.existsSync>[0]) =>
+        path === '/dev/tty' && lanInterfaces.value ? false : actual.existsSync(path) };
+});
 
 // Local-install cases substitute the relay host engine with one that reports a running relay at `relayUrl`;
 // every other case runs the real engine.
@@ -38,9 +51,10 @@ vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => {
                     baseUrl: relayUrl,
                     healthy: true,
                 }),
-                installOrUpdate: async () => {
+                installOrUpdate: async (params: Parameters<ReturnType<typeof actual.createRelayHostEngine>['installOrUpdate']>[0]) => {
                     if (relayHostEngineFake.installFailure) throw relayHostEngineFake.installFailure;
-                    return { relayUrl, mode: 'user' };
+                    const bindAddress = params.env?.HAPPIER_SERVER_HOST;
+                    return { relayUrl: lanInterfaces.value && bindAddress ? `http://${bindAddress}:3005` : relayUrl, mode: 'user' };
                 },
                 control: async () => undefined,
             } as unknown as ReturnType<typeof actual.createRelayHostEngine>;
@@ -847,6 +861,58 @@ describe('happier relay --json', () => {
             relayHostEngineFake.installFailure = null;
             output.restore();
             process.exitCode = prevExitCode;
+            await removeTempDir(payloadRoot);
+        }
+    });
+
+    it.each([
+        { selection: 'automatic', addresses: ['192.168.11.20'] },
+        { selection: 'menu', addresses: ['192.168.11.20', '192.168.12.20'] },
+    ])('emits one JSON envelope for $selection LAN binding', async ({ addresses }) => {
+        const payloadRoot = await createTempDir('happier-relay-lan-payload-');
+        const binary = join(payloadRoot, 'happier-server');
+        writeFileSync(binary, '#!/usr/bin/env bash\necho stub\n', 'utf8');
+        chmodSync(binary, 0o755);
+        const address = addresses.at(-1)!;
+        relayHostEngineFake.relayUrl = 'http://127.0.0.1:3005';
+        lanInterfaces.value = Object.fromEntries(addresses.map((entry, index) => [`eth${index}`, [{
+            address: entry, family: 'IPv4', internal: false, netmask: '255.255.255.0',
+            mac: '00:00:00:00:00:00', cidr: `${entry}/24`,
+        }]]));
+        const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
+        const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
+        Object.defineProperty(process, 'stdin', { value: input, configurable: true });
+        const stdoutTty = setStdioTtyForTest({ stdin: true, stdout: true });
+        const stderrTty = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
+        Object.defineProperty(process.stderr, 'isTTY', { value: true, configurable: true });
+        // The menu is driven by stdin through the real readline prompt.
+        input.once('resume', () => input.write('2\n'));
+        const stdout = captureConsoleLogAndMuteStdout();
+        const stderr = captureStderr();
+        const consoleError = vi.spyOn(console, 'error').mockImplementation((...args) => {
+            process.stderr.write(`${args.join(' ')}\n`);
+        });
+        const exitCode = process.exitCode;
+        try {
+            const args = ['relay', 'host', 'install', '--server-binary', binary, '--preserve-active-server', '--lan', '--json'];
+            await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
+            expect(JSON.parse(stdout.logs.join('\n'))).toMatchObject({
+                ok: true, kind: 'relay_host_install', data: { relayUrl: `http://${address}:3005` },
+            });
+            expect(stderr.text()).toContain(`Binding to LAN (${addresses.length > 1 ? 'eth1' : 'eth0'}) ${address}`);
+            if (addresses.length > 1) expect(stderr.text()).toContain('Enter a number');
+        } finally {
+            stdout.restore();
+            stderr.restore();
+            consoleError.mockRestore();
+            stdoutTty();
+            if (stderrTty) Object.defineProperty(process.stderr, 'isTTY', stderrTty);
+            else delete (process.stderr as { isTTY?: boolean }).isTTY;
+            Object.defineProperty(process, 'stdin', stdin);
+            input.destroy();
+            process.exitCode = exitCode;
+            lanInterfaces.value = null;
+            relayHostEngineFake.relayUrl = null;
             await removeTempDir(payloadRoot);
         }
     });

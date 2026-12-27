@@ -34,6 +34,8 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { AIBackendProfileSchema, deriveSessionCreationTagV1, SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol';
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { generateConnectedServiceMaterializationIdentityV1 } from '@/daemon/connectedServices/materialization/identity';
+import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { createCodexNativeAppServerClient } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/client';
 import { OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL, OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDIT_CONSUME_URL } from '../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitResetCreditsClient';
@@ -408,6 +410,40 @@ describe('admitted inactive daemon launch scope', () => {
       ok: false, errorCode: 'agent_signed_out', error: expect.stringMatching(/sign in.*codex/i),
       details: { agentId: 'codex' },
     });
+  });
+
+  it.each([
+    { state: 'reconnect', code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired, retryable: false },
+    { state: 'expires during admission', code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable, retryable: true },
+  ])('reports when the selected Goal credential $state', async ({ state, code, retryable }) => {
+    const current = fixture;
+    const home = current?.homeFor('a');
+    if (!current || !home) throw new Error('Admitted native home unavailable');
+    const before = await readFile(join(home, 'goal.json'), 'utf8');
+    const currentGet = vi.mocked(axios.get).getMockImplementation();
+    if (!currentGet) throw new Error('The Home fixture did not install its HTTP boundary');
+    const expiresAt = Date.now() + 1_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt - 1);
+    vi.mocked(axios.get).mockImplementation(async (url, options) => {
+      const response = await currentGet(url, options);
+      if (new URL(String(url)).pathname !== '/v4/connect/qualified/accounts') return response;
+      const listed = QualifiedConnectedAccountListResponseV4Schema.parse(response.data);
+      if (retryable) clock.mockReturnValue(expiresAt);
+      return { ...response, data: { ...listed, accounts: listed.accounts.map(profile => profile.ref.accountId !== 'a'
+        ? profile : state === 'reconnect' ? { ...profile, status: 'needs_reauth' } : { ...profile, expiresAt }) } };
+    });
+    try {
+      await expect(current.set('a', false)).resolves.toMatchObject({
+        ok: false, errorCode: code, retryable, details: { uxDiagnostic: {
+          code, profileId: 'a', serviceId: 'happier.agent.codex/openai-codex', retryable,
+        } },
+      });
+      expect(await readFile(join(home, 'goal.json'), 'utf8')).toBe(before);
+      await expect(current.set('b')).resolves.toMatchObject({ status: 'applied' });
+    } finally {
+      vi.mocked(axios.get).mockImplementation(currentGet);
+      clock.mockRestore();
+    }
   });
 
   it('uses admitted inactive daemon scope so same-thread Resume sees Set and two profiles remain isolated', async () => {

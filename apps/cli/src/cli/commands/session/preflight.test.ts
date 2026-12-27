@@ -100,10 +100,12 @@ describe('session preflight', () => {
       workspacePath: { status: 'ready' },
       agent: { status: 'unknown', code: 'missing_result' },
     } },
-    ...['first', 'second'].map(definitionId => ({
+    ...['first', 'second', 'missing'].map(definitionId => ({
       scenario: `configured ACP target ${definitionId}`, definitionId, directory: 'ready', inventory: 'ready',
       expected: { remoteMachine: { status: 'ready' }, workspacePath: { status: 'ready' },
-        agent: definitionId === 'first' ? { status: 'ready' } : { status: 'not_ready', code: 'notInstalled' } },
+        agent: definitionId === 'first' ? { status: 'ready' }
+          : definitionId === 'second' ? { status: 'not_ready', code: 'notInstalled' }
+          : { status: 'unknown', code: 'missing_result' } },
     })),
     { scenario: 'RPC deadlines', directory: 'timeout', inventory: 'timeout', expected: {
       remoteMachine: { status: 'unknown' },
