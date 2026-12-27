@@ -647,9 +647,10 @@ describe("OAuth callback provider security binding", () => {
         expect(await db.teamMembership.count()).toBe(0);
     });
     it.each([
-        { subject: "idp_exact", admitted: true },
-        { subject: "idp_someone_else", admitted: false },
-    ])("lets a signed-in existing Account join a provisioned Team through the offered connect ($subject)", async ({ subject, admitted }) => {
+        { subject: "idp_exact", admitted: true, cancel: false },
+        { subject: "idp_someone_else", admitted: false, cancel: false },
+        { subject: "idp_exact", admitted: true, cancel: true },
+    ])("lets a signed-in existing Account join a provisioned Team through the offered connect ($subject, cancel=$cancel)", async ({ subject, admitted, cancel }) => {
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
             HAPPIER_WEBAPP_URL: "https://app.example.test",
@@ -681,6 +682,8 @@ describe("OAuth callback provider security binding", () => {
         } });
         // An ordinary Home Account that signed in with another method before the Team existed.
         const account = await db.account.create({ data: { publicKey: "b".repeat(64), encryptionMode: "plain" } });
+
+        if (cancel) await db.account.create({ data: { username: "person" } });
 
         const entry = await resolveAuthEntry(
             { v: 1, scope: { kind: "team", teamId: team.id } },
@@ -714,8 +717,35 @@ describe("OAuth callback provider security binding", () => {
             `/v1/oauth/${providerRow.id}/callback?state=${encodeURIComponent(state)}&code=code`,
         });
         expect(callback.statusCode).toBe(302);
-        const pending = new URL(callback.headers.location as string).searchParams.get("pending");
+        const result = new URL(callback.headers.location as string).searchParams;
+        const pending = result.get("pending");
         expect(pending).toBeTruthy();
+
+        if (cancel) {
+            expect(result.get("status")).toBe("username_required");
+            const cancelUrl = (provider: string) => `/v1/connect/external/${provider}/pending/${pending}`;
+            const ignored = await app.inject({ method: "DELETE", url: cancelUrl("another-provider") });
+            expect.soft(ignored.statusCode, ignored.body).toBe(200);
+            expect(await db.repeatKey.findUnique({ where: { key: pending! } })).not.toBeNull();
+
+            const other = Fastify({ logger: false });
+            other.setValidatorCompiler(validatorCompiler);
+            other.setSerializerCompiler(serializerCompiler);
+            trackApp(other);
+            const otherAccount = await db.account.create({ data: { encryptionMode: "plain" } });
+            await authenticateAs(other, otherAccount.id);
+            connectConnectExternalRoutes(other.withTypeProvider<ZodTypeProvider>());
+            const otherResponse = await other.inject({ method: "DELETE", url: cancelUrl(providerRow.id) });
+            expect.soft(otherResponse.statusCode, otherResponse.body).toBe(200);
+            expect(await db.repeatKey.findUnique({ where: { key: pending! } })).not.toBeNull();
+
+            const canceled = await app.inject({ method: "DELETE", url: cancelUrl(providerRow.id) });
+            expect.soft(canceled.statusCode, canceled.body).toBe(200);
+            expect.soft(await db.repeatKey.count({ where: { key: pending! } })).toBe(0);
+            expect(await db.accountIdentity.count()).toBe(0);
+            expect(await db.teamMembership.count()).toBe(0);
+            return;
+        }
 
         const finalized = await app.inject({
             method: "POST",

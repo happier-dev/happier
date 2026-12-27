@@ -13,8 +13,7 @@ import { OAUTH_NOT_CONFIGURED_ERROR } from "./oauthExternal/oauthExternalErrors"
 import { registerExternalAuthFinalizeRoute } from "./oauthExternal/registerExternalAuthFinalizeRoute";
 import { registerExternalAuthFinalizeKeylessRoute } from "./oauthExternal/registerExternalAuthFinalizeKeylessRoute";
 import { registerExternalAuthTokenExchangeRoute } from "./oauthExternal/registerExternalAuthTokenExchangeRoute";
-import { oauthAuthPendingSchema } from "./oauthExternal/oauthExternalSchemas";
-import { deleteOAuthPendingBestEffort, loadValidOAuthPending } from "./connectRoutes.oauthPending";
+import { cancelExternalOAuthPending } from "./connectRoutes.oauthPending";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { ExternalOAuthErrorResponseSchema, ExternalOAuthParamsResponseSchema, TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/externalOAuth';
@@ -449,30 +448,10 @@ export function connectAuthExternalRoutes(app: Fastify) {
             }),
             response: {
                 200: z.object({ success: z.literal(true) }),
-                404: z.object({ error: z.literal("unsupported-provider") }),
             },
         },
     }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
-        const providerId = request.params.provider.toString().trim().toLowerCase();
-        if (!await resolveOAuthRuntimeById(requestHomeEnv, providerId)) {
-            return reply.code(404).send({ error: "unsupported-provider" });
-        }
-
-        const pendingKey = request.params.pending.toString().trim();
-        if (!pendingKey) return reply.send({ success: true });
-
-        const pending = await loadValidOAuthPending(pendingKey);
-        if (!pending) return reply.send({ success: true });
-        try {
-            const parsed = oauthAuthPendingSchema.safeParse(JSON.parse(pending.value));
-            if (!parsed.success) return reply.send({ success: true });
-            if (parsed.data.provider.toString().trim().toLowerCase() !== providerId) return reply.send({ success: true });
-        } catch {
-            return reply.send({ success: true });
-        }
-
-        await deleteOAuthPendingBestEffort(pendingKey);
+        await cancelExternalOAuthPending({ flow: "auth", key: request.params.pending, providerId: request.params.provider });
         return reply.send({ success: true });
     });
 }

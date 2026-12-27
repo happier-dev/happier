@@ -5,12 +5,11 @@ import { Context } from "@/context";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { disconnectExternalIdentity } from "@/app/auth/providers/identity";
 import { IdentityManagementDeniedError } from "@/app/auth/providers/accountIdentityLifecycle";
-import { deleteOAuthPendingBestEffort, loadValidOAuthPending } from "./connectRoutes.oauthPending";
+import { cancelExternalOAuthPending } from "./connectRoutes.oauthPending";
 import { createExternalAuthorizeAttempt, createExternalAuthorizeUrl } from "./oauthExternal/createExternalAuthorizeUrl";
 import { resolveTeamAdmissionStartBinding } from "./oauthExternal/teamAdmissionStartBinding";
 import { isTeamMembershipAdmissionEnabled } from "@/app/teams/memberships/membershipService";
 import { oauthExternalRateLimitConnectParamsPerUser } from "./oauthExternal/oauthExternalRateLimits";
-import { connectPendingSchema } from "./oauthExternal/oauthExternalSchemas";
 import { OAUTH_STATE_UNAVAILABLE_CODE } from "@/app/auth/oauthStateErrors";
 import { OAUTH_NOT_CONFIGURED_ERROR } from "./oauthExternal/oauthExternalErrors";
 import { registerExternalConnectFinalizeRoute } from "./oauthExternal/registerExternalConnectFinalizeRoute";
@@ -135,29 +134,10 @@ export function connectConnectExternalRoutes(app: Fastify) {
             params: z.object({ provider: z.string(), pending: z.string() }),
             response: {
                 200: z.object({ success: z.literal(true) }),
-                404: z.union([NotFoundSchema, z.object({ error: z.literal("unsupported-provider") })]),
             },
         },
     }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
-        const providerId = request.params.provider.toString().trim().toLowerCase();
-        if (!await resolveOAuthRuntimeById(requestHomeEnv, providerId)) {
-            return reply.code(404).send({ error: "unsupported-provider" });
-        }
-
-        const pendingKey = request.params.pending.toString().trim();
-        if (!pendingKey) return reply.send({ success: true });
-
-        const pending = await loadValidOAuthPending(pendingKey);
-        if (!pending) return reply.send({ success: true });
-        try {
-            const parsed = connectPendingSchema.safeParse(JSON.parse(pending.value));
-            if (!parsed.success) return reply.send({ success: true });
-            if (parsed.data.userId !== request.userId) return reply.send({ success: true });
-        } catch {
-            return reply.send({ success: true });
-        }
-        await deleteOAuthPendingBestEffort(pendingKey);
+        await cancelExternalOAuthPending({ flow: "connect", accountId: request.userId, key: request.params.pending, providerId: request.params.provider });
         return reply.send({ success: true });
     });
 
