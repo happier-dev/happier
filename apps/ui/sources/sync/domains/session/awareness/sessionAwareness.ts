@@ -13,14 +13,14 @@ import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/session
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { readSessionListRenderableSourceMetadata, type SessionListRenderableSession } from '../listing/sessionListRenderable';
-import { deriveLatestPendingRequestObservedAtFromSession, derivePendingRequestFlagsFromSession } from '../pending/listPendingSessionRequests';
+import { derivePendingRequestFlagsFromSession } from '../pending/listPendingSessionRequests';
 import { readSessionOwnerMetadataView } from '../readSessionOwnerMetadataView';
 import { readSessionRowPresentationAgentId } from '../presentation/readSessionPresentationAgentId';
 import { isOnlyOthersMessageWaiting } from '../readState/sessionViewerAttention';
 import { toAwarenessRuntimeInput } from '../attention/runtimePresentation';
 import { readSessionContentAvailability, type SessionContentAvailability, type SessionContentAvailabilitySubject } from '../encryptedContentAvailability';
 import { createSessionListPresentationSource, readSessionListPresentationRuntime, readSessionListPresentationOwnerMetadata, readSessionListPresentationOwnerMetadataField, readSessionListPresentationDisplay, readSessionListPresentationPendingFlags, readSessionListRenderableOwnerMetadataView,
-    readSessionListPresentationPendingObservedAt, type SessionListPresentationSource } from '../listing/sessionListRenderableSessionProjection';
+    type SessionListPresentationSource } from '../listing/sessionListRenderableSessionProjection';
 
 export type UiSessionAwarenessOptions = UiSessionManagedWakeFacts & Readonly<{
     presentationSource?: SessionListPresentationSource;
@@ -34,7 +34,6 @@ export type UiSessionAwarenessOptions = UiSessionManagedWakeFacts & Readonly<{
     optimisticPendingUserMessageAt?: number | null;
     hasPendingPermissionRequests?: boolean;
     hasPendingUserActionRequests?: boolean;
-    pendingRequestObservedAt?: number | null;
 }>;
 
 /** UI recovery guidance for a blocked owner payload. Protocol still owns content readability. */
@@ -117,9 +116,6 @@ export function createUiSessionAwarenessInput(
         hasPendingUserMessages: options.hasPendingUserMessages ?? (source?.lifecycle.pendingCount ?? session.pendingCount ?? 0) > 0,
         optimisticThinkingAt: session.optimisticThinkingAt ?? options.optimisticPendingUserMessageAt,
         controlServiceability: controlState === 'unknown' ? null : controlState,
-        pendingRequestObservedAt: options.pendingRequestObservedAt !== undefined ? options.pendingRequestObservedAt
-            : pendingSource ? readSessionListPresentationPendingObservedAt(pendingSource)
-                : deriveLatestPendingRequestObservedAtFromSession(session as Session, []),
     });
     const agentState = source ? source.pending.agentState : hydrated ? session.agentState : null;
     const lifecycle = { ...components.lifecycle,

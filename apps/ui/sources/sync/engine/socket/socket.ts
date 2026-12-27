@@ -74,7 +74,6 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import type { SessionListLatestMessageUpdateConsumer } from '@/sync/runtime/sessionListLatestMessage';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
-import { classifySessionEventDelivery } from '@happier-dev/protocol/sessions';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { ingestWorkspaceMutationMessages } from '@/scm/refresh/workspaceMutationIngestionRuntime';
 import { deliverHiddenSessionScmMutationSignal } from '@/sync/engine/sessions/hiddenSessionScmMutationSignal';
@@ -603,17 +602,9 @@ const transcriptStreamSegmentSocketQueueController = createTranscriptStreamSegme
 export function handleTranscriptStreamSegmentSocketUpdate(
     entry: Omit<TranscriptStreamSegmentSocketQueueEntry, 'rawMessageNormalizationState'>,
 ): Promise<void> {
-    if (!entry.shouldContinue()) return Promise.resolve();
-    const liveSegments = resolveSessionLiveConsumption(entry.update.sessionId, entry.sourceServerId).isFullContentConsumer;
-    if (classifySessionEventDelivery({
-        event: entry.update.type === 'transcript-stream-segment-delta' ? 'delta' : 'checkpoint',
-        consumption: { durableBodies: liveSegments, liveSegments },
-    }).delivery === 'skip') {
-        transcriptStreamSegmentSocketQueueController.drop(entry.update.sessionId);
-        return Promise.resolve();
-    }
     return transcriptStreamSegmentSocketQueueController.handle({ ...entry,
-        rawMessageNormalizationState: getSocketRawMessageNormalizationState(entry.update.sessionId, entry.sourceServerId),
+        // Allocated only for the segments the controller admits.
+        get rawMessageNormalizationState() { return getSocketRawMessageNormalizationState(entry.update.sessionId, entry.sourceServerId); },
     });
 }
 

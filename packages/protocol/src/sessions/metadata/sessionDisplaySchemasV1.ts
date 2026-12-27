@@ -231,9 +231,8 @@ export function validateSessionDisplayProjectionV1(params: Readonly<{
     return { ok: false, reason: 'stale_source' };
   }
   if (projection.shared.t !== (params.sessionMode === 'plain' ? 'plain' : 'encrypted')) return { ok: false, reason: 'session_mode_mismatch' };
-  if (projection.owner && params.accountMode) {
-    const owner = validateSessionOwnerDisplayEnvelopeForAccountModeV1({ envelope: projection.owner, accountMode: params.accountMode });
-    if (!owner.ok) return owner;
+  if (projection.owner && params.accountMode && projection.owner.t !== (params.accountMode === 'plain' ? 'plain' : 'encrypted')) {
+    return { ok: false, reason: 'account_mode_mismatch' };
   }
   return { ok: true, projection };
 }

@@ -22,7 +22,6 @@ import { evictSignInIneligibleSockets, recheckSocketAdmittedUnderOlderSignInPoli
     registerSignInPolicyEviction } from '@/app/auth/signInPolicyEviction';
 import { buildMachineOwnerConflictSocketPayload, readMachineDaemonOwnershipMetadataFromSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { Server, Socket } from "socket.io";
-import { readSessionUpdateInterestFromSocketAuth } from '@happier-dev/protocol/sessions';
 import { log, warn } from "@/utils/logging/log";
 import { auth } from "@/app/auth/auth";
 import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
@@ -992,10 +991,6 @@ export function startSocket(app: Fastify, options: Readonly<{
             ? readAccountChangeRowsDemandV1(socket.handshake.auth) : null;
         if (accountChangeRowsDemand) {
             socket.data.accountChangeRows = { kinds: accountChangeRowsDemand.kinds };
-            // Narrowed Session delivery is safe only when this socket can receive its own Account wake.
-            if (clientType === 'user-scoped') {
-                socket.data.sessionUpdateInterest = readSessionUpdateInterestFromSocketAuth(socket.handshake.auth);
-            }
             protectedRooms.push(getAccountChangeRowsSocketRoom(userId));
         }
 

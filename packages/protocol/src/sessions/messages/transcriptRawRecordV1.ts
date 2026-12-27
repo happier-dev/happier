@@ -162,14 +162,9 @@ function preprocessMessageContent(data: unknown): unknown {
   const maybeArray = (value: unknown) => (Array.isArray(value) ? value : null);
 
   if (record.role === 'agent' && record.content?.type === 'output') {
-    const assistantContent = maybeArray(record.content?.data?.message?.content);
-    if (assistantContent) {
-      record.content.data.message.content = assistantContent.map(normalizeContent);
-    }
-
-    const userContent = maybeArray(record.content?.data?.message?.content);
-    if (record.content?.data?.type === 'user' && userContent) {
-      record.content.data.message.content = userContent.map(normalizeContent);
+    const messageContent = maybeArray(record.content?.data?.message?.content);
+    if (messageContent) {
+      record.content.data.message.content = messageContent.map(normalizeContent);
     }
 
     // Forward compatibility: usage payloads are unstable and frequently evolve.

@@ -490,7 +490,6 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
         ...resolvedOptions,
         hasPendingPermissionRequests: pending.hasPendingPermissionRequests,
         hasPendingUserActionRequests: pending.hasPendingUserActionRequests,
-        pendingRequestObservedAt: pending.pendingRequestObservedAt,
     });
     const connected = awareness.runtime !== 'offline' && awareness.runtime !== 'unknown';
     const archiving = resolvedOptions.archiving ?? (('archiving' in session && session.archiving === true)
