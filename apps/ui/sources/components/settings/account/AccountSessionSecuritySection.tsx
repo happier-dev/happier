@@ -123,7 +123,7 @@ export const AccountSignOutEverywhereButton = React.memo(function AccountSignOut
                     if (!target.isCurrent()) { errorCode = 'account_changed'; return false; }
                     try {
                         const result = await execution.executeForPresentation('account.sessions.signOutEverywhere',
-                            revokeApiTokens ? { revokeApiTokens } : {});
+                            revokeApiTokens ? { revokeApiTokens } : {}, { confirmed: true });
                         if (!result || !target.isCurrent()) return false;
                         if (result.ok && AccountSessionsSignOutEverywhereActionOutputV1Schema.safeParse(result.result).success) return true;
                         errorCode = result.ok ? 'invalid_response' : result.errorCode;
