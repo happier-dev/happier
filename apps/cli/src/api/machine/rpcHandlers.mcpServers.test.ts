@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -133,6 +136,44 @@ describe('Machine MCP Test pipeline', () => {
         expect(owner.writes).toEqual([]);
       }
     } finally { await new Promise<void>((resolve, reject) => remote.close(error => error ? reject(error) : resolve())); }
+  });
+
+  it.skipIf(!existsSync('/usr/bin/openssl'))('keeps what a failing remote server and the network answered, without the configured header', async () => {
+    const header = 'fixture-header-value';
+    const directory = await mkdtemp(join(tmpdir(), 'happier-mcp-remote-'));
+    const keyPath = join(directory, 'key.pem');
+    const certPath = join(directory, 'cert.pem');
+    execFileSync('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+      '-addext', 'subjectAltName=DNS:localhost', '-keyout', keyPath, '-out', certPath], { stdio: 'ignore' });
+    const answering = createServer((request, response) => {
+      response.writeHead(500, { 'Content-Type': 'text/plain' });
+      response.end(`The records database is down. ${request.headers['x-fixture']}`);
+    });
+    const selfSigned = createTlsServer({ key: await readFile(keyPath), cert: await readFile(certPath) }, (_request, response) => { response.end(); });
+    const servers = [answering, selfSigned];
+    await Promise.all(servers.map(server => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
+    const portOf = (server: (typeof servers)[number]) => {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('fixture address unavailable');
+      return address.port;
+    };
+    try {
+      for (const [url, answer] of [
+        [`http://127.0.0.1:${portOf(answering)}/mcp`, /The records database is down\./],
+        ['http://records.invalid/mcp', /records\.invalid/],
+        [`https://localhost:${portOf(selfSigned)}/mcp`, /certificate/],
+      ] as const) {
+        const owner = register(false, process.env, { ...catalog, servers: [{ id: 'server', name: 'fixture', env: {}, createdAt: 1, updatedAt: 1,
+          transport: 'http', remote: { url, headers: { 'X-Fixture': { t: 'literal', v: header } } } }] });
+        const result = await owner.test({ t: 'byId', machineId: 'm1', directory: tmpdir(), serverId: 'server' });
+        expect(result).toMatchObject({ ok: false, errorCode: 'mcp_connect_failed', error: expect.stringMatching(answer) });
+        expect(result).not.toHaveProperty('remoteFailure');
+        expect(JSON.stringify(result)).not.toContain(header);
+      }
+    } finally {
+      await Promise.all(servers.map(server => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))));
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('decodes a real remote Bearer challenge as the typed sign-in repair without writing a tool snapshot', async () => {

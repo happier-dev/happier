@@ -431,10 +431,10 @@ export function McpServerMachinesAndDetails(
     else if (test.ok) counts.ready += 1;
     else counts.problems += 1;
   }
-  const lastOutput = server.transport === 'stdio' ? Object.values(detail.tests.results)
-    // The machine's own words: its stderr tail, else the error it answered with.
-    .map((result) => result?.stderrTail ?? (result && !result.ok ? result.message : undefined))
-    .find((tail): tail is string => Boolean(tail)) : undefined;
+  const lastOutput = Object.values(detail.tests.results)
+    // The machine's own words: its stderr tail, else the error it answered with. A named reason stands in the banner.
+    .map((result) => result?.stderrTail ?? (result && !result.ok && !result.remoteFailure ? result.message : undefined))
+    .find((tail): tail is string => Boolean(tail));
   const version = snapshot?.serverInfo?.version;
   const running = detail.tests.running.size > 0;
   const hasDetails = Boolean(version || snapshot?.instructions || lastOutput);

@@ -31,6 +31,8 @@ const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { McpServerDetailPage } = await import('./McpServerDetailPage');
 const { ValueRefEditorModal } = await import('@/components/ui/forms/valueRefs/ValueRefEditorModal');
 const { McpServerWhereAndTools } = await import('./McpServerDetailBody');
+const { ExpandableItem } = await import('@/components/ui/lists/ExpandableItem');
+const { CodeBlockView } = await import('@/components/ui/code/blocks/CodeBlockView');
 const { McpSignInSection } = await import('../signIn/McpSignInSection');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { McpServerEditorScreen } = await import('../McpServerEditorScreen');
@@ -222,6 +224,35 @@ describe('saved MCP detail recovery wiring', () => {
     expect(boundary.rpc.mock.calls[0]![0]).toMatchObject({ machineId: machine.id });
     expect(current.tree.findByType(McpServerWhereAndTools).props.detail.tests.results[machine.id])
       .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+  });
+
+  it('shows what a failing remote server answered under Details', async () => {
+    const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const previous = applied.getAppliedActiveServerSnapshot();
+    const available = applied.isAppliedActiveServerRuntimeAvailable();
+    restoreAppliedRuntime = () => applied.publishAppliedActiveServerSnapshot(previous, available);
+    applied.publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const scope = getStorage().getState().settingsScope!;
+    const machine = createHydratedPlainMachineFixture({ id: 'mcp-machine', accountId: scope.accountId, machine: {
+      active: true, activeAt: Date.now(),
+      metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
+    } });
+    getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    catalogBindings = [{ id: 'everywhere', serverId: base.id, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
+    const answer = 'The records database is down.';
+    boundary.rpc.mockResolvedValue({ ok: false, errorCode: 'mcp_connect_failed', error: answer, durationMs: 1 });
+    const { tree } = await page();
+    await waitForHomeGovernance(() => {
+      const detail = tree.findByType(McpServerWhereAndTools).props.detail;
+      expect(detail.execution.ready).toBe(true);
+      expect(detail.reach.status).toBe('ready');
+    });
+    await tree.pressByTestIdAsync('mcp.server.machines:action');
+    await waitForHomeGovernance(() => expect(tree.findByType(McpServerWhereAndTools).props.detail.tests.results[machine.id])
+      .toMatchObject({ ok: false, message: answer }));
+    await act(async () => { tree.findAllByType(ExpandableItem).find(item => item.props.testID === 'mcp.server.details')!.props.onExpandedChange(true); });
+    expect(tree.findByType(CodeBlockView).props.code).toBe(answer);
   });
 
   it('offers an inline own-app form with a masked optional secret and submits through sign-in', async () => {

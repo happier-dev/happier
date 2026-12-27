@@ -159,9 +159,10 @@ async function probeMcpRemoteServerTools(params: Readonly<{
         || error instanceof SyntaxError
         || (error instanceof ProtocolError && error.code === ProtocolErrorCode.MethodNotFound)) ? 'not_mcp'
       : undefined;
-    // A remote endpoint may echo the request in its response. Only publish bounded reasons.
-    const safeCause = new Error(authRequired ? 'mcp_sign_in_required' : phase === 'connect' ? 'mcp_connect_failed' : 'mcp_list_tools_failed');
-    throw new McpServerProbeError(safeCause, phase, undefined, undefined, authRequired, remoteFailure);
+    // A named reason says it all. Any other failure keeps its own words; fetch puts the network's in the cause.
+    const rawMessage = networkCode && cause instanceof Error ? cause.message : error instanceof Error ? error.message : String(error);
+    const redactedError = new Error(remoteFailure ? phase === 'connect' ? 'mcp_connect_failed' : 'mcp_list_tools_failed' : outputRedaction.redact(rawMessage), { cause: error });
+    throw new McpServerProbeError(redactedError, phase, undefined, undefined, authRequired, remoteFailure);
   } finally {
     await client?.close().catch(() => undefined);
     outputRedaction.close();
