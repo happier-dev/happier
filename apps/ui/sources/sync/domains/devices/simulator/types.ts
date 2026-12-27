@@ -46,7 +46,7 @@ export type SimulatorPreviewDeviceOption = Readonly<{
 }>;
 
 export type SimulatorPreviewLeaseState = Readonly<{
-    state: 'none' | 'available' | 'held-by-me' | 'held-by-other' | 'expired';
+    state: 'none' | 'available' | 'held-by-me' | 'held-by-other';
     leaseId?: string;
     holderLabel?: string;
     expiresAtMs?: number;

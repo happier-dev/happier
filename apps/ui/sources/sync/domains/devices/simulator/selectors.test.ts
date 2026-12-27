@@ -295,6 +295,24 @@ describe('simulator preview selectors', () => {
         });
     });
 
+    it('offers Take Control when the other viewer’s lease has expired', async () => {
+        const { selectSimulatorPreviewViewModel } = await import('./selectors');
+        const view = (nowMs: number) => selectSimulatorPreviewViewModel({
+            resources: [availableResource],
+            selectedSimulatorId: 'sim_1',
+            viewerId: 'viewer_2',
+            nowMs,
+            previewStatesBySimulatorId: { sim_1: { phase: 'connected', lastFrame: null, activeLease } },
+            playerStatesBySimulatorId: {},
+        });
+
+        expect(view(activeLease.expiresAtMs - 1).lease.state).toBe('held-by-other');
+        expect(view(activeLease.expiresAtMs)).toMatchObject({
+            lease: { state: 'available' },
+            controls: { canWatch: true, canControl: false },
+        });
+    });
+
     it('disables input controls when another viewer owns the active lease', async () => {
         const mod = await import('./selectors').catch((error: unknown) => ({ importError: error }));
 

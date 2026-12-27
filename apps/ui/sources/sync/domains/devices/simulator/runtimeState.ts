@@ -81,12 +81,24 @@ export function applySimulatorPreviewDaemonSnapshot(
             resources = [...observedResources.values()];
         }
     }
+    let reconciledPreviews: Record<string, SimulatorPreviewState | undefined> | undefined;
+    for (const resource of snapshot.resources) {
+        if (resource.state !== 'running') continue;
+        const preview = state.previewStatesBySimulatorId[resource.simulatorId];
+        const health = preview?.sidebandsByKind?.capture_health;
+        if (!preview || health?.kind !== 'capture_health'
+            || health.status !== 'unavailable' || health.reasonCode !== 'simulator_not_booted') continue;
+        const { capture_health: _obsolete, ...sidebandsByKind } = preview.sidebandsByKind ?? {};
+        reconciledPreviews ??= { ...state.previewStatesBySimulatorId };
+        reconciledPreviews[resource.simulatorId] = { ...preview, sidebandsByKind };
+    }
     const { snapshotFailure: _previousFailure, ...previous } = state;
     return {
         ...previous,
         generatedAt: snapshot.generatedAt,
         refreshState: snapshot.refreshState,
         resources,
+        previewStatesBySimulatorId: reconciledPreviews ?? previous.previewStatesBySimulatorId,
         diagnostics: snapshot.diagnostics,
     };
 }
