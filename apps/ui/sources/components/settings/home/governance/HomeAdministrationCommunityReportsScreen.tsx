@@ -341,11 +341,12 @@ function CommunityReportsQueue(
   }, [props.reportId]);
   const closeReport = React.useCallback(() => setOpenId(null), []);
   const reports = snapshot.data?.reports ?? null;
-  // A report the Home no longer holds open closes its pane on the next read.
   const openReport =
     openId === null
       ? null
       : (reports?.find((report) => report.id === openId) ?? null);
+  const addressedReportMissing = openId !== null && openId === props.reportId
+    && reports !== null && !snapshot.failure && openReport === null;
 
   const rows = React.useMemo<readonly ReportsRow[]>(() => {
     // Ages are read when the queue is read; the next read moves them on.
@@ -500,8 +501,22 @@ function CommunityReportsQueue(
               />
             ),
           }
-        : null,
-    [context, openReport, refresh],
+        : addressedReportMissing
+          ? {
+              header: { title: t('homeGovernance.communityReports.title') },
+              content: (
+                <ItemList>
+                  <SurfaceStateCard
+                    testID="home-community-report-closed"
+                    kind="empty"
+                    size="line"
+                    title={t('homeGovernance.communityReports.changedElsewhere')}
+                  />
+                </ItemList>
+              ),
+            }
+          : null,
+    [addressedReportMissing, context, openReport, refresh],
   );
 
   return (
