@@ -43,7 +43,7 @@ beforeEach(async () => {
 afterEach(async () => { await homes.reset(); });
 
 describe('Person route profile settlement', () => {
-    it('updates the open Person page when the other person declines and later accepts', async () => {
+    it.each(['relationship event', 'friends snapshot'] as const)('updates the open Person page after remote decline and accept via %s', async (delivery) => {
         const viewer = { ...alice, id: accountId, username: accountId };
         const requestedAlice = { ...alice, status: 'requested' } as const;
         const originalProfile = storage.getState().profile;
@@ -52,6 +52,10 @@ describe('Person route profile settlement', () => {
         homes.answer(serverId, `/v1/user/${alice.id}`, { body: { user: requestedAlice } });
         const screen = await openAlice();
         async function deliver(status: 'none' | 'requested' | 'friend', timestamp: number) {
+            if (delivery === 'friends snapshot') {
+                await act(async () => storage.getState().applyFriends(status === 'none' ? [] : [{ ...alice, status }]));
+                return;
+            }
             await act(async () => handleRelationshipUpdatedSocketUpdate({
                 relationshipUpdate: {
                     fromUserId: alice.id, toUserId: accountId, status, timestamp,

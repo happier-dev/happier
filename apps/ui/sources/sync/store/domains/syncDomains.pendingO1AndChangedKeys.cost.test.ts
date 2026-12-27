@@ -876,7 +876,8 @@ describe('UI sync store domains: pending O(1) lookup and markChangedStorageKeys 
                 profile: { id: 'me' },
                 ...createFriendsDomain<FriendsState>({ set, get }),
             }));
-            store.getState().applyFriends(Array.from({ length: USER_COUNT }, (_, i) => makeUserProfile(`u-${i}`)));
+            const friends = Array.from({ length: USER_COUNT }, (_, i) => makeUserProfile(`u-${i}`));
+            store.getState().applyFriends(friends);
             store.getState().applyUsers(
                 Object.fromEntries(Array.from({ length: USER_COUNT }, (_, i) => [`u-${i}`, makeUserProfile(`u-${i}`)])),
             );
@@ -892,22 +893,23 @@ describe('UI sync store domains: pending O(1) lookup and markChangedStorageKeys 
             try {
                 woken.length = 0;
                 const f1 = measureKeyedWrite(['friends'], () => {
-                    store.getState().applyFriends([makeUserProfile('u-0', { name: 'Renamed' })]);
+                    store.getState().applyFriends(friends.slice(1).map((friend) =>
+                        friend.id === 'u-1' ? { ...friend, name: 'Renamed' } : friend));
                 });
-                expect(woken).toEqual(['friend:u-0']);
-                expect(f1.bySlice.friends).toBe(1);
+                expect(woken.sort()).toEqual(['friend:u-0', 'friend:u-1']);
+                expect(f1.bySlice.friends).toBe(2);
 
                 woken.length = 0;
                 const f2 = measureKeyedWrite(['friends'], () => {
                     store.getState().applyRelationshipUpdate({
                         fromUserId: 'me',
-                        toUserId: 'u-0',
+                        toUserId: 'u-1',
                         status: 'none',
                         action: 'deleted',
                         timestamp: 2,
                     });
                 });
-                expect(woken).toEqual(['friend:u-0']);
+                expect(woken).toEqual(['friend:u-1']);
                 expect(f2.bySlice.friends).toBe(1);
 
                 woken.length = 0;

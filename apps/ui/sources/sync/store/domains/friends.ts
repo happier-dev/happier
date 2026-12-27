@@ -38,14 +38,22 @@ export function createFriendsDomain<
       set((state) => {
         let mergedFriends = state.friends;
         const changedIds: string[] = [];
-        friends.forEach((friend) => {
+        // The list contains all current relationships. Declined and removed entries are omitted.
+        const missingIds = new Set(Object.keys(state.friends));
+        for (const friend of friends) {
+          missingIds.delete(friend.id);
           const previous = mergedFriends[friend.id];
           const next = reconcileUserProfile(previous, friend);
-          if (previous === next) return;
+          if (previous === next) continue;
           if (mergedFriends === state.friends) mergedFriends = { ...state.friends };
           mergedFriends[friend.id] = next!;
           changedIds.push(friend.id);
-        });
+        }
+        for (const userId of missingIds) {
+          if (mergedFriends === state.friends) mergedFriends = { ...state.friends };
+          delete mergedFriends[userId];
+          changedIds.push(userId);
+        }
         if (mergedFriends === state.friends && state.friendsLoaded) return state;
         return {
           ...state,
