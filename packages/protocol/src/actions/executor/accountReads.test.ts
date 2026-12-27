@@ -363,15 +363,20 @@ describe('What a guest\'s work may read', () => {
   });
 
   it('offers no choices that name the owner\'s Sessions, computers or accounts', async () => {
-    const choices = async (optionsSourceId: string, requester: 'owner' | 'guest') => {
+    const choices = async (optionsSourceId: string, requester: 'owner' | 'guest', values?: string[]) => {
       const { deps, reached } = home();
-      const result = await resolveInputOptions({ deps, ctx: turnOf(requester), actionId: 'session.spawn_new', optionsSourceId, input: {},
+      const result = await resolveInputOptions({ deps, ctx: turnOf(requester), actionId: 'session.spawn_new', optionsSourceId, input: {}, values,
         readFailure: () => null, resolveSessionId: () => 'session' });
       return { refused: isRefusal(result), reached };
     };
     for (const source of ['sessions', 'sessions.spawn.machines.available', 'sessions.spawn.connected_services.available', 'agents.models.available', 'a.source.nobody.declared']) {
       expect(await choices(source, 'guest'), source).toEqual({ refused: true, reached: [] });
       expect((await choices(source, 'owner')).refused, source).toBe(false);
+    }
+    for (const id of ['session', 'private']) {
+      expect(await choices('host-input:usageQuery:session', 'guest', [id]))
+        .toEqual(await choices('host-input:usageQuery:session', 'guest'));
+      expect(await choices('host-input:usageQuery:session', 'guest', [id])).toEqual({ refused: true, reached: [] });
     }
     expect((await choices('session.modes.available', 'guest')).refused).toBe(false);
   });

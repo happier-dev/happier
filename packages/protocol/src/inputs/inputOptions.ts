@@ -4,6 +4,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/execu
 import { resolveReviewEngineInventoryTarget, reviewActionEngineInventoryInput } from '../actions/executor/reviewEngineInventoryTarget.js';
 import { projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { readAccountChangeRefusalV1 } from '../actions/actionRequestAttributionV1.js';
+import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
 import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
@@ -727,11 +728,18 @@ export async function resolveInputOptions(params: Readonly<{
     return { ok: true, result: disk.volumes.map(volume => ({ value: volume.id, label: volume.label, description: volume.mount })) };
   }
 
+  // The admitted consumer owns the qualified values it compares with a saved pin.
+  // Transport still uses ctx's captured profile; profile aliases are not input identity.
+  const sessionServerId = readNonEmptyString(params.consumer?.kind === 'widget'
+    ? params.consumer.selectedSession?.serverId ?? params.consumer.surface.serverId : ctx.serverIdentityId ?? ctx.serverId);
   if (optionsSourceId === SESSION_ID_INPUT_OPTIONS_SOURCE_ID
     || optionsSourceId === inputTypeOptionsSourceId({ hostType: 'usageQuery', field: 'session' })) {
     // Action targets and Usage filters store an id on the current Home. Project the
     // same admitted inventory once, retaining its labels, availability and ranking.
-    const sessions = await resolveInputOptions({ ...params, optionsSourceId: 'sessions', values: undefined });
+    // A present person's saved pick needs only that Session; other callers keep the list their grants admit.
+    const values = sessionServerId && isPresentUserHostInvocation(ctx) && !ctx.sessionListAccess
+      ? params.values?.map(sessionId => ({ serverId: sessionServerId, sessionId })) : undefined;
+    const sessions = await resolveInputOptions({ ...params, optionsSourceId: 'sessions', values });
     if (!sessions.ok) return sessions;
     return { ok: true, result: sessions.result.map(option => ({ ...option,
       value: VoiceTrackedSessionAddressV1Schema.parse(option.value).sessionId })) };
@@ -793,10 +801,6 @@ export async function resolveInputOptions(params: Readonly<{
   }
 
   if (optionsSourceId === 'sessions') {
-    // The admitted consumer owns the qualified values it compares with a saved pin.
-    // Transport still uses ctx's captured profile; profile aliases are not input identity.
-    const sessionServerId = readNonEmptyString(params.consumer?.kind === 'widget'
-      ? params.consumer.selectedSession?.serverId ?? params.consumer.surface.serverId : ctx.serverIdentityId ?? ctx.serverId);
     if (!sessionServerId) return { ok: false, errorCode: 'server_not_selected', error: 'server_not_selected' };
     // Enter through the existing Action owner so credential grants, the caller's
     // admitted corpus and marked-query admission also govern option discovery.

@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import { buildSessionAwarenessListResultV1, markSessionListQueryResultV1 } from '../sessions/awareness/action.js';
 import { SESSION_LIST_PAGE_MAX_LIMIT, type SessionListQueryV1 } from '../sessions/listing/query.js';
 import { getActionSpec } from './actionSpecs.js';
 import type { SessionAwarenessProjectionV1 } from '../sessions/awareness/projectionV1.js';
-import { encodeV2SessionListCursorV1 } from '../sessions/listing/cursor.js';
+import { decodeV2SessionListCursorV1, encodeV2SessionListCursorV1 } from '../sessions/listing/cursor.js';
 import { projectSessionAwarenessV1 } from '../sessions/awareness/projectV1.js';
 import type { WidgetCatalogSourceEntryV1 } from '../widgets/actionsV1.js';
 
@@ -299,6 +299,80 @@ describe('session.list execution', () => {
       ] } });
       expect(reads).toEqual(['B']);
       expect(pages).toHaveLength(0);
+    });
+
+    it('reads a saved Usage Session with no Home list requests', async () => {
+      const inventory = Array.from({ length: 1_000 }, (_, i) =>
+        awareness({ sessionId: `session-${i}`, title: `Work ${i}` }));
+      const chosen = inventory[0]!;
+      const starts: number[] = [];
+      const reads: string[] = [];
+      const executor = createExecutor({
+        sessionList: async ({ query }) => {
+          const start = query?.cursor ? Number(decodeV2SessionListCursorV1(query.cursor)) : 0;
+          starts.push(start);
+          const end = start + query!.limit!;
+          return buildSessionAwarenessListResultV1({
+            sessions: inventory.slice(start, end), hasNext: end < inventory.length,
+            nextCursor: end < inventory.length ? encodeV2SessionListCursorV1(String(end)) : null,
+            attentionNextCursor: null, attentionHasNext: false,
+          });
+        },
+        sessionStatusGet: async ({ sessionId }) => {
+          reads.push(sessionId);
+          return { ok: true, session: summary(sessionId), awareness: chosen };
+        },
+        widgetAccountScope: () => ({ serverId: home, accountId: 'viewer' }),
+      });
+      const consumer = { kind: 'widget', surface: { serverId: home, accountId: 'viewer', owner: { kind: 'home' } },
+        definition: { kind: 'builtin', id: 'usage_flow' } };
+      const request = { consumer, fieldPath: 'session' };
+      await expect(executor.execute('action.options.resolve', request, context))
+        .resolves.toMatchObject({ ok: true, result: { options: expect.arrayContaining([{ value: chosen.sessionId,
+          label: chosen.title, description: 'Recent' }]) } });
+      expect(starts).toEqual([0, 200, 400, 600, 800]);
+      starts.length = 0;
+
+      await expect(executor.execute('action.options.resolve', { ...request, values: [chosen.sessionId] }, context))
+        .resolves.toMatchObject({ ok: true, result: { options: [
+          { value: chosen.sessionId, label: chosen.title, description: 'Recent' },
+        ] } });
+      expect(starts).toEqual([]);
+      expect(reads).toEqual([chosen.sessionId]);
+    });
+
+    it.each(['agent', 'token', 'shared Session'] as const)('keeps %s choices in the admitted list', async (kind) => {
+      const sessionList = vi.fn(async (_: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0]) => buildSessionAwarenessListResultV1({
+        sessions: [awareness()], nextCursor: null, hasNext: false,
+        attentionNextCursor: null, attentionHasNext: false,
+      }));
+      const sessionStatusGet = vi.fn(async ({ sessionId }: { sessionId: string }) =>
+        ({ session: summary(sessionId), awareness: awareness({ sessionId }) }));
+      const executor = createExecutor({ sessionList, sessionStatusGet,
+        widgetAccountScope: () => ({ serverId: home, accountId: 'viewer' }) });
+      const grant = { v: 1 as const, actions: { families: [], ids: ['widgets.catalog.list', 'session.list'] as const },
+        targets: null, approve: false, origins: [], models: null, permissionModes: null, create: null };
+      const caller: ActionExecutorContext = kind === 'agent'
+        ? { ...context, actionCaller: { kind: 'session', sessionId: 'B', starterDepth: 0, turnDepth: 0 },
+          sessionListAccess: 'led_subtree', defaultSessionId: 'B' }
+        : kind === 'token'
+          ? { ...context, surface: 'api', authority: 'account_automation',
+            externalActionCredential: { accountId: 'viewer', principalId: 'token', credentialId: 'token',
+              grant: { ...grant, actions: { ...grant.actions, ids: [...grant.actions.ids] } } } }
+          : { ...context, rpcSessionAuthorization: { kind: 'session.write', sessionId: 'B' } };
+      const request = kind === 'agent' ? { optionsSourceId: 'sessions.ids' }
+        : { consumer: { kind: 'widget', surface: { serverId: home, accountId: 'viewer', owner: { kind: 'home' } },
+          definition: { kind: 'builtin', id: 'usage_flow' } }, fieldPath: 'session' };
+      const listed = await executor.execute('action.options.resolve', request, caller);
+      expect(listed).toMatchObject({ ok: true, result: { options: [{ value: 'B', label: 'Bound B' }] } });
+      await expect(executor.execute('action.options.resolve', { ...request, values: ['B'] }, caller)).resolves.toEqual(listed);
+      await expect(executor.execute('action.options.resolve', { ...request, values: ['outside'] }, caller))
+        .resolves.toMatchObject({ ok: true, result: { options: [] } });
+      if (kind === 'agent') {
+        expect(sessionList.mock.calls).toEqual(Array.from({ length: 3 }, () =>
+          [expect.objectContaining({ query: expect.objectContaining({ underSessionId: 'B' }) })]));
+      }
+      expect(sessionStatusGet).not.toHaveBeenCalled();
     });
 
     it('still marks a locked Session unavailable, as the inventory does', async () => {
