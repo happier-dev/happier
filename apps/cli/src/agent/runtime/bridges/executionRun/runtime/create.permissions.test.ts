@@ -62,7 +62,7 @@ describe('execution run permission handler', () => {
       });
 
       await expect(handler.handleToolCall(`tool-${permissionMode}`, 'bash', {
-        command: 'bash -lc "echo hi"',
+        command: 'bash -lc "touch note.txt"',
       })).resolves.toEqual({ decision: 'approved' });
       expect(published).toEqual([]);
     },
@@ -86,13 +86,13 @@ describe('execution run permission handler', () => {
 
       if (admittedPermissionCeiling === 'default') {
         await expect(handler.handleToolCall('tool-auto-narrower', 'bash', {
-          command: 'bash -lc "echo hi"',
+          command: 'bash -lc "touch note.txt"',
         })).rejects.toMatchObject({ code: 'execution_run_interaction_unavailable' });
         return;
       }
 
       await expect(handler.handleToolCall('tool-auto-narrower', 'bash', {
-        command: 'bash -lc "echo hi"',
+        command: 'bash -lc "touch note.txt"',
       })).resolves.toEqual({ decision: 'denied' });
     },
   );
@@ -108,7 +108,7 @@ describe('execution run permission handler', () => {
     });
 
     await expect(handler.handleToolCall('tool-auto-malformed', 'bash', {
-      command: 'bash -lc "echo hi"',
+      command: 'bash -lc "touch note.txt"',
     })).resolves.toEqual({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
   });
 
@@ -193,7 +193,7 @@ describe('execution run permission handler', () => {
     });
 
     expect(handler.getImmediateDecision('causal-ceiling-run-1', 'bash', {
-      command: 'bash -lc "echo hi"',
+      command: 'bash -lc "touch note.txt"',
     })).toBeNull();
   });
 
@@ -205,7 +205,7 @@ describe('execution run permission handler', () => {
     });
 
     await expect(handler.handleToolCall('tool-auto-ceiling', 'bash', {
-      command: 'bash -lc "echo hi"',
+      command: 'bash -lc "touch note.txt"',
     })).resolves.toEqual({ decision: 'denied' });
   });
 
@@ -220,7 +220,7 @@ describe('execution run permission handler', () => {
     });
 
     let resolved = false;
-    const pending = handler.handleToolCall('tool-1', 'bash', { command: 'bash -lc "echo hi"' }).then((result) => {
+    const pending = handler.handleToolCall('tool-1', 'bash', { command: 'bash -lc "touch note.txt"' }).then((result) => {
       resolved = true;
       return result;
     });
@@ -363,7 +363,7 @@ describe('execution run permission handler', () => {
       permissionMode: 'read_only',
     });
 
-    await expect(handler.handleToolCall('tool-2', 'bash', { command: 'bash -lc "echo hi"' })).resolves.toEqual({
+    await expect(handler.handleToolCall('tool-2', 'bash', { command: 'bash -lc "touch note.txt"' })).resolves.toEqual({
       decision: 'denied',
     });
   });
@@ -380,7 +380,7 @@ describe('execution run permission handler', () => {
     await expect(handler.handleToolCall(
       'tool-buffered-read-only',
       'bash',
-      { command: 'bash -lc "echo hi"' },
+      { command: 'bash -lc "touch note.txt"' },
     )).resolves.toEqual({ decision: 'denied' });
   });
 
@@ -395,7 +395,7 @@ describe('execution run permission handler', () => {
     await expect(handler.handleToolCall(
       'tool-buffered-malformed-authority',
       'bash',
-      { command: 'bash -lc "echo hi"' },
+      { command: 'bash -lc "touch note.txt"' },
       {
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
@@ -416,7 +416,7 @@ describe('execution run permission handler', () => {
     await expect(handler.handleToolCall(
       'tool-buffered-missing-authority',
       'bash',
-      { command: 'bash -lc "echo hi"' },
+      { command: 'bash -lc "touch note.txt"' },
       { causalPermissionAuthority: null } as never,
     )).resolves.toEqual({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
   });
