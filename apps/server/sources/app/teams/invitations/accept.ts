@@ -8,6 +8,7 @@ import { upsertVerifiedMailboxEvidenceInTx } from "@/app/auth/verifiedMailboxEvi
 import { admitTeamMemberInTx } from "../memberships/membershipService";
 import { publishTeamChangedInTx } from "../teamChanges";
 import {
+    canAdmitTeamMemberByInvitation,
     consumeTeamInvitationForAcceptanceInTx,
     readTeamInvitationAdmissionReferenceInTx,
     readTeamInvitationByIdInTx,
@@ -139,7 +140,7 @@ async function acceptResolvedTeamInvitationInTx(
     // Policy changes are authoritative at acceptance time: an old bearer cannot
     // become a bypass around current provisioned/JIT evidence, and refusal happens
     // before consume so it remains usable if the Team deliberately switches back.
-    if (team.admissionMode !== "invite_only") return { outcome: "not_found" };
+    if (!canAdmitTeamMemberByInvitation(team.admissionMode)) return { outcome: "not_found" };
 
     const invitationMailbox = invitation.recipientEmailNormalized === null
         ? null

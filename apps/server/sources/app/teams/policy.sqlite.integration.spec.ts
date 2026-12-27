@@ -5,6 +5,12 @@ import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolic
 import { db } from "@/storage/db";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { inTx } from "@/storage/inTx";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { resolveAuthEntry } from "@/app/auth/entry/resolveAuthEntry";
+import { acceptTeamInvitationInTx } from "./invitations/accept";
+import { createTeamInvitationForActorInTx } from "./invitations/invitationService";
+import { registerTeamInvitationRoutes } from "./invitations/registerTeamInvitationRoutes";
+import { createTeamInvitationPostAuthContinuationInTx } from "./invitations/postAuthContinuation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { createTeamInTx, readTeamSummaryForActorInTx } from "./lifecycle";
@@ -354,6 +360,61 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         });
         return { provider, connection, source };
     }
+
+    it("withdraws bearer and held invitation offers while first sign-in owns admission", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_TEAMS__ENABLED: "1" });
+        const app = createAuthenticatedTestApp();
+        registerTeamInvitationRoutes(app, {
+            resolveJoinScreenHomeIdentity: async () => ({ serverId: "test-home", displayName: "Test Home", storageMode: "plain", hosting: null }),
+        });
+        try {
+            const { owner, teamId } = await ownedTeam();
+            await addCurrentWorkosAdmissionEvidence(teamId);
+            const entrant = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+            const created = await inTx(tx => createTeamInvitationForActorInTx(tx, {
+                teamId, actorAccountId: owner.id, role: "member", historyAccess: "from_membership",
+                recipientEmailNormalized: null, requestKey: crypto.randomUUID(),
+                emailDeliveryAvailable: false, linkDeliveryAvailable: true,
+            }));
+            if (!created.ok || !created.value.token) throw new Error("Invitation fixture did not issue a link");
+            const token = created.value.token;
+            const invitation = await db.teamInvitation.findUniqueOrThrow({ where: { id: created.value.invitation.id } });
+            const continuation = await inTx(tx => createTeamInvitationPostAuthContinuationInTx(tx, {
+                accountId: entrant.id, teamId, invitationId: invitation.id,
+                tokenHash: Buffer.from(invitation.tokenHash).toString("hex"), expiresAt: invitation.expiresAt,
+            }));
+            const preview = async () => {
+                const response = await app.inject({ method: "POST", url: "/v1/team-invitations/preview", payload: { v: 1, token } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const bearerEntry = (accountId: string) => resolveAuthEntry(
+                { v: 1, scope: { kind: "invitation", token } }, { env: process.env, principal: { accountId } },
+            );
+            const heldEntry = () => resolveAuthEntry(
+                { v: 1, scope: { kind: "invitation", continuation } }, { env: process.env, principal: { accountId: entrant.id } },
+            );
+            const setMode = (admissionMode: "jit" | "invite_only") =>
+                inTx(tx => setTeamPolicyInTx(tx, { teamId, actorAccountId: owner.id, admissionMode }));
+            const accept = () => inTx(tx => acceptTeamInvitationInTx(tx, { token, accountId: entrant.id }));
+
+            expect(await preview()).toMatchObject({ outcome: "ok" });
+            expect(await setMode("jit")).toMatchObject({ ok: true });
+            expect(await accept()).toEqual({ outcome: "not_found" });
+            const unavailable = { state: "unavailable", reason: "invitation_unavailable" };
+            expect({
+                preview: await preview(), bearer: await bearerEntry(entrant.id), held: await heldEntry(),
+            }).toMatchObject({ preview: { outcome: "unavailable" }, bearer: unavailable, held: unavailable });
+            expect(await bearerEntry(owner.id)).toMatchObject({ state: "already_member", team: { teamId } });
+            expect(await setMode("invite_only")).toMatchObject({ ok: true });
+            expect(await preview()).toMatchObject({ outcome: "ok" });
+            expect(await heldEntry()).toMatchObject({ state: "admission_required", preview: { state: "active" } });
+            expect(await accept()).toMatchObject({ outcome: "joined", teamId });
+        } finally {
+            await app.close();
+            harness.restoreEnv();
+        }
+    });
 
     it("refuses a selection naming a connection this Home does not have", async () => {
         const { owner, teamId } = await ownedTeam();

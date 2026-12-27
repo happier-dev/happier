@@ -2,6 +2,7 @@ import { TEAM_INVITATION_TTL_MS, type TeamInvitationAdmissibleRoleV1 } from '@ha
 import type { Tx } from "@/storage/inTx";
 import type {
     SessionHistoryAccess,
+    TeamAdmissionMode,
     TeamInvitationEmailDeliveryStatus,
     TeamRole,
 } from "@/storage/enums.generated";
@@ -20,6 +21,11 @@ import { publishTeamChangedInTx } from "../teamChanges";
  * clock (`readTransactionDatabaseTime`) rather than a process-clock sample, so the
  * expiry decision and the minted history horizon share one time source.
  */
+
+/** An active invitation can admit a new member only in invitation-only mode. */
+export function canAdmitTeamMemberByInvitation(admissionMode: TeamAdmissionMode): boolean {
+    return admissionMode === "invite_only";
+}
 
 export type TeamInvitationRecord = Readonly<{
     id: string;

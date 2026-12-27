@@ -17,6 +17,7 @@ import {
 } from "../actorContext";
 import {
     activeTeamInvitationWhere,
+    canAdmitTeamMemberByInvitation,
     createTeamInvitationInTx,
     readActiveTeamInvitationAdmissionReferenceInTx,
     readTeamInvitationAdmissionReferenceInTx,
@@ -624,6 +625,20 @@ function projectTeamInvitationAuthEntryContext(
     };
 }
 
+async function readTeamInvitationOfferTeamInTx(
+    tx: Tx,
+    teamId: string,
+): Promise<Readonly<{ outcome: 'ok'; team: ActiveTeamInvitationContext['team'] }> | Extract<TeamInvitationPreviewResultV1, { outcome: 'unavailable' }>> {
+    const team = await tx.team.findUnique({
+        where: { id: teamId },
+        select: { id: true, name: true, logo: true, authenticationPolicy: true, archivedAt: true, admissionMode: true },
+    });
+    if (!team) return { outcome: 'unavailable' };
+    if (team.archivedAt !== null) return { outcome: 'unavailable', reason: 'team_archived' };
+    if (!canAdmitTeamMemberByInvitation(team.admissionMode)) return { outcome: 'unavailable' };
+    return { outcome: 'ok', team };
+}
+
 async function readActiveTeamInvitationContextInTx(
     tx: Tx,
     token: unknown,
@@ -643,13 +658,8 @@ async function readActiveTeamInvitationContextInTx(
     }, now.getTime());
     if (state !== 'active') return { outcome: 'unavailable', reason: state === 'accepted' ? 'used' : state };
 
-    const team = await tx.team.findUnique({
-        where: { id: record.teamId },
-        select: { id: true, name: true, logo: true, authenticationPolicy: true, archivedAt: true },
-    });
-    if (!team) return { outcome: 'unavailable' };
-    if (team.archivedAt !== null) return { outcome: 'unavailable', reason: 'team_archived' };
-    return { outcome: 'ok', context: { record, now, team } };
+    const offer = await readTeamInvitationOfferTeamInTx(tx, record.teamId);
+    return offer.outcome === 'ok' ? { outcome: 'ok', context: { record, now, team: offer.team } } : offer;
 }
 
 /**
@@ -687,23 +697,23 @@ export async function resolveSpentTeamInvitationAuthEntryContextInTx(
         : null;
 }
 
-/**
- * Resolves the same bounded auth-entry context from a server-held verification
- * operation's exact invitation reference. The reference never crosses the
- * public boundary; current invitation and Team state are re-read here.
- */
-export async function resolveTeamInvitationAuthEntryReferenceContextInTx(
-    tx: Tx,
-    input: Readonly<{ invitationId: string; tokenHash: string; teamId: string }>,
-): Promise<TeamInvitationAuthEntryContext | null> {
+type TeamInvitationOfferReference = Readonly<{ invitationId: string; tokenHash: string; teamId: string }>;
+
+async function readTeamInvitationReferenceOfferInTx(
+    tx: Tx, input: TeamInvitationOfferReference,
+): Promise<ActiveTeamInvitationContext | null> {
     const record = await readActiveTeamInvitationAdmissionReferenceInTx(tx, input);
     if (!record) return null;
-    const team = await tx.team.findUnique({
-        where: { id: record.teamId },
-        select: { id: true, name: true, logo: true, authenticationPolicy: true, archivedAt: true },
-    });
-    if (!team || team.archivedAt !== null) return null;
-    return projectTeamInvitationAuthEntryContext(record, team);
+    const offer = await readTeamInvitationOfferTeamInTx(tx, record.teamId);
+    return offer.outcome === 'ok' ? { record, team: offer.team, now: await readTransactionDatabaseTime(tx) } : null;
+}
+
+/** Resolves the current offer behind a server-held verification operation. */
+export async function resolveTeamInvitationAuthEntryReferenceContextInTx(
+    tx: Tx, input: TeamInvitationOfferReference,
+): Promise<TeamInvitationAuthEntryContext | null> {
+    const context = await readTeamInvitationReferenceOfferInTx(tx, input);
+    return context && projectTeamInvitationAuthEntryContext(context.record, context.team);
 }
 
 /**
@@ -745,22 +755,17 @@ export async function resolveTeamInvitationApprovalPreparationInTx(
     };
 }
 
-/** Held references share the public preview projection and active-offer checks. */
-export async function previewTeamInvitationByReferenceInTx(
-    tx: Tx,
-    input: Readonly<{ invitationId: string; tokenHash: string; teamId: string; home: JoinScreenHomeIdentity }>,
-): Promise<TeamInvitationPreviewV1 | null> {
+/** Read the held offer once to provide both its auth context and its public preview. */
+export async function resolveHeldTeamInvitationOfferInTx(
+    tx: Tx, input: TeamInvitationOfferReference & Readonly<{ home: JoinScreenHomeIdentity }>,
+): Promise<Readonly<{ entry: TeamInvitationAuthEntryContext; preview: TeamInvitationPreviewV1 }> | null> {
     if (!await isTeamMembershipAdmissionEnabled({ tx })) return null;
-    const record = await readActiveTeamInvitationAdmissionReferenceInTx(tx, input);
-    if (!record) return null;
-    const team = await tx.team.findUnique({
-        where: { id: record.teamId },
-        select: { id: true, name: true, logo: true, authenticationPolicy: true, archivedAt: true },
-    });
-    if (!team || team.archivedAt !== null) return null;
-    return projectTeamInvitationPreviewInTx(tx, {
-        record, team, now: await readTransactionDatabaseTime(tx),
-    }, input.home);
+    const context = await readTeamInvitationReferenceOfferInTx(tx, input);
+    if (!context) return null;
+    return {
+        entry: projectTeamInvitationAuthEntryContext(context.record, context.team),
+        preview: await projectTeamInvitationPreviewInTx(tx, context, input.home),
+    };
 }
 
 async function projectTeamInvitationPreviewInTx(

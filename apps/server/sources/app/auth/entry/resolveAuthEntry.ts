@@ -20,7 +20,7 @@ import {
     resolveSpentTeamInvitationAuthEntryContextInTx,
     resolveTeamInvitationAuthEntryContextInTx,
     resolveTeamInvitationAuthEntryReferenceContextInTx,
-    previewTeamInvitationByReferenceInTx,
+    resolveHeldTeamInvitationOfferInTx,
     type TeamInvitationAuthEntryContext,
 } from '@/app/teams/invitations/invitationService';
 import { readTeamInvitationPostAuthContinuationInTx } from '@/app/teams/invitations/postAuthContinuation';
@@ -771,13 +771,10 @@ async function resolveInvitationAuthEntry(
             })
             : null;
         if ('continuation' in scope && !held) return unavailableInvitationProjection('invitation_unavailable');
-        const invitation = 'token' in scope
+        const heldOffer = held ? await resolveHeldTeamInvitationOfferInTx(tx, { ...held.stored, home }) : null;
+        const activeEntry = 'token' in scope
             ? await resolveTeamInvitationAuthEntryContextInTx(tx, { token: scope.token })
-            : held && await resolveTeamInvitationAuthEntryReferenceContextInTx(tx, held.stored);
-        const preview = held
-            ? await previewTeamInvitationByReferenceInTx(tx, { ...held.stored, home })
-            : null;
-        const activeEntry = held && !preview ? null : invitation;
+            : heldOffer?.entry ?? null;
         const spentReference = 'token' in scope ? scope : held?.stored;
         const spent = !activeEntry && principal && spentReference
             ? await resolveSpentTeamInvitationAuthEntryContextInTx(tx, spentReference)
@@ -799,7 +796,7 @@ async function resolveInvitationAuthEntry(
         // The bearer is the proof of visibility here: naming a spent, revoked or
         // unknown invitation tells a holder what to do next and names no Team.
         return entry
-            ? await resolveInvitationAuthEntryInTx(tx, entry, env, emailDeliveryReady, principal, home, preview ?? undefined)
+            ? await resolveInvitationAuthEntryInTx(tx, entry, env, emailDeliveryReady, principal, home, heldOffer?.preview)
             : unavailableInvitationProjection('invitation_unavailable');
     });
 }
