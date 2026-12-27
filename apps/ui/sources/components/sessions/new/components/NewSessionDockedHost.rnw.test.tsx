@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const viewport = vi.hoisted(() => ({ width: 1440 }));
 
@@ -35,7 +35,7 @@ vi.mock('expo-blur', () => ({ BlurView: 'div' }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
 const account = createProviderSettingsAccountHarness();
-await loadSyncSingletonForTests({ prepareSessionDrafts: true });
+await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const { NewSessionShellHostProvider, useNewSessionShellHost, useOpenNewSession } =
     await import('../navigation/newSessionEntry');

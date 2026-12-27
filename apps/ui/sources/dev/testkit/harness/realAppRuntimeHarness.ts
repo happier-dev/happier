@@ -49,8 +49,8 @@ export async function initializeRealAppRuntimeForTests(options?: Readonly<{ prep
     webLocks?.restore();
     webLocks = installWebLockManagerMock();
     await installDefaultHttpBoundary();
-    const { loadSyncSingletonForTests } = await import('./syncSingletonLoader');
-    const bridge = await loadSyncSingletonForTests(options);
+    const { loadPreparedSyncSingletonForTests } = await import('./syncSingletonLoader');
+    const bridge = await loadPreparedSyncSingletonForTests(options ?? {});
     disposeSyncBridge = bridge.dispose;
     initialized = true;
     return bridge;

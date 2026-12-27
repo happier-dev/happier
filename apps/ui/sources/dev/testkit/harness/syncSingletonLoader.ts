@@ -24,10 +24,15 @@ function getSyncBridgeOwner(): SyncBridgeOwner {
 }
 
 /** Import after installing transport boundaries; return the canonical cache restorer for per-test cleanup. */
-export async function loadSyncSingletonForTests(
-    { prepareSessionDrafts = false }: Readonly<{ prepareSessionDrafts?: boolean }> = {},
+export async function loadSyncSingletonForTests(): Promise<Readonly<{ dispose: () => void }>> {
+    // No parameter: Vitest reads the first one of a hook such as `beforeAll(loadSyncSingletonForTests)` as fixtures.
+    return await loadPreparedSyncSingletonForTests({});
+}
+
+export async function loadPreparedSyncSingletonForTests(
+    options: Readonly<{ prepareSessionDrafts?: boolean }>,
 ): Promise<Readonly<{ dispose: () => void }>> {
-    if (prepareSessionDrafts) {
+    if (options.prepareSessionDrafts) {
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();
     }

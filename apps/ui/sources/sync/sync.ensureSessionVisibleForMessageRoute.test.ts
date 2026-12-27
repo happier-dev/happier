@@ -8,7 +8,7 @@ import { encodeV2SessionListCursorV2} from '@happier-dev/protocol/sessions/contr
 import { projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionAwarenessListResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -2121,7 +2121,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         });
         resetSessionSurfaceVisibilityForTests();
 
-        await loadSyncSingletonForTests({ prepareSessionDrafts: true });
+        await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
         const { sync } = await import('./sync');
         sync.disconnectServer();
         await applySelectedHomeForSessionListTest();

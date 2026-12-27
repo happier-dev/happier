@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const WINDOW_HEIGHT = 900;
 const DOCK_HEIGHT = 184;
@@ -77,7 +77,7 @@ vi.mock('@expo/vector-icons', async () =>
 );
 
 const account = createProviderSettingsAccountHarness();
-await loadSyncSingletonForTests({ prepareSessionDrafts: true });
+await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const {
   NewSessionShellHostProvider,

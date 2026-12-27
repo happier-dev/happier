@@ -54,7 +54,7 @@ vi.mock('expo-blur', () => ({ BlurView: 'BlurView' }));
 const account = createProviderSettingsAccountHarness();
 await (
   await import('@/dev/testkit/harness/syncSingletonLoader')
-).loadSyncSingletonForTests({ prepareSessionDrafts: true });
+).loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
 // The App opens no composer before its stored drafts are read; a case that starts sooner fails or passes by read speed.
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const {
