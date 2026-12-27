@@ -15,10 +15,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: 24,
         paddingTop: SECTION_HEADER_TOP_PADDING,
     },
-    inactiveDivider: {
-        height: 5,
-        borderRadius: 3,
-        marginHorizontal: 16,
+    topDivider: {
+        height: StyleSheet.hairlineWidth,
         marginBottom: SECTION_HEADER_TOP_PADDING,
         backgroundColor: theme.colors.border.strong,
     },
@@ -74,6 +72,8 @@ const stylesheet = StyleSheet.create((theme) => ({
 export const CollapsibleSectionHeader = React.memo(function CollapsibleSectionHeader(props: Readonly<{
     title: string;
     headerKind?: Extract<SessionListViewItem, { type: 'header' }>['headerKind'];
+    /** Separates this section from the one before it. */
+    dividerAbove?: boolean;
     collapsed: boolean;
     onPress: () => void;
     headerTestId: string;
@@ -94,7 +94,7 @@ export const CollapsibleSectionHeader = React.memo(function CollapsibleSectionHe
             onHoverIn={isWeb ? () => setIsHovered(true) : undefined}
             onHoverOut={isWeb ? () => setIsHovered(false) : undefined}
         >
-            {props.headerKind === 'inactive' && <View style={styles.inactiveDivider} />}
+            {props.dividerAbove ? <View style={styles.topDivider} testID={`${props.headerTestId}:divider`} /> : null}
             <View style={styles.headerRow}>
                 <View style={styles.headerLabelRow}>
                     <Eyebrow style={isPrimaryHeader ? styles.headerText : styles.groupHeaderTitle}>{props.title}</Eyebrow>

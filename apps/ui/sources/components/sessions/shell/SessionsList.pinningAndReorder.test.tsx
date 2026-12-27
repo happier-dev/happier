@@ -746,6 +746,22 @@ describe('SessionsList pinning + per-group ordering', () => {
         );
     });
 
+    it('separates inactive sessions from what is above them, and draws no line when nothing is', async () => {
+        const header = (headerKind: 'active' | 'inactive') => ({
+            type: 'header', title: headerKind, headerKind, groupKey: headerKind, serverId: 'server_a', serverName: 'Server A',
+        });
+        const inactiveRow = { type: 'session', session: sessionA, section: 'inactive', groupKey, groupKind: 'date', serverId: 'server_a', serverName: 'Server A' };
+
+        mockVisibleSessionListViewData = [header('active'), header('inactive'), inactiveRow];
+        const both = await renderSessionsList();
+        expect(both.findAllByTestId('session-list-header:inactive:divider').length).toBeGreaterThan(0);
+        expect(both.findAllByTestId('session-list-header:active:divider')).toHaveLength(0);
+
+        mockVisibleSessionListViewData = [header('inactive'), inactiveRow];
+        const onlyInactive = await renderSessionsList();
+        expect(onlyInactive.findAllByTestId('session-list-header:inactive:divider')).toHaveLength(0);
+    });
+
     it('renders project headers and keeps path/machine subtitles available on project rows', async () => {
         const sess1 = {
             ...sessionA,
