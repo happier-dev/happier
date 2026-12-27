@@ -12,7 +12,10 @@ import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRe
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 as service } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { MCP_SIGN_IN_CONNECTED_ACCOUNT_DESCRIPTOR } from '@/mcp/oauth/mcpSignInRuntime';
 import { tryHandleMcpServerCliCommand } from './mcpServersArgv';
+import { resolveCurrentAccountAdministrationMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { reloadConfiguration } from '@/configuration';
+import { removeTestServerProfile, seedTestServerProfile } from '@/testkit/serverProfiles';
+import type { ActionCliExecutionDeps } from '../executeCommand';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { findCompiledActionCliCommand, listCompiledActionCliCommands } from '../compiledCommands';
 import { renderActionCliRootHelp } from '../rootCommand';
@@ -22,9 +25,15 @@ describe('MCP compiled CLI predecessor spellings', () => {
     let catalog: McpServerCatalogV1 = { v: 1, bindings: [], servers: [] };
     let revision = 4; let ids = 0;
     const requests: { actionId: string; input: unknown }[] = [];
-    const mcpServerAction = createMcpServerActionExecuteV1({
+    const reads = { catalog: 0, pluginItems: 0 };
+    const createMcpServerAction = ({ credentials, serverApiUrl }: Parameters<ActionCliExecutionDeps['createExecutorFn']>[0]) => createMcpServerActionExecuteV1({
+      resolveAdministrationMachine: context => resolveCurrentAccountAdministrationMachine({
+        token: credentials.token, serverHttpBaseUrl: serverApiUrl, signal: context.signal,
+      }),
+      readPluginItems: async () => { reads.pluginItems++; return []; },
       readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
         readRow: async () => {
+          reads.catalog++;
           if (failedRead) throw new Error('Unavailable HTTP transport');
           return McpServerCatalogRowReadResponseV1Schema.parse({ status: 'present', revision, content: { t: 'plain', v: catalog } });
         } }),
@@ -49,21 +58,27 @@ describe('MCP compiled CLI predecessor spellings', () => {
       async update() { throw new Error('MCP add must not update a Saved Secret'); },
       async delete() { throw new Error('MCP add must not delete a Saved Secret'); },
     });
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), mcpServerAction,
-      personalSavedSecretActionExecute: ({ actionId, input }) => personalSecret(actionId, input),
-      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
-        approvalWaivedSurfaces: requireApproval ? {} : { 'mcp.servers.create': ['cli'], 'mcp.servers.duplicate': ['cli'] } }) });
     const output = captureConsoleJsonOutput<unknown>();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const deps = { readCredentialsFn: async () => ({ token: 'test-token', encryption: null }),
-      createExecutorFn: async () => ({ ...executor,
-        execute: async (...args: Parameters<typeof executor.execute>) => {
-          const schema = MCP_SERVER_ACTION_INPUT_SCHEMAS_V1[args[0] as keyof typeof MCP_SERVER_ACTION_INPUT_SCHEMAS_V1];
-          if (schema) expect(schema.safeParse(args[1]).success).toBe(true);
-          return executor.execute(...args);
-        }, async resolveSessionTarget() { throw new Error('Unexpected session'); } }) };
+    const deps = {
+      readCredentialsFn: async () => ({ token: 'test-token', encryption: null }),
+      readCredentialsForServerIdFn: async () => ({ token: 'selected-home-token', encryption: null }),
+      createExecutorFn: async input => {
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          mcpServerAction: createMcpServerAction(input),
+          personalSavedSecretActionExecute: ({ actionId, input }) => personalSecret(actionId, input),
+          readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+            approvalWaivedSurfaces: requireApproval ? {} : { 'mcp.servers.create': ['cli'], 'mcp.servers.duplicate': ['cli'] } }) });
+        return { ...executor,
+          execute: async (...args: Parameters<typeof executor.execute>) => {
+            const schema = MCP_SERVER_ACTION_INPUT_SCHEMAS_V1[args[0] as keyof typeof MCP_SERVER_ACTION_INPUT_SCHEMAS_V1];
+            if (schema) expect(schema.safeParse(args[1]).success).toBe(true);
+            return executor.execute(...args);
+          }, async resolveSessionTarget() { throw new Error('Unexpected session'); } };
+      },
+    } satisfies Partial<ActionCliExecutionDeps>;
     return { run: (argv: readonly string[]) => tryHandleMcpServerCliCommand({ argv, actionExecutionDeps: deps }),
-      current: () => catalog, revision: () => revision, requests, output };
+      current: () => catalog, revision: () => revision, requests, reads, output };
   }
 
   it.each([
@@ -129,12 +144,25 @@ describe('MCP compiled CLI predecessor spellings', () => {
       ...(owner.output.json() as { data: Record<string, unknown> }).data }).success).toBe(true);
   });
 
-  it.each([[], ['--']])('defaults the 0.2 detect target through the shared Machine owner: %j', async (...tail) => {
+  it.each([
+    { argv: ['mcp', 'servers', 'detect'], tail: ['--'] },
+    { argv: ['mcp', 'found'], tail: [] },
+  ])('scans on the selected Home without reading the catalog: $argv', async ({ argv, tail }) => {
+    const home = await seedTestServerProfile({ id: 'discovery-home', homeId: 'srv_discovery_home',
+      serverUrl: 'https://discovery.example.test' });
     terminal.inventory.mockResolvedValue({ data: [{ id: 'machine', active: true, revokedAt: null, replacedByMachineId: null }] });
     const owner = fixture();
-    expect(await owner.run(['mcp', 'servers', 'detect', '--provider', 'claude', '--dir', '/repo', '--json', ...tail])).toBe(true);
-    expect(owner.requests).toEqual([{ actionId: 'mcp.found.list', input: {
-      machineId: 'machine', providers: ['claude'], directory: '/repo' } }]);
+    try {
+      expect(await owner.run([...argv, '--provider', 'claude', '--dir', '/repo', '--server-id', home.id, '--json', ...tail])).toBe(true);
+      expect(owner.output.json()).toMatchObject({ ok: true });
+      expect(owner.requests).toEqual([{ actionId: 'mcp.found.list', input: {
+        machineId: 'machine', providers: ['claude'], directory: '/repo' } }]);
+      expect(terminal.inventory).toHaveBeenCalledExactlyOnceWith(`${home.serverUrl}/v1/machines`,
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer selected-home-token' }) }));
+      expect(owner.reads).toEqual({ catalog: 0, pluginItems: 0 });
+    } finally {
+      await removeTestServerProfile(home);
+    }
   });
 
   it.each([[], ['--dir', '/repo'], ['--dir=/repo']])('keeps the 0.2 list spelling Account-owned: %j', async (...args) => {
@@ -284,14 +312,24 @@ describe('MCP compiled CLI tools', () => {
 });
 
 describe('MCP compiled CLI Test', () => {
+  const wholeInput = JSON.stringify({ t: 'byId', serverId: 'server-id', machineId: 'machine', directory: '/repo' });
+
   it.each([
+    { argv: ['mcp', 'servers', 'test', '--input-json', wholeInput, '--json'], switchedHome: false, offline: false },
+    { argv: ['mcp', 'servers', 'test', `--input-json=${wholeInput}`, '--json'], switchedHome: false, offline: false },
+    { argv: ['mcp', 'servers', 'test', 'fixture', '--directory=/repo', '--machine-id=machine', '--json'], switchedHome: false, offline: false },
+    { argv: ['mcp', 'servers', 'test', 'fixture', '--directory=/repo', '--machine=machine', '--json'], switchedHome: false, offline: false },
+    { argv: ['mcp', 'servers', 'test', 'fixture', '--directory', '/repo', '--machine', 'machine', '--json'], switchedHome: false, offline: false },
     { argv: ['mcp', 'servers', 'test', '--mcp-server', 'fixture', '--dir', '/repo', '--machine-id', 'machine', '--json'], switchedHome: false, offline: false },
     { argv: ['mcp', 'servers', 'test', 'fixture', '--directory', '/repo', '--machine-id', 'machine', '--json'], switchedHome: false, offline: false },
     { argv: ['mcp', 'servers', 'test', 'fixture', '--directory', '/repo', '--machine-id', 'machine', '--json'], switchedHome: true, offline: false },
     { argv: ['mcp', 'servers', 'test', 'fixture', '--directory', '/repo', '--machine-id', 'machine', '--json'], switchedHome: false, offline: true },
   ])('preserves captured Home and explicitly requested Test (changed=$switchedHome, offline=$offline)', async ({ argv, switchedHome, offline }) => {
     const requests: unknown[] = [];
-    terminal.inventory.mockResolvedValue({ data: [{ id: 'machine', active: !offline, revokedAt: null, replacedByMachineId: null }] });
+    terminal.inventory.mockResolvedValue({ data: [
+      { id: 'default-machine', active: true, revokedAt: null, replacedByMachineId: null },
+      { id: 'machine', active: !offline, revokedAt: null, replacedByMachineId: null },
+    ] });
     const mcpServerAction = createMcpServerActionExecuteV1({
       readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => {
         if (switchedHome) { vi.stubEnv('HAPPIER_SERVER_URL', 'https://changed-home.example.test'); reloadConfiguration(); }
@@ -315,6 +353,7 @@ describe('MCP compiled CLI Test', () => {
       expect(terminal.inventory.mock.calls.some(args => String(args[0]).includes('changed-home.example.test'))).toBe(false);
       return;
     }
+    expect(terminal.inventory).not.toHaveBeenCalled();
     expect(requests).toEqual([expect.objectContaining({ actionId: 'mcp.servers.test', machineId: 'machine',
       input: { t: 'byId', machineId: 'machine', directory: '/repo', serverId: 'server-id' } })]);
   });

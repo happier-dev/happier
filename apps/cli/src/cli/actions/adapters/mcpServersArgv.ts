@@ -8,7 +8,7 @@ import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/con
 import { sameStoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveCurrentAccountAdministrationMachine, resolveCurrentAccountMachineTarget } from '@/api/machine/resolveCurrentAccountMachineTarget';
+import { resolveCurrentAccountAdministrationMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import type { CompiledActionCliCommand } from '../compileSingleCommand';
@@ -105,41 +105,6 @@ async function handleMcpServerAddCliCommand(params: Readonly<{
   return true;
 }
 
-async function handleMcpFoundCliCommand(params: Readonly<{
-  argv: readonly string[]; signal?: AbortSignal; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
-}>): Promise<boolean> {
-  const [command, list] = await Promise.all([
-    resolveAdmittedActionCliCommand(params.argv),
-    resolveAdmittedActionCliCommand(['mcp', 'servers', 'list']),
-  ]);
-  if (!command || !list) throw new Error('MCP Action command is unavailable');
-  const parsed = parseActionCliInput(command, stripTransportTokens(command, params.argv.slice(command.path.length)));
-  const options = argvBeforeOptionTerminator(params.argv);
-  if (!parsed.ok || parsed.canonicalBase || parsed.callerOverlay.machineId
-    || options.includes('--help') || options.includes('-h')) {
-    await runCompiledActionCliCommand({ command, argv: params.argv, signal: params.signal, deps: params.actionExecutionDeps });
-    return true;
-  }
-  const serverId = readActionCliServerId(params.argv, true);
-  const transport = serverId ? ['--server-id', serverId] : [];
-  const captured = captureMcpAccountActionExecution(params.actionExecutionDeps);
-  await runCompiledActionCliCommand({ command: list, argv: [...list.path, ...transport, ...(options.includes('--json') ? ['--json'] : [])], signal: params.signal,
-    deps: captured.deps, consumeSuccess: () => true });
-  const scope = captured.readCaptured();
-  if (!scope) return true;
-  const machineId = await resolveCurrentAccountAdministrationMachine({ token: scope.params.credentials.token,
-    serverHttpBaseUrl: scope.homeUrl, signal: params.signal });
-  if (!machineId) throw Object.assign(new Error('No machine is online'), { code: 'no_machine_online' });
-  const composed = composeActionCliInput({ parsed: { ...parsed, callerOverlay: { ...parsed.callerOverlay, machineId } },
-    canonicalSchema: command.spec.inputSchema, wholeInputSchema: command.wholeInputSchema, callerSchema: command.callerSchema,
-    bindInput: command.spec.cli?.bindInput, context: { actionId: command.actionId, invocationId: randomUUID(), commandPath: command.path } });
-  if (!composed.ok) throw Object.assign(new Error(composed.message), { code: composed.code });
-  await runCompiledActionCliCommand({ command, argv: [...command.path, '--input-json', JSON.stringify(composed.input),
-    ...transport, ...(options.includes('--json') ? ['--json'] : [])],
-    signal: params.signal, deps: captured.deps });
-  return true;
-}
-
 async function handleMcpServerListCliCommand(params: Readonly<{
   argv: readonly string[]; signal?: AbortSignal; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
 }>): Promise<boolean> {
@@ -226,7 +191,7 @@ async function handleMcpServerTestCliCommand(params: Readonly<{
   ]);
   if (!command || !list) throw new Error('MCP Action command is unavailable');
   const options = argvBeforeOptionTerminator(params.argv);
-  if (options.includes('--help') || options.includes('-h') || options.includes('--input-json')) {
+  if (options.includes('--help') || options.includes('-h')) {
     await runCompiledActionCliCommand({ command, argv: params.argv, signal: params.signal, deps: params.actionExecutionDeps });
     return true;
   }
@@ -238,10 +203,12 @@ async function handleMcpServerTestCliCommand(params: Readonly<{
       : name === '--dir' ? '--directory' : name === '--machine' ? '--machine-id' : name;
     return equal < 0 ? canonical : `${canonical}${token.slice(equal)}`;
   });
-  const preferredMachineId = readTransportMachineId(list, translated);
-  const parsed = parseActionCliInput(command, stripTransportTokens(list, translated.slice(3)));
-  if (!parsed.ok) throw Object.assign(new Error(parsed.message), { code: parsed.code });
-  const itemId = parsed.callerOverlay.itemId;
+  const parsed = parseActionCliInput(command, stripTransportTokens(command, translated.slice(command.path.length)));
+  if (!parsed.ok || parsed.canonicalBase !== null) {
+    await runCompiledActionCliCommand({ command, argv: translated, signal: params.signal, deps: params.actionExecutionDeps });
+    return true;
+  }
+  const { itemId, machineId: preferredMachineId, directory } = parsed.callerOverlay;
   if (typeof itemId !== 'string' || !itemId) throw Object.assign(new Error('Supply an MCP server name or id'), { code: 'invalid_arguments' });
   const serverId = readActionCliServerId(translated, true);
   const scope = captureMcpAccountActionExecution(params.actionExecutionDeps);
@@ -258,14 +225,12 @@ async function handleMcpServerTestCliCommand(params: Readonly<{
     } });
   const captured = scope.readCaptured();
   if (!captured || !resolvedId) return true;
-  const target = preferredMachineId ? await resolveCurrentAccountMachineTarget({ token: captured.params.credentials.token,
-    requestedMachineId: preferredMachineId, serverHttpBaseUrl: captured.homeUrl, signal: params.signal }) : null;
-  const machineId = target?.kind === 'selected' ? target.target.machineId : target ? null
-    : await resolveCurrentAccountAdministrationMachine({ token: captured.params.credentials.token,
-      serverHttpBaseUrl: captured.homeUrl, signal: params.signal });
+  const machineId = await resolveCurrentAccountAdministrationMachine({ token: captured.params.credentials.token,
+    requestedMachineId: typeof preferredMachineId === 'string' ? preferredMachineId : undefined,
+    serverHttpBaseUrl: captured.homeUrl, signal: params.signal });
   if (!machineId) throw Object.assign(new Error('No machine is online'), { code: 'no_machine_online' });
   await runCompiledActionCliCommand({ command, argv: [...command.path, '--input-json', JSON.stringify({ t: 'byId',
-    serverId: resolvedId, machineId, directory: parsed.callerOverlay.directory ?? process.cwd() }),
+    serverId: resolvedId, machineId, directory: directory ?? process.cwd() }),
     ...(serverId ? ['--server-id', serverId] : []), ...(options.includes('--json') ? ['--json'] : [])],
     signal: params.signal, deps });
   return true;
@@ -278,7 +243,12 @@ export async function tryHandleMcpServerCliCommand(params: Readonly<{
   const { argv } = params;
   if (argv[0] === 'mcp' && argv[1] === 'servers' && argv[2] === 'add') return handleMcpServerAddCliCommand(params);
   if (argv[0] === 'mcp' && argv[1] === 'servers' && argv[2] === 'list') return handleMcpServerListCliCommand(params);
-  if (argv[0] === 'mcp' && (argv[1] === 'found' || argv[1] === 'servers' && argv[2] === 'detect')) return handleMcpFoundCliCommand(params);
+  if (argv[0] === 'mcp' && (argv[1] === 'found' || argv[1] === 'servers' && argv[2] === 'detect')) {
+    const command = await resolveAdmittedActionCliCommand(argv);
+    if (!command) throw new Error('MCP Action command is unavailable');
+    await runCompiledActionCliCommand({ command, argv, signal: params.signal, deps: params.actionExecutionDeps });
+    return true;
+  }
   if (argv[0] === 'mcp' && argv[1] === 'servers' && (argv[2] === 'tools' || argv[2] === 'duplicate')) return handleMcpServerNamedCliCommand(params);
   if (argv[0] === 'mcp' && argv[1] === 'servers' && argv[2] === 'test') return handleMcpServerTestCliCommand(params);
   if (argv[0] !== 'mcp' || argv[1] !== 'servers' || (argv[2] !== 'sign-in' && argv[2] !== 'sign-out')) return false;
