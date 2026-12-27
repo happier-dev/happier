@@ -21,6 +21,7 @@ import {
     readArtifactProvenance,
     resolveArtifactEditRedirect,
     resolveArtifactOpenRoute,
+    artifactLivesInArtifacts,
 } from './artifactBrowserModel';
 
 function artifact(id: string, header: Record<string, unknown> | null, extra: Partial<DecryptedArtifact> = {}): DecryptedArtifact {
@@ -63,6 +64,12 @@ describe('artifactBrowserModel', () => {
         expect(matchWorkspaceDestinationRoute(route)?.routeKey).toBe('reviews/[id]');
         // A link naming another Home opens there too, with its Home.
         expect(resolveArtifactOpenRoute(review, 'other-home')).toBe('/reviews/review%2F1?serverId=other-home');
+    });
+    it('opens a Crew on its own page, on the Home that holds it', () => {
+        const crew = artifact('crew/1', { kind: 'crew.v1', title: 'Release crew' });
+        expect(resolveArtifactOpenRoute(crew)).toBe('/settings/crews/crew%2F1');
+        expect(resolveArtifactOpenRoute(crew, 'other-home')).toBe('/settings/crews/crew%2F1?serverId=other-home');
+        expect(artifactLivesInArtifacts(crew)).toBe(false);
     });
     it('names a Design Work and a design system by their kinds, not as documents', () => {
         expect(['design_work.v1', 'design_system.v1'].map(kind => classifyArtifactViewKind(artifact(kind, { kind, title: 'Pricing page refresh' }))))

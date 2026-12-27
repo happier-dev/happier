@@ -28,6 +28,7 @@ import { promptCollectionItemHref } from '@/components/settings/prompts/collecti
 import { profileRoute } from '@/components/settings/profiles/profileCollectionRoutes';
 import { buildApprovalProfileSettingsRoute } from '@/components/settings/actions/approvalProfileSettingsRoute';
 import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
+import { crewRoute } from '@/components/settings/crews/crewCollectionRoutes';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
@@ -52,7 +53,7 @@ export const ARTIFACT_BROWSER_KINDS: readonly ArtifactBrowserKind[] = ['document
 
 const USE_TARGET_TO_BROWSER_KIND = {
     open: 'document', prompt_doc: 'prompt', prompt_bundle: 'prompt', memory: 'memory', board: 'board', widget: 'widget',
-    workflow: 'workflow', role: 'role', launch_profile: 'launchProfile', approval: 'document', bot_template: 'document', approval_profile: null, review: null,
+    workflow: 'workflow', role: 'role', crew: 'document', launch_profile: 'launchProfile', approval: 'document', bot_template: 'document', approval_profile: null, review: null,
 } as const satisfies Readonly<Record<ReturnType<typeof getArtifactUseTargetV1>['kind'], ArtifactBrowserKind | null>>;
 
 /** The browser kind, or `null` for a row the browser does not list. Unresolved locked rows remain visible. */
@@ -119,7 +120,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
     // These destination owners accept and open their own explicit Home. Other
     // kinds remain in the exact Artifact reader until their owner can use it.
     if (addressedServerId !== undefined && target.kind !== 'prompt_doc' && target.kind !== 'bot_template'
-        && target.kind !== 'workflow' && target.kind !== 'approval' && target.kind !== 'review') {
+        && target.kind !== 'workflow' && target.kind !== 'crew' && target.kind !== 'approval' && target.kind !== 'review') {
         return artifactViewRoute(artifact.id, { serverId: addressedServerId });
     }
     const serverId = addressedServerId ?? artifact.sourceServerId;
@@ -142,6 +143,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
         case 'board': return readBoardArtifactRoute(artifact) ?? artifactViewRoute(artifact.id);
         case 'workflow': return createWorkflowDefinitionRoute(artifact.id, addressedServerId);
         case 'role': return roleRoute(artifact.id);
+        case 'crew': return serverId ? `${crewRoute(artifact.id)}?${new URLSearchParams({ serverId })}` : crewRoute(artifact.id);
         // A Review opens under Reviews; its page reads the named Home as the Artifact view does.
         case 'review': return reviewViewRoute(artifact.id, addressedServerId === undefined ? undefined : { serverId: addressedServerId });
         case 'approval_profile': return buildApprovalProfileSettingsRoute(artifact.id);

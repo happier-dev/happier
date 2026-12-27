@@ -24,7 +24,6 @@ import { executeActionPolicyWrite } from '@/components/settings/actions/useActio
 import { showBotTemplateDraftNew } from '@/components/sessions/bots/templates/botTemplateDraftDestination';
 import { buildBotTemplateEditorRoute } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
 import { reviewRowFact, ReviewRowFactText } from '@/components/reviews/list/reviewRowFact';
-import { workflowReferenceHeaderTitle } from '@/components/workflows/presentation/workflowReferenceHeaderTitles';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { useTeamSharedDiscussions } from '@/components/discussions/useTeamSharedDiscussions';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -52,6 +51,7 @@ import { useTeamSharedSavedSecrets } from '@/hooks/teams/useTeamSharedSavedSecre
 import { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedResourcesSummary';
 import { Modal } from '@/modal';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { projectArtifactHeaderForDisplay } from '@/sync/domains/artifacts/projectArtifactHeaderForDisplay';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { getApprovalProfileCatalogRows } from '@/sync/engine/settings/approvalProfileCatalog';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -612,10 +612,7 @@ function ArtifactsList({
       : openedCoarseKind === undefined ? list.rows : list.rows.filter(row =>
         row.availability?.kind === 'locked' || deriveArtifactCoarseKindV1(row.header) === openedCoarseKind);
     return matches.map((row): KindRow => {
-      // A workflow's name is authored in its definition metadata; other kinds carry a header title.
-      const authored = kind === 'workflows'
-        ? workflowReferenceHeaderTitle(row.header)
-        : typeof row.header.title === 'string' ? row.header.title : null;
+      const authored = projectArtifactHeaderForDisplay(row.header).title;
       const locked = row.availability ? presentLockedArtifact({ availability: { kind: 'locked', reason: row.lockedReason ?? 'key_not_held' }, access: row.access }) : null;
       const title = locked ? locked.title : authored?.trim() ? authored : t('teams.overview.shared.untitled');
       const age = kind === 'reviews' ? formatShortRelativeTimeAt(row.createdAt, now) : null;

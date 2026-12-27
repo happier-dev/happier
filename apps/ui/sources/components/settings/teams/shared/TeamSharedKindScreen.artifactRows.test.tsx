@@ -461,6 +461,13 @@ describe('Team shared Artifact rows', () => {
     await waitForHomeGovernance(() => expect(files.findHostByTestId('team-shared-kind-empty')).toBeTruthy());
   });
 
+  it('names a shared Role', async () => {
+    const serverId = await addHome();
+    answerArtifacts(serverId, { kind: 'role.v1', name: 'Release reviewer' }, 'role-1');
+    const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="roles" />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Release reviewer'));
+  });
+
   it('names a shared workflow by its authored title', async () => {
     const serverId = await addHome();
     answerArtifacts(

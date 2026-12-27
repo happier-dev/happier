@@ -147,7 +147,7 @@ export type ArtifactSharingKindAdapterV1 = Readonly<{
 /** Recipient intent and content admission only. Grants and content opening belong to the store. */
 export type ArtifactUseTargetV1 = Readonly<{
   artifactId: string;
-  kind: 'open' | 'prompt_doc' | 'prompt_bundle' | 'memory' | 'workflow' | 'role' | 'launch_profile' | 'approval_profile' | 'board' | 'widget' | 'approval' | 'bot_template' | 'review';
+  kind: 'open' | 'prompt_doc' | 'prompt_bundle' | 'memory' | 'workflow' | 'role' | 'crew' | 'launch_profile' | 'approval_profile' | 'board' | 'widget' | 'approval' | 'bot_template' | 'review';
   canShare: boolean;
   browserListed: boolean;
   publicLinkAllowed: boolean;
@@ -322,7 +322,7 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
       registryKind: 'widget' as const, storePublishAllowed: true },
   ].map(policy => ({ ...documentPolicy, ...policy, kind: policy.adapter.kind, requiresTextBody: true })),
   { ...documentPolicy, kind: crewArtifactSharingAdapterV1.kind, adapter: crewArtifactSharingAdapterV1,
-    useKind: 'open', requiresTextBody: true, publicLinkAllowed: false, registryKind: 'crew', storePublishAllowed: true,
+    useKind: 'crew', requiresTextBody: true, publicLinkAllowed: false, registryKind: 'crew', storePublishAllowed: true,
     typedWrite: { create: 'crews.create', update: 'crews.update' } },
   ...Object.values(APPROVAL_ARTIFACT_KINDS_V1).map(kind => ({ ...privatePolicy, kind, useKind: 'approval' as const, requiresTextBody: true })),
   // A Session's own approval rows: no share, recipient or public link (F-3).
