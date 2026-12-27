@@ -308,7 +308,7 @@ describe('sessions domain: unchanged writes', () => {
         const machine = createAnsweredMachineFixture({ id: 'm1', activeAt: Date.now() });
         const { domain, get } = createHarness({ machines: { [machine.id]: machine } });
         const session = currentSession({ id: 's1', active: true,
-            metadata: { directoryKind: 'native', machineId: machine.id, path: '/repo' },
+            metadata: { directoryKind: 'native', machineId: machine.id, path: '/repo', host: 'box' },
         });
         applyOrdinarySnapshot(domain, [session]);
         const scope = { serverId, machineId: machine.id, rootPath: '/repo' };

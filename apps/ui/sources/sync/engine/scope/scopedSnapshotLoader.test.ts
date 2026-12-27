@@ -55,6 +55,7 @@ describe('createScopedSnapshotLoader', () => {
         const publications: string[] = [];
         const loader = createScopedSnapshotLoader<typeof a>({
             shouldLoadOnObserve: () => true,
+            invalidateServer: () => {},
             invalidateTarget: () => {},
             load: async (target, context) => {
                 requests.push(target.machineId);
