@@ -6,9 +6,10 @@ import dns from 'node:dns/promises';
 import http, { createServer, type ClientRequest, type IncomingMessage, type RequestOptions } from 'node:http';
 import https from 'node:https';
 import { Socket } from 'node:net';
-import childProcess from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { PassThrough, Writable } from 'node:stream';
+import { stat, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { Writable } from 'node:stream';
+import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
@@ -367,7 +368,8 @@ async function createSeoTestHost(services: PluginTestServicesFixture, hasMachine
 }
 
 async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number;
-    vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
+    vendorRequest?: HttpService['request']; localLabExec?: Pick<ExecService, 'prepareManagedBrowser' | 'run'>;
+    siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
     placementUnavailable?: boolean; cloudRows?: readonly JsonValue[]; cloudHistoryMoving?: boolean;
     cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string; afterId?: string }>;
     refuseCloudHistoryRead?: (kind: GrowthRow['kind'], idPrefix?: string) => boolean;
@@ -382,6 +384,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
         options.cloudPlacement, options.beforeSearchMigration, triggerCaller);
     let host: Awaited<ReturnType<typeof createPluginTestkit>>;
     const fixture = { ...services,
+        ...(options.localLabExec ? { exec: options.localLabExec } : {}),
         actions: { ...services.actions, async execute(ref: unknown, input: JsonValue, actionOptions?: { machineId?: string }) {
             if (typeof ref === 'object' && ref !== null && 'pluginId' in ref && ref.pluginId === 'happier.seo'
                 && 'localId' in ref && typeof ref.localId === 'string'
@@ -884,7 +887,13 @@ it('stores weekly field periods and lab runs, comparing only with the immediatel
     });
     try {
         const web = await siteFixture();
-        const { site, action } = await hostFixture(web.baseUrl, { vendorRequest });
+        const downloadFailure = vi.fn<NonNullable<ExecService['prepareManagedBrowser']>>()
+            .mockResolvedValueOnce(resolve('managed-chrome'))
+            .mockRejectedValueOnce(new PluginError({ code: 'plugin_exec_managed_browser_unavailable' }));
+        const { site, action } = await hostFixture(web.baseUrl, { vendorRequest, localLabExec: {
+            prepareManagedBrowser: downloadFailure,
+            run: async () => { throw new PluginError({ code: 'plugin_managed_dependency_install_failed' }); },
+        } });
         const input = { siteId: site.id, formFactor: 'PHONE' };
         await expect(action('cwv/sync', input)).resolves.toMatchObject({ status: 'synced', periods: 1 });
         await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id, deploymentId: 'one', deploymentObservedAt: 10 });
@@ -913,23 +922,12 @@ it('stores weekly field periods and lab runs, comparing only with the immediatel
         await expect(action('cwv/crux-sync', { ...input, scope: 'url' })).resolves.toEqual({ status: 'no_field_data' });
         cruxStatus = 429;
         await expect(action('cwv/crux-sync', input)).resolves.toEqual({ status: 'rate_limited' });
-        // Neither program is on this host: the answer names the one to install first.
-        vi.stubEnv('HAPPIER_SEO_LIGHTHOUSE_BINARY', '/absent/lighthouse');
         await expect(action('cwv/lab-run', { ...input, runner: 'local' })).resolves.toEqual({
             status: 'unavailable', cause: 'lighthouse_missing',
-        });
-        const run = vi.spyOn(childProcess, 'spawn').mockImplementation(() => {
-            const child = Object.assign(new Writable(), { stderr: new PassThrough() }) as unknown as ReturnType<typeof childProcess.spawn>;
-            queueMicrotask(() => {
-                child.stderr!.emit('data', 'Unable to connect: ERR_LAUNCHER_NOT_INSTALLED');
-                child.emit('close', 1, null);
-            });
-            return child;
         });
         await expect(action('cwv/lab-run', { ...input, runner: 'local' })).resolves.toEqual({
             status: 'unavailable', cause: 'chrome_missing',
         });
-        run.mockRestore();
         expect(vendorRequest).toHaveBeenCalledTimes(8);
     } finally { vi.unstubAllEnvs(); }
 });
@@ -942,26 +940,30 @@ it('does not admit a Machine-only history writer after Cloud cutover', async () 
 
 it('retains the independent medians of three local Lighthouse passes with the latest known deploy', async () => {
     const web = await siteFixture();
-    const { site, action } = await hostFixture(web.baseUrl);
-    await action('crawls/run', { siteId: site.id, deploymentId: 'old', deploymentObservedAt: 10 });
-    await action('crawls/run', { siteId: site.id, deploymentId: 'latest', deploymentObservedAt: 20 });
-    await action('crawls/run', { siteId: site.id, deploymentId: 'redelivered-old', deploymentObservedAt: 5 });
     const audits = ['largest-contentful-paint', 'total-blocking-time', 'cumulative-layout-shift',
         'first-contentful-paint', 'speed-index', 'server-response-time', 'interaction-to-next-paint'];
     const values = [[3600, 100, 0.3, 500, 3000, 350, 50], [1200, 80, 0.1, 200, 2000, 200, 60],
         [2100, 400, 0.2, 300, 4500, 950, 70]];
-    const run = vi.spyOn(childProcess, 'spawn').mockImplementation((...args: Parameters<typeof childProcess.spawn>) => {
-        const [binary, flags] = args;
-        if (binary !== 'lighthouse' || !Array.isArray(flags)) throw new Error('Unexpected measurement process');
+    const managedChrome = resolve('managed-chrome');
+    const prepareManagedBrowser = vi.fn<NonNullable<ExecService['prepareManagedBrowser']>>().mockResolvedValue(managedChrome);
+    const run = vi.fn<ExecService['run']>(async ({ executable, args, cwd, env }) => {
+        expect(executable).toEqual({ kind: 'managedDependency', id: 'lighthouse' });
+        expect(env).toMatchObject({ CHROME_PATH: managedChrome, TMPDIR: cwd, TEMP: cwd, TMP: cwd });
         const index = run.mock.calls.length - 1;
-        const outputPath = flags.find(flag => flag.startsWith('--output-path='))!.slice('--output-path='.length);
-        writeFileSync(outputPath, JSON.stringify({
+        const outputPath = args?.find(flag => flag.startsWith('--output-path='))?.slice('--output-path='.length);
+        if (!outputPath) throw new Error('Missing Lighthouse report path');
+        await writeFile(outputPath, JSON.stringify({
             audits: Object.fromEntries(audits.map((id, i) => [id, { numericValue: values[index]![i] }])),
         }));
-        const child = new Writable() as unknown as ReturnType<typeof childProcess.spawn>;
-        queueMicrotask(() => child.emit('close', 0, null));
-        return child;
+        return {
+            termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+            stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+        } satisfies PluginProcessResult;
     });
+    const { site, action } = await hostFixture(web.baseUrl, { localLabExec: { prepareManagedBrowser, run } });
+    await action('crawls/run', { siteId: site.id, deploymentId: 'old', deploymentObservedAt: 10 });
+    await action('crawls/run', { siteId: site.id, deploymentId: 'latest', deploymentObservedAt: 20 });
+    await action('crawls/run', { siteId: site.id, deploymentId: 'redelivered-old', deploymentObservedAt: 5 });
     const input = { siteId: site.id, runner: 'local', formFactor: 'DESKTOP' };
     const measured = await action('cwv/lab-run', input) as { run: { metrics: Record<string, unknown> } };
     expect(measured).toMatchObject({ status: 'measured', run: {
@@ -970,6 +972,9 @@ it('retains the independent medians of three local Lighthouse passes with the la
     } });
     expect(measured.run.metrics).not.toHaveProperty('inp');
     expect(run).toHaveBeenCalledTimes(3);
+    const cwd = run.mock.calls[0]?.[0].cwd;
+    if (typeof cwd !== 'string') throw new Error('Missing Lighthouse scratch directory');
+    await expect(stat(cwd)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(action('cwv/read', { siteId: site.id, formFactor: 'DESKTOP' })).resolves.toMatchObject({ lab: [measured.run] });
 });
 

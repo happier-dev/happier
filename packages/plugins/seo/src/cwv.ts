@@ -198,7 +198,7 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
     const source = input.runner ?? 'psi';
     let report: ReturnType<typeof labReport>;
     if (source === 'local') {
-        const local = await collectLocalLighthouse(url, strategy, signal);
+        const local = await collectLocalLighthouse(url, strategy, signal, services);
         if ('missing' in local) return { status: 'unavailable', cause: local.missing };
         report = medianLabReport(local.reports);
     } else {

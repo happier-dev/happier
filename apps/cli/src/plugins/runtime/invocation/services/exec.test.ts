@@ -79,6 +79,13 @@ function createService(options?: Readonly<{ current?: () => boolean; controller?
 }
 
 describe('createStablePluginExecService', () => {
+    it('refuses managed Chrome acquisition after the invocation is cancelled', async () => {
+        const controller = new AbortController();
+        const service = createService({ controller });
+        controller.abort();
+        await expect(service.prepareManagedBrowser!()).rejects.toMatchObject({ code: 'plugin_exec_aborted' });
+    });
+
     it.skipIf(process.platform === 'win32').each([
         { mode: 'renewing', stop: 'dispose', signalHandler: 'setTimeout(save, 1000)' },
         { mode: 'ignoring SIGTERM', stop: 'abort', signalHandler: 'undefined' },

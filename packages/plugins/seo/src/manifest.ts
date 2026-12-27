@@ -17,6 +17,7 @@ import { gscAccount } from './gscAccount.js';
 import { BING_ORIGIN, BING_PURPOSE, bingAccount } from './bing.js';
 import { reportSearchPerformance, searchPerformanceProtocol, searchReportInput, searchReportResult, searchSyncInput, syncBing } from './searchPerformance.js';
 import { CRUX_ORIGIN, PSI_ORIGIN, readCwv, runLab, syncCrux } from './cwv.js';
+import { lighthouseDependency } from './localLighthouse.js';
 import { cwvInput, cwvTargetFields, labInput } from './cwvHistory.js';
 import { INDEXNOW_ORIGIN, readIndexNowReceipts, submitIndexNow } from './indexNow.js';
 import { indexNowInput, indexNowReceiptsInput } from './indexNowHistory.js';
@@ -235,6 +236,11 @@ const sessionProjectAccess = {
 export const plugin = definePlugin({
     ...accountDefinition,
     daemonDatabases: { seo: seoDatabase },
+    managedDependencies: {
+        [lighthouseDependency.id]: { title: 'Lighthouse', executable: 'lighthouse',
+            platforms: ['linux', 'macos', 'windows'], architectures: ['x64', 'arm64'],
+            sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.seo-lighthouse', packageName: 'lighthouse', version: '12.8.2' }] },
+    },
     // Only an Account with SEO data loads this plugin when the daemon starts.
     activation: { events: [], configuration: { accountCollections: [sites, keywordLists].map(({ id }) => ({ pluginId: SEO_PLUGIN_ID, collectionId: id })) } },
     connectedAccountDescriptors: { [GSC_SERVICE]: gscAccount, [BING_SERVICE]: bingAccount },

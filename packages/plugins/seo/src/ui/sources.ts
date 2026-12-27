@@ -61,7 +61,7 @@ export const sourceSetup = (text: SeoWords['text']): Readonly<
     action: text('plugins.seo.ui.refreshChromeData', 'Refresh Chrome data'),
   },
   lab: {
-    line: text('plugins.seo.ui.installChromeOrChromiumOn', 'Install Chrome or Chromium on this Machine to measure with Local Chrome.'),
+    line: text('plugins.seo.ui.couldNotPrepareChromeOnThisMachine', 'Happier could not prepare Chrome on this Machine.'),
     action: text('plugins.seo.ui.runWithPagespeedInsights', 'Run with PageSpeed Insights'),
   },
   psi: {

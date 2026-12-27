@@ -3129,8 +3129,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
   });
 
   it.each([
-    ['lighthouse_missing', 'Install Lighthouse on this Machine to measure with Local Chrome.'],
-    ['chrome_missing', 'Install Chrome or Chromium on this Machine to measure with Local Chrome.'],
+    ['lighthouse_missing', 'Happier could not prepare Lighthouse on this Machine.'],
+    ['chrome_missing', 'Happier could not prepare Chrome on this Machine.'],
   ])('says what Local Chrome needs (%s) and falls back to PageSpeed Insights', async (cause, line) => {
     const boundary = handlers(false, []);
     const labCalls: unknown[] = [];

@@ -2901,6 +2901,29 @@ export function createStablePluginExecService(params: Readonly<{
             }
             return Object.freeze(selected);
         },
+        async prepareManagedBrowser(options?: Readonly<{ signal?: AbortSignal }>) {
+            guard(options?.signal);
+            if (params.authorizeLaunch) {
+                return fail('plugin_exec_managed_browser_unavailable', 'Managed Chrome is unavailable on this execution surface');
+            }
+            const signal = AbortSignal.any([params.signal, ...(options?.signal ? [options.signal] : []),
+                ...(params.retirementSignal ? [params.retirementSignal] : [])]);
+            try {
+                const { getBrowserChromiumArchiveDownloadInstallableAdapter } =
+                    await import('@/packagedRuntime/installables/sourceAdapters/browserChromium');
+                const adapter = getBrowserChromiumArchiveDownloadInstallableAdapter();
+                const existing = await adapter.resolveInstalledExecutable();
+                guard(options?.signal);
+                if (existing) return existing;
+                const installed = await adapter.installOrUpgrade({ signal });
+                guard(options?.signal);
+                if (installed.ok) return installed.executablePath;
+            } catch (error) {
+                guard(options?.signal);
+                return fail('plugin_exec_managed_browser_unavailable', 'Managed Chrome could not be prepared', error);
+            }
+            return fail('plugin_exec_managed_browser_unavailable', 'Managed Chrome could not be prepared');
+        },
         async prepareNativeSocketDirectory(options?: Parameters<ExecService['prepareNativeSocketDirectory']>[0]) {
             guard();
             const nativeLaunch = options?.nativeLaunch;
