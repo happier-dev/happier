@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act, cloneElement, type ReactElement } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, createSurfaceContextFixture, type PluginTestServicesFixture, type PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
-import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef } from '@happier-dev/seo-protocol/v1';
+import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef, seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import {
@@ -18,6 +18,7 @@ import { SEO_SITES_RESOURCE } from './siteReads.js';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { saveSiteInput, sites } from '../sites.js';
 import { plugin } from '../manifest.js';
+import { plugin as dataForSeoPlugin } from '../../../seo-dataforseo/src/manifest.js';
 import { keywordLists } from '../keywords.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
 import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
@@ -516,15 +517,93 @@ describe('the site surface', () => {
     expect(mounted.text()).not.toContain('Look up metrics');
   });
 
-  it('shows retained query, search-page and crawled-page rows on the mounted Growth tabs', async () => {
+  function provideChecksCatalog(owner: Awaited<ReturnType<typeof createPluginTestkit>>): PluginTestServicesFixture {
+    return { targetedContributions: {
+      observeForSelf() {
+        return {
+          async readCurrent({ signal }: { signal?: AbortSignal } = {}) {
+            return owner.readTargetedContributionFixture(plugin.contributionPoints.checks, signal);
+          },
+          dispose() {},
+        };
+      },
+    } } as unknown as PluginTestServicesFixture;
+  }
+
+  it('hides empty checks for the bundled DataForSEO manifest', async () => {
+    const contributor = await createPluginTestkit({ manifest: dataForSeoPlugin.manifest, module: dataForSeoPlugin });
+    const owner = await createPluginTestkit({
+      manifest: plugin.manifest, module: plugin, targetedContributionContributors: [contributor],
+    });
+    try {
+      await expect(owner.invokeAction(SEO_ACTION_IDS.checksAvailability, {}, { surface: 'plugin', services: provideChecksCatalog(owner) }))
+        .resolves.toEqual({ keywordMetric: false });
+      const boundary = handlers(false, []);
+      mounted = await mountSeoSurface(renderSeoSurface, {
+        ...boundary,
+        async executeAction(call) {
+          if (call.action === 'action.spec.get') {
+            return json({ id: 'happier.seo.dataforseo/actions/keywords/ideas' });
+          }
+          if (typeof call.action === 'object' && call.action.localId === SEO_ACTION_IDS.checksAvailability) {
+            return owner.invokeAction(call.action.localId, {}, { surface: 'plugin', services: provideChecksCatalog(owner) });
+          }
+          return boundary.executeAction(call);
+        },
+      }, { siteId: 'site-fathom' });
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+      await settle(mounted, 'code search api');
+      expect(mounted.text()).toContain('Optimize with agent');
+      expect.soft(mounted.text()).not.toContain('Look up metrics');
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+      mounted.measure('seo-audit:stage', 1200);
+      expect(mounted.byTestId('seo-audit')).not.toBeNull();
+      expect(mounted.text()).not.toContain('Run additional audit checks');
+    } finally {
+      await mounted?.dispose();
+      mounted = undefined;
+      await owner.dispose();
+      await contributor.dispose();
+    }
+  });
+
+  it('reads real contributed keyword metrics and shows retained rows on the mounted Growth tabs', async () => {
     const boundary = handlers(false, []);
+    const audit = seoChecksProtocol.operations.audit.declaration;
+    const metric = seoChecksProtocol.operations.keywordMetric.declaration;
+    const checksPlugin = definePlugin({
+      id: 'happier.fixture-seo-checks', version: '0.0.0', entrypoints: { daemon: './daemon.js' },
+      contributesTo: { [SEO_PLUGIN_ID]: { checks: { test: seoChecksProtocol.contribute({
+        operations: {
+          audit: seoChecksProtocol.operations.audit.bind('audit'),
+          keywordMetric: seoChecksProtocol.operations.keywordMetric.bind('metric'),
+        },
+      }) } } },
+      actions: {
+        audit: { title: 'Fixture audit', surfaces: audit.surfaces, dangerLevel: audit.dangerLevel,
+          inputSchema: audit.input.schema, resultSchema: audit.resultSchema,
+          run: () => ({ findings: [] }) },
+        metric: { title: 'Fixture keyword metrics', surfaces: metric.surfaces, dangerLevel: metric.dangerLevel,
+          inputSchema: metric.input.schema, resultSchema: metric.resultSchema,
+          run: input => ({ metric: input.keyword === 'code search api' ? { volume: 1200, difficulty: 26 } : null }) },
+      },
+    });
+    const contributor = await createPluginTestkit({ manifest: checksPlugin.manifest, module: checksPlugin });
+    const owner = await createPluginTestkit({
+      manifest: plugin.manifest, module: plugin, targetedContributionContributors: [contributor],
+    });
+    onTestFinished(async () => { await owner.dispose(); await contributor.dispose(); });
+    await expect(owner.invokeAction(SEO_ACTION_IDS.checksAvailability, {}, { surface: 'plugin', services: provideChecksCatalog(owner) }))
+      .resolves.toEqual({ keywordMetric: true });
     const workspaceTarget = { machineId: SITES[0]!.homeMachineId, directory: '/workspace' };
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       if (call.action === 'action.spec.get') return json({ id: 'happier.seo.dataforseo/actions/keywords/ideas' });
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [{ ...SITES[0], workspaceTarget }] });
       if (localId === SEO_ACTION_IDS.siteContext) return json({ context: { path: PRODUCT_CONTEXT_PATH, where: '/workspace' } });
-      if (localId === SEO_ACTION_IDS.keywordMetric) return json({ metric: { volume: 1200, difficulty: 26 } });
+      if (localId === SEO_ACTION_IDS.checksAvailability || localId === SEO_ACTION_IDS.keywordMetric) {
+        return owner.invokeAction(localId, call.input as JsonValue, { surface: 'plugin', services: provideChecksCatalog(owner) });
+      }
       if (localId === SEO_ACTION_IDS.pagesList) {
         return json({ items: [{ url: 'https://fathom.dev/crawled-only', title: 'Crawled only', statusCode: 200 }], nextCursor: null });
       }
@@ -543,10 +622,12 @@ describe('the site surface', () => {
     const keywordCalls = () => executeAction.mock.calls.filter(([call]) =>
       (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordMetric);
     expect(keywordCalls()).toHaveLength(0);
+    await settle(mounted, 'Look up metrics');
     await mounted.pressByName('Look up keyword metrics for code search api');
     expect(keywordCalls()).toHaveLength(1);
     expect(keywordCalls()[0]?.[0].input).toEqual({ keyword: 'code search api' });
     mounted.measure('seo-close-to-page-one:stage', 1200);
+    await settle(mounted, '1.2k/mo');
     expect(mounted.text()).toContain('1.2k/mo');
     await tab('Queries');
     expect.soft(mounted.text()).toContain('code search api');

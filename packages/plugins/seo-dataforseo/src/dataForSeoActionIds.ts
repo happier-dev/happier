@@ -7,7 +7,6 @@ export const DATAFORSEO_ACTION_IDS = {
     keywordIdeas: dataForSeoKeywordIdeasRef.localId,
     serpTop: 'serp/top',
     backlinksSummary: 'backlinks/summary',
-    audit: 'checks/audit',
     keywordGap: dataForSeoKeywordGapRef.localId,
     brokenBacklinks: dataForSeoBrokenBacklinksRef.localId,
     aiVisibility: 'ai/visibility',

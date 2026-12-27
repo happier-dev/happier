@@ -1,8 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { seoChecksProtocol, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
-import { createSeoAuditInputFixture } from '@happier-dev/seo-protocol/testing/v1';
+import { seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { PluginActionContributionV2Schema } from '../../../protocol/src/plugins/actions/v2.js';
 import { activate, activateAccount, PLUGIN_MANIFEST as manifest } from './manifest.js';
@@ -151,33 +150,4 @@ it.each(['saved', 'refused'] as const)('keeps paid AI mentions as an Artifact an
         expect(body).toContain('- which tool: 2 mentions');
         expect(body).toContain('- any tool: not measured (invalid_provider_response)');
     } finally { await host.dispose(); }
-});
-
-it.each([[], ['dataforseo-read'], ['dataforseo-audit']].map(selected => ({ selected })))(
-    'keeps audit spend at zero with credential selections $selected', async ({ selected }) => {
-    const { services, request, materialize } = boundaries([], selected);
-    const contributor = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services });
-    const target = definePlugin({
-        id: 'happier.seo', version: '0.0.0', entrypoints: { daemon: './daemon.js' },
-        contributionPoints: { checks: seoChecksProtocol.point() },
-        actions: { audit: {
-            title: 'Audit', dangerLevel: 'safe', surfaces: ['cli'],
-            async run(_input, context) {
-                const operation = host.issueAdmittedTargetedOperation({
-                    point: target.contributionPoints.checks, contributor: { testkit: contributor, contributionId: 'keyword-enrichment' }, role: 'audit',
-                });
-                return context.services.actions.executeAdmittedTargetedOperation(operation,
-                    createSeoAuditInputFixture(), { signal: context.signal });
-            },
-        } },
-    });
-    const host = await createPluginTestkit({ manifest: target.manifest, module: target, targetedContributionContributors: [contributor] });
-    try {
-        expect(await host.invokeAction('audit', {})).toEqual({ findings: [] });
-        expect(request).not.toHaveBeenCalled();
-        expect(materialize).not.toHaveBeenCalled();
-    } finally {
-        await host.dispose();
-        await contributor.dispose();
-    }
 });

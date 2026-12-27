@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "Aucune publication balisée n’a apporté de visite sur cette période.",
   "plugins.seo.ui.socialPost": "Publication sociale",
   "plugins.seo.ui.notLinkedToAPost": "Non liées à une publication",
+  "plugins.seo.ui.visit": "{count} visite",
   "plugins.seo.ui.visits": "{count} visites",
   "plugins.seo.ui.aNetworkSentThemBut": "Un réseau les a envoyées, mais aucun lien balisé n’indique quelle publication",
   "plugins.seo.ui.openPost": "Ouvrir la publication",

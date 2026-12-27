@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "Nenhuma publicação marcada trouxe visitas neste período.",
   "plugins.seo.ui.socialPost": "Publicação social",
   "plugins.seo.ui.notLinkedToAPost": "Não vinculadas a uma publicação",
+  "plugins.seo.ui.visit": "{count} visita",
   "plugins.seo.ui.visits": "{count} visitas",
   "plugins.seo.ui.aNetworkSentThemBut": "Uma rede as enviou, mas nenhum link marcado diz qual publicação",
   "plugins.seo.ui.openPost": "Abrir publicação",

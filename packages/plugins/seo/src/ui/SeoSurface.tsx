@@ -4,7 +4,6 @@
  * turns "… with agent" into a New Session through the host. Pages below it take typed props only.
  */
 import { useSeoWords } from './useSeoWords.js';
-import { useDataForSeoOffered } from './useDataForSeoResearch.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import { formatSeoNumber } from './seoIntlCache.js';
 import { inSentence } from './words.js';
@@ -248,7 +247,11 @@ export function SeoSiteSurface(
   const syncedAt = crawls?.searchSyncedAt ?? null;
   const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
     syncedAt, latestCrawlId, deploymentCrawlIds, auditRevision: 0, reportRevision: 0 });
-  const [metricsOffered] = useDataForSeoOffered(hostApi, tab === 'growth');
+  const needsChecks = tab === 'growth';
+  const [checks] = useSeoRead(
+    needsChecks ? signal => exec<{ keywordMetric: boolean }>(SEO_ACTION_IDS.checksAvailability, {}, signal) : null,
+    [exec, needsChecks],
+  );
   const [reportRead, retryReport] = useSeoRead(
     site
       ? (signal) =>
@@ -686,7 +689,8 @@ export function SeoSiteSurface(
       }
       audit={
         <Stack gap="medium">
-        {auditMode === 'audit' && audit?.crawl ? <Button title={text('plugins.seo.ui.runAdditionalAuditChecks', 'Run additional audit checks')} variant="secondary"
+        {auditMode === 'audit' && audit?.crawl && baselineAudit?.auditExtensionsAvailable
+          ? <Button title={text('plugins.seo.ui.runAdditionalAuditChecks', 'Run additional audit checks')} variant="secondary"
           busy={enrichAudit.execution.status === 'pending'} onPress={async () => {
             const result = await enrichAudit.execute({ siteId, includeExtensions: true });
             if (result.status === 'success') setExtensions(result.result as SeoAuditRead);
@@ -790,12 +794,12 @@ export function SeoSiteSurface(
             view={report ? growthView(report, { filters, baseUrl: site.baseUrl, keywordMetrics }, words) : null}
             reportFeedback={reportRead.kind === 'failed' ? <Action.Failure layout="centered" execution={reportRead.failure} title={text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read')} onRetry={retryReport} /> : report ? null
               : <LoadingState title={text('plugins.seo.ui.readingSearchConsole', 'Reading Search Console')} rows={6} />}
-            keywordSource={keywordMetrics ? text('plugins.seo.ui.dataforseoUsEnglish', 'DataForSEO (US, English)') : null}
-            {...(metricsOffered.kind === 'ready' ? { onReadKeyword: readKeyword } : {})}
+            hasKeywordMetrics={Boolean(keywordMetrics)}
+            {...(checks.kind === 'ready' && checks.value.keywordMetric ? { onReadKeyword: readKeyword } : {})}
             keywordBusy={keyword.execution.status === 'pending'}
             keywordFeedback={keyword.execution.status === 'error' || keyword.execution.status === 'outcomeUnknown'
               ? <Action.Failure layout="centered" execution={keyword.execution} />
-              : keywordMissing ? <ErrorState title={text('plugins.seo.ui.noKeywordMetricsReturned', 'No keyword metrics returned')} description={text('plugins.seo.ui.checkTheDataforseoAccountBinding', 'Check the DataForSEO account binding or try another query.')} /> : null}
+              : keywordMissing ? <ErrorState title={text('plugins.seo.ui.noKeywordMetricsReturned', 'No keyword metrics returned')} /> : null}
             queries={report && growthTab === 'queries' ? report.queries.map(row => queryRow(row, keywordMetrics?.[row.key], words)) : []}
             searchPages={report && growthTab === 'pages' ? report.pages.map(row => searchPageRow(row, site.baseUrl, words)) : []}
             crawledPages={growthTab === 'crawled' && crawlPagesRead.kind === 'ready'

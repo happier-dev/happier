@@ -166,11 +166,12 @@ const actions = {
                 ? collectAuditSource('gsc', searchErrors, signal, () => auditSearch(value, context, db, site))
                 : collectAuditSource('gsc', searchErrors, signal, () => retainedCannibalization(site, db, context));
             const sourceErrors: AuditSourceError[] = [];
-            const extensionsRead = value.includeExtensions && services.availability('targetedContributions').status === 'available'
-                ? readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors) : [];
+            const extensionsRead = services.availability('targetedContributions').status === 'available'
+                ? readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors, value.includeExtensions === true)
+                : { extensions: [] };
             const [searchFindings, extensions, pageKeywords] = await Promise.all([search, extensionsRead,
                 auditKeywordTargets(site, snapshot.pages, context)]);
-            return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchFindings ?? [])], extensions,
+            return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchFindings ?? [])], ...extensions,
                 sourceErrors: [...searchErrors, ...sourceErrors] };
             });
         } },
@@ -192,6 +193,18 @@ const actions = {
                 const { db, site } = await history(value.siteId, context);
                 return reportSearch(value, context, db, site);
             });
+        } },
+    [ids.checksAvailability]: { ...safe, surfaces: ['plugin'] as const, title: 'Read keyword metric availability',
+        inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+        async run(_input: unknown, { services, signal }: PluginInvocationContext): Promise<{ keywordMetric: boolean }> {
+            if (services.availability('targetedContributions').status !== 'available') return { keywordMetric: false };
+            const catalog = await services.targetedContributions.observeForSelf(plugin.contributionPoints.checks, { onInvalidated() {} });
+            try {
+                const { contributions } = await catalog.readCurrent({ signal });
+                return { keywordMetric: contributions.some(({ operations }) => Boolean(operations.keywordMetric)) };
+            } finally {
+                catalog.dispose();
+            }
         } },
     [ids.keywordMetric]: { ...safe, title: { key: 'bundledPlugins.seo.text.lookUpKeywordVolumeAndDifficulty', fallback: 'Look up keyword volume and difficulty' }, inputSchema: keywordMetricInput,
         async run(value: ReturnType<typeof keywordMetricInput.parse>, { services, signal }: PluginInvocationContext): Promise<{ metric: KeywordMetric | null }> {

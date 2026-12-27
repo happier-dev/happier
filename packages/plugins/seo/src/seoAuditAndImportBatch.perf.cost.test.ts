@@ -134,7 +134,8 @@ describe('SEO audit, placement, and growth import performance cost contracts (W1
             },
         } as unknown as PluginAccountActionContext;
 
-        const extensions = await readAuditExtensions(site, 'crawl-1', context, sourceErrors);
+        const { extensions, auditExtensionsAvailable } = await readAuditExtensions(site, 'crawl-1', context, sourceErrors, true);
+        expect(auditExtensionsAvailable).toBe(true);
         // All 4 contributors execute concurrently in one parallel wave (1 -> 4).
         expect(tracker.maxInFlight).toBe(4);
         // Deterministic contributor order is preserved for both findings and sourceErrors.

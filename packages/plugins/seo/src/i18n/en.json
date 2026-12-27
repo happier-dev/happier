@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "No tagged post has sent a visit in this window.",
   "plugins.seo.ui.socialPost": "Social post",
   "plugins.seo.ui.notLinkedToAPost": "Not linked to a post",
+  "plugins.seo.ui.visit": "{count} visit",
   "plugins.seo.ui.visits": "{count} visits",
   "plugins.seo.ui.aNetworkSentThemBut": "A network sent them, but no tagged link says which post",
   "plugins.seo.ui.openPost": "Open post",

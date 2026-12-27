@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "Cap publicació etiquetada no ha portat visites en aquest període.",
   "plugins.seo.ui.socialPost": "Publicació social",
   "plugins.seo.ui.notLinkedToAPost": "Sense vincular a cap publicació",
+  "plugins.seo.ui.visit": "{count} visita",
   "plugins.seo.ui.visits": "{count} visites",
   "plugins.seo.ui.aNetworkSentThemBut": "Les ha enviat una xarxa, però cap enllaç etiquetat no diu quina publicació",
   "plugins.seo.ui.openPost": "Obre la publicació",

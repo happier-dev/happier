@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "此期間內沒有帶標記的貼文帶來造訪。",
   "plugins.seo.ui.socialPost": "社群貼文",
   "plugins.seo.ui.notLinkedToAPost": "未連結至貼文",
+  "plugins.seo.ui.visit": "{count} 次造訪",
   "plugins.seo.ui.visits": "{count} 次造訪",
   "plugins.seo.ui.aNetworkSentThemBut": "這些造訪來自某個網路，但沒有帶標記的連結說明是哪則貼文",
   "plugins.seo.ui.openPost": "開啟貼文",

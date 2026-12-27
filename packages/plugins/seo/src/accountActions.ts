@@ -59,22 +59,28 @@ async function readPlacedCrawls<T>(input: { siteId: string }, localId: string, c
 }
 
 type AuditExtension = Finding & { source: string };
-export type AuditResult = ((Omit<ReturnType<typeof auditCrawl>, 'findings'> & { findings: Finding[]; extensions: AuditExtension[] })
-    | { crawl: null; findings: []; extensions: [] }) & { sourceErrors: AuditSourceError[] };
+type AuditExtensions = { extensions: AuditExtension[]; auditExtensionsAvailable?: true };
+export type AuditResult = ((Omit<ReturnType<typeof auditCrawl>, 'findings'> & { findings: Finding[] })
+    | { crawl: null; findings: [] }) & AuditExtensions & { sourceErrors: AuditSourceError[] };
 
 export async function readAuditExtensions(site: Site, crawlId: string, context: PluginInvocationContext | PluginAccountActionContext,
-    sourceErrors: AuditSourceError[]): Promise<AuditExtension[]> {
+    sourceErrors: AuditSourceError[], includeExtensions: boolean): Promise<AuditExtensions> {
     const { signal, services } = context;
-    const fromSource = <T>(source: string, read: () => T | Promise<T>) => collectAuditSource(source, sourceErrors, signal, read);
+    // Catalogue discovery in the baseline audit only governs whether the button is available.
+    const catalogueErrors = includeExtensions ? sourceErrors : [];
+    const fromSource = <T>(source: string, read: () => T | Promise<T>) => collectAuditSource(source, catalogueErrors, signal, read);
     const catalogSource = 'happier.seo/checks';
     const catalog = await fromSource(catalogSource, () =>
         services.targetedContributions.observeForSelf(accountPlugin.contributionPoints.checks, { onInvalidated() {} }));
-    if (!catalog) return [];
+    if (!catalog) return { extensions: [] };
 
     const extensions: AuditExtension[] = [];
     try {
         const current = await fromSource(catalogSource, () => catalog.readCurrent({ signal }));
-        const settled = await Promise.all((current?.contributions ?? []).map(async entry => {
+        const entries = current?.contributions ?? [];
+        if (entries.length === 0) return { extensions };
+        if (!includeExtensions) return { extensions, auditExtensionsAvailable: true };
+        const settled = await Promise.all(entries.map(async entry => {
             const source = entry.contributor.pluginId;
             const entryErrors: AuditSourceError[] = [];
             const result = await collectAuditSource(source, entryErrors, signal, () =>
@@ -86,7 +92,7 @@ export async function readAuditExtensions(site: Site, crawlId: string, context: 
             sourceErrors.push(...entryErrors);
             if (result) extensions.push(...result.findings.map(finding => ({ ...finding, source })));
         }
-        return extensions;
+        return { extensions, auditExtensionsAvailable: true };
     } finally {
         try { catalog.dispose(); } catch (error) {
             await fromSource(catalogSource, () => { throw error; });
@@ -115,12 +121,12 @@ const actions = {
                 if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
                 const sourceErrors: AuditSourceError[] = [];
                 const [extensions, pageKeywords, searchKeywords] = await Promise.all([
-                    value.includeExtensions ? readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors) : [],
+                    readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors, value.includeExtensions === true),
                     auditKeywordTargets(site, snapshot.pages, context),
                     collectAuditSource('gsc', sourceErrors, signal, () => readCloudCannibalization(site, service, context)),
                 ]);
                 const audit = auditCrawl(snapshot, site.checkPolicy);
-                return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchKeywords ?? [])], extensions, sourceErrors };
+                return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchKeywords ?? [])], ...extensions, sourceErrors };
             }
             if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             return services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.auditLocal }, value, {

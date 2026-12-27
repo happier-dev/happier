@@ -81,11 +81,12 @@ const homeAdmission = {
 
 it.each([
     { save: 'pressed and confirmed in the open Growth form', by: 'form', asks: false },
-    { save: 'pressed in the open Growth form without a question', by: 'formAllowed', asks: true },
-    { save: 'pressed in the open Growth form and carried out later from an approval request', by: 'formLater', asks: true },
+    { save: 'pressed in the open Growth form without a question', by: 'formAllowed', asks: false },
+    { save: 'pressed in the open Growth form and carried out later from an approval request', by: 'formLater', asks: false },
     // HTML an agent wrote has no open plugin page behind it, so it arrives as the App itself.
     { save: 'sent by HTML from a Session', by: 'html', asks: true },
     { save: 'sent by HTML from a Session and confirmed', by: 'htmlConfirmed', asks: true },
+    // Agent approval names only the Site save, so it leaves deploy crawls asking.
     { save: 'approved for an agent', by: 'approval', asks: true },
     { save: 'approved by somebody else', by: 'colleague', asks: true },
     { save: 'let through without asking a person', by: 'nobody', asks: true },

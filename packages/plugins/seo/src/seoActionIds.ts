@@ -27,7 +27,7 @@ export const SEO_ACTION_IDS = {
     searchSync: 'search/sync', searchReport: 'search/report', searchReportLocal: 'search/local-report',
     keywordsList: 'keywords/list', keywordsSave: 'keywords/save', keywordsRemove: 'keywords/remove',
     deployLearning: 'deploy-impact/learn',
-    keywordMetric: 'keywords/metric', siteContext: 'sites/product-context',
+    checksAvailability: 'checks/availability', keywordMetric: 'keywords/metric', siteContext: 'sites/product-context',
 } as const;
 
 export function seoActionId(localId: (typeof SEO_ACTION_IDS)[keyof typeof SEO_ACTION_IDS]) {

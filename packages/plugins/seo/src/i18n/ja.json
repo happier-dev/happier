@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "この期間に訪問をもたらしたタグ付き投稿はありません。",
   "plugins.seo.ui.socialPost": "ソーシャル投稿",
   "plugins.seo.ui.notLinkedToAPost": "投稿とのひも付けなし",
+  "plugins.seo.ui.visit": "{count} 回の訪問",
   "plugins.seo.ui.visits": "訪問 {count} 件",
   "plugins.seo.ui.aNetworkSentThemBut": "ネットワークからの訪問ですが、どの投稿かを示すタグ付きリンクがありません",
   "plugins.seo.ui.openPost": "投稿を開く",

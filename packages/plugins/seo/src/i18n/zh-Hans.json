@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "此时段内没有带标记的帖子带来访问。",
   "plugins.seo.ui.socialPost": "社交帖子",
   "plugins.seo.ui.notLinkedToAPost": "未关联到帖子",
+  "plugins.seo.ui.visit": "{count} 次访问",
   "plugins.seo.ui.visits": "{count} 次访问",
   "plugins.seo.ui.aNetworkSentThemBut": "这些访问来自某个网络，但没有带标记的链接说明是哪条帖子",
   "plugins.seo.ui.openPost": "打开帖子",

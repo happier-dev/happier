@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "In diesem Zeitraum hat kein markierter Beitrag einen Besuch gebracht.",
   "plugins.seo.ui.socialPost": "Social-Beitrag",
   "plugins.seo.ui.notLinkedToAPost": "Keinem Beitrag zugeordnet",
+  "plugins.seo.ui.visit": "{count} Besuch",
   "plugins.seo.ui.visits": "{count} Besuche",
   "plugins.seo.ui.aNetworkSentThemBut": "Ein Netzwerk hat sie geschickt, aber kein markierter Link sagt, welcher Beitrag es war",
   "plugins.seo.ui.openPost": "Beitrag öffnen",

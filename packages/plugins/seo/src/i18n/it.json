@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "Nessun post contrassegnato ha portato visite in questo periodo.",
   "plugins.seo.ui.socialPost": "Post social",
   "plugins.seo.ui.notLinkedToAPost": "Non collegate a un post",
+  "plugins.seo.ui.visit": "{count} visita",
   "plugins.seo.ui.visits": "{count} visite",
   "plugins.seo.ui.aNetworkSentThemBut": "Le ha inviate una rete, ma nessun link contrassegnato dice quale post",
   "plugins.seo.ui.openPost": "Apri post",

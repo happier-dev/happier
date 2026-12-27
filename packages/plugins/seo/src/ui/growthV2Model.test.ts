@@ -40,6 +40,13 @@ describe('sources: unknown is never 0', () => {
 });
 
 describe('speed: three sources, never blended, no lab INP', () => {
+  it.each([[1, '1 visit'], [2, '2 visits']] as const)('shows %i real-user visits', (samples, label) => {
+    const [rum] = speedLanes({
+      metric: 'inp', rum: { kind: 'ready', value: [{ at: NOW, metric: 'INP', p75: 250, samples }] },
+      cwv: { kind: 'ready', value: CWV }, running: null, now: NOW,
+    });
+    expect(rum?.facts.find(fact => fact.icon === 'globe')?.text).toBe(label);
+  });
   it('keeps Real users, Chrome users and Lab runs as separate lanes with their own values', () => {
     const lanes = speedLanes({
       metric: 'inp',

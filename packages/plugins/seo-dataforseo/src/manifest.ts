@@ -1,7 +1,6 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import { dataForSeoAccountExecution, dataForSeoActions } from './actions.js';
-import { DATAFORSEO_ACTION_IDS, DATAFORSEO_PLUGIN_ID } from './dataForSeoActionIds.js';
+import { DATAFORSEO_PLUGIN_ID } from './dataForSeoActionIds.js';
 import { DATAFORSEO_CREDENTIAL_FIELDS, DATAFORSEO_MANUAL_MODE, dataForSeoAccountRuntime } from './account.js';
 import { DATAFORSEO_ACCOUNT, DATAFORSEO_NETWORK, DATAFORSEO_ORIGIN, DATAFORSEO_PURPOSE } from './provider.js';
 
@@ -31,13 +30,6 @@ export const plugin = definePlugin({
         },
     ] },
     actions: dataForSeoActions,
-    contributesTo: {
-        'happier.seo': { checks: { 'keyword-enrichment': seoChecksProtocol.contribute({
-            operations: {
-                audit: seoChecksProtocol.operations.audit.bind(DATAFORSEO_ACTION_IDS.audit),
-            },
-        }) } },
-    },
     connectedAccountDescriptors: {
         [DATAFORSEO_ACCOUNT]: {
             declaration: {

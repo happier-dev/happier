@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "За этот период ни один помеченный пост не привёл визитов.",
   "plugins.seo.ui.socialPost": "Пост в соцсети",
   "plugins.seo.ui.notLinkedToAPost": "Не связано с постом",
+  "plugins.seo.ui.visit": "{count} посещение",
   "plugins.seo.ui.visits": "Визиты: {count}",
   "plugins.seo.ui.aNetworkSentThemBut": "Они пришли из сети, но ни одна помеченная ссылка не говорит, из какого поста",
   "plugins.seo.ui.openPost": "Открыть пост",

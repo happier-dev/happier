@@ -2,7 +2,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import {
     dataForSeoBrokenBacklinksConfirmation, dataForSeoBrokenBacklinksInput, dataForSeoBrokenBacklinksResult,
     dataForSeoCredentialRef as credentialRef, dataForSeoKeywordGapConfirmation, dataForSeoKeywordGapInput,
-    dataForSeoKeywordResults as keywordResults, dataForSeoLocalSearch as localSearch, seoChecksProtocol,
+    dataForSeoKeywordResults as keywordResults, dataForSeoLocalSearch as localSearch,
 } from '@happier-dev/seo-protocol/v1';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { DATAFORSEO_ACTION_IDS as ids } from './dataForSeoActionIds.js';
@@ -46,7 +46,6 @@ function readFor<Input, Result>(
         read(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }));
 }
 
-const audit = seoChecksProtocol.operations.audit.declaration;
 
 export const dataForSeoActions = {
     [ids.keywordMetrics]: {
@@ -103,11 +102,5 @@ export const dataForSeoActions = {
             const result = await measureMentions(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context.signal);
             return { ...result, saved: await saveMentions(result, context) };
         },
-    },
-    [ids.audit]: {
-        ...accountAction, title: 'Read SEO audit extension', readOnly: true, returnsContent: 'none' as const,
-        surfaces: audit.surfaces, dangerLevel: audit.dangerLevel,
-        inputSchema: audit.input.schema, resultSchema: audit.resultSchema,
-        run() { return { findings: [] }; },
     },
 };

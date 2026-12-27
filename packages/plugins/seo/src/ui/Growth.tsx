@@ -73,7 +73,7 @@ export type SeoGrowthProps = Readonly<{
   view: SeoGrowth | null;
   reportFeedback?: React.ReactNode;
   /** The plugin that supplies search volume and difficulty, when one is enabled ("DataForSEO"). */
-  keywordSource: string | null;
+  hasKeywordMetrics: boolean;
   onReadKeyword?: (query: string) => void;
   keywordBusy?: boolean;
   keywordFeedback?: React.ReactNode;
@@ -346,20 +346,6 @@ function Opportunities(props: GrowthWithReport) {
           title={text('plugins.seo.ui.closeToPageOne', 'Close to page one')}
           surface="none"
           description={text('plugins.seo.ui.searchesWhereYouRank4', 'Searches where you rank 4–20 and people already see you. A better title, intro or section usually moves these.')}
-          {...(props.keywordSource
-            ? {
-                action: (
-                  <Row gap="xsmall" align="center">
-                    <Icon name="info" size="small" tone="secondary" />
-                    <Text
-                      variant="meta"
-                      tone="secondary"
-                      value={text('plugins.seo.ui.volumeAndDifficultyFrom', 'Volume and difficulty from {source}', { source: props.keywordSource })}
-                    />
-                  </Row>
-                ),
-              }
-            : {})}
         />
         <CloseToPageOne {...props} />
         {props.keywordFeedback}
@@ -635,14 +621,14 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
             { label: text('plugins.seo.ui.position', 'Position') },
             { label: text('plugins.seo.ui.impressions', 'Impressions') },
             { label: text('plugins.seo.ui.clicks', 'Clicks'), priority: 'secondary' },
-            ...(props.keywordSource ? [{ label: text('plugins.seo.ui.volume', 'Volume'), priority: 'secondary' as const }, { label: text('plugins.seo.ui.difficulty', 'Difficulty'), priority: 'secondary' as const }] : []),
+            ...(props.hasKeywordMetrics ? [{ label: text('plugins.seo.ui.volume', 'Volume'), priority: 'secondary' as const }, { label: text('plugins.seo.ui.difficulty', 'Difficulty'), priority: 'secondary' as const }] : []),
           ]}
           rows={props.queries.map((row) => [
             row.query,
             row.position,
             row.impressions,
             row.clicks,
-            ...(props.keywordSource ? [row.volume ?? '—', row.difficulty ?? '—'] : []),
+            ...(props.hasKeywordMetrics ? [row.volume ?? '—', row.difficulty ?? '—'] : []),
           ])}
         />}
       </Tabs.Item>

@@ -326,6 +326,7 @@
   "plugins.seo.ui.noTaggedPostHasSent": "Żaden oznaczony wpis nie przyniósł wizyt w tym okresie.",
   "plugins.seo.ui.socialPost": "Wpis społecznościowy",
   "plugins.seo.ui.notLinkedToAPost": "Niepowiązane z wpisem",
+  "plugins.seo.ui.visit": "{count} wizyta",
   "plugins.seo.ui.visits": "Wizyty: {count}",
   "plugins.seo.ui.aNetworkSentThemBut": "Wysłała je sieć, ale żaden oznaczony link nie mówi, który wpis",
   "plugins.seo.ui.openPost": "Otwórz wpis",

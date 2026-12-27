@@ -19,7 +19,7 @@ import { materializeActionRequestAttributionV1, readAuthenticatedActionRequester
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { configuration } from '@/configuration';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { invokeHostReviewedChildV1, type createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createHostReviewedChildPortV1, invokeHostReviewedChildV1, type createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createConfirmedSessionSendClaimV1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/discussions/idsV1';
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
@@ -1097,13 +1097,27 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const confirmedHostEffect = confirmedTaskDelete
             ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
             : confirmedParent !== undefined && actionId !== ACTION_INVOKE_ACTION_ID_V1;
+        // The host stamps only its own signed, mounted Action after admitting the exact input.
+        // For trigger enrollment that press also covers the future steps disclosed on the form.
+        const requesterBinding = source?.externalActionExecutionAuthorization?.binding;
+        const mountedTriggerAccountId = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
+            && readRecord(parsedPluginInput.data).actionApproval === 'automatic'
+            && source?.mountedHostedUiEffect && requesterBinding
+            ? readAuthenticatedActionRequesterAccountIdV1(requesterBinding) : null;
+        const mountedTriggerParent = mountedTriggerAccountId && source && params.seed.contribution
+            ? createHostReviewedChildPortV1({
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                input: { action: { pluginId: params.seed.plugin.id, localId: params.seed.contribution.id }, input: params.seed.actionInput },
+                context: source,
+                reviewAdmitted: true,
+            }).parent : undefined;
         // The press, typed command or approval of the parent answers the default questions of its own host steps.
         const candidateReviewedParent = confirmedHostEffect
             ? confirmedParent
             : (!(params.seed.reviewedParentByPress && (actionId === ACTION_INVOKE_ACTION_ID_V1
                 // Typed itself, this step would still ask; so it does here.
                 || source?.surface === 'cli' && asksAfterTypedCommandV1(spec))) || isDeploymentRepositoryLookup)
-                ? params.seed.reviewedParent : undefined;
+                ? params.seed.reviewedParent ?? mountedTriggerParent : undefined;
         // A mounted press can carry its own reviewed parent into the daemon. It never answers an "Ask first" that the
         // person, their Team or the profile saved for the step; only their live approval of the parent does.
         const savedAsk = !confirmedHostEffect && (candidateReviewedParent !== undefined || params.seed.reviewedParentByPress === true)
@@ -1120,18 +1134,15 @@ export function createPluginInvocationActionsService(params: Readonly<{
             && readInitiatingActionCallerV1(source?.actionCaller)?.kind === 'session'
             ? source?.executeHostReviewedChildAction : undefined;
         const executeReviewedChild = executeLocalServiceDetail ?? executeSessionPublication;
-        // A saved trigger keeps consent only when the person confirmed exactly this call in the
-        // plugin's own open page. HTML an agent wrote arrives as the App itself, without that page,
-        // and the yes to a plugin's Action didn't show the trigger's steps, so neither counts.
-        const requesterBinding = source?.externalActionExecutionAuthorization?.binding;
-        const confirmedCall = params.seed.reviewedParent?.actionId === ACTION_INVOKE_ACTION_ID_V1
-            && isJsonObject(params.seed.reviewedParent.input) ? params.seed.reviewedParent.input : undefined;
-        const triggerPerson = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && reviewedParent
-            && source?.mountedHostedUiEffect && !source.approvedActionReplay?.artifactId && !params.seed.currentIntentParent
+        // A saved trigger keeps consent from an exact, admitted save on the person's own open
+        // plugin page, including a save allowed by settings or resumed with approval.
+        const confirmedCall = reviewedParent?.actionId === ACTION_INVOKE_ACTION_ID_V1
+            && isJsonObject(reviewedParent.input) ? reviewedParent.input : undefined;
+        const triggerPerson = mountedTriggerAccountId
             && confirmedCall && sameStrictJsonValue(confirmedCall.action,
                 { pluginId: params.seed.plugin.id, localId: params.seed.contribution?.id })
             && sameStrictJsonValue(confirmedCall.input, params.seed.actionInput)
-            ? requesterBinding ? readAuthenticatedActionRequesterAccountIdV1(requesterBinding) : source?.runtimeAccountId : null;
+            ? mountedTriggerAccountId : null;
         // A Run keeps who said yes to the Action that starts it: the owner's own yes covers its steps.
         const approvedBy = triggerPerson ? { accountId: triggerPerson }
             : actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && confirmedParent && reviewedParent === confirmedParent ? params.seed.approvedBy : undefined;

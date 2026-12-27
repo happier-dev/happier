@@ -29,7 +29,7 @@ function props(
     filters,
     onFiltersChange: vi.fn(),
     view: growthView(REPORT, { filters, baseUrl: 'https://fathom.dev/' }),
-    keywordSource: null,
+    hasKeywordMetrics: false,
     queries: [],
     searchPages: [],
     crawledPages: [],
@@ -105,7 +105,7 @@ describe('Growth opportunities', () => {
     ]) {
       expect(text).toContain(fact);
     }
-    // Without DataForSEO there is no difficulty to filter by.
+    // Without metrics there is no difficulty to filter by.
     expect(text).not.toContain('Difficulty');
   });
 
@@ -134,13 +134,13 @@ describe('Growth opportunities', () => {
     });
   });
 
-  it('adds volume, difficulty and the Difficulty token when DataForSEO is present', async () => {
+  it('adds volume, difficulty and the Difficulty token when metrics are available', async () => {
     const filters = { minImpressions: 1_000, maxDifficulty: 40 };
     mounted = await mountSeo(() => (
       <SeoGrowthTab
         {...props(
           {
-            keywordSource: 'DataForSEO',
+            hasKeywordMetrics: true,
             view: growthView(REPORT, { filters, keywordMetrics: METRICS }),
           },
           filters,
@@ -154,7 +154,6 @@ describe('Growth opportunities', () => {
       'Easy, under 40',
       'search github repos by meaning',
       '720/mo',
-      'Volume and difficulty from DataForSEO',
     ]) {
       expect(text).toContain(fact);
     }

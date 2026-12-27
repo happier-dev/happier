@@ -222,7 +222,9 @@ export function speedLanes(
         ? [
             {
               icon: 'globe' as const,
-              text: text('plugins.seo.ui.visits', '{count} visits', { count: formatCount(samples, locale) }),
+              text: samples === 1
+                ? text('plugins.seo.ui.visit', '{count} visit', { count: formatCount(samples, locale) })
+                : text('plugins.seo.ui.visits', '{count} visits', { count: formatCount(samples, locale) }),
             },
           ]
         : []),
