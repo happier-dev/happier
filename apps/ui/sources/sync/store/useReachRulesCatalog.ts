@@ -64,8 +64,9 @@ export function useReachRulesLookup(requestedScope?: ServerAccountScope | null) 
             skillRulesRevision: skills.revision,
             mcpCatalog: mcp.value,
             mcpCatalogRevision: mcp.revision,
+            mcpBrandMarks: mcp.brandMarks,
         }),
-        [scope, rules, skills.value, skills.revision, mcp.value, mcp.revision],
+        [scope, rules, skills.value, skills.revision, mcp.value, mcp.revision, mcp.brandMarks],
     );
 }
 

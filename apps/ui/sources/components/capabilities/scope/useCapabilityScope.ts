@@ -1,3 +1,4 @@
+import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import * as React from 'react';
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
@@ -71,7 +72,8 @@ export type ScopeRowData = Readonly<{
   /** A masked copy never takes the switch: this machine's own copy wins whatever the rules say. */
   masked: boolean;
   transport?: McpServerCatalogEntryV1['transport'];
-  iconUrl?: string | null;
+  /** The logo the server's catalog holds; without one the row draws its letter. */
+  brandMark?: HostCatalogMark;
 }>;
 
 export type ScopeListData = Readonly<{
@@ -315,7 +317,7 @@ export function useCapabilityScope(place: ScopePlace, options?: Readonly<{ query
         status,
         masked: false,
         transport: server.transport,
-        iconUrl: null,
+        brandMark: snapshot.brandMarks?.[server.id],
       };
     });
     const plugins = pluginItems.map((item): ScopeRowData => {
@@ -329,13 +331,13 @@ export function useCapabilityScope(place: ScopePlace, options?: Readonly<{ query
         status: null,
         masked: false,
         transport: item.transport,
-        iconUrl: null,
       };
     });
     return [...catalog, ...plugins];
   }, [
     settings.bindings,
     settings.servers,
+    snapshot.brandMarks,
     pluginItems,
     grants,
     anyOnline,

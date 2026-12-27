@@ -7,6 +7,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarness';
+import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { t } from '@/text';
 
 (
@@ -29,10 +30,12 @@ await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { ScopeSheet } = await import('./CapabilityScopeSection');
 const { MachineCapabilitiesSection } = await import('@/components/machines/page/MachineCapabilitiesSection');
 const { ProjectCapabilitiesSection } = await import('@/components/projects/context/ProjectCapabilitiesSection');
+const { HappierBrandMark } = await import('@/components/ui/media/HappierBrandMark');
+const { applyMcpServerCatalogSnapshot, getMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
 const { refreshPromptLibraryCatalog, resetPromptLibraryCatalogEngineForTests } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
 const { resetPromptLibraryCatalogSnapshotsForTests } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
 
-afterEach(() => { standardCleanup(); resetPromptLibraryCatalogEngineForTests(); resetPromptLibraryCatalogSnapshotsForTests(); });
+afterEach(() => { standardCleanup(); resetPromptLibraryCatalogEngineForTests(); resetPromptLibraryCatalogSnapshotsForTests(); resetMcpServerCatalogSnapshotsForTests(); });
 
 function renderUnavailableSheet(offlineMachine: { name: string; announced: boolean } | null, retry = vi.fn(), state: 'unavailable' | 'loading' = 'unavailable') {
   return renderScreen(
@@ -74,6 +77,25 @@ describe('capability scope sheet when its list could not be read', () => {
           .toEqual([expect.objectContaining({ target, enabled: true })]);
       });
       expect(home.catalog.requests.filter(request => request.key === 'skill-rules')).toHaveLength(1);
+    } finally { await screen.unmount(); await home.dispose(); }
+  });
+
+  it('draws a registry server with the logo its catalog holds', async () => {
+    const home = await createSeededSkillsHome('https://scope-server-logo.test', { skills: [] });
+    const scope = home.storage.getState().settingsScope!;
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'studio', active: true, activeAt: Date.now() })]);
+    const publish = () => applyMcpServerCatalogSnapshot(scope, { status: 'ready', authority: 'active', revision: 5, diagnostics: [], catalog: McpServerCatalogV1Schema.parse({
+      v: 1, bindings: [], servers: [{ id: 'docs', name: 'docs', title: 'Docs', transport: 'http', createdAt: 1, updatedAt: 1,
+        remote: { url: 'https://docs.example.test/mcp', headers: {} }, env: {},
+        origin: { kind: 'registry', provenance: { sourceId: 'official', sourceUrl: 'https://registry.example.test', format: 'mcp-registry',
+          itemId: 'docs', ref: { kind: 'version', version: '1.0.0' }, importedAt: 1 }, iconUrl: 'https://logos.example.test/docs.png' } }] }) }, true);
+    publish();
+    const screen = await renderScreen(<MachineCapabilitiesSection machineId="studio" machineName="Studio" />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('machine-page-capabilities.mcp.row.docs')).not.toBeNull(), { timeout: 20000 });
+      const held = getMcpServerCatalogSnapshot(scope).brandMarks?.docs;
+      expect(held).toBeDefined();
+      expect(screen.findAllByType(HappierBrandMark).map(mark => mark.props.brand)).toContain(held);
     } finally { await screen.unmount(); await home.dispose(); }
   });
 

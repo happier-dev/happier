@@ -117,7 +117,7 @@ const ScopeRow = React.memo(function ScopeRow(
         ? {
             mark: (
               <HappierBrandMark
-                brand={{ displayName: row.name }} externallyLabelled
+                brand={row.brandMark ?? { displayName: row.name }} externallyLabelled
                 pixelSize={20}
               />
             ),

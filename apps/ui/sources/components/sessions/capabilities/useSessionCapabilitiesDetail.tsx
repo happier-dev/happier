@@ -91,7 +91,7 @@ export function useSessionCapabilitiesDetail(
     serverId ?? active.serverId,
   );
   const scope = binding?.scope ?? null;
-  const { rules, skillRules, skillRulesRevision, mcpCatalog, mcpCatalogRevision } = useReachRulesLookup(scope);
+  const { rules, skillRules, skillRulesRevision, mcpCatalog, mcpCatalogRevision, mcpBrandMarks } = useReachRulesLookup(scope);
   const pluginAvailability = usePluginAccountAvailabilityReader(scope, undefined, {
     enabled: kind !== 'skills' && modelInput.view?.mcp.items.some(item => item.source === 'plugin') === true,
   });
@@ -433,11 +433,11 @@ export function useSessionCapabilitiesDetail(
   const renderMark = React.useCallback(
     (id: string) => (
       <HappierBrandMark
-        brand={{ displayName: servers.get(id)?.title ?? servers.get(id)?.name ?? id }} externallyLabelled
+        brand={mcpBrandMarks?.[id] ?? { displayName: servers.get(id)?.title ?? servers.get(id)?.name ?? id }} externallyLabelled
         pixelSize={20}
       />
     ),
-    [servers],
+    [servers, mcpBrandMarks],
   );
   return { detail, renderMark, library };
 }
