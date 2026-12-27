@@ -176,13 +176,8 @@ export function useProviderBindingStatus(input: Readonly<{
             input.launchBinding.model
             && input.selection.ref.modelId !== input.launchBinding.model.id
         ) {
-            setState({
-                scopeKey,
-                accountLifetime,
-                status: { status: 'selection_changed' },
-                error: null,
-                loading: false,
-            });
+            // The runtime owns whether a model change needs a restart.
+            setState({ scopeKey, accountLifetime, status: null, error: null, loading: false });
             return;
         }
         if (!ready) return;

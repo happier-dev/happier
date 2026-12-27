@@ -458,7 +458,7 @@ describe('useProviderBindingStatus', () => {
         expect(describeProviderBindingStatus).not.toHaveBeenCalled();
     });
 
-    it('classifies an exact same-connection launch-model change as restart-required presentation', async () => {
+    it('leaves restart advice to the runtime when the model changes within a provider connection', async () => {
         const value: { current: ReturnType<typeof useProviderBindingStatus> | null } = { current: null };
         function Harness() {
             value.current = useProviderBindingStatus({
@@ -498,7 +498,7 @@ describe('useProviderBindingStatus', () => {
         await renderScreen(<Harness />);
         await act(async () => {});
 
-        expect(value.current?.status).toEqual({ status: 'selection_changed' });
+        expect(value.current?.status).toBeNull();
         expect(describeProviderBindingStatus).not.toHaveBeenCalled();
     });
 
